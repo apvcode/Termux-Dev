@@ -30,8 +30,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.apvcode.devx.R
 import com.apvcode.devx.assist.AssistantActivity
 import com.apvcode.devx.assist.AssistantStatus
+import com.apvcode.devx.data.CloudSpeech
 import com.apvcode.devx.data.CloudVoice
 import com.apvcode.devx.data.Prefs
+import com.apvcode.devx.data.Provider
+import com.apvcode.devx.data.Secrets
+import com.apvcode.devx.data.Store
 import com.apvcode.devx.ui.components.ScreenScaffold
 import com.apvcode.devx.ui.components.SectionLabel
 import com.apvcode.devx.ui.components.SettingsDivider
@@ -43,6 +47,7 @@ import com.apvcode.devx.ui.theme.DevxType
 import android.app.NotificationManager
 import android.os.Build
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Alignment
 import androidx.documentfile.provider.DocumentFile
@@ -58,14 +63,16 @@ import java.util.Locale
  * whether the microphone, speech recognition and the voice are there, how it behaves, how to call it and what it can do.
  */
 @Composable
-fun VoiceSettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
+fun VoiceSettingsScreen(vm: ChatViewModel, onBack: () -> Unit, onOpenProviders: () -> Unit = {}) {
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
     @Suppress("UNUSED_EXPRESSION") tick
     val isDefault = AssistantStatus.isDefault(context)
     val mic = AssistantStatus.micAllowed(context)
-    val recognizer = AssistantStatus.recognizerThere(context)
+    // With an API chosen and set up, the phone's own recogniser is not needed at all.
+    val hearByApi = Prefs.sttEngine == Prefs.ENGINE_CLOUD && runCatching { CloudSpeech.configured(context) }.getOrDefault(false)
+    val recognizer = hearByApi || AssistantStatus.recognizerThere(context)
     val speech = AssistantStatus.speechEngineThere(context)
     val phone = Prefs.phoneTools
     val canWrite = Settings.System.canWrite(context)
@@ -130,7 +137,7 @@ fun VoiceSettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     title = stringResource(R.string.va_recognizer),
                     hint = if (recognizer) null else stringResource(R.string.va_recognizer_no),
                     ok = recognizer,
-                    value = stringResource(if (recognizer) R.string.va_found else R.string.va_missing),
+                    value = if (hearByApi) stringResource(R.string.va_hear_cloud) else stringResource(if (recognizer) R.string.va_found else R.string.va_missing),
                     onClick = { open(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) },
                 )
                 SettingsDivider()
@@ -314,6 +321,125 @@ fun VoiceSettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
                 )
             }
         }
+        item { SectionLabel(stringResource(R.string.va_section_hear)) }
+        item {
+            SettingsGroup {
+                var dialog by remember { mutableStateOf<String?>(null) }
+                val byApi = Prefs.sttEngine == Prefs.ENGINE_CLOUD
+                // Every provider that can turn speech into text and has a key; the chosen one, or the best there is, is shown.
+                val hearProviders = remember(tick) {
+                    val secrets = runCatching { Secrets(context) }.getOrNull()
+                    runCatching { Store(context).loadProviders() }.getOrNull().orEmpty()
+                        .filter { CloudSpeech.backendOf(it) != null && secrets?.get(it.id)?.isNotBlank() == true }
+                }
+                val hearProvider = CloudSpeech.choose(hearProviders)
+                val hearBackend = hearProvider?.let { CloudSpeech.backendOf(it) }
+                SettingsRow(
+                    title = stringResource(R.string.va_hear),
+                    subtitle = stringResource(R.string.va_hear_hint),
+                    value = stringResource(if (byApi) R.string.va_hear_cloud else R.string.va_hear_phone),
+                    showChevron = true,
+                    onClick = { dialog = "engine" },
+                )
+                if (byApi) {
+                    SettingsDivider()
+                    SettingsRow(
+                        title = stringResource(R.string.va_hear_provider),
+                        subtitle = if (hearProvider == null) stringResource(R.string.va_hear_provider_none) else null,
+                        titleColor = if (hearProvider == null) DevxColors.Warning else DevxColors.TextPrimary,
+                        value = hearProvider?.name?.take(18),
+                        showChevron = true,
+                        onClick = if (hearProviders.isNotEmpty()) ({ dialog = "provider" }) else onOpenProviders,
+                    )
+                    // DeepSeek's endpoint takes no model; the OpenAI-shaped ones do, and a gateway's own ids are typed in.
+                    if (hearProvider != null && hearBackend != null && CloudSpeech.needsModel(hearBackend)) {
+                        SettingsDivider()
+                        val models = remember(hearProvider.id, tick) { CloudSpeech.models(hearProvider) }
+                        val model = CloudSpeech.modelFor(hearProvider)
+                        SettingsRow(
+                            title = stringResource(R.string.va_hear_model),
+                            subtitle = when {
+                                model.isNotBlank() && Prefs.sttModel.isBlank() -> stringResource(R.string.va_hear_model_auto)
+                                model.isNotBlank() -> null
+                                else -> stringResource(R.string.va_hear_model_choose)
+                            },
+                            value = model.takeIf { it.isNotBlank() }?.take(22),
+                            showChevron = true,
+                            onClick = { dialog = if (models.isNotEmpty()) "model" else "typemodel" },
+                        )
+                    }
+                    SettingsDivider()
+                    if (hearProvider != null) {
+                        SettingsNote(stringResource(R.string.va_hear_note, hearProvider.name.take(24)))
+                    } else {
+                        SettingsNote(stringResource(R.string.va_hear_note_none))
+                        SettingsDivider()
+                        SettingsRow(
+                            title = stringResource(R.string.va_hear_add),
+                            showChevron = true,
+                            onClick = onOpenProviders,
+                        )
+                    }
+                    SettingsDivider()
+                    // Only for looking into a strange transcript: the recordings are kept in the app's own files.
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.va_hear_keep),
+                        subtitle = stringResource(R.string.va_hear_keep_hint),
+                        checked = Prefs.sttKeepAudio,
+                        onCheckedChange = { Prefs.saveSttKeepAudio(it) },
+                    )
+                }
+                when (dialog) {
+                    "engine" -> com.apvcode.devx.ui.components.ChoiceDialog(
+                        stringResource(R.string.va_hear),
+                        listOf(
+                            Prefs.STT_PHONE to stringResource(R.string.va_hear_phone),
+                            Prefs.STT_CLOUD to stringResource(R.string.va_hear_cloud),
+                        ),
+                        Prefs.sttEngine,
+                        onPick = { pick ->
+                            Prefs.saveSttEngine(pick)
+                            // A provider that can listen is taken at once, so the choice works without another step.
+                            if (pick == Prefs.STT_CLOUD && Prefs.sttProvider.isBlank()) hearProvider?.let { Prefs.saveSttProvider(it.id) }
+                            dialog = null
+                            tick++
+                        },
+                        onDismiss = { dialog = null },
+                    )
+                    "provider" -> com.apvcode.devx.ui.components.ChoiceDialog(
+                        stringResource(R.string.va_hear_provider),
+                        hearProviders.map { it.id to it.name },
+                        hearProvider?.id.orEmpty(),
+                        onPick = { Prefs.saveSttProvider(it); dialog = null; tick++ },
+                        onDismiss = { dialog = null },
+                    )
+                    "model" -> hearProvider?.let { p ->
+                        val models = CloudSpeech.models(p)
+                        com.apvcode.devx.ui.components.ChoiceDialog(
+                            stringResource(R.string.va_hear_model),
+                            listOf("" to stringResource(R.string.va_hear_model_auto)) + models.map { it to it },
+                            Prefs.sttModel,
+                            onPick = { Prefs.saveSttModel(it); dialog = null; tick++ },
+                            onDismiss = { dialog = null },
+                        )
+                    }
+                    "typemodel" -> {
+                        // A gateway (OpenRouter and the like) has no list of speech models: its id is pasted in.
+                        var typed by remember { mutableStateOf(Prefs.sttModel) }
+                        DevxDialog(stringResource(R.string.va_hear_model), onDismiss = { dialog = null }) {
+                            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                                Text(stringResource(R.string.va_hear_model_type_hint), style = DevxType.Caption, color = DevxColors.TextSecondary)
+                                com.apvcode.devx.ui.components.DevxTextField(stringResource(R.string.va_hear_model), typed, { typed = it.trim() })
+                                com.apvcode.devx.ui.components.PillButton(stringResource(R.string.dialog_save), enabled = typed.isNotBlank(), onClick = {
+                                    Prefs.saveSttModel(typed); dialog = null; tick++
+                                })
+                                com.apvcode.devx.ui.components.PillButton(stringResource(R.string.dialog_cancel), filled = false, onClick = { dialog = null })
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item { SectionLabel(stringResource(R.string.voice_section)) }
         item {
             SettingsGroup {
@@ -470,6 +596,17 @@ fun VoiceSettingsScreen(vm: ChatViewModel, onBack: () -> Unit) {
         }
         item { Box(Modifier.padding(bottom = 24.dp)) {} }
     }
+}
+
+/** A quiet line inside a settings group: a note that explains, with nothing to tap. */
+@Composable
+private fun SettingsNote(text: String) {
+    Text(
+        text,
+        style = DevxType.Caption,
+        color = DevxColors.TextSecondary,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+    )
 }
 
 /** One thing that must be in place: what it is now (in plain words, in a warning colour when it is not right), and a tap leads to where it is set. */

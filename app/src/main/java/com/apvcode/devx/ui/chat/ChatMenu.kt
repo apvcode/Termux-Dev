@@ -107,6 +107,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.text.style.TextOverflow
 import com.apvcode.devx.data.AppLock
 import com.apvcode.devx.data.ContextLimit
+import com.apvcode.devx.data.ContextUse
 import com.apvcode.devx.data.ModelLimits
 import com.apvcode.devx.ui.components.AnimatedChatTitle
 
@@ -139,9 +140,9 @@ fun ChatMenuButton(chat: Chat, vm: ChatViewModel, actions: ChatMenuActions) {
             Icon(Icons.Outlined.MoreVert, stringResource(R.string.cd_more), tint = DevxColors.TextPrimary, modifier = Modifier.size(22.dp))
         }
         var page by remember(open) { mutableIntStateOf(0) }
-        // Counted in the background when the menu opens: it reads what the next request would carry.
-        var estimate by remember(open) { mutableStateOf<Int?>(null) }
-        LaunchedEffect(open) { if (open) estimate = runCatching { vm.contextEstimate(chat) }.getOrNull() }
+        // Counted in the background when the menu opens: it reads what the next request would carry, by kind.
+        var estimate by remember(open) { mutableStateOf<ContextUse?>(null) }
+        LaunchedEffect(open) { if (open) estimate = runCatching { vm.contextUse(chat) }.getOrNull() }
         PopupMenu(expanded = open, onDismiss = { open = false }, offset = DpOffset((-4).dp, 0.dp)) {
             AnimatedContent(
                 targetState = page,
@@ -177,10 +178,39 @@ fun ChatMenuButton(chat: Chat, vm: ChatViewModel, actions: ChatMenuActions) {
                                 vm.providers.firstOrNull { it.id == chat.model?.providerId }?.let { ModelLimits.of(it, m) } ?: ModelLimits.of(m)
                             }
                         }
-                        val used = counted?.contextTokens ?: estimate
+                        // The provider's count is the truth for the moment it was taken; the estimate covers what came after it
+                        // (a message it did not count, a provider that says nothing). The larger of the two is shown, so the bar
+                        // never tells there is room when the next request is already close to the limit.
+                        val countedTokens = counted?.contextTokens ?: 0
+                        val estimateTokens = estimate?.total ?: 0
+                        val used = maxOf(countedTokens, estimateTokens).takeIf { it > 0 }
                         if (limit != null && chat.messages.isNotEmpty()) {
                             // The place of the bar is kept from the first frame (the estimate comes a moment later), so the menu does not jump.
-                            ContextMeter(used, limit, estimated = counted == null)
+                            ContextMeter(used, limit, estimated = used != null && used != countedTokens)
+                            // What fills the window, so the number is not a mystery: the prompt, the tools, the conversation, the pictures.
+                            estimate?.let { parts ->
+                                if (parts.total > 0) {
+                                    Text(
+                                        stringResource(
+                                            R.string.menu_context_parts,
+                                            tokenLabel(parts.system), tokenLabel(parts.tools), tokenLabel(parts.chat),
+                                            if (parts.pictures > 0) tokenLabel(parts.pictures) else "—",
+                                        ),
+                                        style = DevxType.Caption,
+                                        color = DevxColors.TextDisabled,
+                                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp),
+                                    )
+                                }
+                            }
+                            // A window guessed by the model's name (or by the default) can be far from the maker's number: say so.
+                            if (limit.approximate) {
+                                Text(
+                                    stringResource(R.string.menu_context_guess),
+                                    style = DevxType.Caption,
+                                    color = DevxColors.TextDisabled,
+                                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp),
+                                )
+                            }
                         }
                         // What the provider counted over the whole chat. It does not depend on the window of the model or on a count
                         // being known for the last answer: whenever anything was counted, it is shown.

@@ -19,15 +19,23 @@ import java.util.Locale
 import android.os.Build
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Speaking instead of typing, with our own screen. The listening is done by the phone's speech recognition (there is no
- * model of ours in the app), but the language is always asked for by name, and what it hears is shown as it comes. It goes
- * on listening through pauses until the person says it is done.
+ * Speaking instead of typing, with our own screen. What turns the words into text is either the phone's own recogniser (the
+ * words appear as they are said) or a provider's API (the recording is sent when the person is done, and the words come back
+ * a moment later): see [Prefs.sttEngine] and [CloudSpeech]. The language is always asked for by name in the first case and
+ * passed on to the service in the second. With the phone's recogniser the listening goes on through pauses until the person
+ * says it is done; with an API it ends at the first long pause in a quick talk, or when the person is done.
  */
 @Stable
 class VoiceInput(private val context: Context, private val keepWarm: Boolean = false) {
-    enum class State { Idle, Listening, Failed }
+    enum class State { Idle, Listening, Transcribing, Failed }
 
     var state by mutableStateOf(State.Idle)
         private set
@@ -71,12 +79,29 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
     private var onFinished: ((String) -> Unit)? = null
     private var quietSince = 0L
 
+    /** Listening by API: the recording and the provider it will be sent to. */
+    private var recorder: WavRecorder? = null
+    private var cloud: CloudSpeech.Ready? = null
+    private var cloudJob: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** The provider's own words about a failure (shown under the words in the bar), null when there is nothing to say. */
+    var failureText by mutableStateOf<String?>(null)
+        private set
+
     /** Quick mode (the voice assistant): the first finished sentence ends the listening and is handed over by itself. */
     private var quick = false
     private var onHeard: ((String) -> Unit)? = null
     private var idleLimit = IDLE_LIMIT_MS
 
-    fun available(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
+    /**
+     * Whether speaking can be listened to at all. With an API chosen as the way to listen, that is a matter of the provider being
+     * set up (the bar says so when it is not), not of what the phone has.
+     */
+    fun available(): Boolean = if (Prefs.sttEngine == Prefs.ENGINE_CLOUD) true else SpeechRecognizer.isRecognitionAvailable(context)
+
+    /** Listening by API: the recording is sent when the person is done (or after a pause in a quick talk). */
+    private fun byApi(): Boolean = Prefs.sttEngine == Prefs.ENGINE_CLOUD
 
     /**
      * Starts listening. With [onSentence] set the listening is quick: after the first sentence and a short pause it ends and hands
@@ -95,14 +120,17 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
         pending = ""
         detected = ""
         error = null
+        failureText = null
         wanted = true
         state = State.Listening
         startedAt = now()
         quietSince = now()
-        // The recognizer's own beeps go quiet; ours plays instead (it is over before the microphone is open).
-        Earcon.quiet(context)
         Earcon.start(context)
-        listen()
+        if (byApi()) startRecording() else {
+            // The recognizer's own beeps go quiet; ours plays instead (it is over before the microphone is open).
+            Earcon.quiet(context)
+            listen()
+        }
         handler.post(ticker)
     }
 
@@ -110,6 +138,8 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
     fun switchLanguage(languageTag: String) {
         if (state == State.Idle) return
         tag = languageTag
+        // A recording is written down at the end, so the new language is simply used then.
+        if (recorder != null) return
         partial = ""
         publish()
         recognizer?.cancel()
@@ -121,11 +151,18 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
         if (state == State.Idle) { onResult(""); return }
         finishing = true
         onFinished = onResult
+        if (recorder != null) { transcribe(); return }
         runCatching { recognizer?.stopListening() }
         handler.postDelayed(deliver, 1800)
     }
 
     fun cancel() = cleanup()
+
+    /**
+     * The screen went away (the phone was locked, another app came up): a recording that is still running is dropped, but a
+     * recording already sent keeps going, so the words are not lost on the way back.
+     */
+    fun leave() { if (state == State.Listening) cleanup() }
 
     fun release() = cleanup()
 
@@ -187,12 +224,97 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
         error = message
         state = State.Failed
         wanted = false
+        runCatching { recorder?.stop() }
+        recorder = null
         runCatching { recognizer?.cancel() }
         handler.removeCallbacks(ticker)
         Earcon.restore(context)
     }
 
-    private fun cleanup() {
+    /**
+     * Opens the microphone and records. [onFinished] gets the words once the provider has written them down, so the bar stays
+     * where it is with a "Transcribing" line until then (see [State.Transcribing]).
+     */
+    private fun startRecording() {
+        val ready = CloudSpeech.ready(context)
+        if (ready == null) {
+            failureText = null
+            fail(R.string.voice_err_cloud_setup)
+            return
+        }
+        cloud = ready
+        quietSince = now()
+        val recorder = WavRecorder { level -> handler.post { loud = level } }
+        this.recorder = recorder
+        if (!recorder.start()) {
+            this.recorder = null
+            fail(R.string.voice_err_audio)
+        }
+    }
+
+    /** The recording ends here: the microphone closes and the words are asked for. */
+    private fun transcribe() {
+        val recorder = recorder ?: return
+        val ready = cloud
+        this.recorder = null
+        handler.removeCallbacks(ticker)
+        handler.removeCallbacks(deliver)
+        Earcon.restore(context)
+        loud = 0f
+        levels.fill(0f)
+        tick++
+        val wav = recorder.stop()
+        // Asked for in the settings only: what the service was given, kept for looking into a strange transcript.
+        if (Prefs.sttKeepAudio && wav.isNotEmpty()) runCatching { keep(wav) }
+        val done = onFinished
+        onFinished = null
+        finishing = false
+        onHeard = null
+        if (ready == null || wav.isEmpty()) {
+            cleanup()
+            done?.invoke("")
+            return
+        }
+        state = State.Transcribing
+        quietSince = now()
+        cloudJob = scope.launch {
+            val text = try {
+                withContext(Dispatchers.IO) {
+                    CloudSpeech.transcribe(CloudSpeech.newClient(), ready.provider, ready.key, ready.model, wav, tag)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The provider refused or could not be reached: its own words say why, so the person can fix the settings.
+                error = R.string.voice_err_cloud
+                failureText = e.message?.take(300)
+                state = State.Failed
+                cloudJob = null
+                return@launch
+            }
+            // Whoever waits for the words is called before the bar closes, so nothing is lost.
+            cleanup(cancelJob = false)
+            if (text.isNotBlank()) Earcon.done(context)
+            done?.invoke(text)
+        }
+    }
+
+    /** Writes the recording into the app's own files (the last three are kept), so the audio can be listened to later. */
+    private fun keep(wav: ByteArray) {
+        val dir = java.io.File(context.getExternalFilesDir(null) ?: context.filesDir, "recordings").apply { mkdirs() }
+        val file = java.io.File(dir, "speech-" + System.currentTimeMillis() + ".wav")
+        file.writeBytes(wav)
+        dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(3)?.forEach { runCatching { it.delete() } }
+    }
+
+    /** A long pause in a quick talk (the assistant, a card): the recording ends and the words go on by themselves. */
+    private fun autoEnd() {
+        if (finishing || recorder == null) return
+        val heard = onHeard
+        finish { words -> heard?.invoke(words) }
+    }
+
+    private fun cleanup(cancelJob: Boolean = true) {
         handler.removeCallbacks(deliver)
         handler.removeCallbacks(ticker)
         wanted = false
@@ -200,6 +322,14 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
         onFinished = null
         onHeard = null
         quick = false
+        // A recording that is not sent anywhere is dropped with the microphone.
+        runCatching { recorder?.stop() }
+        recorder = null
+        cloud = null
+        if (cancelJob) {
+            cloudJob?.cancel()
+            cloudJob = null
+        }
         runCatching { if (keepWarm) recognizer?.cancel() else recognizer?.destroy() }
         recognizer = null
         heard = ""
@@ -221,8 +351,23 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
             System.arraycopy(levels, 1, levels, 0, levels.size - 1)
             levels[levels.size - 1] = shown
             tick++
-            // Long silence with nothing said: the listening is dropped, so that the microphone is not left on.
-            if (committed.isEmpty() && partial.isEmpty() && now() - quietSince > idleLimit) {
+            val recording = recorder
+            if (recording != null) {
+                // Nothing is known about the words until the end, so the end is felt: a long pause after speech, or the limit.
+                if (quick && recording.quietFor(QUICK_QUIET_MS)) {
+                    autoEnd()
+                    return
+                }
+                if (!recording.heardSpeech && now() - quietSince > idleLimit) {
+                    cancel()
+                    return
+                }
+                if (recording.seconds >= WavRecorder.MAX_SECONDS) {
+                    autoEnd()
+                    return
+                }
+            } else if (committed.isEmpty() && partial.isEmpty() && now() - quietSince > idleLimit) {
+                // Long silence with nothing said: the listening is dropped, so that the microphone is not left on.
                 cancel()
                 return
             }
@@ -302,6 +447,9 @@ class VoiceInput(private val context: Context, private val keepWarm: Boolean = f
 
         const val LEVELS = 64
         private const val IDLE_LIMIT_MS = 45_000L
+
+        /** A quick talk (the assistant, a card) with an API ends after this much silence: the words come back right after. */
+        private const val QUICK_QUIET_MS = 1_300L
         // Added to the platform in API 31; the numbers are the same on every version that reports them.
         private const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
         private const val ERROR_LANGUAGE_UNAVAILABLE = 13

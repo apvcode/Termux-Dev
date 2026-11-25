@@ -81,17 +81,21 @@ import com.apvcode.devx.ui.components.pressable
 import com.apvcode.devx.ui.theme.DevxColors
 import com.apvcode.devx.ui.theme.DevxType
 import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.sin
 import android.os.SystemClock
 import androidx.compose.ui.graphics.RectangleShape
 
 /**
- * Listening, in the pill of the composer. The card has one fixed height whatever is said, so that nothing around it moves:
- * the language and the time on top, the words in the middle (one piece of text; older lines melt away at the top, the end
- * stays in view), and below them a quiet cross, a thin line of the voice, and a white tick.
+ * Listening, in the pill of the composer. The card keeps one height whatever is said or not said yet, so nothing around it moves.
+ * There are no words on it while the voice is caught: the language, the time, a ribbon that answers the voice, a quiet cross and a
+ * white tick. Words appear only when the recogniser starts to make them out; a recording sent to a service is shown by the dots.
  */
 @Composable
 internal fun VoiceBar(voice: VoiceInput, onDone: () -> Unit, onCancel: () -> Unit, onLanguage: (String) -> Unit, modifier: Modifier = Modifier) {
     val failed = voice.state == VoiceInput.State.Failed
+    val writing = voice.state == VoiceInput.State.Transcribing
+    val words = voice.confirmed.isNotBlank() || voice.pending.isNotBlank()
     Column(
         modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -99,26 +103,115 @@ internal fun VoiceBar(voice: VoiceInput, onDone: () -> Unit, onCancel: () -> Uni
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             LanguageChip(VoiceInput.currentTag(), voice.detected, onLanguage)
             Box(Modifier.weight(1f))
-            VoiceStatus(voice)
+            // The time and a small light that breathes with the microphone: the only words here would be noise.
+            if (!writing && !failed) VoiceClock(voice)
         }
-        VoiceWords(voice)
+        Box(Modifier.fillMaxWidth().height(112.dp), contentAlignment = Alignment.BottomStart) {
+            when {
+                failed -> VoiceTrouble(voice)
+                writing -> WritingDots(Modifier.fillMaxWidth().height(112.dp))
+                words -> VoiceWords(voice)
+                else -> VoiceRibbon(voice, Modifier.fillMaxWidth().height(112.dp))
+            }
+        }
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
                 Modifier.size(40.dp).pressable(onClick = onCancel).clip(CircleShape).border(1.dp, DevxColors.TextPrimary.copy(alpha = 0.18f), CircleShape),
                 contentAlignment = Alignment.Center,
-            ) { Icon(Icons.Outlined.Close, stringResource(R.string.voice_cancel), tint = DevxColors.TextSecondary, modifier = Modifier.size(20.dp)) }
-            VoiceLine(voice, listening = !failed, modifier = Modifier.weight(1f).fillMaxHeight())
+            ) { Icon(Icons.Outlined.Close, stringResource(if (writing) R.string.voice_cancel_short else R.string.voice_cancel), tint = DevxColors.TextSecondary, modifier = Modifier.size(20.dp)) }
+            // Under the words, a thin line of the voice; otherwise the ribbon above already says it all.
+            if (words && !failed) VoiceLine(voice, listening = true, modifier = Modifier.weight(1f).fillMaxHeight())
+            else Box(Modifier.weight(1f))
             Box(
-                Modifier.size(40.dp).pressable(onClick = onDone).clip(CircleShape).background(DevxColors.Accent),
+                Modifier
+                    .size(40.dp)
+                    .then(if (writing || failed) Modifier else Modifier.pressable(onClick = onDone))
+                    .clip(CircleShape)
+                    .background(DevxColors.Accent.copy(alpha = if (writing) 0.35f else 1f)),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Outlined.Check, stringResource(R.string.voice_done), tint = DevxColors.OnAccent, modifier = Modifier.size(21.dp)) }
         }
     }
 }
 
-/** "Listening…" or "Hearing…" (it changes with a small slide) and the time since it began. */
+/**
+ * The voice being caught: a ribbon of bars that mirrors the loudness, older ones fading to the left and the newest in the accent
+ * colour, a soft light behind them that grows with the voice. In a quiet room the ribbon still breathes slowly, so it never looks
+ * frozen; when words are already coming in, it steps aside for them.
+ */
 @Composable
-private fun VoiceStatus(voice: VoiceInput) {
+private fun VoiceRibbon(voice: VoiceInput, modifier: Modifier = Modifier) {
+    val breath by rememberInfiniteTransition(label = "ribbon").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "ribbon-breath",
+    )
+    val ink = DevxColors.TextPrimary
+    val accent = DevxColors.Accent
+    Canvas(modifier) {
+        @Suppress("UNUSED_VARIABLE") val moved = voice.tick
+        val centre = size.height / 2f
+        val bar = 3.dp.toPx()
+        val gap = 4.5.dp.toPx()
+        val count = ((size.width + gap) / (bar + gap)).toInt().coerceIn(7, voice.levels.size)
+        val newest = voice.levels[voice.levels.size - 1]
+        // A soft light behind the newest bar: the room gets a little brighter when a word is said.
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(accent.copy(alpha = 0.10f + 0.26f * newest), Color.Transparent),
+                center = Offset(size.width - bar * 1.5f, centre),
+                radius = size.height * (0.62f + 0.30f * newest),
+            ),
+            radius = size.height * (0.62f + 0.30f * newest),
+            center = Offset(size.width - bar * 1.5f, centre),
+        )
+        for (i in 0 until count) {
+            val raw = voice.levels[voice.levels.size - count + i]
+            // A slow wave runs through the ribbon when nothing is said; the voice lifts it when something is.
+            val wave = 0.5f + 0.5f * sin(i / count.toFloat() * 5.1f - breath * (PI * 2f).toFloat())
+            val level = maxOf(raw, 0.05f + 0.13f * wave).coerceIn(0f, 1f)
+            val half = size.height * 0.5f * (0.10f + 0.86f * level)
+            val fade = (i + 1f) / count
+            val x = size.width - (count - i) * (bar + gap) + gap
+            // The newest bars take the accent, the older ones the plain ink, fading to the left.
+            val tint = if (i >= count - 2) accent else ink
+            drawRoundRect(
+                tint.copy(alpha = (0.10f + 0.80f * fade * fade).coerceIn(0f, 1f)),
+                topLeft = Offset(x, centre - half),
+                size = Size(bar, half * 2f),
+                cornerRadius = CornerRadius(bar / 2f),
+            )
+        }
+    }
+}
+
+/** Three dots that breathe, left to right: the recording has been sent and the words are being written down. */
+@Composable
+private fun WritingDots(modifier: Modifier = Modifier) {
+    val move by rememberInfiniteTransition(label = "writing").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Restart), label = "writing-dots",
+    )
+    val ink = DevxColors.TextPrimary
+    Canvas(modifier) {
+        val radius = 4.dp.toPx()
+        val gap = 18.dp.toPx()
+        val middle = size.height / 2f
+        val start = size.width / 2f - gap
+        for (i in 0 until 3) {
+            // A wave runs through the dots: each one brightens and lifts a little, then waits for the next.
+            val phase = (move * 3f - i).coerceIn(0f, 1f)
+            val lift = sin(phase * PI).toFloat()
+            val alpha = 0.18f + 0.72f * lift
+            drawCircle(
+                ink.copy(alpha = alpha),
+                radius,
+                Offset(start + i * gap, middle - lift * radius * 0.9f),
+            )
+        }
+    }
+}
+
+/** The time since the listening began, with a small light that breathes with the microphone. */
+@Composable
+private fun VoiceClock(voice: VoiceInput) {
     var seconds by remember { mutableLongStateOf(0L) }
     LaunchedEffect(voice.startedAt) {
         while (true) {
@@ -126,18 +219,11 @@ private fun VoiceStatus(voice: VoiceInput) {
             delay(500)
         }
     }
-    val hearing = voice.pending.isNotBlank() || voice.confirmed.isNotBlank()
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        AnimatedContent(
-            targetState = hearing,
-            transitionSpec = { (slideInVertically(tween(220)) { it / 2 } + fadeIn(tween(200))) togetherWith (slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(120))) },
-            label = "voice-status",
-        ) { h ->
-            Text(
-                stringResource(if (h) R.string.voice_status_hearing else R.string.voice_status_listening),
-                style = DevxType.Caption, color = DevxColors.TextSecondary,
-            )
-        }
+    val beat by rememberInfiniteTransition(label = "clock").animateFloat(
+        0.35f, 1f, infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "clock-beat",
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Canvas(Modifier.size(8.dp)) { drawCircle(DevxColors.Accent.copy(alpha = beat), radius = size.minDimension / 2f) }
         Text("%d:%02d".format(seconds / 60, seconds % 60), style = DevxType.Caption, color = DevxColors.TextDisabled)
     }
 }
@@ -169,7 +255,7 @@ private fun VoiceWords(voice: VoiceInput) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(112.dp)
+            .fillMaxHeight()
             .clip(RectangleShape)
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
@@ -181,32 +267,36 @@ private fun VoiceWords(voice: VoiceInput) {
             },
         contentAlignment = Alignment.BottomStart,
     ) {
-        if (text.isEmpty()) {
-            val pulse by rememberInfiniteTransition(label = "voice-wait").animateFloat(
-                0.4f, 1f, infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wait",
-            )
-            Text(
-                stringResource(R.string.voice_say), style = DevxType.Reply, color = DevxColors.TextSecondary,
-                modifier = Modifier.padding(bottom = 4.dp).graphicsLayer { alpha = pulse },
-            )
-        } else {
-            Text(
-                text, style = DevxType.Reply,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight(Alignment.Bottom, unbounded = true)
-                    .onSizeChanged { size ->
-                        grew = (size.height - height).coerceAtLeast(0)
-                        height = size.height
-                    }
-                    .graphicsLayer { translationY = glide.value },
-            )
-        }
+        Text(
+            text, style = DevxType.Reply,
+            modifier = Modifier
+                .fillMaxWidth()
+                .wrapContentHeight(Alignment.Bottom, unbounded = true)
+                .onSizeChanged { size ->
+                    grew = (size.height - height).coerceAtLeast(0)
+                    height = size.height
+                }
+                .graphicsLayer { translationY = glide.value },
+        )
     }
     LaunchedEffect(height) {
         if (grew > 0 && height > grew) {
             glide.snapTo(grew.toFloat())
             glide.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
+        }
+    }
+}
+
+/** What went wrong, with the provider's own reason under it: fixing it needs the words, not a beep. */
+@Composable
+private fun VoiceTrouble(voice: VoiceInput) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+    ) {
+        Text(stringResource(voice.error ?: R.string.voice_err_generic), style = DevxType.Body, color = DevxColors.Warning)
+        voice.failureText?.takeIf { it.isNotBlank() }?.let { reason ->
+            Text(reason, style = DevxType.Caption, color = DevxColors.TextDisabled, maxLines = 3)
         }
     }
 }

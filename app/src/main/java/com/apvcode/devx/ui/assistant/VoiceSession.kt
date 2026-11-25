@@ -96,6 +96,8 @@ class VoiceSession(private val context: Context, private val vmSource: () -> Cha
         get() = when {
             speaker.speaking -> VoicePhase.Speaking
             busy -> VoicePhase.Thinking
+            // A recording being written down is as much "wait" as a model thinking: the orb must not start another one.
+            voice.state == VoiceInput.State.Transcribing -> VoicePhase.Thinking
             voice.state == VoiceInput.State.Listening -> VoicePhase.Listening
             else -> VoicePhase.Idle
         }
@@ -133,7 +135,8 @@ class VoiceSession(private val context: Context, private val vmSource: () -> Cha
         when (phase) {
             VoicePhase.Listening -> voice.finish { if (it.isNotBlank()) submit(it, true) }
             VoicePhase.Speaking -> { speaker.stop(); spokenTurn = false; listen() }
-            VoicePhase.Thinking -> if (busy) vmSource()?.stop()
+            // Thinking is the model at work or a recording being written down: a tap stops whichever it is.
+            VoicePhase.Thinking -> if (busy) vmSource()?.stop() else voice.cancel()
             VoicePhase.Idle -> listen()
         }
     }

@@ -19,6 +19,10 @@ object Prefs {
     const val ENGINE_PHONE = "phone"
     const val ENGINE_CLOUD = "cloud"
 
+    /** Listening with the phone's own recogniser, or with a provider's API (nothing but the recording leaves the phone). */
+    const val STT_PHONE = "phone"
+    const val STT_CLOUD = "cloud"
+
     private var store: SharedPreferences? = null
     internal val raw: SharedPreferences? get() = store
 
@@ -82,6 +86,17 @@ object Prefs {
 
     /** The speech model chosen by hand; empty means the newest one the provider lists. */
     var cloudModel by mutableStateOf("")
+
+    /** Who turns speech into text: [STT_PHONE] (the phone's recogniser) or [STT_CLOUD] (a provider's API). */
+    var sttEngine by mutableStateOf(STT_PHONE)
+        private set
+
+    /** For listening by API: the provider (by id) and the speech model (empty: the newest one it lists, or the usual name). */
+    var sttProvider by mutableStateOf("")
+    var sttModel by mutableStateOf("")
+
+    /** Keeps the last few recordings on the phone, for looking into what a speech service heard (off unless asked for). */
+    var sttKeepAudio by mutableStateOf(false)
 
     /** The model of the voice assistant's talks (a quick one is best); null means the model chosen for chats. */
     var voiceModel by mutableStateOf<ModelRef?>(null)
@@ -147,6 +162,10 @@ object Prefs {
         cloudProvider = p.getString("cloudProvider", "").orEmpty()
         cloudVoice = p.getString("cloudVoice", "").orEmpty()
         cloudModel = p.getString("cloudModel", "").orEmpty()
+        sttEngine = p.getString("sttEngine", STT_PHONE).orEmpty().takeIf { it == STT_CLOUD } ?: STT_PHONE
+        sttProvider = p.getString("sttProvider", "").orEmpty()
+        sttModel = p.getString("sttModel", "").orEmpty()
+        sttKeepAudio = p.getBoolean("sttKeepAudio", false)
         voiceModel = p.getString("voiceModelProvider", null)?.let { pr -> p.getString("voiceModelName", null)?.let { m -> ModelRef(pr, m) } }
         folderUri = p.getString("folderUri", null)
         galleryTools = p.getBoolean("galleryTools", true)
@@ -232,6 +251,15 @@ object Prefs {
     fun saveCloudModel(id: String) { cloudModel = id; store?.edit()?.putString("cloudModel", id)?.apply() }
 
     fun saveCloudVoice(name: String) { cloudVoice = name; store?.edit()?.putString("cloudVoice", name)?.apply() }
+
+    fun saveSttEngine(value: String) { sttEngine = value; store?.edit()?.putString("sttEngine", value)?.apply() }
+
+    /** A new provider has its own speech models: the model picked by hand is forgotten. */
+    fun saveSttProvider(id: String) { sttProvider = id; sttModel = ""; store?.edit()?.putString("sttProvider", id)?.putString("sttModel", "")?.apply() }
+
+    fun saveSttModel(id: String) { sttModel = id; store?.edit()?.putString("sttModel", id)?.apply() }
+
+    fun saveSttKeepAudio(value: Boolean) { sttKeepAudio = value; store?.edit()?.putBoolean("sttKeepAudio", value)?.apply() }
 
     fun saveBlur(value: Boolean) {
         blur = value

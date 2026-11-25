@@ -55,6 +55,8 @@ import com.apvcode.devx.data.Piece
 import com.apvcode.devx.data.ReasoningCatalog
 import com.apvcode.devx.data.WireDocument
 import com.apvcode.devx.data.WireImage
+import com.apvcode.devx.data.ContextUse
+import com.apvcode.devx.data.Tokens
 import com.apvcode.devx.data.ApiException
 import com.apvcode.devx.data.Chat
 import com.apvcode.devx.data.ErrorKind
@@ -196,6 +198,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Photos and files chosen for the message that is being written. */
     val draftAttachments = mutableStateListOf<Attachment>()
+
+    /**
+     * What was written in the field but not sent yet, by place: a chat's id, or "" for the screen where a new chat begins. It is
+     * kept when another chat or another screen is opened, so a half-written or dictated message waits where it was left.
+     */
+    private val drafts = mutableStateMapOf<String, String>()
+
+    fun draftOf(place: String): String = drafts[place].orEmpty()
+
+    fun keepDraft(place: String, text: String) {
+        if (text.isEmpty()) drafts.remove(place) else drafts[place] = text.take(MAX_DRAFT)
+    }
 
     /** What @ can point at: the person's notebooks and projects (in the order of the drawer), and the files of the library. */
     fun mentionItems(): List<MentionItem> {
@@ -612,6 +626,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val trimmed = text.trim()
         val attachments = draftAttachments.toList()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || generating || importing > 0) return
+        // The words leave the field: nothing is left to come back to, in this chat or in the place a new one begins.
+        drafts.remove(currentId ?: "")
         // What is sent is read once and described, for the library and for the assistant.
         attachments.forEach { summarizeFile(it) }
         val chat = current ?: Chat(newId(), (trimmed.ifEmpty { attachments.first().name }).take(40), null, now()).also {
@@ -798,6 +814,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteChat(id: String) {
         val chat = chatStates.firstOrNull { it.id == id } ?: return
+        drafts.remove(id)
         if (chat.temporary) {
             // Never saved, never in the trash.
             purgeChatFiles(chat)
@@ -1944,12 +1961,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * A rough size, in tokens, of what the next request in this chat would carry: the system prompt (with memory, the
-     * project and the skills), the tools it offers, the whole conversation as it is sent, and the pictures. About four
-     * letters make a token; a picture is counted as a fixed amount. It is a guide, not the provider's own count.
+     * A rough size, in tokens, of what the next request in this chat would carry, by kind: the system prompt (with
+     * memory, the project and the skills), the schemas of the tools, the conversation as it is sent (attachments
+     * included) and the pictures. Letters are weighed as devx weighs them (see [Tokens]), so a Russian chat is not
+     * counted three times smaller than it is. It is a guide, not the provider's own count.
      */
-    suspend fun contextEstimate(chat: Chat): Int = withContext(Dispatchers.IO) {
-        val upTo = chat.activePath().lastOrNull() ?: return@withContext 0
+    suspend fun contextUse(chat: Chat): ContextUse = withContext(Dispatchers.IO) {
+        val upTo = chat.activePath().lastOrNull() ?: return@withContext ContextUse(0, 0, 0, 0)
         val files = filesOf(chat, upTo)
         val memoryOn = Prefs.memory && !chat.temporary
         val projectName = chat.project?.takeIf { !chat.temporary && it in projectInfo }
@@ -1969,12 +1987,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             mentions = mentionSection(chat, upTo, memoryOn),
         )
         val messages = historyFor(chat, upTo, withTools = tools.isNotEmpty())
-        val letters = system.length +
-            tools.sumOf { it.name.length + it.description.length + it.parameters.toString().length } +
-            messages.sumOf { it.text.length }
-        val pictures = messages.sumOf { it.images.size } * 1_100 + messages.sumOf { it.documents.size } * 2_000
-        letters / 4 + pictures
+        ContextUse(
+            system = Tokens.of(system),
+            tools = tools.sumOf { Tokens.of(it.name, it.description, it.parameters.toString()) },
+            chat = messages.sumOf { Tokens.of(it.text) },
+            pictures = messages.sumOf { it.images.size } * Tokens.IMAGE + messages.sumOf { it.documents.size } * Tokens.DOCUMENT,
+        )
     }
+
+    /** The same estimate as one number: everything the next request would carry. */
+    suspend fun contextEstimate(chat: Chat): Int = contextUse(chat).total
 
     private fun historyFor(chat: Chat, upTo: Msg, withTools: Boolean = false): List<WireMessage> {
         val path = chat.activePath()
@@ -2453,6 +2475,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         /** How many times in one answer the model may call tools. */
         const val MAX_TOOL_ROUNDS = 12
+
+        /** A draft is a message being written: it is kept whole, up to a size no phone would ever type without sending. */
+        const val MAX_DRAFT = 40_000
 
         /** A broken line is tried again this many times, with these waits between (milliseconds), before the person is told. */
         const val MAX_NET_TRIES = 12

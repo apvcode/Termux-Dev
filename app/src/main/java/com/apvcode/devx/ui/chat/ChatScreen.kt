@@ -225,9 +225,17 @@ fun ChatScreen(
     var findIndex by remember { mutableIntStateOf(0) }
     var highlightId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf("") }
+    // The text of the field belongs to the place it was written in (a chat, or the screen where a new one begins): it is kept when
+    // another chat or another screen is opened, so a half-written or dictated message waits where it was left.
+    val place = vm.currentId.orEmpty()
+    var draft by remember(place) { mutableStateOf(vm.draftOf(place)) }
+    LaunchedEffect(draft, place) { vm.keepDraft(place, draft) }
     // Words that another app shared arrive in the field of the new chat.
     LaunchedEffect(vm.sharedDraft) { vm.sharedDraft?.let { draft = it; vm.sharedDraft = null } }
+    // What was dictated comes into the field with a small breath, so it is clear where the words came from.
+    val arrival = remember { Animatable(1f) }
+    // Raises the keyboard of the field once the listening bar is gone and the words are in it.
+    var focusSignal by remember { mutableIntStateOf(0) }
     var pickerOpen by remember { mutableStateOf(false) }
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val path = vm.path
@@ -242,7 +250,7 @@ fun ChatScreen(
     // Speaking instead of typing: our own listening bar (see VoiceBar); what is heard goes into the field when the person is done.
     val voice = remember { VoiceInput(context) }
     DisposableEffect(voice) { onDispose { voice.release() } }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { voice.cancel() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { voice.leave() }
     val startVoice = {
         if (!voice.available()) {
             Toast.makeText(context, R.string.voice_missing, Toast.LENGTH_LONG).show()
@@ -781,6 +789,8 @@ fun ChatScreen(
                         translationY = (1f - intro.value) * 96.dp.toPx()
                     },
                 value = draft,
+                valueAlpha = { arrival.value },
+                focusSignal = focusSignal,
                 generating = vm.generating,
                 attachments = vm.draftAttachments,
                 mentionItems = vm.mentionItems(),
@@ -819,7 +829,16 @@ fun ChatScreen(
                 voice = voice,
                 onVoiceDone = {
                     voice.finish { heard ->
-                        if (heard.isNotBlank()) draft = if (draft.isBlank()) heard else draft.trimEnd() + " " + heard
+                        if (heard.isNotBlank()) {
+                            draft = if (draft.isBlank()) heard else draft.trimEnd() + " " + heard
+                            // The field takes the words in with a spring: no cut between the two.
+                            scope.launch {
+                                arrival.snapTo(0.12f)
+                                arrival.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 380f))
+                            }
+                            // And the keyboard comes up under them, as if they had just been typed.
+                            focusSignal++
+                        }
                     }
                 },
                 onVoiceCancel = { voice.cancel() },
@@ -1015,6 +1034,10 @@ private fun Composer(
     modifier: Modifier,
     onHeight: (Dp) -> Unit,
     value: String,
+    /** 1 while the field is at rest; lower for a moment when words arrive from the microphone, so they can breathe in. */
+    valueAlpha: () -> Float = { 1f },
+    /** Raised when the words came from the microphone: the field takes the focus and the keyboard comes up under them. */
+    focusSignal: Int = 0,
     generating: Boolean,
     attachments: List<Attachment>,
     mentionItems: List<MentionItem>,
@@ -1064,6 +1087,13 @@ private fun Composer(
         runCatching { fieldFocus.requestFocus() }
         fieldKeyboard?.show()
         PendingAsk.focus = false
+    }
+    // Words dictated into the field: the listening bar is sliding away, then the keyboard comes up under the text.
+    LaunchedEffect(focusSignal) {
+        if (focusSignal == 0) return@LaunchedEffect
+        kotlinx.coroutines.delay(240)
+        runCatching { fieldFocus.requestFocus() }
+        fieldKeyboard?.show()
     }
     // A pull upwards at the end of the chat: the keyboard comes up at once.
     LaunchedEffect(PendingAsk.keyboard) {
@@ -1193,7 +1223,21 @@ private fun Composer(
             ) {
                 ComposerAttachments(attachments, importing, fileOf, onRemoveAttachment, onOpen = onOpenAttachment)
             }
-            Crossfade(targetState = voice.state != VoiceInput.State.Idle, animationSpec = tween(220), label = "composer-voice") { listening ->
+            // The listening bar and the field take each other's place with a slide, not a cut: the bar rises out of the field and the
+            // field comes back up under it, so the words seem to step from one into the other.
+            AnimatedContent(
+                targetState = voice.state != VoiceInput.State.Idle,
+                transitionSpec = {
+                    if (targetState) {
+                        (fadeIn(tween(180, delayMillis = 40)) + slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 3 }) togetherWith
+                            (fadeOut(tween(120)) + slideOutVertically(tween(220)) { -it / 4 })
+                    } else {
+                        (fadeIn(tween(240, delayMillis = 60)) + slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 3 }) togetherWith
+                            (fadeOut(tween(150)) + slideOutVertically(tween(240)) { -it / 3 })
+                    } using SizeTransform(clip = false) { _, _ -> tween(260, easing = FastOutSlowInEasing) }
+                },
+                label = "composer-voice",
+            ) { listening ->
                 if (listening) {
                     VoiceBar(voice, onDone = onVoiceDone, onCancel = onVoiceCancel, onLanguage = onVoiceLanguage)
                 } else {
@@ -1243,6 +1287,7 @@ private fun Composer(
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 6),
                             onTextLayout = { layout -> lines = layout()?.lineCount ?: 1 },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).focusRequester(fieldFocus).onFocusChanged { focused = it.isFocused }
+                                .graphicsLayer { alpha = valueAlpha().coerceIn(0f, 1f) }
                                 .pasteFiles(onPasteUris, onPasteImage),
                             decorator = TextFieldDecorator { inner ->
                                 Box(contentAlignment = Alignment.CenterStart) {

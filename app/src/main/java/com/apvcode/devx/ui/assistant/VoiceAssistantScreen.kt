@@ -340,6 +340,8 @@ private fun AnswerCard(session: VoiceSession, onOpenChat: () -> Unit, onClose: (
                 )
             }
             session.voice.error?.let { Text(stringResource(it), style = DevxType.Caption, color = DevxColors.Warning) }
+            // The provider's own words about a refusal, so the settings can be fixed without guessing.
+            session.voice.failureText?.takeIf { it.isNotBlank() }?.let { Text(it, style = DevxType.Caption, color = DevxColors.TextDisabled) }
             if (session.noRecognizer) Text(stringResource(R.string.voice_no_recognizer), style = DevxType.Caption, color = DevxColors.Warning)
             if (session.micDenied) Text(stringResource(R.string.voice_err_permission), style = DevxType.Caption, color = DevxColors.Warning)
         }
