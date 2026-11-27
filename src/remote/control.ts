@@ -2,7 +2,7 @@ import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
-import { RemoteHost, PairRequest } from './host.js';
+import { RemoteHost, PairRequest, ConfirmRequest } from './host.js';
 import { controlPipe, remoteDir } from './store.js';
 import { TerminalWorker } from './terminal-worker.js';
 import { DEVX_VERSION } from '../core/types.js';
@@ -37,6 +37,11 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
   const sock = controlPath(dir);
   if (process.platform !== 'win32') { try { fs.unlinkSync(sock); } catch {} }
   let pairing: { socket: net.Socket; decide: ((ok: boolean) => void) | null } | null = null;
+  // The terminals that work in a chat (their `hello` registered it): a dangerous wish of a phone is shown to all of them.
+  const terminals = new Set<net.Socket>();
+  // One question at a time: the first terminal that answers decides, and nobody answering for a minute is a "no".
+  let pendingConfirm: { id: number; decide: ((ok: boolean) => void) | null } | null = null;
+  let nextConfirmId = 1;
 
   // A phone that tries several ways at once (each address, the relay) asks once, not once per way.
   const asking = new Map<string, Promise<boolean>>();
@@ -53,6 +58,27 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
     asking.set(r.did, answer);
     void answer.finally(() => setTimeout(() => asking.delete(r.did), 5000).unref());
     return answer;
+  };
+
+  host.onConfirmRequest = (r: ConfirmRequest) => {
+    // A second question while one waits: it gets its own "no", the person answers one thing at a time.
+    if (pendingConfirm) return Promise.resolve(false);
+    const id = nextConfirmId++;
+    const sockets = [...terminals].filter((s) => !s.destroyed);
+    if (sockets.length === 0) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const decide = (ok: boolean) => {
+        if (!pendingConfirm || pendingConfirm.id !== id) return;
+        pendingConfirm = null;
+        clearTimeout(timer);
+        for (const s of sockets) write(s, { ev: 'confirm-done', id, ok });
+        resolve(ok);
+      };
+      const timer = setTimeout(() => decide(false), 60_000);
+      timer.unref();
+      pendingConfirm = { id, decide };
+      for (const s of sockets) write(s, { ev: 'confirm-request', id, kind: r.kind, title: r.title, lines: r.lines, from: r.from });
+    });
   };
 
   const status = () => ({
@@ -73,13 +99,14 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
   const server = net.createServer((socket) => {
     // A terminal that works in a chat: its messages are the events of that chat, and the phone's go back to it.
     let terminal: TerminalWorker | null = null;
-    socket.on('close', () => { if (terminal) host.detachTerminal(terminal); terminal = null; });
+    socket.on('close', () => { terminals.delete(socket); if (terminal) host.detachTerminal(terminal); terminal = null; });
     lines(socket, (msg) => {
       if (msg.t === 'hello') {
         // A new hello on the same line means the terminal moved to another chat.
         if (terminal) host.detachTerminal(terminal);
         terminal = new TerminalWorker((m) => write(socket, m as Line), { id: String(msg.id), cwd: String(msg.cwd ?? ''), title: String(msg.title ?? '') });
         host.attachTerminal(terminal);
+        terminals.add(socket);
         return;
       }
       if (msg.t && terminal) return terminal.handle(msg);
@@ -94,6 +121,11 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
             return reply(true, { uri: info.uri, expiresAt: info.expiresAt });
           }
           case 'pair-decision': pairing?.decide?.(msg.ok === true); return reply(true);
+          case 'confirm-decision': {
+            if (!pendingConfirm || Number(msg.qid) !== pendingConfirm.id) return reply(false, undefined, 'No question is waiting.');
+            pendingConfirm.decide?.(msg.ok === true);
+            return reply(true);
+          }
           case 'revoke': {
             const d = host.store.removeDevice(String(msg.device ?? ''));
             if (d) host.kick(d.did);

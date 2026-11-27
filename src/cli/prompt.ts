@@ -76,10 +76,11 @@ export interface AskPromptOptions {
   background?: () => { running: number; failed?: number };
   /**
    * Lets the owner talk to the open prompt: `redraw` draws the frame again (a task started or
-   * ended), `wake` closes the prompt with `__WAKE__:<draft>` (a task has news for the model).
+   * ended), `wake` closes the prompt with `__WAKE__:<draft>` (a task has news for the model),
+   * `confirm` closes it with `__CONFIRM__:<draft>` (a phone asked for something that needs a yes here).
    * Returns the function that unsubscribes.
    */
-  subscribe?: (signal: (kind: 'redraw' | 'wake') => void) => () => void;
+  subscribe?: (signal: (kind: 'redraw' | 'wake' | 'confirm') => void) => () => void;
   /** ctrl+p (thinking) and ctrl+o (tool output): the owner folds or unfolds the chat above; the frame is drawn again under it. */
   onViewToggle?: (kind: 'thinking' | 'output') => void;
 }
@@ -245,7 +246,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       if (cleanLayout) eraseFrame();
       else process.stdout.write(`\x1b[0m\r\x1b[2K`);
       cleanup();
-      resolve(`__WAKE__:${input}`);
+      resolve(kind === 'confirm' ? `__CONFIRM__:${input}` : `__WAKE__:${input}`);
     });
 
     /** Up / down inside a text that wraps onto several rows; false when there is no row to go to (history takes over). */

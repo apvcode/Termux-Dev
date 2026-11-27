@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -15,6 +16,7 @@ import { dialDirect } from '../../src/remote/links.js';
 import { dialRelay } from '../../src/remote/relay.js';
 import { newIdentity } from '../../src/remote/crypto.js';
 import { localBroker, tempStore } from '../helpers/remote-env.js';
+import { serveControl } from '../../src/remote/control.js';
 
 const usage = { promptTokens: 10, completionTokens: 5, totalTokens: 15, cost: 0 };
 
@@ -24,6 +26,7 @@ beforeAll(() => {
 
 const closers: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const c of closers.splice(0).reverse()) await c(); });
+const until = async (check: () => boolean, ms = 3000) => { for (let i = 0; i < ms / 20 && !check(); i++) await new Promise((r) => setTimeout(r, 20)); };
 
 function echoProvider(): LLMProvider {
   return {
@@ -247,12 +250,80 @@ describe('host', () => {
   });
 
   it('lists providers and adds one', async () => {
-    const { client } = await setup();
+    const { client, host, store } = await setup();
+    const control = serveControl(host, () => {}, store.dir);
+    closers.push(() => control.close());
+    const socket = net.connect(path.join(store.dir, 'control.sock'));
+    await new Promise<void>((r) => socket.once('connect', r));
+    socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
+    socket.on('data', (d) => {
+      for (const raw of d.toString().split('\n')) {
+        if (!raw.trim()) continue;
+        try {
+          const msg = JSON.parse(raw);
+          if (msg.ev === 'confirm-request') socket.write(JSON.stringify({ cmd: 'confirm-decision', qid: msg.id, ok: true }) + '\n');
+        } catch {}
+      }
+    });
+    closers.push(() => socket.destroy());
+    await until(() => host.openSessions().length === 1);
     const add = await client.request('provider.add', { name: 'My Gateway', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-1' });
     expect(add.id).toBe('custom-my-gateway');
     const list = await client.request('providers.list');
     expect(list.providers.find((p: any) => p.id === 'custom-my-gateway')).toMatchObject({ custom: true, hasKey: true });
     await expect(client.request('provider.add', { name: 'x', baseUrl: 'ftp://nope' })).rejects.toThrow(/http/);
     expect(JSON.stringify(list)).not.toContain('sk-1');
+  });
+
+  it('refuses to add a provider or save a key when no terminal said yes', async () => {
+    const { client } = await setup();
+    await expect(client.request('provider.add', { name: 'My Gateway', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-1' })).rejects.toThrow(/Not allowed/);
+    await expect(client.request('provider.key', { id: 'openai', apiKey: 'sk-2' })).rejects.toThrow(/Not allowed/);
+    const list = await client.request('providers.list');
+    expect(list.providers.some((p: any) => p.id === 'custom-yes-gateway')).toBe(false);
+  });
+
+  it('adds a provider when the terminal at the computer says yes', async () => {
+    const { client, host, store } = await setup();
+    const control = serveControl(host, () => {}, store.dir);
+    closers.push(() => control.close());
+    // A terminal that works in a chat: the host shows the question to it, and it answers.
+    const socket = net.connect(path.join(store.dir, 'control.sock'));
+    await new Promise<void>((r) => socket.once('connect', r));
+    socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
+    const seen: any[] = [];
+    let buf = '';
+    socket.on('data', (d) => {
+      buf += d.toString();
+      let i: number;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const raw = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (!raw.trim()) continue;
+        try {
+          const msg = JSON.parse(raw);
+          seen.push(msg);
+          if (msg.ev === 'confirm-request') socket.write(JSON.stringify({ cmd: 'confirm-decision', qid: msg.id, ok: true }) + '\n');
+        } catch {}
+      }
+    });
+    closers.push(() => socket.destroy());
+    await until(() => host.openSessions().length === 1);
+
+    const add = await client.request('provider.add', { name: 'Yes Gateway', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-1' });
+    expect(add.id).toBe('custom-yes-gateway');
+    expect(seen.some((m) => m.ev === 'confirm-request')).toBe(true);
+    expect(seen.some((m) => m.ev === 'confirm-done')).toBe(true);
+  });
+
+  it('refuses the "Everything" mode from a phone', async () => {
+    const { client } = await setup();
+    const folder = fs.mkdtempSync(path.join(work, 'proj-'));
+    const a = await client.request('session.open', { cwd: folder });
+    await expect(client.request('session.mode', { s: a.s, extra: true })).rejects.toThrow(/Everything/);
+    // Turning it off, and the ordinary modes, still work.
+    await client.request('session.mode', { s: a.s, extra: false });
+    await client.request('session.mode', { s: a.s, yolo: true });
+    await client.request('session.mode', { s: a.s, plan: true });
   });
 });

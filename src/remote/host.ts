@@ -128,6 +128,8 @@ interface Upload {
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const IDLE_WORKER_MS = 10 * 60_000;
+/** What the phone gets when nobody at this computer said yes. */
+const REFUSED = 'Not allowed: it needs a yes on the computer (a devx terminal open in this chat), and none was given.';
 
 export interface HostOptions {
   workerFactory?: WorkerFactory;
@@ -151,6 +153,18 @@ export interface PairRequest {
   via: Link['kind'];
 }
 
+/** What a phone wants to do on this computer that needs a "yes" from the person at a terminal. */
+export interface ConfirmRequest {
+  /** Short name of the kind: `mcp`, `provider`. */
+  kind: 'mcp' | 'provider';
+  /** One line: what is about to happen. */
+  title: string;
+  /** The details worth a look (the command, the address). Never the key itself. */
+  lines: string[];
+  /** The phone that asked. */
+  from: string;
+}
+
 /** The program that holds the phones' connections and the sessions they work in. */
 export class RemoteHost {
   readonly store: RemoteStore;
@@ -166,6 +180,11 @@ export class RemoteHost {
   private workerFactory: WorkerFactory;
   /** Who decides about a new phone (the terminal that ran `devx remote pair`). Nobody: refuse. */
   onPairRequest: (r: PairRequest) => Promise<boolean> = async () => false;
+  /**
+   * Who decides about a dangerous change a paired phone asks for (a program that becomes an MCP server, an API key in the
+   * config). Nobody at a terminal: refuse. Without it the phone's request fails with a plain "no".
+   */
+  onConfirmRequest: (r: ConfirmRequest) => Promise<boolean> = async () => false;
   /** Something changed that the screens of `devx remote` may want to show. */
   onChange: () => void = () => {};
 
@@ -366,8 +385,24 @@ export class RemoteHost {
       case 'dirs.list': return this.listDirs(p.path);
       case 'models.list': return this.listModels(p.provider);
       case 'providers.list': return this.listProviders();
-      case 'provider.add': return this.addProvider(p);
-      case 'provider.key': return this.setProviderKey(p);
+      case 'provider.add': {
+        const name = String(p.name ?? '').trim();
+        if (!await this.confirm(ctx, {
+          kind: 'provider',
+          title: `Add the provider "${name}" to this computer?`,
+          lines: [`address: ${String(p.baseUrl ?? '')}`, p.apiKey ? 'It saves an API key into ~/.devxrc.json.' : 'No API key.'],
+        })) throw new Error(REFUSED);
+        return this.addProvider(p);
+      }
+      case 'provider.key': {
+        const id = String(p.id ?? '');
+        if (!await this.confirm(ctx, {
+          kind: 'provider',
+          title: `Save the API key of "${id}" on this computer?`,
+          lines: ['It goes into ~/.devxrc.json, in plain text.'],
+        })) throw new Error(REFUSED);
+        return this.setProviderKey(p);
+      }
       case 'provider.remove': return this.removeProvider(String(p.id));
       case 'upload.begin': return this.uploadBegin(ctx, p);
       case 'upload.chunk': return this.uploadChunk(ctx, p);
@@ -385,7 +420,12 @@ export class RemoteHost {
         return s.worker.call('send', { text: String(p.text ?? ''), files });
       }
       case 'session.stop': return s.worker.call('stop');
-      case 'session.mode': return s.worker.call('mode', { plan: p.plan, yolo: p.yolo, extra: p.extra });
+      case 'session.mode': {
+        // "Everything" (no question at all, dangerous commands and secret files included) is a decision of the person at this
+        // computer: a phone may ask for it, but it is only switched on from a terminal.
+        if (p.extra === true) throw new Error('The "Everything" mode is switched on at the computer, not from a phone.');
+        return s.worker.call('mode', { plan: p.plan, yolo: p.yolo, extra: p.extra === false ? false : undefined });
+      }
       case 'session.model': return s.worker.call('model', { provider: p.provider, model: String(p.model) });
       case 'session.effort': return s.worker.call('effort', { level: p.level ?? null });
       case 'session.rename': { await s.worker.call('rename', { title: String(p.title ?? '') }); clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); return {}; }
@@ -395,7 +435,20 @@ export class RemoteHost {
       case 'session.tasks': return s.worker.call('tasks');
       case 'session.stopTask': return s.worker.call('stopTask', { id: p.id });
       case 'session.trust': return s.worker.call('trust');
-      case 'session.mcp': return s.worker.call('mcp', { args: String(p.args ?? '') }, 120_000);
+      case 'session.mcp': {
+        const args = String(p.args ?? '');
+        const sub = args.trim().split(/\s+/)[0]?.toLowerCase();
+        // Adding a server means a program that will run on this computer: the person at a terminal says yes.
+        if (sub === 'add' || sub === 'import') {
+          const [, name, command] = args.trim().split(/\s+/);
+          if (!await this.confirm(ctx, {
+            kind: 'mcp',
+            title: sub === 'import' ? 'Import the MCP servers of Claude Code into devx?' : `Add the MCP server "${name ?? ''}"?`,
+            lines: sub === 'import' ? ['They are taken from ~/.claude.json and saved to ~/.devx/mcp.json.'] : [`command: ${[command, ...args.trim().split(/\s+/).slice(3)].join(' ')}`],
+          })) throw new Error(REFUSED);
+        }
+        return s.worker.call('mcp', { args }, 120_000);
+      }
       case 'session.reset': { const r = await s.worker.call('reset'); return r; }
       case 'media.resolve': return s.worker.call('mediaResolve', { paths: Array.isArray(p.paths) ? p.paths : [] });
       case 'file.get': return s.worker.call('file', { id: String(p.id ?? ''), offset: Number(p.offset ?? 0), len: Number(p.len ?? 32768) });
@@ -412,6 +465,13 @@ export class RemoteHost {
   private byId(id: string): OpenSession | undefined {
     for (const s of this.sessions) if (s.id === id) return s;
     return undefined;
+  }
+
+  /** Asks the person at a terminal; a "no" (or nobody there) fails the phone's request with a sentence it can show. */
+  private async confirm(ctx: PeerCtx, r: Omit<ConfirmRequest, 'from'>): Promise<boolean> {
+    const ok = await this.onConfirmRequest({ ...r, from: ctx.name });
+    if (!ok) this.log(`refused from the phone ${ctx.name}: ${r.title}`);
+    return ok;
   }
 
   private profileFor(s: OpenSession): { name?: string; memory?: boolean } {

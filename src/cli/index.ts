@@ -1550,10 +1550,15 @@ export async function main() {
           bg.on('note', onNote);
           // The phone wrote: the prompt closes (what is typed stays) and the message is answered.
           link.onWake = () => signal('wake');
+          // A phone asked for something dangerous (an MCP server, an API key): the question is answered here.
+          link.onConfirm = () => signal('confirm');
+          // It may have arrived while the agent worked: the prompt is open now, the question can be asked.
+          if (link.nextConfirm()) signal('confirm');
           return () => {
             bg.off('change', onChange);
             bg.off('note', onNote);
             link.onWake = null;
+            link.onConfirm = null;
           };
         },
       });
@@ -1581,6 +1586,20 @@ export async function main() {
         console.log(noteRows(wakeNotes).map((r) => renderNotice('info', r)).join('\n'));
         console.log();
         answer = wakeNotes;
+      } else if (inputStr.startsWith('__CONFIRM__:')) {
+        // A phone asked for something that only the person here may allow (an MCP server, an API key).
+        currentDraft = inputStr.slice('__CONFIRM__:'.length);
+        const q = link.nextConfirm();
+        if (q) {
+          const ok = await askConfirm({
+            title: q.kind === 'mcp' ? 'mcp' : 'provider',
+            question: q.title,
+            details: [...q.lines, `asked by the phone "${q.from}"`],
+            record: false,
+          });
+          link.answerConfirm(q.id, ok);
+        }
+        continue;
       } else {
         currentDraft = '';
 

@@ -35,6 +35,15 @@ export interface TerminalLinkOptions {
   state: () => TerminalChatState;
 }
 
+/** A dangerous change a phone asked for: it is done only when the person here says yes. */
+export interface ConfirmQuestion {
+  id: number;
+  kind: string;
+  title: string;
+  lines: string[];
+  from: string;
+}
+
 /**
  * The terminal's side of a shared chat. While a host (`devx remote start`) runs, the terminal tells it which chat it works in
  * and passes on what the agent does; a phone that opens that chat sees it live, and what the phone writes arrives here as if it
@@ -56,6 +65,9 @@ export class TerminalLink {
   onWake: (() => void) | null = null;
   /** The phone pressed stop. */
   onStop: (() => void) | null = null;
+  /** A phone asked for something dangerous (an MCP server, an API key): the person here answers, see [takeConfirm]. */
+  onConfirm: (() => void) | null = null;
+  private confirms: ConfirmQuestion[] = [];
 
   constructor(private opts: TerminalLinkOptions) {}
 
@@ -136,6 +148,13 @@ export class TerminalLink {
       this.onWake?.();
     } else if (msg.t === 'stop') {
       this.onStop?.();
+    } else if (msg.ev === 'confirm-request') {
+      // The host shows the question to every terminal in this chat; the first answer ends it for all.
+      this.confirms.push({ id: Number(msg.id), kind: String(msg.kind ?? ''), title: String(msg.title ?? ''), lines: Array.isArray(msg.lines) ? msg.lines.map(String) : [], from: String(msg.from ?? '') });
+      this.onConfirm?.();
+    } else if (msg.ev === 'confirm-done') {
+      // Answered somewhere else (or nobody did): it is not asked here anymore.
+      this.confirms = this.confirms.filter((q) => q.id !== Number(msg.id));
     } else if (msg.t === 'ask') {
       const reply = (ok: boolean, r?: any, err?: string) => this.write({ t: 'reply', id: msg.id, ok, r, err });
       try {
@@ -165,6 +184,15 @@ export class TerminalLink {
   // ───────────────────────── the phone's messages ─────────────────────────
 
   hasPending(): boolean { return this.inbox.length > 0; }
+
+  /** The question of a phone that waits for a yes, if any (it is asked again while it is not answered). */
+  nextConfirm(): ConfirmQuestion | undefined { return this.confirms[0]; }
+
+  /** The answer of the person here; the host gives it to the phone, or to another terminal that was faster. */
+  answerConfirm(id: number, ok: boolean): void {
+    this.confirms = this.confirms.filter((q) => q.id !== id);
+    this.write({ cmd: 'confirm-decision', qid: id, ok });
+  }
 
   /** The first message from the phone (the prompt answers it as if it had been typed). */
   takeFirst(): string | undefined { return this.inbox.shift(); }

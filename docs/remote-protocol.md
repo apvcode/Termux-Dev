@@ -72,11 +72,11 @@ Host to phone: session events `{"k":"ev","s":<session id>,"n":<seq>,"e":{"e":"ki
 questions to the phone `{"k":"rpc","id":..,"m":"memory","p":{action,query}}`, answered with `{"k":"rpc.res","id":..,"ok":true,"r":...}`.
 
 Methods: `hello {name, memory}`; `sessions.list {q?}`; `session.open {id? | cwd?, plan?}` (returns the snapshot and attaches);
-`session.detach`; `session.delete {id}`; `session.reset`; `session.send {s,text,files:[uid]}`; `session.stop`; `session.mode {plan,yolo,extra}`;
+`session.detach`; `session.delete {id}`; `session.reset`; `session.send {s,text,files:[uid]}`; `session.stop`; `session.mode {plan,yolo,extra}` (`extra:true` is refused: see below);
 `session.model {provider,model}`; `session.effort {level}`; `session.rename`; `session.compact`; `session.undo`; `session.info`; `session.tasks`;
 `session.stopTask`; `session.trust`; `session.snapshot`; `session.expand {line}`; `commands.list`; `perm.answer {s,id,answer}`;
 `ask.answer {s,id,answers}`; `plan.decide {s,id,choice}` (choice: `go`, `compact` = shorten the context first and then go, or `edit`); `dirs.list {path?}`; `providers.list`; `models.list {provider?}`;
-`provider.add`; `provider.key`; `provider.remove`; `upload.begin/chunk/end` (base64 chunks of up to 32 KB; 25 MB at most);
+`provider.add` and `provider.key` (both need a yes on the computer: see below); `provider.remove`; `upload.begin/chunk/end` (base64 chunks of up to 32 KB; 25 MB at most);
 `file.get {s,id,offset,len}` (a piece of a picture or file of the chat, see below); `media.resolve {s,paths}`.
 
 Session events (`e.e`): `turn_start turn_end user text reasoning tool_gen tool_start tool_end usage state title queued queued_taken
@@ -94,3 +94,20 @@ the host emits `{"e":"media","id","name","mime","size","by":"look"|"send"}` and 
 
 `hello {name, memory:true}`: the name goes into the system prompt of the chat, and the agent gets a `phone_memory` tool that asks the
 phone (`rpc`) for its notes only while the phone is attached and agrees. Nothing is copied to the computer.
+
+## What needs a yes on the computer
+
+A paired phone is trusted with the chat, not with the computer. Three wishes are answered only after the person at a `devx`
+terminal (one that works in a chat, i.e. `hello` on the control socket) says yes:
+
+- `/mcp add ...` and `/mcp import` (`session.mcp`): a program is about to run on this computer.
+- `provider.add`: an address and perhaps an API key go into `~/.devxrc.json`.
+- `provider.key`: an API key goes into `~/.devxrc.json`.
+
+The host shows the question to every terminal in this chat over the control socket: `{"ev":"confirm-request","id","kind":"mcp"|"provider","title","lines":[...],"from":"<phone name>"}`,
+and the first answer ends it: `{"cmd":"confirm-decision","qid":<id>,"ok":true|false}`; every terminal then gets `{"ev":"confirm-done","id","ok"}`.
+A second question while one waits, no terminal connected, or a minute without an answer is a **no**: the phone's request fails with
+`Not allowed: it needs a yes on the computer (a devx terminal open in this chat), and none was given.`
+
+`session.mode {extra:true}` ("Everything": no question at all) is refused outright: it is switched on only from the terminal. `extra:false`,
+`yolo` and `plan` go through as before.
