@@ -140,9 +140,14 @@ export class SessionManager {
     }
   }
 
+  /** The id names one file in the sessions folder: anything that could leave it is not an id. */
+  private static sessionFile(sessionId: string): string | null {
+    return /^[A-Za-z0-9_-]+$/.test(sessionId) ? path.join(sessionsRoot(), `${sessionId}.json`) : null;
+  }
+
   public static async loadSession(sessionId: string): Promise<ChatSession | null> {
-    const filePath = path.join(sessionsRoot(), `${sessionId}.json`);
-    if (!fsSync.existsSync(filePath)) return null;
+    const filePath = SessionManager.sessionFile(sessionId);
+    if (!filePath || !fsSync.existsSync(filePath)) return null;
 
     try {
       const content = await fs.readFile(filePath, 'utf8');
@@ -155,7 +160,8 @@ export class SessionManager {
   }
 
   public static async deleteSession(sessionId: string): Promise<boolean> {
-    const filePath = path.join(sessionsRoot(), `${sessionId}.json`);
+    const filePath = SessionManager.sessionFile(sessionId);
+    if (!filePath) return false;
     try {
       await fs.rm(imagesDirFor(sessionsRoot(), sessionId), { recursive: true, force: true }).catch(() => {});
       if (fsSync.existsSync(filePath)) {

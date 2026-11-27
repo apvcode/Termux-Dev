@@ -104,7 +104,7 @@ import { LANGUAGES, getLanguage, setLanguage, t } from '../core/i18n.js';
 import { anthropicOnlyModels, cleanBaseUrl, formatFromBaseUrl, refreshFormats } from '../core/formats.js';
 import { providerFormat } from '../providers/index.js';
 
-const CONFIG_PATH = path.join(os.homedir(), '.devxrc.json');
+const CONFIG_PATH = () => process.env.DEVX_CONFIG_PATH || path.join(os.homedir(), '.devxrc.json');
 
 interface ModelItem {
   id: string;
@@ -160,17 +160,18 @@ async function writeConfigFile(config: any) {
   // Another devx may have saved since we looked: write only our own changes on top of the file.
   let disk: Record<string, any> | null = null;
   try {
-    const parsed = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8'));
+    const parsed = JSON.parse(await fs.readFile(CONFIG_PATH(), 'utf8'));
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) disk = withoutSessionOnlySettings(parsed);
   } catch {}
   const merged = disk ? mergeConfigChanges(configBaseline ?? {}, mine, disk) : mine;
 
   // The file holds API keys: owner-only permissions (0600). Written aside and renamed, so a second
   // process never reads half a file.
-  const tmp = `${CONFIG_PATH}.${process.pid}.tmp`;
+  const file = CONFIG_PATH();
+  const tmp = `${file}.${process.pid}.tmp`;
   try {
     await writeSecureFile(tmp, JSON.stringify(merged, null, 2));
-    await fs.rename(tmp, CONFIG_PATH);
+    await fs.rename(tmp, file);
   } catch (err) {
     await fs.rm(tmp, { force: true }).catch(() => null);
     throw err;
@@ -520,7 +521,7 @@ function resolveContextLimit(config: any): { limit: number; source: ContextSourc
 async function loadConfig(interactive: boolean = true): Promise<any> {
   let globalConfig: any = {};
   try {
-    const data = await fs.readFile(CONFIG_PATH, 'utf8');
+    const data = await fs.readFile(CONFIG_PATH(), 'utf8');
     globalConfig = withoutSessionOnlySettings(JSON.parse(data));
     setLanguage(globalConfig.language);   // the questions below are asked in the chosen language
     if (!globalConfig.model || !globalConfig.baseUrl) throw new Error('Invalid config');

@@ -2,6 +2,14 @@ import { spawn, ChildProcess } from 'child_process';
 import { MCPServerConfig, MCPToolDefinition, MCPCallToolResult, JSONRPCRequest, JSONRPCResponse } from './types.js';
 import { DEVX_VERSION } from '../core/types.js';
 
+/** Rejects after [ms] with the given message (nothing keeps the process alive for it). */
+function timeout(name: string, ms: number): Promise<never> {
+  return new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(new Error(`MCP server "${name}" initialization timed out after ${Math.round(ms / 1000)}s.`)), ms);
+    timer.unref?.();
+  });
+}
+
 export class MCPClient {
   public readonly name: string;
   private config: MCPServerConfig;
@@ -29,94 +37,78 @@ export class MCPClient {
     const program = this.config.command;
     if (!program) throw new Error(`MCP server "${this.name}" has no command.`);
 
-    return new Promise(async (resolve, reject) => {
-      let isSettled = false;
-      const initialTimer = setTimeout(() => {
-        if (!isSettled) {
-          isSettled = true;
-          this.close();
-          reject(new Error(`MCP server "${this.name}" initialization timed out after 15s.`));
-        }
-      }, 15000);
+    this.process = null;
+    try {
+      return await Promise.race([this.initialize(program), timeout(this.name, 15000)]);
+    } catch (err) {
+      this.close();
+      throw err;
+    }
+  }
 
-      try {
-        const env = {
-          ...process.env,
-          ...(this.config.env || {})
-        };
+  /** Spawns the server and does the handshake; the 15 s cut-off is kept by [start]. */
+  private async initialize(program: string): Promise<MCPToolDefinition[]> {
+    const env = {
+      ...process.env,
+      ...(this.config.env || {})
+    };
 
-        const isWindows = process.platform === 'win32';
-        const useShell = isWindows && (
-          program.endsWith('.cmd') || 
-          program.endsWith('.bat') || 
-          program === 'npx' || 
-          program === 'npm'
-        );
+    const isWindows = process.platform === 'win32';
+    const useShell = isWindows && (
+      program.endsWith('.cmd') ||
+      program.endsWith('.bat') ||
+      program === 'npx' ||
+      program === 'npm'
+    );
 
-        this.process = spawn(program, this.config.args || [], {
-          env,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          shell: useShell
-        });
-
-        this.process.stdout?.on('data', (data) => {
-          this.handleStdout(data.toString());
-        });
-
-        this.process.stderr?.on('data', (_data) => {
-          // Stderr from MCP servers is used for logging/debugging
-        });
-
-        this.process.on('error', (err) => {
-          if (!isSettled) {
-            isSettled = true;
-            clearTimeout(initialTimer);
-            reject(new Error(`Failed to start MCP server "${this.name}": ${err.message}`));
-          }
-          this.cleanup();
-        });
-
-        this.process.on('close', (_code) => {
-          this.cleanup();
-        });
-
-        // 1. Initialize Handshake
-        const initResult = await this.sendRequest('initialize', {
-          protocolVersion: '2024-11-05',
-          capabilities: {},
-          clientInfo: {
-            name: 'devx',
-            version: DEVX_VERSION
-          }
-        });
-
-        if (!initResult) {
-          throw new Error(`Invalid initialize response from MCP server "${this.name}".`);
-        }
-
-        // 2. Send initialized notification
-        this.capabilities = Object.keys(initResult.capabilities || {});
-        this.sendNotification('notifications/initialized', {});
-
-        // 3. Fetch Tools List
-        const toolsResult = await this.sendRequest('tools/list', {});
-        this.tools = toolsResult?.tools || [];
-        this.isConnected = true;
-
-        if (!isSettled) {
-          isSettled = true;
-          clearTimeout(initialTimer);
-          resolve(this.tools);
-        }
-      } catch (err: any) {
-        if (!isSettled) {
-          isSettled = true;
-          clearTimeout(initialTimer);
-          this.close();
-          reject(err);
-        }
-      }
+    this.process = spawn(program, this.config.args || [], {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: useShell
     });
+
+    // A program that cannot start (not found, no permission) is reported at once, not after the cut-off.
+    const failed = new Promise<never>((_, reject) => {
+      this.process!.once('error', (err) => reject(new Error(`Failed to start MCP server "${this.name}": ${err.message}`)));
+    });
+
+    this.process.stdout?.on('data', (data) => {
+      this.handleStdout(data.toString());
+    });
+
+    // Stderr from MCP servers is used for logging/debugging
+    this.process.stderr?.on('data', (_data) => {});
+
+    this.process.on('close', () => {
+      this.cleanup();
+    });
+
+    // 1. Initialize Handshake
+    const initResult = await Promise.race([
+      failed,
+      this.sendRequest('initialize', {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: {
+          name: 'devx',
+          version: DEVX_VERSION
+        }
+      }),
+    ]);
+
+    if (!initResult) {
+      throw new Error(`Invalid initialize response from MCP server "${this.name}".`);
+    }
+
+    // 2. Send initialized notification
+    this.capabilities = Object.keys(initResult.capabilities || {});
+    this.sendNotification('notifications/initialized', {});
+
+    // 3. Fetch Tools List
+    const toolsResult = await this.sendRequest('tools/list', {});
+    this.tools = toolsResult?.tools || [];
+    this.isConnected = true;
+    return this.tools;
   }
 
   getTools(): MCPToolDefinition[] {

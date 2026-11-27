@@ -97,4 +97,38 @@ describe.skipIf(!hasGit)('git checkpoints', () => {
     expect(await fs.readFile(path.join(dir, 'run it.sh'), 'utf8')).toBe('#!/bin/sh\n');
     if (process.platform !== 'win32') expect(fsSync.statSync(path.join(dir, 'run it.sh')).mode & 0o111).toBeTruthy();
   });
+
+  it.skipIf(WIN)('puts back a symlink as a link, not as a file with the path in it', async () => {
+    await repo();
+    await fs.symlink('a.txt', path.join(dir, 'link'));
+    const cp = (await createCheckpoint(dir))!;
+    await fs.rm(path.join(dir, 'link'));
+    await fs.writeFile(path.join(dir, 'link'), 'a.txt');                    // the agent replaced the link with a file
+    await restoreCheckpoint(cp);
+    const st = fsSync.lstatSync(path.join(dir, 'link'));
+    expect(st.isSymbolicLink()).toBe(true);
+    expect(fsSync.readlinkSync(path.join(dir, 'link'))).toBe('a.txt');
+    expect(await diffCheckpoint(cp)).toEqual({ modified: [], created: [], deleted: [] });
+  });
+
+  it.skipIf(WIN)('leaves a submodule alone: its gitlink is not turned into an empty file', async () => {
+    await repo();
+    const sub = path.join(dir, 'sub');
+    await fs.mkdir(sub);
+    git(sub, 'init', '-q');
+    await fs.writeFile(path.join(sub, 'inner.txt'), 'inner\n');
+    git(sub, 'add', '-A');
+    git(sub, 'commit', '-qm', 'inner');
+    git(dir, 'submodule', 'add', '-q', sub, 'sub');
+    git(dir, 'commit', '-qm', 'sub');
+    const cp = (await createCheckpoint(dir))!;
+    expect((await git(dir, 'ls-tree', cp.sha, '--', 'sub')).trim().split(/\s+/)[1]).toBe('commit');
+
+    // The agent deleted the whole submodule folder.
+    await fs.rm(sub, { recursive: true, force: true });
+    const diff = await diffCheckpoint(cp);
+    expect(diff.deleted).toEqual(['sub']);
+    await restoreCheckpoint(cp, diff);
+    expect(fsSync.existsSync(path.join(dir, 'sub'))).toBe(false);
+  });
 });

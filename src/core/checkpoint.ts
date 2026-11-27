@@ -87,13 +87,24 @@ export async function diffCheckpoint(cp: Checkpoint): Promise<CheckpointDiff> {
 /** Puts the folder back to the snapshot: changed and deleted files come back, files created since are removed. */
 export async function restoreCheckpoint(cp: Checkpoint, diff?: CheckpointDiff): Promise<CheckpointDiff> {
   const changes = diff ?? (await diffCheckpoint(cp));
+  // A symlink is in the way of what it points to: the link itself goes first.
+  const remove = (file: string) => fs.rm(file, { force: true, recursive: true });
   for (const file of [...changes.modified, ...changes.deleted]) {
     const target = path.join(cp.root, file);
-    const content = await git(cp.root, ['cat-file', 'blob', `${cp.sha}:${file}`]);
-    const mode = (await git(cp.root, ['ls-tree', cp.sha, '--', file])).toString().split(' ')[0];
+    const entry = (await git(cp.root, ['ls-tree', cp.sha, '--', file])).toString().trim();
+    if (!entry) continue;
+    const [mode, type] = entry.split(/\s+/);
+    if (type === 'commit') continue; // a submodule: its folder is not ours to rewrite
     await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, content);
-    if (mode === '100755') await fs.chmod(target, 0o755).catch(() => {});
+    await remove(target);
+    if (mode === '120000') {
+      const link = (await git(cp.root, ['cat-file', 'blob', `${cp.sha}:${file}`])).toString().trimEnd();
+      await fs.symlink(link, target).catch(() => {});
+    } else {
+      const content = await git(cp.root, ['cat-file', 'blob', `${cp.sha}:${file}`]);
+      await fs.writeFile(target, content);
+      if (mode === '100755') await fs.chmod(target, 0o755).catch(() => {});
+    }
   }
   for (const file of changes.created) {
     await fs.rm(path.join(cp.root, file), { force: true });
