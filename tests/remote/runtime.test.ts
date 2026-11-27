@@ -199,4 +199,26 @@ describe('session runtime', () => {
     await again.init();
     expect((again.snapshot() as any).items.map((i: any) => i.text)).toEqual(['hello', 'remember me']);
   });
+
+  it('hands over a picture of the chat folder, not a file anywhere on the computer', async () => {
+    const { rt, cwd } = await make(scripted([() => ({ content: 'x', usage })]));
+    const mine = path.join(cwd, 'shot.png');
+    fs.writeFileSync(mine, 'png');
+    const secret = path.join(work, 'notes-outside.txt');
+    fs.writeFileSync(secret, 'PRIVATE');
+    const [inside, outside] = rt.resolveMedia([mine, secret]);
+    expect(inside.id).toBeTruthy();
+    expect(inside.error).toBeUndefined();
+    expect(outside.error).toMatch(/folder/);
+    // A path dressed up as the folder's is not one either.
+    const trailing = rt.resolveMedia([path.join(cwd, '..', 'notes-outside.txt')])[0];
+    expect(trailing.error).toBeTruthy();
+    // A secret of the chat's own folder is not shown either.
+    for (const name of ['.env', 'server.pem', 'id_ed25519']) {
+      fs.writeFileSync(path.join(cwd, name), 'secret');
+      expect(rt.resolveMedia([path.join(cwd, name)])[0].error).toMatch(/secret/);
+    }
+    // What this chat already showed stays readable, wherever it lies.
+    await expect(rt.fileChunk(inside.id!, 0, 10)).resolves.toMatchObject({ name: 'shot.png' });
+  });
 });

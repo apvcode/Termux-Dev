@@ -126,6 +126,15 @@ interface Upload {
   at: number;
 }
 
+/** Words a phone puts on the screen of the terminal: one line of plain text, no escape or control characters. */
+const clean = (s: unknown, max = 200): string =>
+  String(s ?? '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')                      // colour and cursor moves
+    .replace(/\u001b\][^\u0007\u001b]*(\u0007|\u001b\\)?/g, '')    // window titles and the clipboard
+    .replace(/\u001b./g, '')                                            // anything else after an escape
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')                   // control characters that are left
+    .replace(/\s+/g, ' ').trim().slice(0, max);
+
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const IDLE_WORKER_MS = 10 * 60_000;
 /**
@@ -160,8 +169,8 @@ export interface PairRequest {
 
 /** What a phone wants to do on this computer that needs a "yes" from the person at a terminal. */
 export interface ConfirmRequest {
-  /** Short name of the kind: `mcp`, `provider`. */
-  kind: 'mcp' | 'provider';
+  /** Short name of the kind: `mcp`, `provider`, `trust`. */
+  kind: 'mcp' | 'provider' | 'trust';
   /** One line: what is about to happen. */
   title: string;
   /** The details worth a look (the command, the address). Never the key itself. */
@@ -442,7 +451,16 @@ export class RemoteHost {
       case 'session.info': return s.worker.call('info');
       case 'session.tasks': return s.worker.call('tasks');
       case 'session.stopTask': return s.worker.call('stopTask', { id: p.id });
-      case 'session.trust': return s.worker.call('trust');
+      case 'session.trust': {
+        // Trusting a folder lets its .devx.json set hooks (commands), autoApprove, baseUrl and the API key: a decision of
+        // the person at this computer, as much as adding a provider.
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Trust the folder ${s.cwd} on this computer?`,
+          lines: ['Its .devx.json may then set hooks (commands that run by themselves), autoApprove, baseUrl and the API key.'],
+        });
+        return s.worker.call('trust');
+      }
       case 'session.mcp': {
         const args = String(p.args ?? '');
         const sub = args.trim().split(/\s+/)[0]?.toLowerCase();
@@ -477,9 +495,11 @@ export class RemoteHost {
 
   /** Asks the person at a terminal; anything but a "yes" fails the phone's request with a sentence it can show. */
   private async guard(ctx: PeerCtx, r: Omit<ConfirmRequest, 'from'>): Promise<void> {
-    const answer = await this.onConfirmRequest({ ...r, from: ctx.name });
+    // What the phone chose is shown on a terminal (a provider's name, an address, a command): text, never escapes.
+    const question: ConfirmRequest = { kind: r.kind, title: clean(r.title), lines: r.lines.map((l) => clean(l)), from: clean(ctx.name, 60) };
+    const answer = await this.onConfirmRequest(question);
     if (answer === 'yes') return;
-    this.log(`not allowed for the phone ${ctx.name} (${answer}): ${r.title}`);
+    this.log(`not allowed for the phone ${question.from} (${answer}): ${question.title}`);
     throw new Error(answer === 'no' ? REFUSED_NO : answer === 'timeout' ? REFUSED_TIMEOUT : REFUSED_NOBODY);
   }
 

@@ -110,6 +110,19 @@ describe('the guard with what was allowed', () => {
     restore();
   });
 
+  it('does not let a phone make an allowance permanent: no "Always", and it is not saved', async () => {
+    const offers: any[] = [];
+    const saved: any[] = [];
+    const memory = newPermissionMemory();
+    const guard = new CLIConsoleGuard(false, [], { memory, remote: true, onAlways: (r) => saved.push(r), decide: async (_r, offer) => { offers.push(offer); return 'always'; } });
+    expect(await guard.askUser('bash', { command: 'npm test' })).toBe(true);
+    // The card of the phone says "Session" at most, and a phone that answers "always" anyway changes no file.
+    expect(offers).toEqual([{ session: true, always: false }]);
+    expect(saved).toEqual([]);
+    expect(memory.bash.has('npm test')).toBe(true);
+    restore();
+  });
+
   it('does not offer to remember what is dangerous, and a remembered prefix never lets a dangerous command through', async () => {
     const offers: any[] = [];
     const guard = new CLIConsoleGuard(false, [], { decide: async (_r, offer) => { offers.push(offer); return 'allow'; } });

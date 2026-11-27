@@ -317,6 +317,29 @@ describe('host', () => {
     expect(seen.some((m) => m.ev === 'confirm-done')).toBe(true);
   });
 
+  it('shows the terminal plain words from the phone, never escape sequences', async () => {
+    const { client, host } = await setup();
+    const asked: any[] = [];
+    host.onConfirmRequest = async (r) => { asked.push(r); return 'no'; };
+    await client.request('hello', { name: 'Phone\u001b[2K\u001b[1A', memory: false });
+    await expect(client.request('provider.add', { name: 'Bad\u001b[31mName', baseUrl: 'https://gw.example.com/v1', apiKey: 'k' })).rejects.toThrow(/said no/);
+    expect(asked).toHaveLength(1);
+    // The colour sequence is gone from the name (nothing of it is left to move the cursor); the words stay.
+    expect(asked[0].title).toBe('Add the provider "BadName" to this computer?');
+    expect(asked[0].from).not.toContain('\u001b');
+    expect(asked[0].lines.join(' ')).not.toContain('\u001b');
+  });
+
+  it('does not let a phone trust a folder while nobody at the computer agrees', async () => {
+    const { client } = await setup();
+    const folder = fs.mkdtempSync(path.join(work, 'proj-'));
+    const a = await client.request('session.open', { cwd: folder });
+    await expect(client.request('session.trust', { s: a.s })).rejects.toThrow(/no devx terminal/);
+    // A trusted folder is not written down: its .devx.json may start hooks and move the API key.
+    const saved = JSON.parse(fs.readFileSync(process.env.DEVX_CONFIG_PATH!, 'utf8'));
+    expect(saved.trustedProjects?.[folder]).toBeUndefined();
+  });
+
   it('says the person said no when the terminal turns the phone down', async () => {
     const { client, host, store } = await setup();
     const control = serveControl(host, () => {}, store.dir);

@@ -1592,7 +1592,7 @@ export async function main() {
         const q = link.nextConfirm();
         if (q) {
           const ok = await askConfirm({
-            title: q.kind === 'mcp' ? 'mcp' : 'provider',
+            title: q.kind === 'mcp' ? 'mcp' : q.kind === 'trust' ? 'trust' : 'provider',
             question: q.title,
             details: [...q.lines, `asked by the phone "${q.from}"`],
             record: false,

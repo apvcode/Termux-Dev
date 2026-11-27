@@ -98,7 +98,8 @@ export async function restoreCheckpoint(cp: Checkpoint, diff?: CheckpointDiff): 
     await fs.mkdir(path.dirname(target), { recursive: true });
     await remove(target);
     if (mode === '120000') {
-      const link = (await git(cp.root, ['cat-file', 'blob', `${cp.sha}:${file}`])).toString().trimEnd();
+      // Exactly the bytes of the blob: a link target may end in a space, and cutting it would point elsewhere.
+      const link = (await git(cp.root, ['cat-file', 'blob', `${cp.sha}:${file}`])).toString();
       await fs.symlink(link, target).catch(() => {});
     } else {
       const content = await git(cp.root, ['cat-file', 'blob', `${cp.sha}:${file}`]);

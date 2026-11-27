@@ -38,8 +38,12 @@ export class MCPClient {
     if (!program) throw new Error(`MCP server "${this.name}" has no command.`);
 
     this.process = null;
+    // The handshake keeps going after the cut-off has failed the start: its own failure then has nobody left to go to,
+    // and an unhandled rejection would print (or crash a test run) for a server that is already given up on.
+    const handshake = this.initialize(program);
+    handshake.catch(() => {});
     try {
-      return await Promise.race([this.initialize(program), timeout(this.name, 15000)]);
+      return await Promise.race([handshake, timeout(this.name, 15000)]);
     } catch (err) {
       this.close();
       throw err;

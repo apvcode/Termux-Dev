@@ -99,7 +99,13 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
   const server = net.createServer((socket) => {
     // A terminal that works in a chat: its messages are the events of that chat, and the phone's go back to it.
     let terminal: TerminalWorker | null = null;
-    socket.on('close', () => { terminals.delete(socket); if (terminal) host.detachTerminal(terminal); terminal = null; });
+    socket.on('close', () => {
+      terminals.delete(socket);
+      if (terminal) host.detachTerminal(terminal);
+      terminal = null;
+      // The last terminal that could have answered is gone: the waiting phone is told now, not after a minute.
+      if (terminals.size === 0) pendingConfirm?.decide?.('nobody');
+    });
     lines(socket, (msg) => {
       if (msg.t === 'hello') {
         // A new hello on the same line means the terminal moved to another chat.

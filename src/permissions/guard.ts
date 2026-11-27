@@ -414,9 +414,10 @@ export class CLIConsoleGuard implements PermissionGuard {
       const notice = approvalNotice(request.title, request.lines, request.danger);
       notifyAttention(notice.title, notice.body);
     }
-    // Only requests that are safe to remember offer "Session" and "Always".
+    // Only requests that are safe to remember offer "Session" and "Always". A phone that answers for this chat (remote/) may
+    // allow a thing for the chat; "Always" writes it into ~/.devxrc.json for good, and that stays with the person at the computer.
     const remember = request.danger ? null : rememberKeyFor(toolName, args);
-    const offer: PermissionOffer = remember ? { session: true, always: true } : {};
+    const offer: PermissionOffer = remember ? { session: true, always: !this.options.remote } : {};
     // Risky requests start on "Deny": a stray Enter must not approve them.
     const defaultAnswer: PermissionAnswer = request.danger ? 'deny' : 'allow';
     const answer = this.options.decide
@@ -425,7 +426,8 @@ export class CLIConsoleGuard implements PermissionGuard {
     if (answer === 'deny') return false;
     if (remember && (answer === 'session' || answer === 'always')) {
       (remember.kind === 'bash' ? this.memory.bash : this.memory.tools).add(remember.key);
-      if (answer === 'always') this.options.onAlways?.(remember);
+      // Asked for straight over the wire (a phone that sends it anyway): it lasts for this chat, it is not written down.
+      if (answer === 'always' && !this.options.remote) this.options.onAlways?.(remember);
     }
     return true;
   }

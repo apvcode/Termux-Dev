@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import fsSync from 'fs';
 import path from 'path';
 import { mediaFromResult, mediaForPath, publicMedia, readMediaChunk, MediaRef } from './media.js';
 import { setPhoneAttached } from '../tools/send-file.js';
@@ -10,7 +11,7 @@ import { AgentConfig, LLMProvider, Message, TokenUsage, Tool, ToolSource } from 
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { getToolSource, lastPlanReady, resetPlanReady, getTools } from '../tools/index.js';
-import { CLIConsoleGuard, buildPermissionRequest, newPermissionMemory } from '../permissions/guard.js';
+import { CLIConsoleGuard, buildPermissionRequest, isCredentialStore, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { CostLedger } from '../core/cost.js';
 import { UsageTracker } from '../core/usage.js';
 import { contextBreakdown } from '../core/context-stats.js';
@@ -31,6 +32,15 @@ import { interaction } from '../core/interaction.js';
 import { redactSecrets } from '../core/redact.js';
 import { COMPACT_MARK } from '../cli/transcript.js';
 import { forProvider, loadRemoteConfig, patchGlobalConfig } from './config.js';
+
+/** True when [file] is [folder] itself or under it, with symlinks followed (a link out of the folder is not in it). */
+function insideFolder(folder: string, file: string): boolean {
+  try {
+    const root = fsSync.realpathSync(folder);
+    const real = fsSync.realpathSync(file);
+    return real === root || real.startsWith(root + path.sep);
+  } catch { return false; }
+}
 
 /** What a session tells the phone, in order. `e` is the kind; everything else is its payload. */
 export type RtEvent = { e: string; [key: string]: any };
@@ -113,6 +123,12 @@ export class SessionRuntime {
     return paths.slice(0, 12).map((p) => {
       const ref = mediaForPath(String(p), this.opts.cwd);
       if (!ref) return { path: String(p), error: 'not a file that can be shown' };
+      // The phone may look at what this chat works on: a file of its folder, or one a tool of this chat already showed.
+      // Secrets are never handed over on a name alone (a key in ~/.ssh, a .env, .devxrc.json), and neither is the rest of
+      // the computer: what the chat showed, or the folder it works in.
+      const known = this.media.has(ref.id);
+      if (!known && (isCredentialStore(ref.path) || isSecretFile(ref.path))) return { path: String(p), error: 'a secret file is not shown to a phone' };
+      if (!known && !insideFolder(this.opts.cwd, ref.path)) return { path: String(p), error: 'only a file of this chat\'s folder can be shown' };
       this.media.set(ref.id, ref);
       return { path: String(p), ...publicMedia(ref) };
     });

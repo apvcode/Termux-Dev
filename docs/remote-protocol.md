@@ -97,14 +97,15 @@ phone (`rpc`) for its notes only while the phone is attached and agrees. Nothing
 
 ## What needs a yes on the computer
 
-A paired phone is trusted with the chat, not with the computer. Three wishes are answered only after the person at a `devx`
+A paired phone is trusted with the chat, not with the computer. Four wishes are answered only after the person at a `devx`
 terminal (one that works in a chat, i.e. `hello` on the control socket) says yes:
 
 - `/mcp add ...` and `/mcp import` (`session.mcp`): a program is about to run on this computer.
 - `provider.add`: an address and perhaps an API key go into `~/.devxrc.json`.
 - `provider.key`: an API key goes into `~/.devxrc.json`.
+- `session.trust`: the folder becomes trusted, and its `.devx.json` may then set hooks (commands), `autoApprove`, `baseUrl` and the API key.
 
-The host shows the question to every terminal in this chat over the control socket: `{"ev":"confirm-request","id","kind":"mcp"|"provider","title","lines":[...],"from":"<phone name>"}`,
+The host shows the question to every terminal connected to it (not only one of this chat: the person may be in another one) over the control socket: `{"ev":"confirm-request","id","kind":"mcp"|"provider"|"trust","title","lines":[...],"from":"<phone name>"}`,
 and the first answer ends it: `{"cmd":"confirm-decision","qid":<id>,"ok":true|false}`; every terminal then gets `{"ev":"confirm-done","id","ok"}`.
 Anything but a yes fails the phone's request, and the sentence it fails with says which no it was, so the phone can tell the three apart:
 
@@ -113,6 +114,14 @@ Anything but a yes fails the phone's request, and the sentence it fails with say
 | the person answered no (also: a second question while one waits) | `Not allowed: the person at the computer said no.` |
 | no terminal in this chat, so nobody could answer | `Not allowed: no devx terminal is open in this chat, so nobody answered.` |
 | a minute passed without an answer | `Not allowed: nobody answered at the computer within a minute.` |
+| the last terminal closed while the question waited | `Not allowed: no devx terminal is open in this chat, so nobody answered.` |
 
 `session.mode {extra:true}` ("Everything": no question at all) is refused outright: it is switched on only from the terminal. `extra:false`,
 `yolo` and `plan` go through as before.
+
+An approval card on the phone offers "Allow" and "For this chat", never "Always": an allowance that outlives the chat writes the
+command into `~/.devxrc.json`, and that is a change to the computer like any other. A phone that answers `always` anyway gets the
+allowance for the chat only.
+
+`media.resolve` hands over only a file of the chat's folder (`cwd`, symlinks followed) or one this chat already showed; any other
+path on the computer (a key in `~/.ssh`, `~/.devxrc.json`) is refused by name alone.

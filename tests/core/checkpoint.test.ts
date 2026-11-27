@@ -101,6 +101,7 @@ describe.skipIf(!hasGit)('git checkpoints', () => {
   it.skipIf(WIN)('puts back a symlink as a link, not as a file with the path in it', async () => {
     await repo();
     await fs.symlink('a.txt', path.join(dir, 'link'));
+    await fs.symlink('a.txt ', path.join(dir, 'link with a space at the end'));
     const cp = (await createCheckpoint(dir))!;
     await fs.rm(path.join(dir, 'link'));
     await fs.writeFile(path.join(dir, 'link'), 'a.txt');                    // the agent replaced the link with a file
@@ -108,6 +109,8 @@ describe.skipIf(!hasGit)('git checkpoints', () => {
     const st = fsSync.lstatSync(path.join(dir, 'link'));
     expect(st.isSymbolicLink()).toBe(true);
     expect(fsSync.readlinkSync(path.join(dir, 'link'))).toBe('a.txt');
+    // The bytes of the target are put back as they were: a space at the end is part of the name.
+    expect(fsSync.readlinkSync(path.join(dir, 'link with a space at the end'))).toBe('a.txt ');
     expect(await diffCheckpoint(cp)).toEqual({ modified: [], created: [], deleted: [] });
   });
 
