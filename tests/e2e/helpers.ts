@@ -3,17 +3,52 @@ import http from 'http';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { existsSync } from 'fs';
+import { existsSync, readdirSync, statSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(here, '..', '..');
 
+/**
+ * The newest file under `dir` (recursively), or 0.
+ */
+function newestMtime(dir: string): number {
+  let newest = 0;
+  const walk = (d: string) => {
+    let entries;
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else {
+        try { newest = Math.max(newest, statSync(p).mtimeMs); } catch {}
+      }
+    }
+  };
+  walk(dir);
+  return newest;
+}
+
+/** The CLI is started from dist: a dist older than src runs yesterday's code, and a green run then means nothing. */
+export const distIsFresh = (() => {
+  const built = path.join(ROOT, 'dist', 'cli', 'index.js');
+  try {
+    const builtAt = statSync(built).mtimeMs;
+    return builtAt >= newestMtime(path.join(ROOT, 'src'));
+  } catch { return false; }
+})();
+
 export const canRunE2E = (() => {
   if (process.platform === 'win32') return false;
   try { execFileSync('python3', ['--version'], { stdio: 'ignore' }); } catch { return false; }
-  // The CLI is started from dist: it has to be built.
-  return existsSync(path.join(ROOT, 'dist', 'cli', 'index.js'));
+  // The CLI is started from dist: it has to be built, and built after the last change of src.
+  if (!existsSync(path.join(ROOT, 'dist', 'cli', 'index.js'))) return false;
+  if (!distIsFresh) {
+    // Loud on purpose: a skipped suite must not look like a passing one.
+    console.warn('\n  e2e skipped: dist/ is older than src/. Run `npm run build` first.\n');
+    return false;
+  }
+  return true;
 })();
 
 export interface FakeProvider {

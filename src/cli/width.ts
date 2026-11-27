@@ -7,10 +7,14 @@
  * emoji in the input shifts the right border and wraps the whole line.
  */
 
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+import { stripEscapes } from '../core/plain-text.js';
 
+/**
+ * Colour and cursor (CSI), window title and clipboard (OSC), bidi marks, and any other escape (the reset `\x1bc`, a charset
+ * select). The definition lives in core/plain-text.ts, next to the rest of what may not reach a terminal.
+ */
 export function stripAnsi(text: string): string {
-  return text.replace(ANSI, '');
+  return stripEscapes(text);
 }
 
 /** Width in terminal cells of a single code point. */
@@ -295,7 +299,7 @@ export function rowsToTop(lineWidths: number[], cursorRow: number, cursorCol: nu
 export function columnAfter(col: number, text: string, cols: number): number {
   const width = Math.max(1, cols);
   let at = Math.max(0, Math.min(col, width));
-  const plain = text.replace(ANSI, '').replace(/\x1b[0-9A-Za-z=>]/g, '');
+  const plain = stripEscapes(text);
   for (const ch of plain) {
     if (ch === '\n' || ch === '\r') { at = 0; continue; }
     if (ch === '\b') { at = Math.max(0, at - 1); continue; }

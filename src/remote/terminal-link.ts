@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import { controlPipe, remoteDir } from './store.js';
 import type { RtEvent } from './runtime.js';
+import { plainBlock } from '../core/plain-text.js';
 
 /** The same socket `devx remote` talks to the host over (see control.ts; this file avoids loading the host itself). */
 function controlPath(): string {
@@ -141,7 +142,9 @@ export class TerminalLink {
 
   private onHost(msg: any): void {
     if (msg.t === 'send') {
-      const text = String(msg.text ?? '').trim();
+      // The words are a phone's: a terminal would read an escape sequence in them as a command (a cleared screen, a card that
+      // looks like devx's own), so they arrive as plain text, line breaks and all (see core/plain-text.ts).
+      const text = plainBlock(msg.text).trim();
       if (!text) return;
       this.inbox.push(text);
       if (this.running) this.event({ e: 'queued', n: this.inbox.length, text: text.slice(0, 200) });

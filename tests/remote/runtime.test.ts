@@ -218,6 +218,10 @@ describe('session runtime', () => {
       fs.writeFileSync(path.join(cwd, name), 'secret');
       expect(rt.resolveMedia([path.join(cwd, name)])[0].error).toMatch(/secret/);
     }
+    // A link with an innocent name is the file it leads to: `notes.txt` -> `.env` is a secret, not notes.
+    fs.writeFileSync(path.join(cwd, '.env'), 'TOKEN=1');
+    fs.symlinkSync(path.join(cwd, '.env'), path.join(cwd, 'notes.txt'));
+    expect(rt.resolveMedia([path.join(cwd, 'notes.txt')])[0].error).toMatch(/secret/);
     // What this chat already showed stays readable, wherever it lies.
     await expect(rt.fileChunk(inside.id!, 0, 10)).resolves.toMatchObject({ name: 'shot.png' });
   });

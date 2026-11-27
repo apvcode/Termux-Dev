@@ -49,3 +49,28 @@ describe('images in a message', () => {
     expect(r.warnings[0]).toMatch(/5 MB/);
   });
 });
+
+describe('what a mention of a phone may reach', () => {
+  it('a message typed here reaches anything its author can read', async () => {
+    fs.writeFileSync('note.txt', 'typed here');
+    const r = await resolveAtMentions('@note.txt');
+    expect(r.attachments.map((a) => a.path)).toEqual(['note.txt']);
+  });
+
+  it('a message from a phone only reaches the files of this chat, and nothing secret', async () => {
+    fs.writeFileSync('note.txt', 'from the chat');
+    const outside = path.join(os.tmpdir(), `devx-outside-${process.pid}.txt`);
+    fs.writeFileSync(outside, 'not this chat');
+    fs.writeFileSync('.env', 'TOKEN=1');
+    try {
+      // The same rule the host applies to `media.resolve`: a name alone never hands over a key or the rest of the computer.
+      const allow = (p: string) => p.startsWith(dir + path.sep) && !path.basename(p).startsWith('.env');
+      const inside = await resolveAtMentions('see @note.txt', { allow });
+      expect(inside.attachments.map((a) => a.path)).toEqual(['note.txt']);
+      expect((await resolveAtMentions(`see @${outside}`, { allow })).attachments).toHaveLength(0);
+      expect((await resolveAtMentions('see @.env', { allow })).attachments).toHaveLength(0);
+    } finally {
+      fs.rmSync(outside, { force: true });
+    }
+  });
+});

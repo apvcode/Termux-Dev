@@ -20,6 +20,7 @@ import { RemoteStore } from './store.js';
 import { CONFIG_PATH, patchGlobalConfig } from './config.js';
 import type { RtEvent } from './runtime.js';
 import { createWorkerApi } from './worker-api.js';
+import { plainLine } from '../core/plain-text.js';
 
 // ───────────────────────── workers ─────────────────────────
 
@@ -126,14 +127,11 @@ interface Upload {
   at: number;
 }
 
-/** Words a phone puts on the screen of the terminal: one line of plain text, no escape or control characters. */
-const clean = (s: unknown, max = 200): string =>
-  String(s ?? '')
-    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')                      // colour and cursor moves
-    .replace(/\u001b\][^\u0007\u001b]*(\u0007|\u001b\\)?/g, '')    // window titles and the clipboard
-    .replace(/\u001b./g, '')                                            // anything else after an escape
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')                   // control characters that are left
-    .replace(/\s+/g, ' ').trim().slice(0, max);
+/** Words a phone puts on the screen of the terminal: one line of plain text, no escape or control characters (see core/plain-text.ts). */
+const clean = (s: unknown, max = 200): string => plainLine(s, max);
+
+/** A path the prompt of a terminal takes as an attachment: `@/a/b.txt`, or `@"/a/b c.txt"` for a path with odd characters. */
+const atMention = (file: string): string => (/^[A-Za-z0-9_\-./\u0400-\u04FF]+$/.test(file) ? `@${file}` : `@"${file}"`);
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const IDLE_WORKER_MS = 10 * 60_000;
@@ -144,6 +142,9 @@ const IDLE_WORKER_MS = 10 * 60_000;
 const REFUSED_NO = 'Not allowed: the person at the computer said no.';
 const REFUSED_NOBODY = 'Not allowed: no devx terminal is open in this chat, so nobody answered.';
 const REFUSED_TIMEOUT = 'Not allowed: nobody answered at the computer within a minute.';
+const REFUSED_BUSY = 'Not allowed: the computer is already asking the person something else.';
+/** A chat that lives in a terminal is steered there: the host only passes words along (see terminal-worker.ts). */
+const TERMINAL_ONLY = 'This chat is open in the terminal: change that there.';
 
 export interface HostOptions {
   workerFactory?: WorkerFactory;
@@ -179,8 +180,11 @@ export interface ConfirmRequest {
   from: string;
 }
 
-/** What the person at the computer answered: a "yes", a "no", nobody there, or nobody in a minute. */
-export type ConfirmAnswer = 'yes' | 'no' | 'nobody' | 'timeout';
+/**
+ * What the person at the computer answered: a "yes", a "no", nobody there, nobody in a minute, or a question that was already
+ * waiting (one question at a time, so the second wish of a phone is turned down without pretending the person said no).
+ */
+export type ConfirmAnswer = 'yes' | 'no' | 'nobody' | 'timeout' | 'busy';
 
 /** The program that holds the phones' connections and the sessions they work in. */
 export class RemoteHost {
@@ -390,7 +394,7 @@ export class RemoteHost {
   private async handle(ctx: PeerCtx, m: string, p: any): Promise<any> {
     switch (m) {
       case 'hello': {
-        ctx.profile = { name: typeof p.name === 'string' ? p.name.slice(0, 60) : undefined, memory: p.memory === true };
+        ctx.profile = { name: typeof p.name === 'string' ? plainLine(p.name, 60) : undefined, memory: p.memory === true };
         for (const s of ctx.attached) void s.worker.call('profile', this.profileFor(s)).catch(() => null);
         return { host: this.hostInfo(), sessions: this.openSessions() };
       }
@@ -404,6 +408,10 @@ export class RemoteHost {
       case 'providers.list': return this.listProviders();
       case 'provider.add': {
         const name = String(p.name ?? '').trim();
+        // What cannot be added is not worth a question at the computer: the person is asked about things that will happen.
+        const url = checkBaseUrl(String(p.baseUrl ?? ''));
+        if (!url.ok) throw new Error(url.reason === 'scheme' ? 'The address must start with http:// or https://' : 'The address is not valid.');
+        if (!name) throw new Error('Give the provider a name.');
         await this.guard(ctx, {
           kind: 'provider',
           title: `Add the provider "${name}" to this computer?`,
@@ -420,7 +428,18 @@ export class RemoteHost {
         });
         return this.setProviderKey(p);
       }
-      case 'provider.remove': return this.removeProvider(String(p.id));
+      case 'provider.remove': {
+        const id = String(p.id ?? '');
+        // A provider that is not there is not a question for the person either.
+        if (!customProviders(await this.readConfig())[id]) throw new Error('No such provider.');
+        // The key cannot be read back from anywhere: deleting it is as final as saving a new one.
+        await this.guard(ctx, {
+          kind: 'provider',
+          title: `Remove the provider "${id}" and its API key from this computer?`,
+          lines: ['Its address and key are deleted from ~/.devxrc.json.'],
+        });
+        return this.removeProvider(id);
+      }
       case 'upload.begin': return this.uploadBegin(ctx, p);
       case 'upload.chunk': return this.uploadChunk(ctx, p);
       case 'upload.end': return this.uploadEnd(ctx, p);
@@ -434,6 +453,12 @@ export class RemoteHost {
         s.used = true;
         this.setMark(s.id, null);
         const files = await this.takeUploads(ctx, s, Array.isArray(p.files) ? p.files : []);
+        // A chat that runs in a terminal has no file block of the host's: its prompt reads `@path` mentions, so the files the
+        // phone sent become mentions in the text (they are already in the chat's folder, see takeUploads).
+        if (s.terminal && files.length > 0) {
+          const text = [String(p.text ?? '').trim(), ...files.map((f) => atMention(f.path))].filter((x) => x.length > 0).join('\n');
+          return s.worker.call('send', { text, files: [] });
+        }
         return s.worker.call('send', { text: String(p.text ?? ''), files });
       }
       case 'session.stop': return s.worker.call('stop');
@@ -445,13 +470,16 @@ export class RemoteHost {
       }
       case 'session.model': return s.worker.call('model', { provider: p.provider, model: String(p.model) });
       case 'session.effort': return s.worker.call('effort', { level: p.level ?? null });
-      case 'session.rename': { await s.worker.call('rename', { title: String(p.title ?? '') }); clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); return {}; }
+      // A title is shown on this computer too (the chat list of `devx remote status`): words, not escape sequences.
+      case 'session.rename': { await s.worker.call('rename', { title: plainLine(p.title, 200) }); clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); return {}; }
       case 'session.compact': return s.worker.call('compact', {}, 180_000);
       case 'session.undo': return s.worker.call('undo');
       case 'session.info': return s.worker.call('info');
       case 'session.tasks': return s.worker.call('tasks');
       case 'session.stopTask': return s.worker.call('stopTask', { id: p.id });
       case 'session.trust': {
+        // Nothing to ask about in a chat that lives in a terminal: the folder is trusted there or not (fail before the card).
+        if (s.terminal) throw new Error(TERMINAL_ONLY);
         // Trusting a folder lets its .devx.json set hooks (commands), autoApprove, baseUrl and the API key: a decision of
         // the person at this computer, as much as adding a provider.
         await this.guard(ctx, {
@@ -462,6 +490,8 @@ export class RemoteHost {
         return s.worker.call('trust');
       }
       case 'session.mcp': {
+        // The MCP servers of a chat that runs in a terminal are managed at that terminal: no card is shown for nothing.
+        if (s.terminal) throw new Error(TERMINAL_ONLY);
         const args = String(p.args ?? '');
         const sub = args.trim().split(/\s+/)[0]?.toLowerCase();
         // Adding a server means a program that will run on this computer: the person at a terminal says yes.
@@ -500,7 +530,12 @@ export class RemoteHost {
     const answer = await this.onConfirmRequest(question);
     if (answer === 'yes') return;
     this.log(`not allowed for the phone ${question.from} (${answer}): ${question.title}`);
-    throw new Error(answer === 'no' ? REFUSED_NO : answer === 'timeout' ? REFUSED_TIMEOUT : REFUSED_NOBODY);
+    throw new Error(
+      answer === 'no' ? REFUSED_NO
+        : answer === 'timeout' ? REFUSED_TIMEOUT
+        : answer === 'busy' ? REFUSED_BUSY
+        : REFUSED_NOBODY
+    );
   }
 
   private profileFor(s: OpenSession): { name?: string; memory?: boolean } {

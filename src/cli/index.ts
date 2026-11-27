@@ -12,7 +12,7 @@ import { Agent } from '../core/loop.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { getTools, getToolSource, lastPlanReady, resetPlanReady } from '../tools/index.js';
-import { CLIConsoleGuard, newPermissionMemory } from '../permissions/guard.js';
+import { CLIConsoleGuard, isCredentialStore, isPathOutsideCwd, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { globalSnapshotManager } from '../core/snapshot.js';
 import { MemoryManager, memoryForPrompt } from '../core/memory.js';
 import { startServer, stopServer, displayServerBanner } from './server.js';
@@ -36,7 +36,7 @@ import { MarkdownStreamer, renderMarkdown } from './markdown.js';
 import { SmoothStreamer } from './smooth.js';
 import { SLASH_COMMANDS as PROMPT_COMMANDS, askPrompt } from './prompt.js';
 import { loadPromptHistory, trimPromptHistoryFile } from './prompt_history.js';
-import { resolveAtMentions } from './files.js';
+import { MentionOptions, resolveAtMentions } from './files.js';
 import { runManualUpdate, runStartupUpdateCheck } from './update-screen.js';
 import { getTheme, setActiveTheme, getCurrentTheme, listThemes, findTheme, THEMES, ThemeDef } from './theme.js';
 import { runHeadlessMode } from './headless.js';
@@ -98,7 +98,7 @@ import { modelAcceptsImages } from '../core/vision.js';
 import { contextBreakdown } from '../core/context-stats.js';
 import { runUsagePanel } from './usage-panel.js';
 import { TurnComposer } from './typeahead.js';
-import { KNOWN_COMMANDS, LIVE_COMMANDS, pathExists, startsWithPath } from './slash.js';
+import { KNOWN_COMMANDS, LIVE_COMMANDS, isCommandLine, pathExists } from './slash.js';
 import { extendedKeysOff, normalizeKey, splitKeys } from './keys.js';
 import { LANGUAGES, getLanguage, setLanguage, t } from '../core/i18n.js';
 import { anthropicOnlyModels, cleanBaseUrl, formatFromBaseUrl, refreshFormats } from '../core/formats.js';
@@ -866,6 +866,27 @@ async function handleSettings(config: any): Promise<any> {
   return config;
 }
 
+/**
+ * Which files a mention may reach. A line typed at this computer may name any file its author can read; a line that came from
+ * a phone only what this chat works on: its folder, and nothing secret (a key in ~/.ssh, a .env, ~/.devxrc.json). The same rule
+ * as `media.resolve` on the host (see remote/runtime.ts): a name alone never hands over a key.
+ */
+function mentionOptions(fromPhone: boolean): MentionOptions | undefined {
+  if (!fromPhone) return undefined;
+  // The files a phone sent wait in <cwd>/.devx/uploads (see remote/host.ts): they are its own, and a chat that works in the home
+  // folder itself would otherwise count that folder as the settings folder of devx. A link out of it is out (realpath).
+  const real = (p: string) => { try { return fsSync.realpathSync(p); } catch { return p; } };
+  const uploads = real(path.join(process.cwd(), '.devx', 'uploads'));
+  return {
+    allow: (p) => {
+      const r = real(p);
+      if (r === uploads || r.startsWith(uploads + path.sep)) return true;
+      // The checks are about the file the name leads to, not the name: `notes.txt` may be a link to a .env.
+      return !isPathOutsideCwd(r) && !isCredentialStore(r) && !isSecretFile(r);
+    },
+  };
+}
+
 export async function main() {
   // `devx remote ...`: the host that lets the phone app control devx on this computer (see remote/).
   if (process.argv[2] === 'remote') {
@@ -1503,8 +1524,10 @@ export async function main() {
     }
 
     if (!autoTriggerPrompt && pendingCommands.length > 0) autoTriggerPrompt = pendingCommands.shift()!;
-    // A phone wrote in this chat while the terminal waited: it is taken up as if it had been typed here.
-    if (!autoTriggerPrompt && link.hasPending()) autoTriggerPrompt = link.takeFirst()!;
+    // A phone wrote in this chat while the terminal waited: it is taken up as if it had been typed here. What came from a
+    // phone is a message and nothing else: a line that begins with "/" is not carried out as a command of this chat.
+    let fromPhone = false;
+    if (!autoTriggerPrompt && link.hasPending()) { autoTriggerPrompt = link.takeFirst()!; fromPhone = true; }
     link.sync(sessionManager.getSession().id, sessionManager.getSession().title, history.getMessages().some((m) => m.role === 'user'));
 
     let answer = '';
@@ -1552,8 +1575,9 @@ export async function main() {
           link.onWake = () => signal('wake');
           // A phone asked for something dangerous (an MCP server, an API key): the question is answered here.
           link.onConfirm = () => signal('confirm');
-          // It may have arrived while the agent worked: the prompt is open now, the question can be asked.
-          if (link.nextConfirm()) signal('confirm');
+          // It may have arrived while the agent worked: the prompt is open now, the question can be asked. Not at once, though:
+          // the prompt is still being built (its frame, the keys), and it has to close in an orderly way.
+          if (link.nextConfirm()) queueMicrotask(() => signal('confirm'));
           return () => {
             bg.off('change', onChange);
             bg.off('note', onNote);
@@ -1620,8 +1644,9 @@ export async function main() {
 
     if (!answer) continue;
 
-    // A message that begins with a path (/home/me/boot.img ...) is a message, not a command.
-    if (answer.startsWith('/') && !startsWithPath(answer, pathExists)) {
+    // A message that begins with a path (/home/me/boot.img ...) is a message, not a command. So is everything a phone wrote:
+    // the commands of a chat are typed at this computer (a phone has its own menu, and those requests are checked).
+    if (isCommandLine(answer, { fromPhone, exists: pathExists })) {
       const parts = answer.split(' ');
       let cmd = parts[0];
 
@@ -2160,7 +2185,7 @@ export async function main() {
     // News from a background task is output of a program, not a message of the user: no @file in it is read.
     const { text: cleanAnswer, attachments, images, warnings: attachWarnings } = wakeNotes
       ? { text: answer, attachments: [], images: [], warnings: [] as string[] }
-      : await resolveAtMentions(answer);
+      : await resolveAtMentions(answer, mentionOptions(fromPhone));
     for (const warning of attachWarnings) log.warn(warning);
     let finalContent = cleanAnswer;
 
@@ -2590,8 +2615,8 @@ export async function main() {
     const onResize = () => composer.onResize();
 
     /** What a queued message becomes in the conversation: its @files and images are attached like in a normal prompt. */
-    const queuedToMessage = async (text: string): Promise<Message> => {
-      const resolved = await resolveAtMentions(text);
+    const queuedToMessage = async (text: string, fromPhone = false): Promise<Message> => {
+      const resolved = await resolveAtMentions(text, mentionOptions(fromPhone));
       let content = resolved.text;
       if (resolved.attachments.length > 0) {
         const blocks = resolved.attachments.map(a => `[Attached file: ${a.path}]\n\`\`\`\n${a.content}\n\`\`\``).join('\n\n');
@@ -2625,7 +2650,10 @@ export async function main() {
 
     try {
       for await (const event of agent.run(abortController.signal, {
-        takePending: async () => Promise.all([...composer.takeQueued(), ...link.takeAll()].map(queuedToMessage)),
+        takePending: async () => Promise.all([
+          ...composer.takeQueued().map((text) => queuedToMessage(text)),
+          ...link.takeAll().map((text) => queuedToMessage(text, true)),
+        ]),
         hasPending: () => composer.hasQueued() || link.hasPending(),
         takeNotes: () => bg.takeNotes(),
         hasNotes: () => bg.hasNotes(),

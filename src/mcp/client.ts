@@ -75,6 +75,8 @@ export class MCPClient {
     const failed = new Promise<never>((_, reject) => {
       this.process!.once('error', (err) => reject(new Error(`Failed to start MCP server "${this.name}": ${err.message}`)));
     });
+    // The same reason as for the handshake below: an error that arrives after the race is lost has nobody to go to.
+    failed.catch(() => {});
 
     this.process.stdout?.on('data', (data) => {
       this.handleStdout(data.toString());

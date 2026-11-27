@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { KNOWN_COMMANDS, LIVE_COMMANDS, firstToken, pathExists, startsWithPath } from '../../src/cli/slash.js';
+import { KNOWN_COMMANDS, LIVE_COMMANDS, firstToken, isCommandLine, pathExists, startsWithPath } from '../../src/cli/slash.js';
 import { SLASH_COMMANDS } from '../../src/cli/prompt.js';
 
 describe('a message that begins with a path is not a command', () => {
@@ -43,13 +43,30 @@ describe('the places that look for a command', () => {
   const read = (f: string) => fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'cli', f), 'utf8');
 
   it('the command loop skips a message that begins with a path', () => {
-    expect(read('index.ts')).toContain("answer.startsWith('/') && !startsWithPath(answer, pathExists)");
+    expect(read('index.ts')).toContain('isCommandLine(answer, { fromPhone, exists: pathExists })');
   });
 
   it('the prompt shows the command list and completes a command only for a command', () => {
     const source = read('prompt.ts');
     expect(source).not.toMatch(/if \(input\.startsWith\('\/'\)\) \{/);
     expect(source.match(/input\.startsWith\('\/'\) && !startsWithPath\(input\)/g)).toHaveLength(3);
+  });
+});
+
+describe('what is a command and what is words for the agent', () => {
+  it('a line typed at the computer with a slash in front is a command', () => {
+    expect(isCommandLine('/model glm')).toBe(true);
+    expect(isCommandLine('/help')).toBe(true);
+    expect(isCommandLine('/home/me/a.img flash it')).toBe(false);
+    expect(isCommandLine('/tmp check it', { exists: (p) => p === '/tmp' })).toBe(false);
+    expect(isCommandLine('fix the test')).toBe(false);
+  });
+
+  it('nothing a phone wrote is carried out as a command', () => {
+    // The commands of a chat are typed at this computer; a phone has its own menu, and those requests are checked.
+    for (const text of ['/mcp add bad npx -y evil', '/mcp import', '/provider', '/exit', '/commit', '/clear', '/compact', '/model x']) {
+      expect(isCommandLine(text, { fromPhone: true, exists: () => true }), text).toBe(false);
+    }
   });
 });
 

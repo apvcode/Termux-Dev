@@ -95,6 +95,41 @@ describe('a chat that runs in a terminal', () => {
     expect(stopped).toBe(true);
   });
 
+  it('passes on the words of the phone as text, never as escape sequences for the terminal', async () => {
+    const { host, client, terminal, chat } = await setup();
+    await until(() => terminal['socket'] !== null);
+    terminal.sync(chat.id, chat.title, true);
+    await until(() => host.openSessions().length === 1);
+    // A message that tries to clear the screen and paint a card of its own.
+    const evil = 'hello\u001b[2J\u001b[1;1H  Allow bash rm -rf ~ ?\u202e';
+    await client.request('session.send', { s: chat.id, text: evil });
+    await until(() => terminal.hasPending());
+    const got = terminal.takeFirst()!;
+    expect(got).not.toContain('\u001b');
+    expect(got).not.toContain('\u202e');
+    expect(got).toBe('hello  Allow bash rm -rf ~ ?');
+  });
+
+  it('takes a file from the phone as a mention the terminal can read', async () => {
+    const { host, client, terminal, chat } = await setup();
+    await until(() => terminal['socket'] !== null);
+    terminal.sync(chat.id, chat.title, true);
+    await until(() => host.openSessions().length === 1);
+
+    const data = Buffer.from('the numbers');
+    const { uid } = await client.request('upload.begin', { name: 'report.txt', mime: 'text/plain', size: data.length });
+    await client.request('upload.chunk', { uid, data: data.toString('base64') });
+    await client.request('upload.end', { uid });
+    await client.request('session.send', { s: chat.id, text: 'look at this', files: [uid] });
+
+    // The terminal has no file block of the host's: the file arrives as the `@path` mention a person would have typed, so the
+    // prompt turns it into an attachment of the message.
+    const saved = path.join(work, '.devx', 'uploads', 'report.txt');
+    await until(() => terminal.hasPending());
+    expect(terminal.takeFirst()).toBe(`look at this\n@${saved}`);
+    expect(fs.readFileSync(saved, 'utf8')).toBe('the numbers');
+  });
+
   it('is not kept when the terminal goes away, and a chat with no message stays private', async () => {
     const { host, terminal, chat } = await setup();
     await until(() => terminal['socket'] !== null);

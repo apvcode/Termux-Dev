@@ -61,8 +61,9 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
   };
 
   host.onConfirmRequest = (r: ConfirmRequest) => {
-    // A second question while one waits: the person answers one thing at a time, so this one is turned down.
-    if (pendingConfirm) return Promise.resolve<ConfirmAnswer>('no');
+    // A second question while one waits: the person answers one thing at a time, so this one is turned down. It is not a "no"
+    // by the person (saying so would be a lie): the phone is told that the computer is busy with another question.
+    if (pendingConfirm) return Promise.resolve<ConfirmAnswer>('busy');
     const id = nextConfirmId++;
     const sockets = [...terminals].filter((s) => !s.destroyed);
     if (sockets.length === 0) return Promise.resolve<ConfirmAnswer>('nobody');

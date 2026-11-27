@@ -28,6 +28,16 @@ export function pathExists(path: string): boolean {
   }
 }
 
+/**
+ * Is this line a command of the chat, or words for the agent? A message that came from a phone is never a command: the
+ * commands are typed at the computer (the phone has its own menu, and what it asks goes through requests that are checked),
+ * so a text with a slash in front of it reaches the agent as it is.
+ */
+export function isCommandLine(text: string, opts: { fromPhone?: boolean; exists?: (path: string) => boolean } = {}): boolean {
+  if (opts.fromPhone) return false;
+  return text.startsWith('/') && !startsWithPath(text, opts.exists);
+}
+
 /** Every command the command loop knows (a custom command of the project is found separately). */
 export const KNOWN_COMMANDS = [
   '/new', '/reset', '/resume', '/session', '/sessions', '/history',

@@ -28,6 +28,40 @@ const closers: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const c of closers.splice(0).reverse()) await c(); });
 const until = async (check: () => boolean, ms = 3000) => { for (let i = 0; i < ms / 20 && !check(); i++) await new Promise((r) => setTimeout(r, 20)); };
 
+/**
+ * A person at a terminal, working in a chat: every question the host shows is answered with `answer` (true = yes). `null`
+ * is somebody who reads the question and does not touch it.
+ */
+async function terminalAt(host: RemoteHost, store: any, answer: boolean | null | ((q: any) => boolean) = true) {
+  const control = serveControl(host, () => {}, store.dir);
+  closers.push(() => control.close());
+  const socket = net.connect(path.join(store.dir, 'control.sock'));
+  await new Promise<void>((r) => socket.once('connect', r));
+  socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
+  const seen: any[] = [];
+  let buf = '';
+  socket.on('data', (d) => {
+    buf += d.toString();
+    let i: number;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const raw = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (!raw.trim()) continue;
+      try {
+        const msg = JSON.parse(raw);
+        seen.push(msg);
+        if (msg.ev === 'confirm-request') {
+          const ok = typeof answer === 'function' ? answer(msg) : answer;
+          if (ok !== null) socket.write(JSON.stringify({ cmd: 'confirm-decision', qid: msg.id, ok }) + '\n');
+        }
+      } catch {}
+    }
+  });
+  closers.push(() => socket.destroy());
+  await until(() => host.openSessions().length === 1);
+  return { seen, socket };
+}
+
 function echoProvider(): LLMProvider {
   return {
     id: 'echo',
@@ -363,8 +397,61 @@ describe('host', () => {
     });
     closers.push(() => socket.destroy());
     await until(() => host.openSessions().length === 1);
-    // The terminal hears the question and says no: the mcp add goes no further, and the phone knows who said no.
-    await expect(client.request('session.mcp', { s: host.openSessions()[0].id, args: 'add bad npx -y evil' })).rejects.toThrow(/the person at the computer said no/);
+    // The terminal hears the question and says no: nothing is saved, and the phone knows who said no (not a timeout).
+    await expect(client.request('provider.add', { name: 'Refused', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-6' })).rejects.toThrow(/the person at the computer said no/);
+  });
+
+  it('removes a provider only with a yes from the terminal, because its key cannot come back', async () => {
+    // Nobody at a terminal: the config is not touched at all.
+    const alone = await setup();
+    const before = fs.readFileSync(process.env.DEVX_CONFIG_PATH!, 'utf8');
+    await expect(alone.client.request('provider.remove', { id: 'custom-my-gateway' })).rejects.toThrow(/no devx terminal/);
+    expect(fs.readFileSync(process.env.DEVX_CONFIG_PATH!, 'utf8')).toBe(before);
+
+    const { client, host, store } = await setup();
+    const at = await terminalAt(host, store);
+    const added = await client.request('provider.add', { name: 'To Remove', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-3' });
+    const removed = await client.request('provider.remove', { id: added.id });
+    expect(removed.removed).toBe(true);
+    const titles = at.seen.filter((m) => m.ev === 'confirm-request').map((m) => m.title);
+    expect(titles).toEqual(expect.arrayContaining([expect.stringContaining('Remove the provider "custom-to-remove"')]));
+    const list = await client.request('providers.list');
+    expect(list.providers.some((p: any) => p.id === added.id)).toBe(false);
+  });
+
+  it('asks the person nothing about what the terminal alone can change', async () => {
+    const { store, host, client } = await setup();
+    // The chat lives in the terminal: its MCP servers and its trust are decided there, so no card is shown for a wish that
+    // could not be carried out anyway.
+    const at = await terminalAt(host, store);
+    const s = host.openSessions()[0].id;
+    await expect(client.request('session.mcp', { s, args: 'add bad npx -y evil' })).rejects.toThrow(/open in the terminal/);
+    await expect(client.request('session.trust', { s })).rejects.toThrow(/open in the terminal/);
+    expect(at.seen.filter((m) => m.ev === 'confirm-request')).toHaveLength(0);
+  });
+
+  it('does not ask the person about something that cannot happen', async () => {
+    const { store, host, client } = await setup();
+    const at = await terminalAt(host, store);
+    // A bad address, an empty name, a provider that does not exist: no card, just the reason.
+    await expect(client.request('provider.add', { name: 'x', baseUrl: 'ftp://nope' })).rejects.toThrow(/http/);
+    await expect(client.request('provider.add', { name: '  ', baseUrl: 'https://gw.example.com/v1' })).rejects.toThrow(/name/);
+    await expect(client.request('provider.remove', { id: 'custom-never-existed' })).rejects.toThrow(/No such provider/);
+    expect(at.seen.filter((m) => m.ev === 'confirm-request')).toHaveLength(0);
+  });
+
+  it('turns down a second question while one waits, and says the computer is busy with it', async () => {
+    const { store, host, client } = await setup();
+    // The person reads the first question and leaves it waiting: a second one is not even shown.
+    const at = await terminalAt(host, store, null);
+    const first = client.request('provider.add', { name: 'Waiting', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-4' });
+    await until(() => at.seen.some((m) => m.ev === 'confirm-request'));
+    await expect(client.request('provider.key', { id: 'openai', apiKey: 'sk-5' })).rejects.toThrow(/already asking/);
+    expect(at.seen.filter((m) => m.ev === 'confirm-request')).toHaveLength(1);
+    // The first one is still alive: answering it now carries it out.
+    const q = at.seen.find((m) => m.ev === 'confirm-request');
+    at.socket.write(JSON.stringify({ cmd: 'confirm-decision', qid: q.id, ok: true }) + '\n');
+    await expect(first).resolves.toMatchObject({ id: 'custom-waiting' });
   });
 
   it('refuses the "Everything" mode from a phone', async () => {

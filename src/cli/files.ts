@@ -64,7 +64,15 @@ export interface ResolvedMentions {
   warnings: string[];
 }
 
-export async function resolveAtMentions(text: string): Promise<ResolvedMentions> {
+export interface MentionOptions {
+  /**
+   * Which files a mention may reach. A message typed here reaches anything its author can read; a message from a phone only
+   * what this chat works on (its folder, and nothing secret), the same rule as `media.resolve` (see remote/runtime.ts).
+   */
+  allow?: (resolvedPath: string) => boolean;
+}
+
+export async function resolveAtMentions(text: string, opts: MentionOptions = {}): Promise<ResolvedMentions> {
   // @path, or @"path with spaces" for a path that has unusual characters
   const mentionRegex = /@(?:"([^"\n]+)"|([a-zA-Z0-9_\-./\u0400-\u04FF]+))/g;
   const attachments: Array<{ path: string; content: string }> = [];
@@ -79,6 +87,7 @@ export async function resolveAtMentions(text: string): Promise<ResolvedMentions>
 
     if (seenPaths.has(resolved)) continue;
     seenPaths.add(resolved);
+    if (opts.allow && !opts.allow(resolved)) continue;
 
     if (fsSync.existsSync(resolved)) {
       try {

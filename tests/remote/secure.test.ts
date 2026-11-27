@@ -72,6 +72,25 @@ describe('crypto', () => {
 });
 
 describe('handshake', () => {
+  it('takes the name of a phone as plain words, since this computer shows it', async () => {
+    // The name is printed by `devx remote pair` before the person says yes, by `devx remote status` and in the log: an escape
+    // sequence in it would be a command for the terminal of this computer.
+    const h = makeHost();
+    const asked: string[] = [];
+    h.hooks.askPair = async (r) => { asked.push(r.name); return true; };
+    const did = crypto.randomBytes(16).toString('hex');
+    const token = crypto.randomBytes(16);
+    h.tokens.add(token.toString('hex'));
+    const [c1, s1] = pipe();
+    acceptLink(s1, h.hooks);
+    await connectLink(c1, { identity: newIdentity(), did, hostPub: h.identity.pub, pair: { token, name: 'Evil\u001b[2J\u202e .txt' } });
+    expect(asked[0]).not.toContain('\u001b');
+    expect(asked[0]).not.toContain('\u202e');
+    // The whole sequence goes with its ESC: what is left is the words the name had.
+    expect(asked[0]).toBe('Evil .txt');
+    expect(h.devices.get(did)?.name).toBe('Evil .txt');
+  });
+
   it('pairs a new phone, then lets it back in without a token', async () => {
     const h = makeHost();
     const phone = newIdentity();

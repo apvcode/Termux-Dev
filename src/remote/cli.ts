@@ -9,6 +9,7 @@ import qrcode from 'qrcode-terminal';
 import { ControlClient } from './control.js';
 import { RemoteStore, remoteDir } from './store.js';
 import { autostartOn, autostartPlan, disableAutostart, enableAutostart } from './autostart.js';
+import { plainLine } from '../core/plain-text.js';
 
 const HELP = `
 ${pc.bold('devx remote')}: control devx on this computer from the devx app on your phone
@@ -64,10 +65,11 @@ function printStatus(s: any): void {
   console.log(`  ${pc.dim('direct')}     ${s.port ? s.addresses.map((a: string) => a).join(', ') || `port ${s.port}` : pc.yellow('off (port in use)')}`);
   const relay = s.relay as Array<{ url: string; connected: boolean }>;
   console.log(`  ${pc.dim('relay')}      ${relay.length === 0 ? 'off' : relay.map((r) => `${r.connected ? pc.green('●') : pc.red('○')} ${r.url.replace(/^wss?:\/\//, '')}`).join('  ')}`);
-  console.log(`  ${pc.dim('phones')}     ${s.devices.length === 0 ? pc.dim('none yet: devx remote pair') : s.devices.map((d: any) => `${d.name}${s.connected.some((c: any) => c.did === d.did) ? pc.green(' (connected)') : pc.dim(` (${ago(d.lastSeen)})`)}`).join(', ')}`);
+  console.log(`  ${pc.dim('phones')}     ${s.devices.length === 0 ? pc.dim('none yet: devx remote pair') : s.devices.map((d: any) => `${plainLine(d.name, 40)}${s.connected.some((c: any) => c.did === d.did) ? pc.green(' (connected)') : pc.dim(` (${ago(d.lastSeen)})`)}`).join(', ')}`);
   if (s.sessions.length > 0) {
     console.log(`  ${pc.dim('sessions')}`);
-    for (const x of s.sessions) console.log(`    ${x.running ? pc.green('●') : pc.dim('○')} ${x.title ?? x.id}  ${pc.dim(x.cwd)}`);
+    // Text that devx did not write itself (a title the model made, a phone's name) is drawn as words only.
+    for (const x of s.sessions) console.log(`    ${x.running ? pc.green('●') : pc.dim('○')} ${plainLine(x.title || x.id, 120)}  ${pc.dim(x.cwd)}`);
   }
   console.log();
 }
@@ -85,13 +87,13 @@ async function pair(): Promise<number> {
     c.onEvent = async (e) => {
       if (e.ev !== 'pair-request') return;
       const sas = `${e.sas.slice(0, 3)} ${e.sas.slice(3)}`;
-      console.log(`\n  ${pc.bold(e.name)} wants to connect ${pc.dim(`(${e.via === 'relay' ? 'through the relay' : 'directly'})`)}`);
+      console.log(`\n  ${pc.bold(plainLine(e.name, 40))} wants to connect ${pc.dim(`(${e.via === 'relay' ? 'through the relay' : 'directly'})`)}`);
       console.log(`  The phone must show this number: ${pc.bold(pc.cyan(sas))}`);
       const answer = await ask('  Is it the same? Allow this phone? [y/N] ');
       const ok = /^y(es)?$/i.test(answer);
       await c.call('pair-decision', { ok });
       clearTimeout(timer);
-      console.log(ok ? `\n  ${pc.green('✓')} ${e.name} is paired.\n` : `\n  ${pc.dim('Refused.')}\n`);
+      console.log(ok ? `\n  ${pc.green('✓')} ${plainLine(e.name, 40)} is paired.\n` : `\n  ${pc.dim('Refused.')}\n`);
       c.close();
       resolve(ok ? 0 : 1);
     };
@@ -128,7 +130,7 @@ export async function runRemoteCli(args: string[]): Promise<number> {
         c?.close();
         if (list.length === 0) { console.log('\n  No phones are paired. Add one with: devx remote pair\n'); return 0; }
         console.log();
-        for (const d of list) console.log(`  ${pc.bold(d.name)}  ${pc.dim(d.did.slice(0, 8))}  added ${ago(d.addedAt)}, last seen ${ago(d.lastSeen)}`);
+        for (const d of list) console.log(`  ${pc.bold(plainLine(d.name, 40))}  ${pc.dim(d.did.slice(0, 8))}  added ${ago(d.addedAt)}, last seen ${ago(d.lastSeen)}`);
         console.log();
         return 0;
       }

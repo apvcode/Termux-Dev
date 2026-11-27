@@ -236,7 +236,10 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       render();
     };
     process.stdout.on('resize', onResize);
-    const unsubscribeOwner = opts.subscribe?.((kind) => {
+    // Declared before the owner is asked to subscribe: it may signal at once (a phone's question was already waiting when
+    // the prompt opened), and the signal closes the prompt, whose cleanup() lets go of the subscription.
+    let unsubscribeOwner: () => void = () => {};
+    unsubscribeOwner = opts.subscribe?.((kind) => {
       if (disposed) return;
       if (kind === 'redraw') {
         render();
@@ -247,7 +250,9 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       else process.stdout.write(`\x1b[0m\r\x1b[2K`);
       cleanup();
       resolve(kind === 'confirm' ? `__CONFIRM__:${input}` : `__WAKE__:${input}`);
-    });
+    }) ?? (() => {});
+    // Signalled while it was handing over its subscription: cleanup() had only the empty one, so the owner is let go of now.
+    if (disposed) unsubscribeOwner();
 
     /** Up / down inside a text that wraps onto several rows; false when there is no row to go to (history takes over). */
     function moveInInput(dir: -1 | 1): boolean {
@@ -617,11 +622,14 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       process.stdout.write(`\r\x1b[${renderCursorCol}C`);
     }
 
-    render();
+    // The owner may have closed the prompt already (a signal during subscribe): then nothing is drawn and no key is taken.
+    if (!disposed) render();
 
+    /** Gives the terminal back: once only (a signal from the owner and a key pressed at the same moment must not do it twice). */
     function cleanup() {
+      if (disposed) return;
       disposed = true;
-      unsubscribeOwner?.();
+      unsubscribeOwner();
       if (process.stdout.isTTY) {
         process.stdout.write('\x1b[?2004l' + extendedKeysOff());
       }
@@ -1021,6 +1029,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       render();
     }
 
-    process.stdin.on('data', onData);
+    // A prompt that was closed while it was being built takes no keys (its listener would otherwise stay for good).
+    if (!disposed) process.stdin.on('data', onData);
   });
 }

@@ -126,8 +126,11 @@ export class SessionRuntime {
       // The phone may look at what this chat works on: a file of its folder, or one a tool of this chat already showed.
       // Secrets are never handed over on a name alone (a key in ~/.ssh, a .env, .devxrc.json), and neither is the rest of
       // the computer: what the chat showed, or the folder it works in.
+      // The checks are about the file the name leads to: `notes.txt` inside the folder may be a link to a .env, and the
+      // phone would be given the key, not the notes.
       const known = this.media.has(ref.id);
-      if (!known && (isCredentialStore(ref.path) || isSecretFile(ref.path))) return { path: String(p), error: 'a secret file is not shown to a phone' };
+      const real = (() => { try { return fsSync.realpathSync(ref.path); } catch { return ref.path; } })();
+      if (!known && (isCredentialStore(real) || isSecretFile(real))) return { path: String(p), error: 'a secret file is not shown to a phone' };
       if (!known && !insideFolder(this.opts.cwd, ref.path)) return { path: String(p), error: 'only a file of this chat\'s folder can be shown' };
       this.media.set(ref.id, ref);
       return { path: String(p), ...publicMedia(ref) };

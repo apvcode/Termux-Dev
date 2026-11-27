@@ -3,6 +3,7 @@ import {
   CLIENT_SIG_LABEL, HOST_SIG_LABEL, Identity, Opener, PROTOCOL_VERSION, Sealer, deriveKeys, newEphemeral, sameSecret,
   sha256, sign, verify,
 } from './crypto.js';
+import { plainLine } from '../core/plain-text.js';
 
 /**
  * A Link carries whole messages (bytes) between the phone and the PC and knows nothing about them:
@@ -161,7 +162,8 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
       const spk = Buffer.from(String(auth.pair.spk), 'base64');
       if (!hooks.checkToken(token)) { sendEnc({ k: 'denied', why: 'token' }); return setTimeout(die, 50); }
       if (!verify(spk, signed, sig)) return deny('bad signature');
-      name = String(auth.pair.name || 'Phone').slice(0, 40);
+      // The name is shown on this computer (the pairing question, the list of phones, the log): words, not escapes.
+      name = plainLine(auth.pair.name, 40) || 'Phone';
       // The person on the PC may take a while to decide: the handshake timer is paused.
       clearTimeout(timer);
       const ok = await hooks.askPair({ did, name, pub: spk, sas, via: link.kind });
