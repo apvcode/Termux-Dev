@@ -521,9 +521,11 @@
     <string name="remote_empty_body">Connect this phone to the computer where devx runs. Then you can start tasks, answer questions and approve actions from anywhere.</string>
     <string name="remote_empty_title">Control devx on your computer</string>
     <string name="remote_err_generic">Something went wrong.</string>
+    <string name="remote_err_no_terminal">Nobody at the computer could confirm it. Open devx there.</string>
     <string name="remote_err_nobody">Nobody confirmed it at the computer in time.</string>
     <string name="remote_err_refused">The computer refused this phone.</string>
     <string name="remote_err_removed">This phone was removed on the computer. Add it again.</string>
+    <string name="remote_err_said_no">The person at the computer said no.</string>
     <string name="remote_err_token">The code is used up or expired. Run devx remote pair again.</string>
     <string name="remote_err_unreachable">The computer does not answer. Is it on, and is devx remote running (devx remote start)?</string>
     <string name="remote_err_wrong_host">This is not the computer that was paired.</string>

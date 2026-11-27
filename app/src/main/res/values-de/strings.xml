@@ -496,9 +496,11 @@
     <string name="remote_empty_body">Verbinde dieses Handy mit dem Computer, auf dem devx läuft. Dann kannst du von überall Aufgaben starten, Fragen beantworten und Aktionen genehmigen.</string>
     <string name="remote_empty_title">Steuere devx auf deinem Computer</string>
     <string name="remote_err_generic">Etwas ist schiefgelaufen.</string>
+    <string name="remote_err_no_terminal">Niemand am Computer konnte es bestätigen. Öffne dort devx.</string>
     <string name="remote_err_nobody">Niemand hat es rechtzeitig am Computer bestätigt.</string>
     <string name="remote_err_refused">Der Computer hat dieses Handy abgelehnt.</string>
     <string name="remote_err_removed">Dieses Handy wurde auf dem Computer entfernt. Füge es erneut hinzu.</string>
+    <string name="remote_err_said_no">Die Person am Computer hat abgelehnt.</string>
     <string name="remote_err_token">Der Code ist aufgebraucht oder abgelaufen. Führe devx remote pair erneut aus.</string>
     <string name="remote_err_unreachable">Der Computer antwortet nicht. Ist er an und läuft devx remote (devx remote start)?</string>
     <string name="remote_err_wrong_host">Das ist nicht der Computer, der gekoppelt wurde.</string>

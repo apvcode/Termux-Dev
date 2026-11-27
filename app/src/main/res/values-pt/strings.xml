@@ -496,9 +496,11 @@
     <string name="remote_empty_body">Conecte este celular ao computador em que o devx roda. Assim você pode iniciar tarefas, responder perguntas e aprovar ações de qualquer lugar.</string>
     <string name="remote_empty_title">Controle o devx no seu computador</string>
     <string name="remote_err_generic">Algo deu errado.</string>
+    <string name="remote_err_no_terminal">Ninguém no computador pôde confirmar. Abra o devx lá.</string>
     <string name="remote_err_nobody">Ninguém confirmou no computador a tempo.</string>
     <string name="remote_err_refused">O computador recusou este celular.</string>
     <string name="remote_err_removed">Este celular foi removido no computador. Adicione-o de novo.</string>
+    <string name="remote_err_said_no">A pessoa no computador disse não.</string>
     <string name="remote_err_token">O código foi usado ou expirou. Execute devx remote pair novamente.</string>
     <string name="remote_err_unreachable">O computador não responde. Ele está ligado e o devx remote está rodando (devx remote start)?</string>
     <string name="remote_err_wrong_host">Este não é o computador que foi pareado.</string>

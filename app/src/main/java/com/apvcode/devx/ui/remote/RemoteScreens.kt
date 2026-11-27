@@ -353,16 +353,22 @@ fun PairScreen(onBack: () -> Unit, onDone: (String) -> Unit) {
 }
 
 @Composable
-internal fun friendly(raw: String): String {
+internal fun friendly(raw: String): String = friendlyText(LocalContext.current, raw)
+
+/** The same in a place that is not a composable (a notice written from a coroutine). */
+internal fun friendlyText(context: Context, raw: String): String {
     val r = raw.lowercase()
     return when {
-        "nobody answered" in r -> stringResource(R.string.remote_err_nobody)
-        "refused" in r -> stringResource(R.string.remote_err_refused)
-        "token" in r -> stringResource(R.string.remote_err_token)
-        "unknown device" in r || "removed" in r -> stringResource(R.string.remote_err_removed)
-        "not the one" in r -> stringResource(R.string.remote_err_wrong_host)
-        raw.isBlank() -> stringResource(R.string.remote_err_generic)
-        "no answer" in r || "timeout" in r || "does not answer" in r || "closed" in r || "no connection" in r -> stringResource(R.string.remote_err_unreachable)
+        // A wish of a phone that needs a yes at the computer: nobody there, nobody in a minute, or a plain no.
+        "no devx terminal" in r -> context.getString(R.string.remote_err_no_terminal)
+        "nobody answered" in r -> context.getString(R.string.remote_err_nobody)
+        "said no" in r -> context.getString(R.string.remote_err_said_no)
+        "refused" in r -> context.getString(R.string.remote_err_refused)
+        "token" in r -> context.getString(R.string.remote_err_token)
+        "unknown device" in r || "removed" in r -> context.getString(R.string.remote_err_removed)
+        "not the one" in r -> context.getString(R.string.remote_err_wrong_host)
+        raw.isBlank() -> context.getString(R.string.remote_err_generic)
+        "no answer" in r || "timeout" in r || "does not answer" in r || "closed" in r || "no connection" in r -> context.getString(R.string.remote_err_unreachable)
         else -> raw
     }
 }

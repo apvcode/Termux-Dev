@@ -496,9 +496,11 @@
     <string name="remote_empty_body">Connectez ce téléphone à l\'ordinateur où devx fonctionne. Vous pourrez alors lancer des tâches, répondre aux questions et approuver des actions de n\'importe où.</string>
     <string name="remote_empty_title">Contrôlez devx sur votre ordinateur</string>
     <string name="remote_err_generic">Une erreur s\'est produite.</string>
+    <string name="remote_err_no_terminal">Personne devant l\'ordinateur n\'a pu le confirmer. Ouvrez devx là-bas.</string>
     <string name="remote_err_nobody">Personne ne l\'a confirmé à temps sur l\'ordinateur.</string>
     <string name="remote_err_refused">L\'ordinateur a refusé ce téléphone.</string>
     <string name="remote_err_removed">Ce téléphone a été retiré sur l\'ordinateur. Ajoutez-le de nouveau.</string>
+    <string name="remote_err_said_no">La personne devant l\'ordinateur a dit non.</string>
     <string name="remote_err_token">Le code est épuisé ou a expiré. Relancez devx remote pair.</string>
     <string name="remote_err_unreachable">L\'ordinateur ne répond pas. Est-il allumé, et devx remote est-il lancé (devx remote start) ?</string>
     <string name="remote_err_wrong_host">Ce n\'est pas l\'ordinateur qui a été associé.</string>

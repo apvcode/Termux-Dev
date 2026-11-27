@@ -87,6 +87,7 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 
@@ -128,8 +129,10 @@ private fun ModeCard(icon: ImageVector, title: String, hint: String, selected: B
 private fun SlidingChoice(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().clip(CircleShape).background(DevxColors.CardInner).padding(4.dp)) {
         val w = maxWidth / options.size
-        val x by androidx.compose.animation.core.animateDpAsState(w * selected, spring(dampingRatio = 0.78f, stiffness = 420f), label = "thumb")
-        Box(Modifier.offset(x = x).size(width = w, height = 42.dp).clip(CircleShape).background(DevxColors.Accent))
+        // selected < 0 means nothing is chosen: there is no thumb, and every label has the plain colour.
+        val x by androidx.compose.animation.core.animateDpAsState(w * selected.coerceAtLeast(0), spring(dampingRatio = 0.78f, stiffness = 420f), label = "thumb")
+        val thumb by animateFloatAsState(if (selected < 0) 0f else 1f, tween(200), label = "thumb-alpha")
+        Box(Modifier.offset(x = x).size(width = w, height = 42.dp).clip(CircleShape).background(DevxColors.Accent).graphicsLayer { alpha = thumb })
         Row {
             options.forEachIndexed { i, label ->
                 val ink by animateColorAsState(if (i == selected) DevxColors.OnAccent else DevxColors.TextSecondary, tween(200), label = "ink")
@@ -175,6 +178,7 @@ private fun ContextGauge(used: Int, limit: Int) {
 fun RemoteControls(session: RemoteSession, conn: RemoteConnection, onDismiss: () -> Unit, onCommand: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val context = LocalContext.current
     val s = session.state
     if (s == null) { LaunchedEffect(Unit) { onDismiss() }; return }
     var info by remember { mutableStateOf<JSONObject?>(null) }
@@ -186,7 +190,10 @@ fun RemoteControls(session: RemoteSession, conn: RemoteConnection, onDismiss: ()
         info = runCatching { withContext(Dispatchers.IO) { session.info() } }.logged("remotesheets").getOrNull()
         tasks = runCatching { withContext(Dispatchers.IO) { session.tasks() } }.logged("remotesheets").getOrNull()?.let { a -> List(a.length()) { a.getJSONObject(it) } } ?: emptyList()
     }
-    fun act(block: suspend () -> Unit) { scope.launch { runCatching { block() }.logged("remotesheets") } }
+    // A step that the computer turned down (a mode it will not switch from here, a provider nobody confirmed) is said in the chat.
+    fun act(block: suspend () -> Unit) {
+        scope.launch { runCatching { block() }.onFailure { session.notice(friendlyText(context, it.message ?: ""), true) }.logged("remotesheets") }
+    }
 
     // It opens by rising from the bottom while the screen dims, and closes the same way backwards (or follows the finger down).
     var shown by remember { mutableStateOf(false) }
@@ -245,10 +252,12 @@ fun RemoteControls(session: RemoteSession, conn: RemoteConnection, onDismiss: ()
                     }
                     Stagger(1) {
                         Section(stringResource(R.string.remote_approvals)) {
-                            SlidingChoice(listOf(stringResource(R.string.remote_ask), stringResource(R.string.remote_auto), stringResource(R.string.remote_everything)), if (s.extra) 2 else if (s.yolo) 1 else 0) {
-                                act { when (it) { 0 -> session.setMode(yolo = false, extra = false); 1 -> session.setMode(yolo = true, extra = false); else -> session.setMode(yolo = true, extra = true) } }
+                            // Two steps only: "Everything" is switched on at the computer, never from a phone. A session that has it on keeps its warning line and shows neither step as chosen.
+                            val extraOn = s.extra
+                            SlidingChoice(listOf(stringResource(R.string.remote_ask), stringResource(R.string.remote_auto)), if (extraOn) -1 else if (s.yolo) 1 else 0) {
+                                act { session.setMode(yolo = it == 1, extra = false) }
                             }
-                            Text(when { s.extra -> stringResource(R.string.remote_everything_hint); s.yolo -> stringResource(R.string.remote_auto_hint); else -> stringResource(R.string.remote_ask_hint) }, style = DevxType.Caption, color = if (s.extra) DevxColors.Danger else DevxColors.TextSecondary, modifier = Modifier.padding(horizontal = 6.dp).animateContentSize())
+                            Text(when { extraOn -> stringResource(R.string.remote_everything_hint); s.yolo -> stringResource(R.string.remote_auto_hint); else -> stringResource(R.string.remote_ask_hint) }, style = DevxType.Caption, color = if (extraOn) DevxColors.Danger else DevxColors.TextSecondary, modifier = Modifier.padding(horizontal = 6.dp).animateContentSize())
                         }
                     }
                     Stagger(2) {

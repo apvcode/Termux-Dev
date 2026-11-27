@@ -225,7 +225,8 @@ fun RemoteChatScreen(hostId: String, sessionId: String, draftCwd: String? = null
         if (granted) openCamera() else Toast.makeText(context, R.string.camera_denied, Toast.LENGTH_LONG).show()
     }
 
-    fun notice(t: String, error: Boolean = false) = session.notice(t, error)
+    // A sentence from the computer ("Not allowed: ..." and the like) is shown in the reader's language when there is one.
+    fun notice(t: String, error: Boolean = false) = session.notice(if (error) friendlyText(context, t) else t, error)
 
     fun runCommand(line: String) {
         val cmd = line.trim().substringBefore(' ').lowercase()

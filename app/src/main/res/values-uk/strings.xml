@@ -496,9 +496,11 @@
     <string name="remote_empty_body">Підключіть цей телефон до комп\'ютера, де працює devx. Тоді ви зможете запускати завдання, відповідати на запитання й підтверджувати дії звідусіль.</string>
     <string name="remote_empty_title">Керуйте devx на своєму комп\'ютері</string>
     <string name="remote_err_generic">Щось пішло не так.</string>
+    <string name="remote_err_no_terminal">Підтвердити не було кому. Відкрийте devx на комп\'ютері.</string>
     <string name="remote_err_nobody">Ніхто не підтвердив це на комп\'ютері вчасно.</string>
     <string name="remote_err_refused">Комп\'ютер відхилив цей телефон.</string>
     <string name="remote_err_removed">Цей телефон видалено на комп\'ютері. Додайте його знову.</string>
+    <string name="remote_err_said_no">Людина за комп\'ютером відмовила.</string>
     <string name="remote_err_token">Код використано або він застарів. Запустіть devx remote pair ще раз.</string>
     <string name="remote_err_unreachable">Комп\'ютер не відповідає. Він увімкнений, і devx remote запущено (devx remote start)?</string>
     <string name="remote_err_wrong_host">Це не той комп\'ютер, що був сполучений.</string>

@@ -317,8 +317,9 @@ class RemoteSession(val conn: RemoteConnection, initialId: String, private val s
     suspend fun answerPermission(permId: String, answer: String) { conn.call("perm.answer", obj("id" to permId, "answer" to answer)) }
     suspend fun answerQuestions(askId: String, answers: List<String?>) { conn.call("ask.answer", obj("id" to askId, "answers" to JSONArray().also { a -> answers.forEach { a.put(it ?: JSONObject.NULL) } })) }
     suspend fun decidePlan(planId: String, choice: String) { conn.call("plan.decide", obj("id" to planId, "choice" to choice)) }
+    /** `extra` is only ever turned off from here: the computer refuses to switch it on from a phone. */
     suspend fun setMode(plan: Boolean? = null, yolo: Boolean? = null, extra: Boolean? = null) {
-        conn.call("session.mode", obj().also { o -> plan?.let { o.put("plan", it) }; yolo?.let { o.put("yolo", it) }; extra?.let { o.put("extra", it) } })
+        conn.call("session.mode", obj().also { o -> plan?.let { o.put("plan", it) }; yolo?.let { o.put("yolo", it) }; if (extra == false) o.put("extra", false) })
     }
     suspend fun setModel(provider: String?, model: String) { conn.call("session.model", obj("provider" to provider, "model" to model)) }
     suspend fun setEffort(level: String?) { conn.call("session.effort", obj("level" to level)) }

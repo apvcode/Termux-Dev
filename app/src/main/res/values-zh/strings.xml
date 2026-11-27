@@ -496,9 +496,11 @@
     <string name="remote_empty_body">将这部手机连接到运行 devx 的电脑。之后你可以随时随地启动任务、回答问题并批准操作。</string>
     <string name="remote_empty_title">在你的电脑上控制 devx</string>
     <string name="remote_err_generic">出了点问题。</string>
+    <string name="remote_err_no_terminal">电脑上没有人能确认。请在电脑上打开 devx。</string>
     <string name="remote_err_nobody">没有人在电脑上及时确认。</string>
     <string name="remote_err_refused">电脑拒绝了这部手机。</string>
     <string name="remote_err_removed">这部手机已在电脑上被移除。请重新添加。</string>
+    <string name="remote_err_said_no">电脑前的人拒绝了。</string>
     <string name="remote_err_token">代码已用完或已过期。请再次运行 devx remote pair。</string>
     <string name="remote_err_unreachable">电脑没有响应。它是否已开机，devx remote 是否在运行（devx remote start）？</string>
     <string name="remote_err_wrong_host">这不是之前配对的电脑。</string>

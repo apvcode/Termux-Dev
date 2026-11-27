@@ -496,9 +496,11 @@
     <string name="remote_empty_body">このスマートフォンをdevxが動作しているコンピューターに接続します。どこからでもタスクを開始し、質問に答え、操作を承認できます。</string>
     <string name="remote_empty_title">コンピューターのdevxを操作</string>
     <string name="remote_err_generic">問題が発生しました。</string>
+    <string name="remote_err_no_terminal">パソコンで確認できる人がいませんでした。そこで devx を開いてください。</string>
     <string name="remote_err_nobody">コンピューター側で時間内に誰も承認しませんでした。</string>
     <string name="remote_err_refused">コンピューターがこのスマートフォンを拒否しました。</string>
     <string name="remote_err_removed">このスマートフォンはコンピューター側で削除されました。もう一度追加してください。</string>
+    <string name="remote_err_said_no">パソコンの前の人が「いいえ」と言いました。</string>
     <string name="remote_err_token">コードが使用済みか期限切れです。devx remote pair をもう一度実行してください。</string>
     <string name="remote_err_unreachable">コンピューターが応答しません。電源は入っていて、devx remote は動いていますか(devx remote start)?</string>
     <string name="remote_err_wrong_host">ペアリングしたコンピューターではありません。</string>
