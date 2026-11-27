@@ -106,8 +106,13 @@ terminal (one that works in a chat, i.e. `hello` on the control socket) says yes
 
 The host shows the question to every terminal in this chat over the control socket: `{"ev":"confirm-request","id","kind":"mcp"|"provider","title","lines":[...],"from":"<phone name>"}`,
 and the first answer ends it: `{"cmd":"confirm-decision","qid":<id>,"ok":true|false}`; every terminal then gets `{"ev":"confirm-done","id","ok"}`.
-A second question while one waits, no terminal connected, or a minute without an answer is a **no**: the phone's request fails with
-`Not allowed: it needs a yes on the computer (a devx terminal open in this chat), and none was given.`
+Anything but a yes fails the phone's request, and the sentence it fails with says which no it was, so the phone can tell the three apart:
+
+| What happened | `err` of the failed request |
+| --- | --- |
+| the person answered no (also: a second question while one waits) | `Not allowed: the person at the computer said no.` |
+| no terminal in this chat, so nobody could answer | `Not allowed: no devx terminal is open in this chat, so nobody answered.` |
+| a minute passed without an answer | `Not allowed: nobody answered at the computer within a minute.` |
 
 `session.mode {extra:true}` ("Everything": no question at all) is refused outright: it is switched on only from the terminal. `extra:false`,
 `yolo` and `plan` go through as before.

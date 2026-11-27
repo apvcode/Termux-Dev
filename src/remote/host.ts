@@ -128,8 +128,13 @@ interface Upload {
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const IDLE_WORKER_MS = 10 * 60_000;
-/** What the phone gets when nobody at this computer said yes. */
-const REFUSED = 'Not allowed: it needs a yes on the computer (a devx terminal open in this chat), and none was given.';
+/**
+ * What the phone gets when the person at this computer did not say yes. Three kinds of "no", told apart so the phone can say
+ * which one happened: nobody there, nobody answering for a minute, a plain no.
+ */
+const REFUSED_NO = 'Not allowed: the person at the computer said no.';
+const REFUSED_NOBODY = 'Not allowed: no devx terminal is open in this chat, so nobody answered.';
+const REFUSED_TIMEOUT = 'Not allowed: nobody answered at the computer within a minute.';
 
 export interface HostOptions {
   workerFactory?: WorkerFactory;
@@ -165,6 +170,9 @@ export interface ConfirmRequest {
   from: string;
 }
 
+/** What the person at the computer answered: a "yes", a "no", nobody there, or nobody in a minute. */
+export type ConfirmAnswer = 'yes' | 'no' | 'nobody' | 'timeout';
+
 /** The program that holds the phones' connections and the sessions they work in. */
 export class RemoteHost {
   readonly store: RemoteStore;
@@ -182,9 +190,9 @@ export class RemoteHost {
   onPairRequest: (r: PairRequest) => Promise<boolean> = async () => false;
   /**
    * Who decides about a dangerous change a paired phone asks for (a program that becomes an MCP server, an API key in the
-   * config). Nobody at a terminal: refuse. Without it the phone's request fails with a plain "no".
+   * config). Nobody at a terminal: `nobody`. Without it the phone's request fails.
    */
-  onConfirmRequest: (r: ConfirmRequest) => Promise<boolean> = async () => false;
+  onConfirmRequest: (r: ConfirmRequest) => Promise<ConfirmAnswer> = async () => 'nobody';
   /** Something changed that the screens of `devx remote` may want to show. */
   onChange: () => void = () => {};
 
@@ -387,20 +395,20 @@ export class RemoteHost {
       case 'providers.list': return this.listProviders();
       case 'provider.add': {
         const name = String(p.name ?? '').trim();
-        if (!await this.confirm(ctx, {
+        await this.guard(ctx, {
           kind: 'provider',
           title: `Add the provider "${name}" to this computer?`,
           lines: [`address: ${String(p.baseUrl ?? '')}`, p.apiKey ? 'It saves an API key into ~/.devxrc.json.' : 'No API key.'],
-        })) throw new Error(REFUSED);
+        });
         return this.addProvider(p);
       }
       case 'provider.key': {
         const id = String(p.id ?? '');
-        if (!await this.confirm(ctx, {
+        await this.guard(ctx, {
           kind: 'provider',
           title: `Save the API key of "${id}" on this computer?`,
           lines: ['It goes into ~/.devxrc.json, in plain text.'],
-        })) throw new Error(REFUSED);
+        });
         return this.setProviderKey(p);
       }
       case 'provider.remove': return this.removeProvider(String(p.id));
@@ -441,11 +449,11 @@ export class RemoteHost {
         // Adding a server means a program that will run on this computer: the person at a terminal says yes.
         if (sub === 'add' || sub === 'import') {
           const [, name, command] = args.trim().split(/\s+/);
-          if (!await this.confirm(ctx, {
+          await this.guard(ctx, {
             kind: 'mcp',
             title: sub === 'import' ? 'Import the MCP servers of Claude Code into devx?' : `Add the MCP server "${name ?? ''}"?`,
             lines: sub === 'import' ? ['They are taken from ~/.claude.json and saved to ~/.devx/mcp.json.'] : [`command: ${[command, ...args.trim().split(/\s+/).slice(3)].join(' ')}`],
-          })) throw new Error(REFUSED);
+          });
         }
         return s.worker.call('mcp', { args }, 120_000);
       }
@@ -467,11 +475,12 @@ export class RemoteHost {
     return undefined;
   }
 
-  /** Asks the person at a terminal; a "no" (or nobody there) fails the phone's request with a sentence it can show. */
-  private async confirm(ctx: PeerCtx, r: Omit<ConfirmRequest, 'from'>): Promise<boolean> {
-    const ok = await this.onConfirmRequest({ ...r, from: ctx.name });
-    if (!ok) this.log(`refused from the phone ${ctx.name}: ${r.title}`);
-    return ok;
+  /** Asks the person at a terminal; anything but a "yes" fails the phone's request with a sentence it can show. */
+  private async guard(ctx: PeerCtx, r: Omit<ConfirmRequest, 'from'>): Promise<void> {
+    const answer = await this.onConfirmRequest({ ...r, from: ctx.name });
+    if (answer === 'yes') return;
+    this.log(`not allowed for the phone ${ctx.name} (${answer}): ${r.title}`);
+    throw new Error(answer === 'no' ? REFUSED_NO : answer === 'timeout' ? REFUSED_TIMEOUT : REFUSED_NOBODY);
   }
 
   private profileFor(s: OpenSession): { name?: string; memory?: boolean } {

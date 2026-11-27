@@ -277,8 +277,9 @@ describe('host', () => {
 
   it('refuses to add a provider or save a key when no terminal said yes', async () => {
     const { client } = await setup();
-    await expect(client.request('provider.add', { name: 'My Gateway', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-1' })).rejects.toThrow(/Not allowed/);
-    await expect(client.request('provider.key', { id: 'openai', apiKey: 'sk-2' })).rejects.toThrow(/Not allowed/);
+    // No terminal in the chat: the phone is told exactly that, not a plain "no".
+    await expect(client.request('provider.add', { name: 'My Gateway', baseUrl: 'https://gw.example.com/v1', apiKey: 'sk-1' })).rejects.toThrow(/no devx terminal/);
+    await expect(client.request('provider.key', { id: 'openai', apiKey: 'sk-2' })).rejects.toThrow(/no devx terminal/);
     const list = await client.request('providers.list');
     expect(list.providers.some((p: any) => p.id === 'custom-yes-gateway')).toBe(false);
   });
@@ -314,6 +315,33 @@ describe('host', () => {
     expect(add.id).toBe('custom-yes-gateway');
     expect(seen.some((m) => m.ev === 'confirm-request')).toBe(true);
     expect(seen.some((m) => m.ev === 'confirm-done')).toBe(true);
+  });
+
+  it('says the person said no when the terminal turns the phone down', async () => {
+    const { client, host, store } = await setup();
+    const control = serveControl(host, () => {}, store.dir);
+    closers.push(() => control.close());
+    const socket = net.connect(path.join(store.dir, 'control.sock'));
+    await new Promise<void>((r) => socket.once('connect', r));
+    socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
+    let buf = '';
+    socket.on('data', (d) => {
+      buf += d.toString();
+      let i: number;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const raw = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (!raw.trim()) continue;
+        try {
+          const msg = JSON.parse(raw);
+          if (msg.ev === 'confirm-request') socket.write(JSON.stringify({ cmd: 'confirm-decision', qid: msg.id, ok: false }) + '\n');
+        } catch {}
+      }
+    });
+    closers.push(() => socket.destroy());
+    await until(() => host.openSessions().length === 1);
+    // The terminal hears the question and says no: the mcp add goes no further, and the phone knows who said no.
+    await expect(client.request('session.mcp', { s: host.openSessions()[0].id, args: 'add bad npx -y evil' })).rejects.toThrow(/the person at the computer said no/);
   });
 
   it('refuses the "Everything" mode from a phone', async () => {

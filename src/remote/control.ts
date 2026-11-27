@@ -2,7 +2,7 @@ import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
-import { RemoteHost, PairRequest, ConfirmRequest } from './host.js';
+import { RemoteHost, PairRequest, ConfirmRequest, ConfirmAnswer } from './host.js';
 import { controlPipe, remoteDir } from './store.js';
 import { TerminalWorker } from './terminal-worker.js';
 import { DEVX_VERSION } from '../core/types.js';
@@ -39,8 +39,8 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
   let pairing: { socket: net.Socket; decide: ((ok: boolean) => void) | null } | null = null;
   // The terminals that work in a chat (their `hello` registered it): a dangerous wish of a phone is shown to all of them.
   const terminals = new Set<net.Socket>();
-  // One question at a time: the first terminal that answers decides, and nobody answering for a minute is a "no".
-  let pendingConfirm: { id: number; decide: ((ok: boolean) => void) | null } | null = null;
+  // One question at a time: the first terminal that answers decides, and nobody answering for a minute is a "timeout".
+  let pendingConfirm: { id: number; decide: ((a: ConfirmAnswer) => void) | null } | null = null;
   let nextConfirmId = 1;
 
   // A phone that tries several ways at once (each address, the relay) asks once, not once per way.
@@ -61,20 +61,20 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
   };
 
   host.onConfirmRequest = (r: ConfirmRequest) => {
-    // A second question while one waits: it gets its own "no", the person answers one thing at a time.
-    if (pendingConfirm) return Promise.resolve(false);
+    // A second question while one waits: the person answers one thing at a time, so this one is turned down.
+    if (pendingConfirm) return Promise.resolve<ConfirmAnswer>('no');
     const id = nextConfirmId++;
     const sockets = [...terminals].filter((s) => !s.destroyed);
-    if (sockets.length === 0) return Promise.resolve(false);
-    return new Promise<boolean>((resolve) => {
-      const decide = (ok: boolean) => {
+    if (sockets.length === 0) return Promise.resolve<ConfirmAnswer>('nobody');
+    return new Promise<ConfirmAnswer>((resolve) => {
+      const decide = (answer: ConfirmAnswer) => {
         if (!pendingConfirm || pendingConfirm.id !== id) return;
         pendingConfirm = null;
         clearTimeout(timer);
-        for (const s of sockets) write(s, { ev: 'confirm-done', id, ok });
-        resolve(ok);
+        for (const s of sockets) write(s, { ev: 'confirm-done', id, ok: answer === 'yes' });
+        resolve(answer);
       };
-      const timer = setTimeout(() => decide(false), 60_000);
+      const timer = setTimeout(() => decide('timeout'), 60_000);
       timer.unref();
       pendingConfirm = { id, decide };
       for (const s of sockets) write(s, { ev: 'confirm-request', id, kind: r.kind, title: r.title, lines: r.lines, from: r.from });
@@ -123,7 +123,7 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
           case 'pair-decision': pairing?.decide?.(msg.ok === true); return reply(true);
           case 'confirm-decision': {
             if (!pendingConfirm || Number(msg.qid) !== pendingConfirm.id) return reply(false, undefined, 'No question is waiting.');
-            pendingConfirm.decide?.(msg.ok === true);
+            pendingConfirm.decide?.(msg.ok === true ? 'yes' : 'no');
             return reply(true);
           }
           case 'revoke': {
