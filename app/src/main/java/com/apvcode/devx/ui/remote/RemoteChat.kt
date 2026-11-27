@@ -328,7 +328,10 @@ fun RemoteChatScreen(hostId: String, sessionId: String, draftCwd: String? = null
                 Rising(session.perm) { p -> PermissionCard(p) { answer -> scope.launch { runCatching { session.answerPermission(p.id, answer) }.logged("remotechat") } } }
                 Rising(session.ask) { a -> AskCardView(a) { answers -> scope.launch { runCatching { session.answerQuestions(a.id, answers) }.logged("remotechat") } } }
                 Rising(session.plan) { p -> PlanCardView(p) { choice -> scope.launch { runCatching { session.decidePlan(p.id, choice) }.logged("remotechat") } } }
-                if (state?.trusted == false) TrustBar { scope.launch { runCatching { session.trust() }.logged("remotechat") } }
+                if (state?.trusted == false) TrustBar {
+                    // The computer asks its person first: a "no" (or nobody there) is said here, not swallowed.
+                    scope.launch { runCatching { session.trust() }.onFailure { notice(it.message ?: "", true) }.logged("remotechat") }
+                }
                 CommandPalette(palette) { cmd ->
                     if (cmd in setOf("/compact", "/new", "/clear", "/plan", "/agent", "/model", "/usage", "/undo", "/tasks", "/mcp", "/mcp import", "/mcp reload")) { text = ""; runCommand(cmd) } else text = "$cmd "
                 }
