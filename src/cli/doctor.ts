@@ -7,6 +7,10 @@ import pc from 'picocolors';
 import { AgentConfig, DEVX_VERSION } from '../core/types.js';
 import { getCurrentTheme } from './theme.js';
 import { isTermux } from '../core/notify.js';
+import { columnsOf, frameMode } from './width.js';
+import { lastProbe } from './termprobe.js';
+import { configSaveHealth } from '../core/local-config.js';
+import { shellName } from '../tools/bash.js';
 
 interface CheckItem {
   name: string;
@@ -139,6 +143,48 @@ export async function runDoctor(config: AgentConfig): Promise<void> {
     name: 'Working Directory',
     status: 'ok',
     details: cwd
+  });
+
+  // What the terminal says about itself: these four are what a frame that breaks is looked at with.
+  const term = process.env.TERM_PROGRAM ? `${process.env.TERM_PROGRAM}${process.env.WT_SESSION ? ' (Windows Terminal)' : ''}` : process.env.TERM || 'unknown';
+  const isTTY = !!process.stdout.isTTY;
+  const cols = columnsOf(process.stdout.columns);
+  const rows = process.stdout.rows || 0;
+  const tooSmall = isTTY && (cols < 30 || rows < 10);
+  envChecks.push({
+    name: 'Terminal',
+    status: tooSmall ? 'warn' : 'ok',
+    details: `${term} · ${isTTY ? `${cols}x${rows}` : 'not a terminal (output is redirected)'}${tooSmall ? ' (too small for the frame: keys stay with the terminal)' : ''}`
+  });
+
+  const probe = lastProbe();
+  envChecks.push({
+    name: 'Frame Width',
+    status: frameMode() === 'narrow' ? 'ok' : 'warn',
+    details:
+      frameMode() === 'narrow'
+        ? 'rounded frame, one cell per glyph'
+        : `${frameMode() === 'wide' ? 'the terminal draws the box glyphs two cells wide' : 'plain + - | frame (DEVX_ASCII_FRAME or no answer)'}` +
+          (probe?.glyphCells ? ` · measured ${probe.glyphCells} cell(s) per glyph` : '')
+  });
+
+  envChecks.push({
+    name: 'Shell for tool commands',
+    status: 'ok',
+    details: `${shellName()}${process.platform === 'win32' ? ' (PowerShell; bash syntax such as 2>/dev/null does not work)' : ''}`
+  });
+
+  const configPath = process.env.DEVX_CONFIG_PATH || path.join(os.homedir(), '.devxrc.json');
+  const save = configSaveHealth();
+  const when = (at: number) => new Date(at).toLocaleTimeString();
+  toolChecks.push({
+    name: 'Config File',
+    status: !save ? 'ok' : save.ok ? 'ok' : 'fail',
+    details: !save
+      ? configPath
+      : save.ok
+        ? `${configPath} · last saved ${when(save.at)}`
+        : `${configPath} · last save FAILED ${when(save.at)}: ${save.error ?? 'unknown error'}`
   });
 
   // 2. Essential Tools

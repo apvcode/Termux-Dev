@@ -1,5 +1,6 @@
 import { Message, TokenUsage } from '../core/types.js';
 import { PriceContext, priceUsage } from '../core/prices.js';
+import { trace } from '../core/trace.js';
 
 /** A slow model may think for minutes without a byte: the limit is generous, it is there for a dead connection. */
 export const DEFAULT_REQUEST_TIMEOUT_MS = 300_000;
@@ -45,6 +46,8 @@ export class RequestWatchdog {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.fired = true;
+      // The request is given up and sent again; a freeze that ends like this should be explainable later.
+      trace('request-silent', { ms: this.ms });
       this.controller.abort();
     }, this.ms);
     this.timer.unref?.();

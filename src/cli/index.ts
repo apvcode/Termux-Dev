@@ -44,8 +44,9 @@ import { UsageTracker } from '../core/usage.js';
 import { CostLedger, CostState } from '../core/cost.js';
 import { SessionExporter } from './export.js';
 import { MCPManager, discoverProjectMcpServers, hashProjectMcpServers, readClaudeServers, removeUserServer, saveUserServers } from '../mcp/manager.js';
-import { writeSecureFile } from '../core/secure-file.js';
-import { applyLocalConfig, persistedConfig, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
+import { applyLocalConfig, noteConfigSave, persistedConfig, repairProviderSettings, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
+import { backupPathFor, writeConfigAtomic, writeConfigAtomicSync } from './config-file.js';
+import { trace, traceStartup } from '../core/trace.js';
 import { cloneConfig, mergeConfigChanges } from '../core/config-merge.js';
 import { BackgroundNote, getBackgroundManager } from '../core/background.js';
 import { backgroundSummary, noteRows, runTasksCommand } from './background-ui.js';
@@ -86,7 +87,7 @@ import { renderResumedMessages } from './resume.js';
 import { askConfirm, askPlanDecision, printFarewell } from './confirm.js';
 import { Checkpoint, createCheckpoint, diffCheckpoint, restoreCheckpoint } from '../core/checkpoint.js';
 import { log, note } from './log.js';
-import { displayWidth, tailWidth } from './width.js';
+import { columnsOf, displayWidth, tailWidth } from './width.js';
 import { COMPACT_MARK, TranscriptItem, collapsedThoughtLine, renderItem, messagesToItems, renderTranscript, toolResultRows } from './transcript.js';
 import { chooseEffort, effortCommand, Say } from './effort.js';
 import { effectiveReasoning, parseEffortArg, detectRoute, thinkLabel } from '../core/reasoning.js';
@@ -94,9 +95,9 @@ import { catalogInfo, installCapabilities, refreshCapabilities, refreshCatalog }
 import { modelAcceptsImages } from '../core/vision.js';
 import { contextBreakdown } from '../core/context-stats.js';
 import { runUsagePanel } from './usage-panel.js';
-import { TurnComposer } from './typeahead.js';
+import { TurnComposer, splitTypedLines } from './typeahead.js';
 import { KNOWN_COMMANDS, LIVE_COMMANDS, isCommandLine, pathExists } from './slash.js';
-import { extendedKeysOff, normalizeKey, splitKeys } from './keys.js';
+import { isEscapeChunk, extendedKeysOff, normalizeKey, splitKeys } from './keys.js';
 import { LANGUAGES, getLanguage, setLanguage, t } from '../core/i18n.js';
 import { anthropicOnlyModels, cleanBaseUrl, formatFromBaseUrl, refreshFormats } from '../core/formats.js';
 import { providerFormat } from '../providers/index.js';
@@ -162,18 +163,28 @@ async function writeConfigFile(config: any) {
   } catch {}
   const merged = disk ? mergeConfigChanges(configBaseline ?? {}, mine, disk) : mine;
 
-  // The file holds API keys: owner-only permissions (0600). Written aside and renamed, so a second
-  // process never reads half a file.
+  // The file holds API keys: owner-only permissions (0600), written aside and renamed so a second
+  // process never reads half of it, retried while a virus scanner or OneDrive holds it, and read
+  // back so a write that silently did nothing is not taken for a saved setting.
   const file = CONFIG_PATH();
-  const tmp = `${file}.${process.pid}.tmp`;
+  const text = JSON.stringify(merged, null, 2);
   try {
-    await writeSecureFile(tmp, JSON.stringify(merged, null, 2));
-    await fs.rename(tmp, file);
-  } catch (err) {
-    await fs.rm(tmp, { force: true }).catch(() => null);
+    const result = await writeConfigAtomic(file, text);
+    configBaseline = mine;
+    noteConfigSave(true);
+    trace('config-save', { file, bytes: text.length, retries: result.retries, backup: result.backup });
+  } catch (err: any) {
+    const message = err?.message ?? String(err);
+    noteConfigSave(false, message);
+    trace('config-save-failed', { file, error: message });
     throw err;
   }
-  configBaseline = mine;
+}
+
+/** The config as it goes to disk, for the last-moment write (no merge with other processes: there is no time). */
+function configTextNow(config: any): string {
+  syncKeyMaps(config);
+  return JSON.stringify(cloneConfig(persistedConfig(config)), null, 2);
 }
 
 async function saveConfig(config: any) {
@@ -181,6 +192,69 @@ async function saveConfig(config: any) {
   const run = saveChain.then(() => writeConfigFile(config));
   saveChain = run.catch(() => undefined);
   return run;
+}
+
+// ───────────────────────── when the window closes under us ─────────────────────────
+
+/**
+ * The config and the chat as they are right now. Closing the terminal is the moment settings are
+ * most often lost: the process is killed while a save is queued, or before the setting that was
+ * just changed was written at all. These two are what the last-moment save writes.
+ */
+let liveConfigNow: (() => any) | null = null;
+let liveSessionSave: (() => Promise<void>) | null = null;
+let exiting = false;
+
+/** Gives the terminal back: plain keys, visible cursor, autowrap on, the title before devx. */
+function restoreTerminalNow(): void {
+  try {
+    if (process.stdin.isTTY) process.stdin.setRawMode(false);
+  } catch {}
+  try {
+    if (process.stdout.isTTY) process.stdout.write(extendedKeysOff() + '\x1B[?1004l' + RESTORE_TERMINAL_TITLE + '\x1B[?25h\x1b[?7h');
+  } catch {}
+  try { resetTerminalTheme(); } catch {}
+}
+
+/**
+ * Writes the config synchronously (no promises: the process may be gone in a moment) and starts
+ * saving the session. Returns when the session has been written or given up on.
+ */
+function emergencySave(): Promise<void> {
+  if (liveConfigNow) {
+    const file = CONFIG_PATH();
+    try {
+      const text = configTextNow(liveConfigNow());
+      writeConfigAtomicSync(file, text);
+      noteConfigSave(true);
+      trace('config-save', { file, bytes: text.length, final: true });
+    } catch (err: any) {
+      const message = err?.message ?? String(err);
+      noteConfigSave(false, message);
+      trace('config-save-failed', { file, error: message, final: true });
+    }
+  }
+  // Called deferred: a closure over something that is not initialised yet must not throw here.
+  return liveSessionSave ? Promise.resolve().then(() => liveSessionSave!()).catch(() => undefined) : Promise.resolve();
+}
+
+/**
+ * The terminal was closed (SIGHUP on Windows, the end of stdin, a kill): save what is open and go.
+ * Nothing else may keep the process alive afterwards, so an exit is forced after a short grace.
+ */
+function emergencyExit(reason: string): void {
+  if (exiting) return;
+  exiting = true;
+  trace('exit', { reason });
+  restoreTerminalNow();
+  const done = () => {
+    try { process.exit(0); } catch {}
+  };
+  const timer = setTimeout(done, 700);
+  void emergencySave().finally(() => {
+    clearTimeout(timer);
+    done();
+  });
 }
 
 async function fetchModels(baseUrl: string, apiKey: string): Promise<FetchModelsResult> {
@@ -516,20 +590,45 @@ function resolveContextLimit(config: any): { limit: number; source: ContextSourc
 
 
 async function loadConfig(interactive: boolean = true): Promise<any> {
-  let globalConfig: any = {};
-  try {
-    const data = await fs.readFile(CONFIG_PATH(), 'utf8');
-    globalConfig = withoutRemovedUiSettings(withoutSessionOnlySettings(JSON.parse(data)));
+  // A file that cannot be read is not a reason to ask everything again: the write before this one
+  // is kept as ~/.devxrc.json.bak, and a window closed in the middle of a save left exactly that.
+  const readConfig = async (file: string): Promise<any | null> => {
+    try {
+      const parsed = withoutRemovedUiSettings(withoutSessionOnlySettings(JSON.parse(await fs.readFile(file, 'utf8'))));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  let globalConfig: any = (await readConfig(CONFIG_PATH())) ?? (await readConfig(backupPathFor(CONFIG_PATH())));
+  let needsOnboarding = false;
+
+  if (globalConfig) {
     setLanguage(globalConfig.language);   // the questions below are asked in the chosen language
-    if (!globalConfig.model || !globalConfig.baseUrl) throw new Error('Invalid config');
-    globalConfig.maxContextTokens = resolveContextLimit(globalConfig).limit;
     globalConfig.apiKeys = globalConfig.apiKeys || {};
     globalConfig.baseUrls = globalConfig.baseUrls || {};
     globalConfig.trustedProjects = globalConfig.trustedProjects || {};
     if (globalConfig.provider && globalConfig.apiKey) {
       globalConfig.apiKeys[globalConfig.provider] = globalConfig.apiKey;
     }
-  } catch {
+
+    // A baseUrl that is gone is filled in from the provider instead of starting the setup again:
+    // an onboarding that shows up out of nowhere reads as "devx forgot everything".
+    const filled = repairProviderSettings(globalConfig, {
+      baseUrl: (id) => ALL_PROVIDERS.find((pr) => pr.value === id)?.baseUrl,
+      customBaseUrl: (id) => (isCustomProvider(globalConfig, id) ? globalConfig.customProviders?.[id]?.baseUrl : undefined),
+      clean: cleanBaseUrl,
+    });
+    if (filled.length > 0) trace('config-repaired', { fields: filled, provider: globalConfig.provider });
+    // Only a config that cannot say where to send a request starts the setup again.
+    needsOnboarding = !globalConfig.baseUrl || !globalConfig.model;
+    if (!needsOnboarding) globalConfig.maxContextTokens = resolveContextLimit(globalConfig).limit;
+  } else {
+    needsOnboarding = true;
+  }
+
+  if (needsOnboarding) {
     if (interactive) {
       globalConfig = await runOnboarding();
     } else {
@@ -889,21 +988,29 @@ export async function main() {
     process.exit(code);
   }
 
+  // DEVX_TRACE=1: the platform, the terminal and every frame land in ~/.devx/logs/trace.log.
+  traceStartup({ argv: process.argv.slice(2, 4) });
+
   // === Termux / Android Stability: Global Signal Handlers ===
-  // Ignore SIGHUP so the process survives when Termux is minimized
-  if (process.platform !== 'win32') {
-    process.on('SIGHUP', () => {
-      // Termux minimized or window lost focus — keep process alive
-    });
+  // On Android SIGHUP means "the app was minimized": the process stays alive. On Windows it is what
+  // a closed terminal window sends, and then the settings and the chat have to be written first.
+  process.on('SIGHUP', () => {
+    if (process.platform !== 'win32') return;
+    emergencyExit('sighup');
+  });
+
+  // A closed console may end stdin before any signal arrives (Windows Terminal with a Store build).
+  if (process.platform === 'win32') {
+    process.stdin.on('end', () => emergencyExit('stdin-end'));
+    process.stdin.on('close', () => emergencyExit('stdin-close'));
   }
 
   // Graceful shutdown on SIGTERM (closing Termux tab / kill command)
   process.on('SIGTERM', () => {
     try {
-      resetTerminalTheme();
       MCPManager.getInstance().stopAll();
     } catch {}
-    process.exit(0);
+    emergencyExit('sigterm');
   });
 
   // Protect against crash on background I/O errors (EIO/EPIPE/ERR_STREAM_DESTROYED)
@@ -939,6 +1046,8 @@ export async function main() {
   const isHeadless = !!options.prompt;
 
   let config = await loadConfig(!isHeadless);
+  // The last-moment save (a closed window) writes exactly what is in use.
+  liveConfigNow = () => config;
   setLanguage(config.language);
   // What each model offers for reasoning: the stored answers of the endpoint and the catalogue.
   installCapabilities();
@@ -993,6 +1102,8 @@ export async function main() {
   }
 
   let planMode = planModeInitial;
+  // Said once, not on every turn: the small window stays small.
+  let smallWindowWarned = false;
   headerProvider = () => {
     const git = GitStatusCache.getStatus(true);
     return {
@@ -1026,6 +1137,9 @@ export async function main() {
   
   MemoryManager.enabled = config.enableMemory !== false;
   const sessionManager = new SessionManager(config.model, planMode);
+  // A closed window keeps the chat: this is what the last-moment save runs.
+  liveSessionSave = () =>
+    sessionManager.save(history.getMessages(), sessionCost.total, config.model, planMode, sessionCost.estimated).catch(() => undefined);
   // What was typed in earlier chats comes back with the up arrow: read it before the first prompt.
   void trimPromptHistoryFile();
   await loadPromptHistory().catch(() => null);
@@ -2392,6 +2506,9 @@ export async function main() {
       }
     };
 
+    // What was running before this turn: a task the user started earlier is theirs to keep.
+    const runningBeforeTurn = new Set(bg.running().map((task) => task.id));
+
     const stopGeneration = (reason?: string) => {
       if (aborted) return;
       aborted = true;
@@ -2412,6 +2529,16 @@ export async function main() {
         console.log(renderNotice('warn', isConnecting ? t('stop.connection') : t('stop.stopped')));
         console.log();
       }
+      // A stop is a stop: the background tasks this turn started go with it, and it says what is
+      // still running instead of leaving the user to find out with /tasks.
+      const started = bg.running().filter((task) => !runningBeforeTurn.has(task.id));
+      if (started.length > 0) {
+        void Promise.all(started.map((task) => bg.stop(task.id).catch(() => null))).then(() => composer.refresh());
+        console.log(renderNotice('info', t('stop.bgStopped', { n: started.length })));
+      }
+      const remaining = bg.running().filter((task) => runningBeforeTurn.has(task.id)).map((task) => task.id);
+      if (remaining.length > 0) console.log(renderNotice('info', t('stop.bgRemain', { list: remaining.join(', ') })));
+      if (started.length > 0 || remaining.length > 0) console.log();
     };
 
     const onSigInt = () => {
@@ -2424,12 +2551,15 @@ export async function main() {
     let statusLabel = t('status.waiting');
     let statusFrame = 0;
     const statusStartedAt = Date.now();
+    // The last time the model or a tool said anything. A minute of silence is not a freeze any more:
+    // the working line says so, and the request is given up by the watchdog at five.
+    let lastActivityAt = Date.now();
     const statusLine = () => renderStatusLine({
-      label: statusLabel,
+      label: Date.now() - lastActivityAt > 60_000 ? t('status.silent') : statusLabel,
       elapsedMs: Date.now() - statusStartedAt,
       meta: liveTokens(),
       frame: statusFrame++,
-      columns: process.stdout.columns || 80,
+      columns: columnsOf(process.stdout.columns),
     });
     const composer = new TurnComposer(process.stdout, () => {
       const ctx = currentContext();
@@ -2513,11 +2643,13 @@ export async function main() {
         return;
       }
       // Esc stops the answer and whatever it started (a command that runs), like Ctrl+C. Not while a
-      // card has the keyboard: there Esc answers the card. A lone Esc comes in a chunk of its own;
-      // Esc followed by a character in one chunk is Alt+that character.
+      // card has the keyboard: there Esc answers the card. Esc is taken as the first key of the
+      // chunk, not only when it comes alone: with key repeat, a slow link or a batched input it
+      // arrives together with other keys, and the stop used to be lost exactly then. An Alt+key
+      // (ESC and the character in one chunk) is not a stop.
       if (!composer.isSuspended) {
         const keys = splitKeys(text);
-        if (keys.length === 1 && normalizeKey(keys[0]) === '\x1b') {
+        if (isEscapeChunk(keys)) {
           stopGeneration();
           return;
         }
@@ -2537,19 +2669,52 @@ export async function main() {
       return { role: 'user', content, images: resolved.images.length > 0 ? resolved.images : undefined };
     };
 
+    /**
+     * A window too small for the frame (the composer refuses to start): the keyboard stays with the
+     * terminal. It echoes what is typed and hands over one line per Enter, and that line is queued
+     * for the model — keys are not taken over blindly and nothing typed here is lost.
+     */
+    let lineBuffer = '';
+    const onLineData = (data: Buffer | string) => {
+      const text = Buffer.isBuffer(data) ? data.toString('utf8') : String(data);
+      // Ctrl+C and Esc are the stop even here; the rest of that line is not worth sending.
+      if (text.includes('\x03') || text.includes('\x1b')) {
+        lineBuffer = '';
+        stopGeneration();
+        return;
+      }
+      const split = splitTypedLines(lineBuffer + text);
+      lineBuffer = split.rest;
+      for (const line of split.lines) composer.enqueue(line);
+    };
+
     activeAbortHandler = stopGeneration;
     link.onStop = () => stopGeneration();
     process.on('SIGINT', onSigInt);
+    let framedPrompt = false;
     if (process.stdin.isTTY) {
       try {
         process.stdin.resume();
-        process.stdin.setRawMode(true);
-        process.stdin.on('data', onRawData);
-        if (config.ui?.typeAhead !== false && composer.start()) {
+        // The frame is started before raw mode goes on: a composer that cannot start must not leave
+        // the keyboard in raw mode with nobody reading it.
+        framedPrompt = config.ui?.typeAhead !== false && composer.start();
+        if (framedPrompt) {
+          process.stdin.setRawMode(true);
+          process.stdin.on('data', onRawData);
           process.stdout.on('resize', onResize);
           uiSpinner?.mute(true);
           process.stdout.write('\x1b[?1004h');   // the terminal tells when it loses or gets the focus
           setFocusTracking(true);                 // approval cards and questions notify when it is not in front
+        } else {
+          // The working line would be redrawn over the line the user is typing in the terminal's own
+          // mode, so it gives way; the tool output and the notices still say what is happening.
+          uiSpinner?.mute(true);
+          process.stdin.on('data', onLineData);
+          if (!smallWindowWarned) {
+            smallWindowWarned = true;
+            console.log(renderNotice('info', t('frame.small')));
+            console.log();
+          }
         }
       } catch {}
     }
@@ -2572,6 +2737,7 @@ export async function main() {
       })) {
         // A panel the user opened (a command typed meanwhile) keeps the screen until it is closed.
         while (liveCommand) await liveCommand.catch(() => undefined);
+        lastActivityAt = Date.now();
         link.agentEvent(event);
         if (aborted) {
           // The request that was cancelled is still billed by the provider: its estimate counts.
@@ -2939,7 +3105,8 @@ export async function main() {
       process.removeListener('SIGINT', onSigInt);
       if (process.stdin.isTTY) {
         process.stdin.removeListener('data', onRawData);
-        process.stdin.setRawMode(false);
+        process.stdin.removeListener('data', onLineData);
+        if (framedPrompt) process.stdin.setRawMode(false);
       }
     }
   }

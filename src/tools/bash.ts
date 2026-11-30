@@ -1,4 +1,6 @@
 import { spawn } from 'child_process';
+import fs from 'fs';
+import path from 'path';
 import { StringDecoder } from 'string_decoder';
 import { Tool } from '../core/types.js';
 
@@ -55,6 +57,70 @@ export interface ShellOptions {
   timeoutSeconds?: number;
 }
 
+export interface ShellInvocation {
+  file: string;
+  args: string[];
+  /** Unix: `sh -c` does the parsing (and the quoting is the user's). */
+  shell?: boolean;
+  windowsHide?: boolean;
+}
+
+/**
+ * A program found in PATH. On Windows the list holds `name.EXE` / `name.CMD` entries, so the
+ * extensions are tried as well.
+ */
+export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | null {
+  const dirs = (env.PATH || env.Path || '').split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  const exts = platform === 'win32' ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean) : [''];
+  for (const dir of dirs) {
+    for (const ext of ['', ...exts]) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+/**
+ * PowerShell 7 (`pwsh`) when it is installed, the one that comes with Windows otherwise.
+ * Both take the same arguments here; `pwsh` is preferred only because it is newer.
+ */
+export function windowsPowerShell(env: NodeJS.ProcessEnv = process.env): string {
+  return findOnPath('pwsh', env, 'win32') || 'powershell.exe';
+}
+
+/**
+ * PowerShell, not cmd: the tool and the system prompt talk about bash commands (`cat`, `2>/dev/null`,
+ * heredocs), and `cmd.exe` understands none of them and hangs on some. A command that the model wrote
+ * for bash still has to be translated by the model, which is why the tool description says plainly
+ * which shell it is.
+ *
+ * `-NonInteractive` makes a command that expects input fail instead of waiting for ever (stdin is
+ * closed anyway); the UTF-8 setting keeps Russian and Chinese output from arriving as mojibake.
+ */
+const PS_FLAGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'];
+const PS_UTF8 = '[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Console]::OutputEncoding;';
+
+/** How a command written by the model is started on this platform. */
+export function shellInvocation(
+  command: string,
+  platform: string = process.platform,
+  env: NodeJS.ProcessEnv = process.env
+): ShellInvocation {
+  if (platform === 'win32') {
+    return { file: windowsPowerShell(env), args: [...PS_FLAGS, PS_UTF8 + command], windowsHide: true };
+  }
+  return { file: command, args: [], shell: true };
+}
+
+/** The shell the model's commands really run in (shown by /doctor and in the tool description). */
+export function shellName(platform: string = process.platform): string {
+  if (platform === 'win32') return 'PowerShell';
+  return process.env.SHELL ? path.basename(process.env.SHELL) : 'bash';
+}
+
 export function normalizeTimeout(value: unknown): number {
   const n = typeof value === 'string' ? Number(value) : (value as number);
   if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return DEFAULT_TIMEOUT_SECONDS;
@@ -71,9 +137,11 @@ export function runShell(command: string, options: ShellOptions = {}): Promise<S
 
   return new Promise<ShellResult>((resolve, reject) => {
     const isWin = process.platform === 'win32';
-    const proc = spawn(command, {
-      shell: true,
+    const inv = shellInvocation(command);
+    const proc = spawn(inv.file, inv.args, {
+      shell: inv.shell,
       detached: !isWin,
+      windowsHide: inv.windowsHide ?? true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const output = new OutputBuffer();
@@ -165,12 +233,19 @@ export function runShell(command: string, options: ShellOptions = {}): Promise<S
   });
 }
 
+const isWindows = process.platform === 'win32';
+
 export const bashTool: Tool = {
   name: 'bash',
   definition: {
     name: 'bash',
     description:
-      `Execute a bash command. stdin is closed (no interactive input). ` +
+      `Execute a ${shellName()} command. stdin is closed (no interactive input). ` +
+      (isWindows
+        ? `This is PowerShell, not bash: use PowerShell syntax (Get-ChildItem, $env:NAME, Select-String) ` +
+          `and separate commands with ';' (PowerShell 5.1 has no &&). Bash-only things such as 2>/dev/null, ` +
+          `heredocs or $(...) do not work here. `
+        : '') +
       `Commands are stopped after ${DEFAULT_TIMEOUT_SECONDS}s by default; ` +
       `for long builds/installs pass "timeout_seconds" (max ${MAX_TIMEOUT_SECONDS}). ` +
       `Very long output is shortened in the middle, the end is always kept.`,

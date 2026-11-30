@@ -1,8 +1,9 @@
 import fs from 'fs/promises';
+import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { bashTool, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, normalizeTimeout } from '../../src/tools/bash.js';
+import { bashTool, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, normalizeTimeout, shellInvocation, shellName } from '../../src/tools/bash.js';
 
 const controllers: AbortController[] = [];
 const directories: string[] = [];
@@ -125,4 +126,51 @@ describe('bash tool', () => {
     await new Promise(resolve => setTimeout(resolve, 150));
     expect(await fs.readFile(heartbeat, 'utf8')).toBe(before);
   }, 8000);
+});
+
+describe('the shell the model\'s commands run in', () => {
+  it('is the user\'s shell elsewhere', () => {
+    const inv = shellInvocation('ls -la | head', 'linux');
+    expect(inv.shell).toBe(true);
+    expect(inv.file).toBe('ls -la | head');
+    expect(inv.args).toEqual([]);
+  });
+
+  it('is PowerShell on Windows, not cmd.exe', () => {
+    const inv = shellInvocation('Get-ChildItem', 'win32', { PATH: '' } as NodeJS.ProcessEnv);
+    expect(inv.file).toBe('powershell.exe');
+    expect(inv.shell).toBeUndefined();                  // the command is passed as an argument, not through cmd
+    expect(inv.args).toContain('-NoProfile');
+    expect(inv.args).toContain('-NonInteractive');       // a command that wants input fails instead of hanging
+    expect(inv.args[inv.args.length - 1]).toContain('Get-ChildItem');
+    // Russian and Chinese output arrives as UTF-8 instead of mojibake.
+    expect(inv.args[inv.args.length - 1]).toContain('OutputEncoding');
+  });
+
+  it('prefers pwsh when it is installed', () => {
+    const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'devx-pwsh-'));
+    const pwsh = path.join(dir, process.platform === 'win32' ? 'pwsh.exe' : 'pwsh');
+    fsSync.writeFileSync(pwsh, '');
+    try {
+      const inv = shellInvocation('dir', 'win32', { PATH: dir } as NodeJS.ProcessEnv);
+      expect(inv.file).toBe(pwsh);
+    } finally {
+      fsSync.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('names the real shell for the tool description and the doctor', () => {
+    expect(shellName('win32')).toBe('PowerShell');
+    expect(shellName('linux')).toMatch(/sh$|bash/);
+  });
+
+  it('tells the model that it is PowerShell on Windows', () => {
+    const description = bashTool.definition.description;
+    if (process.platform === 'win32') {
+      expect(description).toContain('PowerShell');
+      expect(description).toContain('2>/dev/null');
+    } else {
+      expect(description).toContain('Execute a');
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import { spawn, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import { StringDecoder } from 'string_decoder';
+import { shellInvocation } from '../tools/bash.js';
 
 /**
  * Background tasks: commands that keep running while the conversation goes on (dev servers,
@@ -132,7 +133,16 @@ export class BackgroundManager extends EventEmitter {
 
     const isWin = process.platform === 'win32';
     const cwd = options.cwd || process.cwd();
-    const proc = spawn(command, { shell: true, cwd, detached: !isWin, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    // The same shell as the bash tool: PowerShell on Windows (`cmd.exe` does not know the commands
+    // the model writes), the user's shell elsewhere.
+    const inv = shellInvocation(command);
+    const proc = spawn(inv.file, inv.args, {
+      shell: inv.shell,
+      cwd,
+      detached: !isWin,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: inv.windowsHide ?? true,
+    });
     const id = `bg${++this.counter}`;
     const info: BackgroundInfo = {
       id,

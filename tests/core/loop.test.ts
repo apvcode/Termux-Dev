@@ -192,3 +192,38 @@ describe('Agent and pictures from tools', () => {
     expect('images' in second).toBe(false);
   });
 });
+
+describe('a tool that never answers does not hold the turn', () => {
+  it('frees the step as soon as the user stops, and pairs the call', async () => {
+    const controller = new AbortController();
+    // A tool that ignores its abort signal: an MCP call stuck on a socket, a wait that lost its timer.
+    let releaseTool!: () => void;
+    const toolRunning = new Promise<void>((resolve) => { releaseTool = resolve; });
+    const execute = vi.fn<Tool['execute']>(() => {
+      releaseTool();
+      return new Promise(() => {});   // never answers, never rejects
+    });
+    const chat = vi.fn(async () => ({ content: '', toolCalls: calls }));
+    const { agent, history } = setup({ id: 'test', chat }, createTool(execute));
+
+    const seen: string[] = [];
+    const run = (async () => {
+      for await (const event of agent.run(controller.signal)) seen.push(event.type);
+    })();
+
+    // The user stops while the tool is running: the turn ends on the spot instead of waiting for it.
+    await toolRunning;
+    controller.abort();
+    await Promise.race([
+      run,
+      new Promise((_resolve, reject) => setTimeout(() => reject(new Error('the turn did not stop')), 2000)),
+    ]);
+
+    expect(seen).toContain('tool_start');
+    expect(execute).toHaveBeenCalledTimes(1);
+    // The cancelled call is still answered in the history (an unanswered tool call breaks the next request).
+    const replies = history.getMessages().filter((message) => message.role === 'tool');
+    expect(replies.map((message) => message.tool_call_id)).toEqual(['first', 'second']);
+    expect(replies.every((message) => message.content === '[Operation cancelled by user]')).toBe(true);
+  });
+});

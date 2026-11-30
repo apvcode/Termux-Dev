@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REMOVED_UI_KEYS, applyLocalConfig, persistedConfig, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../../src/core/local-config.js';
+import { REMOVED_UI_KEYS, applyLocalConfig, configSaveHealth, noteConfigSave, persistedConfig, repairProviderSettings, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../../src/core/local-config.js';
 
 const userConfig = () => ({
   provider: 'openrouter',
@@ -104,5 +104,64 @@ describe('the classic interface is gone', () => {
     const live = { model: 'm', ui: { layout: 'classic', diffColors: true } };
     persistedConfig(live);
     expect(live.ui.layout).toBe('classic'); // the running config is not changed under it
+  });
+});
+
+describe('what the last save did', () => {
+  it('remembers a save and a failure, so /doctor can show why a setting did not stay', () => {
+    expect(configSaveHealth()).toBeNull();
+    noteConfigSave(true);
+    const ok = configSaveHealth()!;
+    expect(ok.ok).toBe(true);
+    expect(ok.error).toBeUndefined();
+    expect(Date.now() - ok.at).toBeLessThan(5000);
+
+    noteConfigSave(false, 'EPERM: operation not permitted (~/.devxrc.json)');
+    const failed = configSaveHealth()!;
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toContain('EPERM');
+  });
+});
+
+describe('a config that lost its baseUrl', () => {
+  const lookup = {
+    baseUrl: (id: string) => (id === 'openrouter' ? 'https://openrouter.ai/api/v1' : undefined),
+    customBaseUrl: (id: string) => (id === 'mine' ? 'http://localhost:8080/v1/' : undefined),
+    clean: (url: string) => url.replace(/\/+$/, ''),
+  };
+
+  it('takes the address of the provider instead of starting the first-run setup again', () => {
+    const config: any = { provider: 'openrouter', apiKey: 'k', model: 'm', apiKeys: { openrouter: 'k' } };
+    expect(repairProviderSettings(config, lookup)).toEqual(['baseUrl']);
+    expect(config.baseUrl).toBe('https://openrouter.ai/api/v1');
+    expect(config.baseUrls).toEqual({ openrouter: 'https://openrouter.ai/api/v1' });
+  });
+
+  it('takes a saved address first, then the provider of a custom endpoint', () => {
+    const saved: any = { provider: 'openrouter', model: 'm', baseUrls: { openrouter: 'https://my.proxy/v1' } };
+    repairProviderSettings(saved, lookup);
+    expect(saved.baseUrl).toBe('https://my.proxy/v1');
+
+    const custom: any = { provider: 'mine', model: 'm', customProviders: { mine: { baseUrl: 'http://localhost:8080/v1/' } } };
+    expect(repairProviderSettings({ ...custom, customProviders: custom.customProviders }, lookup)).toContain('baseUrl');
+    const config: any = { provider: 'mine', model: 'm', customProviders: { mine: { baseUrl: 'http://localhost:8080/v1/' } } };
+    repairProviderSettings(config, lookup);
+    expect(config.baseUrl).toBe('http://localhost:8080/v1');
+  });
+
+  it('works out the provider from the saved keys when the field itself is gone', () => {
+    const config: any = { model: 'm', apiKeys: { openrouter: 'k' } };
+    expect(repairProviderSettings(config, lookup)).toEqual(['provider', 'baseUrl']);
+    expect(config.provider).toBe('openrouter');
+  });
+
+  it('changes nothing it cannot work out, and leaves a complete config alone', () => {
+    const unknown: any = { provider: 'nobody', model: 'm' };
+    expect(repairProviderSettings(unknown, lookup)).toEqual([]);
+    expect(unknown.baseUrl).toBeUndefined();
+
+    const complete: any = { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'm' };
+    expect(repairProviderSettings(complete, lookup)).toEqual([]);
+    expect(repairProviderSettings({}, lookup)).toEqual([]);
   });
 });

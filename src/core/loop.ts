@@ -96,6 +96,35 @@ function isContextLengthError(err: any): boolean {
   return CONTEXT_LENGTH_ERROR.test(String(err?.message || ''));
 }
 
+/**
+ * Runs a tool, but not past the moment the user stops.
+ *
+ * A tool that ignores its abort signal (a wait on a background task, an MCP call that is stuck,
+ * a command whose child process holds the pipe) must not keep the step alive: the turn would go
+ * on while the screen already says "stopped". The tool is given the signal as before; this only
+ * stops *waiting* for it.
+ */
+async function runToolUntilAbort<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<{ finished: true; value: T } | { finished: false }> {
+  if (!signal) return { finished: true, value: await run() };
+  // Stopped before it started: it is not started at all.
+  if (signal.aborted) return { finished: false };
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = () => finish(() => resolve({ finished: false }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    run().then(
+      (value) => finish(() => resolve({ finished: true, value })),
+      (err) => finish(() => reject(err))
+    );
+  });
+}
+
 /** Lets the caller hand the agent new user messages while it works. */
 export interface RunHooks {
   /** Messages typed since the last step (oldest first); asked before every request. */
@@ -357,12 +386,29 @@ export class Agent {
 
                 // Cancellation may arrive while waiting for confirmation.
                 if (signal?.aborted) return;
-                result = allowed
-                  ? await tool.execute(call.arguments, this.config, { signal, attachImage: (image) => pictures.push(image) })
-                  : 'Action denied by user.';
                 if (allowed) {
+                  // A tool that never answers must not hold the step (see runToolUntilAbort).
+                  const run = await runToolUntilAbort(
+                    () => tool!.execute(call.arguments, this.config, { signal, attachImage: (image) => pictures.push(image) }),
+                    signal
+                  );
+                  if (!run.finished) {
+                    result = '[Operation cancelled by user]';
+                    this.history.addMessage({
+                      role: 'tool',
+                      content: result,
+                      tool_call_id: call.id,
+                      name: call.name,
+                    });
+                    executedToolCallIds.add(call.id);
+                    yield { type: 'tool_end', id: call.id, name: call.name, result };
+                    return;
+                  }
+                  result = run.value;
                   const post = await runHooks(this.config.hooks, 'PostToolUse', tool.name, call.arguments, result);
                   if (post.notes.length > 0) result += `\n[hook] ${post.notes.join('\n[hook] ')}`;
+                } else {
+                  result = 'Action denied by user.';
                 }
               }
             } catch (err: any) {

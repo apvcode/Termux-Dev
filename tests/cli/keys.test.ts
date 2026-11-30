@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extendedKeysSupported, isNewlineKey, normalizeKey, splitKeys, stripLockMods } from '../../src/cli/keys.js';
+import { extendedKeysSupported, isEscapeChunk, isNewlineKey, normalizeKey, splitKeys, stripLockMods } from '../../src/cli/keys.js';
 
 describe('splitKeys', () => {
   it('returns a single key unchanged', () => {
@@ -82,5 +82,35 @@ describe('Caps Lock and Num Lock in the modifier field', () => {
     expect(isNewlineKey('\x1b[13;130u')).toBe(true);
     expect(isNewlineKey('\x1b[13;129u')).toBe(false);
     expect(normalizeKey('\x1b[13;129u')).toBe('\r');
+  });
+});
+
+describe('isEscapeChunk (Esc as a stop, not as a missed key)', () => {
+  const esc = (chunk: string) => isEscapeChunk(splitKeys(chunk));
+
+  it('takes a lone Esc as a stop', () => {
+    expect(esc('\x1b')).toBe(true);
+  });
+
+  it('takes Esc even when other keys arrive in the same chunk', () => {
+    // A batched chunk: the stop used to be lost because Esc was only looked at on its own.
+    expect(esc('\x1b\x1b[B')).toBe(true);      // Esc and Down together
+    expect(esc('\x1b\r')).toBe(false);         // Alt+Enter: a new line, not a stop
+    expect(esc('\x1b\x1b')).toBe(true);        // Esc pressed twice
+  });
+
+  it('leaves the Alt combinations alone', () => {
+    expect(esc('\x1bv')).toBe(false);          // Alt+V: paste an image
+    expect(esc('\x1bV')).toBe(false);
+    expect(esc('\x1b\x7f')).toBe(false);       // Alt+Backspace: erase a word
+    expect(esc('\x1b\r')).toBe(false);         // Alt+Enter (the terminal's own encoding)
+    expect(esc('\x1b[13;5u')).toBe(false);     // Ctrl+Enter in the extended encodings
+  });
+
+  it('is not an Esc for an ordinary key', () => {
+    expect(esc('a')).toBe(false);
+    expect(esc('\x03')).toBe(false);
+    expect(esc('\x1b[B')).toBe(false);         // Down
+    expect(isEscapeChunk([])).toBe(false);
   });
 });

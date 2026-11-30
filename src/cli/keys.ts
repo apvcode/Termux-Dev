@@ -132,3 +132,18 @@ export function normalizeKey(raw: string): string {
 export function newlineKeyLabel(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string {
   return extendedKeysSupported(env, platform) ? 'shift+enter' : '\\ enter';
 }
+
+/**
+ * Is this chunk an Esc press, as opposed to an Alt combination?
+ *
+ * The terminal sends Esc alone for the key, and `ESC` + the character for Alt+<character>. A chunk
+ * that starts with Esc and holds anything else after it is an Alt combination, or several keys
+ * pressed at once — and in the second case Esc is still a stop, which is the case this exists for:
+ * `keys` is the split of the chunk, so `['\x1b', '\x1b[B']` (Esc and Down together) counts as Esc.
+ */
+export function isEscapeChunk(keys: string[]): boolean {
+  if (keys.length === 0 || normalizeKey(keys[0]) !== '\x1b') return false;
+  // Alt+<one character> (Alt+v pastes, Alt+b moves a word): one more key, one character long.
+  if (keys.length === 2 && Array.from(keys[1]).length === 1 && keys[1] >= ' ' && keys[1] !== '\x7f') return false;
+  return true;
+}
