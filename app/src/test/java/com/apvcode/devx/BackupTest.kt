@@ -188,6 +188,64 @@ class BackupPreviewTest {
     }
 
     @Test
+    fun aBackupSaysHowItsPasswordWasStretchedAndOpensWithIt() {
+        val files = tmp.newFolder("kdf-files")
+        val prefs = tmp.newFolder("kdf-prefs")
+        java.io.File(files, "chats").mkdirs()
+        java.io.File(files, "chats/a.json").writeText("{}")
+        val zip = ByteArrayOutputStream()
+        Backup.export(files, prefs, zip, "2.6.0", secrets = mapOf("openai" to "sk-test"), password = "right".toCharArray())
+
+        // The number is written down, so a backup made today still opens in a version that raises it again.
+        assertEquals(Backup.ROUNDS, manifestOf(zip.toByteArray()).getJSONObject("kdf").getInt("rounds"))
+
+        val files2 = tmp.newFolder("kdf-files2")
+        var vault: Backup.Vault? = null
+        Backup.restore(files2, tmp.newFolder("kdf-prefs2"), ByteArrayInputStream(zip.toByteArray()), "right".toCharArray()) { vault = it }
+        assertEquals("sk-test", vault?.secrets?.get("openai"))
+    }
+
+    @Test
+    fun aBackupFromBeforeTheNumberOfRoundsWasWrittenStillOpens() {
+        val block = legacySeal(mapOf("openai" to "sk-old"), "right")
+        // No number in the old block: the reader falls back to the 120 000 rounds of that time.
+        assertEquals("sk-old", Backup.open(block, "right".toCharArray()).secrets["openai"])
+        assertEquals("sk-old", Backup.open(block, "right".toCharArray(), Backup.LEGACY_ROUNDS).secrets["openai"])
+        var refused = false
+        try { Backup.open(block, "wrong".toCharArray()) } catch (e: Backup.WrongPassword) { refused = true }
+        assertTrue(refused)
+
+        // Sealed today, the same password is not an old block: it needs the number the manifest now carries.
+        assertTrue(Backup.ROUNDS > Backup.LEGACY_ROUNDS)
+        val today = Backup.seal(Backup.Vault(mapOf("openai" to "sk-new")), "right".toCharArray())
+        assertEquals("sk-new", Backup.open(today, "right".toCharArray(), Backup.ROUNDS).secrets["openai"])
+        var legacyNo = false
+        try { Backup.open(today, "right".toCharArray()) } catch (e: Backup.WrongPassword) { legacyNo = true }
+        assertTrue(legacyNo)
+    }
+
+    private fun manifestOf(zip: ByteArray): org.json.JSONObject = java.util.zip.ZipInputStream(ByteArrayInputStream(zip)).use { z ->
+        var entry = z.nextEntry
+        while (entry != null) {
+            if (entry.name == "manifest.json") return@use org.json.JSONObject(z.readBytes().decodeToString())
+            entry = z.nextEntry
+        }
+        throw AssertionError("no manifest in the backup")
+    }
+
+    /** A block the way the app sealed it before the rounds were written down: salt (16) + iv (12) + AES-GCM of the json. */
+    private fun legacySeal(secrets: Map<String, String>, password: String): ByteArray {
+        val salt = ByteArray(16) { it.toByte() }
+        val iv = ByteArray(12) { (it + 1).toByte() }
+        val raw = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, Backup.LEGACY_ROUNDS, 256)).encoded
+        val json = org.json.JSONObject().put("secrets", org.json.JSONObject().also { o -> secrets.forEach { (k, v) -> o.put(k, v) } }).put("files", org.json.JSONObject())
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            .apply { init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(raw, "AES"), javax.crypto.spec.GCMParameterSpec(128, iv)) }
+        return salt + iv + cipher.doFinal(json.toString().toByteArray())
+    }
+
+    @Test
     fun aFileThatIsNotABackupHasNoPreview() {
         val zip = ByteArrayOutputStream()
         ZipOutputStream(zip).use { it.putNextEntry(ZipEntry("manifest.json")); it.write("{\"app\":\"other\"}".toByteArray()); it.closeEntry() }

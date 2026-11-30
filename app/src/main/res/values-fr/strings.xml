@@ -495,6 +495,7 @@
     <string name="remote_effort">Raisonnement</string>
     <string name="remote_empty_body">Connectez ce téléphone à l\'ordinateur où devx fonctionne. Vous pourrez alors lancer des tâches, répondre aux questions et approuver des actions de n\'importe où.</string>
     <string name="remote_empty_title">Contrôlez devx sur votre ordinateur</string>
+    <string name="remote_err_busy">L\'ordinateur est déjà en train de demander autre chose. Réessayez dans un instant.</string>
     <string name="remote_err_generic">Une erreur s\'est produite.</string>
     <string name="remote_err_no_terminal">Personne devant l\'ordinateur n\'a pu le confirmer. Ouvrez devx là-bas.</string>
     <string name="remote_err_nobody">Personne ne l\'a confirmé à temps sur l\'ordinateur.</string>
@@ -732,9 +733,13 @@
     <string name="remote_via_relay">relais</string>
     <string name="remote_working">en cours</string>
     <string name="memory_remote">Partager avec devx sur l\'ordinateur</string>
-    <string name="memory_remote_hint">Quand vous parlez à devx sur un ordinateur depuis ce téléphone, votre nom accompagne le chat et l\'assistant là-bas peut consulter ces notes quand il a besoin d\'une information sur vous. Rien n\'est copié sur l\'ordinateur : il demande, le téléphone répond. Ce qu\'il lit va au modèle de cet ordinateur, comme n\'importe quel message.</string>
+    <string name="memory_remote_hint">Quand vous parlez à devx sur un ordinateur depuis ce téléphone, votre nom accompagne le chat et l\'assistant là-bas peut consulter ces notes quand il a besoin d\'une information sur vous. Rien n\'est copié sur l\'ordinateur : il demande, le téléphone répond. Ce qu\'il lit va au modèle de cet ordinateur, comme n\'importe quel message. Elle est désactivée tant que vous ne l\'activez pas.</string>
     <string name="remote_disconnect">Déconnecter</string>
     <string name="remote_service_text">Connecté à %1$s</string>
+    <string name="remote_link_title">Se connecter à %1$s ?</string>
+    <string name="remote_link_body">Ce lien vient d\'une autre application. Un ordinateur appairé peut ouvrir des discussions et utiliser les outils de ce téléphone : n\'appairez qu\'un ordinateur que vous connaissez.</string>
+    <string name="service_paused_title">Mis en pause par Android</string>
+    <string name="service_paused_text">Le travail en arrière-plan s\'arrête après 6 heures. Il reprend quand vous revenez à l\'app.</string>
     <string name="remote_notif_perm">a besoin de votre approbation</string>
     <string name="remote_notif_ask">a une question</string>
     <string name="remote_notif_done">la réponse est prête</string>

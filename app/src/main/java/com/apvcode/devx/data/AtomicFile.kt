@@ -2,6 +2,7 @@ package com.apvcode.devx.data
 
 import android.util.Log
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -14,20 +15,54 @@ import java.util.Locale
 object AtomicFile {
     private val lock = Any()
 
-    fun write(file: File, text: String) = write(file, text.toByteArray())
+    fun write(file: File, text: String): Boolean = write(file, text.toByteArray())
 
-    fun write(file: File, bytes: ByteArray) = synchronized(lock) {
-        file.parentFile?.mkdirs()
+    /**
+     * Writes [bytes] to [file] and returns whether it got there. The bytes are flushed to the disk before the rename, so a crash
+     * or a power cut leaves either the old file or the new one, never half of either. The old file is never deleted first: when
+     * the rename fails the file that was there stays where it is, and the failure is written to the [ErrorLog].
+     */
+    fun write(file: File, bytes: ByteArray): Boolean = synchronized(lock) {
         val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
+        try {
+            file.parentFile?.mkdirs()
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.flush()
+                out.fd.sync()
+            }
+            when {
+                tmp.renameTo(file) -> true
+                // Some volumes refuse renameTo over a file that exists; Files.move replaces it in one step instead.
+                moveOver(tmp, file) -> true
+                else -> {
+                    ErrorLog.warn("storage", "could not replace ${file.name}; the old file is kept")
+                    runCatching { tmp.delete() }
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            ErrorLog.warn("storage", "could not write ${file.name}", e)
+            runCatching { tmp.delete() }
+            false
         }
     }
 
-    /** The same, but a failure is noted in the [ErrorLog] and not thrown (for writes that run in the background). */
-    fun writeQuietly(tag: String, file: File, text: String): Boolean = try { write(file, text); true } catch (e: Exception) { ErrorLog.warn(tag, "could not write ${file.name}", e); false }
+    private fun moveOver(from: File, to: File): Boolean = try {
+        // minSdk 26, so java.nio.file is here.
+        java.nio.file.Files.move(
+            from.toPath(), to.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+        )
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    /** The same, but a failure is noted in the [ErrorLog] under [tag] and not thrown (for writes that run in the background). */
+    fun writeQuietly(tag: String, file: File, text: String): Boolean =
+        try { write(file, text) } catch (e: Exception) { ErrorLog.warn(tag, "could not write ${file.name}", e); false }
 }
 
 /**

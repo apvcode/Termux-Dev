@@ -495,6 +495,7 @@
     <string name="remote_effort">Міркування</string>
     <string name="remote_empty_body">Підключіть цей телефон до комп\'ютера, де працює devx. Тоді ви зможете запускати завдання, відповідати на запитання й підтверджувати дії звідусіль.</string>
     <string name="remote_empty_title">Керуйте devx на своєму комп\'ютері</string>
+    <string name="remote_err_busy">Комп\'ютер уже запитує про інше. Спробуйте ще раз за мить.</string>
     <string name="remote_err_generic">Щось пішло не так.</string>
     <string name="remote_err_no_terminal">Підтвердити не було кому. Відкрийте devx на комп\'ютері.</string>
     <string name="remote_err_nobody">Ніхто не підтвердив це на комп\'ютері вчасно.</string>
@@ -732,9 +733,13 @@
     <string name="remote_via_relay">ретранслятор</string>
     <string name="remote_working">працює</string>
     <string name="memory_remote">Ділитися з devx на комп\'ютері</string>
-    <string name="memory_remote_hint">Коли ви розмовляєте з devx на комп\'ютері з цього телефона, ваше ім\'я йде разом із чатом, а асистент там може зазирнути в ці нотатки, коли йому потрібно щось про вас. Нічого не копіюється на комп\'ютер: він питає, телефон відповідає. Те, що він читає, іде до моделі того комп\'ютера, як і будь-яке повідомлення.</string>
+    <string name="memory_remote_hint">Коли ви розмовляєте з devx на комп\'ютері з цього телефона, ваше ім\'я йде разом із чатом, а асистент там може зазирнути в ці нотатки, коли йому потрібно щось про вас. Нічого не копіюється на комп\'ютер: він питає, телефон відповідає. Те, що він читає, іде до моделі того комп\'ютера, як і будь-яке повідомлення. Поки ви її не увімкнете, вона вимкнена.</string>
     <string name="remote_disconnect">Відключити</string>
     <string name="remote_service_text">Підключено до %1$s</string>
+    <string name="remote_link_title">Підключитися до %1$s?</string>
+    <string name="remote_link_body">Це посилання прийшло з іншого застосунку. Сполучений комп\'ютер може відкривати чати й користуватися інструментами цього телефона: сполучайте лише знайомий комп\'ютер.</string>
+    <string name="service_paused_title">Призупинено Android</string>
+    <string name="service_paused_text">Фонова робота переривається через 6 годин. Вона продовжиться, коли ви повернетеся у застосунок.</string>
     <string name="remote_notif_perm">потребує вашого підтвердження</string>
     <string name="remote_notif_ask">має запитання</string>
     <string name="remote_notif_done">відповідь готова</string>

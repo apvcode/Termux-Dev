@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -99,6 +100,77 @@ class RelayCodecTest {
         assertEquals(24, p.hostId.length)
         assertNull(Pairing.parse("devx1:garbage"))
         assertNull(Pairing.parse("https://example.com"))
+    }
+}
+
+/** The channel itself: two threads must never swap the seq of two frames, or the computer drops the second one. */
+class SecureChannelOrderTest {
+    @Test fun framesLeaveInTheOrderTheyWereSealed() {
+        val key = ByteArray(32) { 4 }
+        val sent = java.util.Collections.synchronizedList(ArrayList<ByteArray>())
+        val link = object : Link {
+            override val kind = "test"
+            override var onMessage: (ByteArray) -> Unit = {}
+            override var onClose: () -> Unit = {}
+            override fun send(data: ByteArray) { sent += data.copyOf() }
+            override fun close() {}
+        }
+        val channel = SecureChannel(link, Sealer(key), Opener(key), JSONObject(), "123456")
+        val threads = (1..8).map { n ->
+            Thread { repeat(50) { channel.send(JSONObject().put("k", "x").put("n", n).put("pad", "y".repeat(300))) } }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+
+        assertEquals(400, sent.size)
+        val opener = Opener(key)
+        var seen = 0
+        for (frame in sent) {
+            assertEquals("a data frame", 3, frame[0].toInt())
+            // open() refuses a seq that is not higher than the last one: null means two frames were swapped.
+            assertNotNull("frame ${seen + 1} of 400 came out of order", opener.open(frame.copyOfRange(1, frame.size)))
+            seen++
+        }
+        assertEquals(400, seen)
+    }
+}
+
+/** What a public relay or a broken computer can send before the phone says enough. */
+class RelayLimitsTest {
+    @Test fun aPacketBiggerThanTheLimitIsRefusedBeforeItIsRead() {
+        // A publish that says its body is 4 MB long: refused at once, not after 4 MB of it have arrived.
+        val header = byteArrayOf(0x30, 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x02)
+        val e = runCatching { MqttConn.parse(header) }.exceptionOrNull()
+        assertTrue(e is IllegalStateException)
+        // A real packet is still read.
+        val small = MqttConn.publish("devx/v1/x/up", ByteArray(2000) { 1 })
+        assertEquals(small.size, MqttConn.parse(small)!!.third)
+    }
+
+    @Test fun aLinkThatStartsTooManyHalfBuiltMessagesGetsNoFurther() {
+        val c = Chunker(ByteArray(8) { it.toByte() })
+        val data = ByteArray(Chunker.CHUNK * 3) { 7 }
+        val first = c.split(data).first()
+        // Every packet with a new id starts a message that never completes.
+        repeat(Chunker.MAX_PARTIAL) { id ->
+            val other = first.copyOf()
+            java.nio.ByteBuffer.wrap(other).putInt(9, 1000 + id)
+            assertNull(c.join(other))
+        }
+        val another = first.copyOf()
+        java.nio.ByteBuffer.wrap(another).putInt(9, 9999)
+        assertNull("one half-built message too many", c.join(another))
+    }
+
+    @Test fun aFileNameFromTheComputerStaysInTheCacheFolder() {
+        assertEquals("abc123_photo.jpg", mediaFileName("abc123", "photo.jpg"))
+        assertEquals("media_notes.txt", mediaFileName("", "notes.txt"))
+        // Nothing that could climb out of the folder: no slash, and no name that is only dots.
+        val name = mediaFileName("../../etc", "../../passwd")
+        assertFalse(name.contains('/'))
+        assertTrue(name.endsWith("passwd"))
+        assertEquals("id_file", mediaFileName("id", ""))
+        assertEquals("media_file", mediaFileName("", "   "))
     }
 }
 

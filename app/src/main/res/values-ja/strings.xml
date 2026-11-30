@@ -495,6 +495,7 @@
     <string name="remote_effort">推論</string>
     <string name="remote_empty_body">このスマートフォンをdevxが動作しているコンピューターに接続します。どこからでもタスクを開始し、質問に答え、操作を承認できます。</string>
     <string name="remote_empty_title">コンピューターのdevxを操作</string>
+    <string name="remote_err_busy">パソコンはすでに別のことを確認中です。少し後でもう一度お試しください。</string>
     <string name="remote_err_generic">問題が発生しました。</string>
     <string name="remote_err_no_terminal">パソコンで確認できる人がいませんでした。そこで devx を開いてください。</string>
     <string name="remote_err_nobody">コンピューター側で時間内に誰も承認しませんでした。</string>
@@ -732,9 +733,13 @@
     <string name="remote_via_relay">リレー</string>
     <string name="remote_working">作業中</string>
     <string name="memory_remote">コンピューターのdevxと共有</string>
-    <string name="memory_remote_hint">このスマートフォンからコンピューターのdevxと話すとき、あなたの名前がチャットと一緒に送られ、向こうのアシスタントは、あなたについて必要なときにこれらのノートを参照できます。コンピューターには何もコピーされません。向こうが尋ね、スマートフォンが答えます。読み取った内容は、通常のメッセージと同様にそのコンピューターのモデルに送られます。</string>
+    <string name="memory_remote_hint">このスマートフォンからコンピューターのdevxと話すとき、あなたの名前がチャットと一緒に送られ、向こうのアシスタントは、あなたについて必要なときにこれらのノートを参照できます。コンピューターには何もコピーされません。向こうが尋ね、スマートフォンが答えます。読み取った内容は、通常のメッセージと同様にそのコンピューターのモデルに送られます。 オンにするまで無効です。</string>
     <string name="remote_disconnect">切断</string>
     <string name="remote_service_text">%1$s に接続中</string>
+    <string name="remote_link_title">%1$s に接続しますか？</string>
+    <string name="remote_link_body">このリンクは別のアプリから来ました。ペアリングしたコンピューターは、チャットを開き、このスマートフォンのツールを使えます。知っているコンピューターとのみペアリングしてください。</string>
+    <string name="service_paused_title">Android により一時停止</string>
+    <string name="service_paused_text">バックグラウンド作業は 6 時間で終了します。アプリに戻ると再開します。</string>
     <string name="remote_notif_perm">はあなたの承認が必要です</string>
     <string name="remote_notif_ask">から質問があります</string>
     <string name="remote_notif_done">の回答の準備ができました</string>

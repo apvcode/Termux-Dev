@@ -72,6 +72,33 @@ class RemoteService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Android 15 allows a dataSync service six hours in a day; after that it kills the app unless the service stops itself.
+     * So it stops here, says why, and lets the computer go: opening that computer again starts a fresh one.
+     */
+    override fun onTimeout(startId: Int) {
+        RLog.d("keep-alive stopped by the system after its 6 h budget")
+        attempt("remoteservice") {
+            val manager = NotificationManagerCompat.from(this)
+            if (manager.areNotificationsEnabled()) {
+                val text = getString(R.string.service_paused_text)
+                val n = NotificationCompat.Builder(this, GenerationService.CHANNEL_ANSWERS)
+                    .setSmallIcon(R.drawable.ic_desktop)
+                    .setContentTitle(getString(R.string.service_paused_title))
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setAutoCancel(true)
+                    .setContentIntent(GenerationService.openApp(this, null))
+                    .build()
+                @Suppress("MissingPermission")
+                manager.notify(PAUSED_ID, n)
+            }
+        }
+        // host is cleared, so that opening the computer again starts the service anew instead of doing nothing.
+        RemoteLink.disconnect(this)
+        stopSelf()
+    }
+
     /** The person swiped the app away: nothing of it keeps running. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         RemoteLink.disconnect(this)
@@ -135,6 +162,7 @@ class RemoteService : Service() {
 
     companion object {
         private const val ID = 7
+        private const val PAUSED_ID = 8
         const val EXTRA_HOST = "host"
 
         /** Starts the keep-alive (and its notification) for the computer the person has just opened. Returns whether it was started. */

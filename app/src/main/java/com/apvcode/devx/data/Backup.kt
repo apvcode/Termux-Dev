@@ -56,7 +56,12 @@ object Backup {
         var count = 0
         ZipOutputStream(out.buffered()).use { zip ->
             zip.putNextEntry(ZipEntry("manifest.json"))
-            zip.write(JSONObject().put("app", APP).put("version", version).put("at", now).put("secrets", password != null).toString().toByteArray())
+            zip.write(
+                JSONObject().put("app", APP).put("version", version).put("at", now).put("secrets", password != null)
+                    // How the password was stretched: a later version may raise it, and an older backup still opens with its own number.
+                    .put("kdf", JSONObject().put("name", "pbkdf2-sha256").put("rounds", ROUNDS))
+                    .toString().toByteArray(),
+            )
             zip.closeEntry()
             filesDir.walkTopDown().filter { it.isFile }.forEach { f ->
                 val relative = f.relativeTo(filesDir).invariantSeparatorsPath
@@ -167,6 +172,7 @@ object Backup {
         val stage = File(filesDir.canonicalFile.parentFile, "restore_stage").apply { deleteRecursively(); mkdirs() }
         try {
             var manifest = false
+            var rounds = LEGACY_ROUNDS
             var vault: ByteArray? = null
             var staged = 0
             val stageFiles = File(stage, "files").canonicalFile
@@ -177,7 +183,10 @@ object Backup {
                     if (entry.isDirectory) continue
                     when {
                         entry.name == "manifest.json" -> {
-                            if (!isOurs(zip.readBytes())) throw IllegalArgumentException("This is not a backup of Devx.")
+                            val m = runCatching { JSONObject(zip.readBytes().decodeToString()) }.getOrNull()
+                            if (m?.optString("app") != APP) throw IllegalArgumentException("This is not a backup of Devx.")
+                            // A backup from before the number was written used 120 000 rounds.
+                            rounds = m.optJSONObject("kdf")?.optInt("rounds", LEGACY_ROUNDS) ?: LEGACY_ROUNDS
                             manifest = true
                         }
                         entry.name == SECRETS -> vault = zip.readBytes()
@@ -191,7 +200,7 @@ object Backup {
             }
             if (!manifest) throw IllegalArgumentException("This is not a backup of Devx.")
             // Opened before anything is put back: a wrong password must not leave half of a restore behind.
-            val opened = if (vault != null && password != null) open(vault!!, password) else null
+            val opened = if (vault != null && password != null) open(vault!!, password, rounds) else null
 
             var count = 0
             count += promote(stageFiles, filesDir.canonicalFile)
@@ -237,10 +246,15 @@ object Backup {
 
     private const val SALT = 16
     private const val IV = 12
-    private const val ROUNDS = 120_000
 
-    private fun keyOf(password: CharArray, salt: ByteArray): SecretKeySpec {
-        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(password, salt, ROUNDS, 256)).encoded
+    /** How often the password goes through PBKDF2 in a new backup (2025 advice for SHA-256; a second or so on a phone). */
+    internal const val ROUNDS = 600_000
+
+    /** What backups made before the number was written used: they still open with it. */
+    internal const val LEGACY_ROUNDS = 120_000
+
+    private fun keyOf(password: CharArray, salt: ByteArray, rounds: Int): SecretKeySpec {
+        val raw = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(password, salt, rounds, 256)).encoded
         return SecretKeySpec(raw, "AES")
     }
 
@@ -251,16 +265,16 @@ object Backup {
         val json = JSONObject()
             .put("secrets", JSONObject().also { o -> vault.secrets.forEach { (k, v) -> o.put(k, v) } })
             .put("files", JSONObject().also { o -> vault.files.forEach { (k, v) -> o.put(k, Base64.getEncoder().encodeToString(v)) } })
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keyOf(password, salt), GCMParameterSpec(128, iv)) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, keyOf(password, salt, ROUNDS), GCMParameterSpec(128, iv)) }
         return salt + iv + cipher.doFinal(json.toString().toByteArray())
     }
 
-    internal fun open(block: ByteArray, password: CharArray): Vault {
+    internal fun open(block: ByteArray, password: CharArray, rounds: Int = LEGACY_ROUNDS): Vault {
         if (block.size < SALT + IV + 16) throw IllegalArgumentException("This is not a backup of Devx.")
         val salt = block.copyOfRange(0, SALT)
         val iv = block.copyOfRange(SALT, SALT + IV)
         val plain = try {
-            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, keyOf(password, salt), GCMParameterSpec(128, iv)) }
+            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, keyOf(password, salt, rounds), GCMParameterSpec(128, iv)) }
                 .doFinal(block, SALT + IV, block.size - SALT - IV)
         } catch (e: GeneralSecurityException) {
             throw WrongPassword()

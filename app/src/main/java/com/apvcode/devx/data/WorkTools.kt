@@ -171,16 +171,23 @@ class WorkTools(
         fun bad(key: String) = ToolOutcome("The path \"${args.optString(key)}\" is outside your working folder.")
         return when (name) {
             "shell" -> {
-                report.activity(ToolActivity(ToolKind.File, args.optString("command").take(60)))
-                ToolOutcome(shell(args.optString("command"), dir, args.optInt("timeout", 60).coerceIn(1, 300)))
+                val command = args.optString("command")
+                // A command reaches everything the app itself may do, so it waits for a person to say yes.
+                if (!consent("shell", command.take(300), "", report)) return ToolOutcome(DECLINED)
+                report.activity(ToolActivity(ToolKind.File, command.take(60)))
+                ToolOutcome(shell(command, dir, args.optInt("timeout", 60).coerceIn(1, 300)))
             }
             "python" -> {
+                val code = args.optString("code")
+                if (!consent("python", code.lineSequence().firstOrNull()?.take(120).orEmpty(), code.lineSequence().drop(1).joinToString("\n").take(400), report)) return ToolOutcome(DECLINED)
                 report.activity(ToolActivity(ToolKind.File, "Python"))
-                ToolOutcome(python(args.optString("code"), dir, args.optInt("timeout", 60).coerceIn(1, 300)))
+                ToolOutcome(python(code, dir, args.optInt("timeout", 60).coerceIn(1, 300)))
             }
             "pip_install" -> {
-                report.activity(ToolActivity(ToolKind.File, args.optString("package")))
-                ToolOutcome(pip(args.optString("package"), dir))
+                val pkg = args.optString("package")
+                if (!consent("pip_install", pkg.take(80), "It downloads code from the internet and adds it to Python.", report)) return ToolOutcome(DECLINED)
+                report.activity(ToolActivity(ToolKind.File, pkg))
+                ToolOutcome(pip(pkg, dir))
             }
             else -> withContext(Dispatchers.IO) {
                 report.activity(ToolActivity(ToolKind.File, args.optString("path").ifBlank { args.optString("name").ifBlank { args.optString("input") } }))
@@ -503,6 +510,22 @@ class WorkTools(
 
     // ---------- the terminal ----------
 
+    /**
+     * Shell, Python and pip reach everything the app itself may touch: the card asks the person first, and nothing runs
+     * when they say no. "Do not ask again in this chat" is remembered by the [report] as it is for a server.
+     */
+    private suspend fun consent(tool: String, title: String, detail: String, report: ToolReport): Boolean {
+        val id = "devx-device-$tool"
+        if (report.allowed(id)) return true
+        val name = when (tool) {
+            "shell" -> "the terminal"
+            "python" -> "Python"
+            else -> "pip"
+        }
+        val request = ToolApproval(id, name, title.ifBlank { name }, detail, changesData = true)
+        return report.approve(request) != ApprovalDecision.Deny
+    }
+
     private suspend fun shell(command: String, dir: File, timeoutSeconds: Int): String = withContext(Dispatchers.IO) {
         if (command.isBlank()) return@withContext "Give a command."
         val builder = ProcessBuilder("/system/bin/sh", "-c", command).directory(dir).redirectErrorStream(true)
@@ -566,6 +589,9 @@ class WorkTools(
     }
 
     private companion object {
+        /** What the model is told when the person said no to a command or to Python. */
+        const val DECLINED = "The person did not allow this. Do not try it again; say what you could not do and ask what they would like instead."
+
         const val MAX_OUTPUT = 20_000
         const val MAX_WRITE = 3_000_000
         const val MAX_READ_BYTES = 4_000_000

@@ -18,10 +18,8 @@ import kotlinx.coroutines.CancellationException
 object RemoteMedia {
     private val running = ConcurrentHashMap<String, CompletableDeferred<File?>>()
 
-    private fun cacheFile(context: Context, m: RItem.Media): File {
-        val safe = m.name.replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80).ifBlank { "file" }
-        return File(File(context.cacheDir, "remote-media").apply { mkdirs() }, "${m.id}_$safe")
-    }
+    private fun cacheFile(context: Context, m: RItem.Media): File =
+        File(File(context.cacheDir, "remote-media").apply { mkdirs() }, mediaFileName(m.id, m.name))
 
     /** The file on the phone, if it is already fetched. */
     fun cached(context: Context, m: RItem.Media): File? = cacheFile(context, m).takeIf { it.exists() && it.length() == m.size }
@@ -73,7 +71,22 @@ object RemoteMedia {
             }
         }
         if (offset < m.size) { part.delete(); return null }
-        part.renameTo(target)
+        if (!part.renameTo(target)) {
+            // Without the rename the file is not where the rest of the app looks for it: say so instead of handing back a path to nothing.
+            RLog.d("media ${m.id}: could not put the fetched file in place")
+            part.delete()
+            return null
+        }
         return target
     }
+}
+
+/**
+ * The name a fetched file gets in the cache, made only of the computer's id and name: no slash, no control marks, nothing that
+ * could climb out of the cache folder. Pure, so it can be checked without a phone.
+ */
+internal fun mediaFileName(id: String, name: String): String {
+    val safeId = id.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64).ifBlank { "media" }
+    val safeName = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().trim('.').take(80).ifBlank { "file" }
+    return "${safeId}_$safeName"
 }

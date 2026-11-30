@@ -36,8 +36,11 @@ class WsLink(private val ws: WsConn) : Link {
 /** Cuts a message into relay packets and puts them back together. */
 class Chunker(private val conn: ByteArray) {
     private var nextId = 0
-    private class Partial(val parts: Array<ByteArray?>, var got: Int, val at: Long)
+    private class Partial(val parts: Array<ByteArray?>, var got: Int, val at: Long) { var bytes = 0L }
     private val partial = HashMap<Int, Partial>()
+
+    /** How many bytes are held in messages that are still half-built. */
+    private var held = 0L
 
     @Synchronized
     fun split(data: ByteArray): List<ByteArray> {
@@ -61,12 +64,20 @@ class Chunker(private val conn: ByteArray) {
         val body = packet.copyOfRange(HEADER, packet.size)
         if (total == 1) return body
         val now = System.currentTimeMillis()
-        partial.entries.removeAll { now - it.value.at > 30_000 }
-        val p = partial.getOrPut(id) { Partial(arrayOfNulls(total), 0, now) }
+        partial.entries.removeAll { if (now - it.value.at > 30_000) { held -= it.value.bytes; true } else false }
+        var p = partial[id]
+        if (p == null) {
+            // Half-built messages are held until they complete or time out: a link that starts more of them than
+            // this is either broken or not the computer, and the memory of a phone is not to be spent on guessing.
+            if (partial.size >= MAX_PARTIAL || held + body.size > MAX_HELD_BYTES) return null
+            p = Partial(arrayOfNulls(total), 0, now)
+            partial[id] = p
+        }
         if (p.parts.size != total) return null
-        if (p.parts[idx] == null) { p.parts[idx] = body; p.got++ }
+        if (p.parts[idx] == null) { p.parts[idx] = body; p.got++; p.bytes += body.size; held += body.size }
         if (p.got < total) return null
         partial.remove(id)
+        held -= p.bytes
         val out = ByteArrayOutputStream()
         p.parts.forEach { out.write(it!!) }
         return out.toByteArray()
@@ -77,6 +88,12 @@ class Chunker(private val conn: ByteArray) {
         const val PKT_BYE = 0x02
         const val CHUNK = 12 * 1024
         const val HEADER = 1 + 8 + 4 + 2 + 2
+
+        /** Messages half-assembled at the same time (one link sends its messages one after another). */
+        const val MAX_PARTIAL = 8
+
+        /** The pieces of those messages together; a whole message is at most 400 × 12 KB. */
+        const val MAX_HELD_BYTES = 16L * 1024 * 1024
     }
 }
 

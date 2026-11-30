@@ -506,6 +506,7 @@
     <string name="remote_effort">Размышление</string>
     <string name="remote_empty_body">Подключите телефон к компьютеру, где работает devx. Дальше можно запускать задачи, отвечать на вопросы и подтверждать действия откуда угодно.</string>
     <string name="remote_empty_title">Управляйте devx на компьютере</string>
+    <string name="remote_err_busy">Компьютер уже спрашивает про другое. Попробуйте ещё раз через минуту.</string>
     <string name="remote_err_generic">Что-то пошло не так.</string>
     <string name="remote_err_no_terminal">Подтвердить было некому. Откройте devx на компьютере.</string>
     <string name="remote_err_nobody">На компьютере не подтвердили вовремя.</string>
@@ -743,9 +744,13 @@
     <string name="remote_via_relay">через ретранслятор</string>
     <string name="remote_working">работает</string>
     <string name="memory_remote">Делиться с devx на компьютере</string>
-    <string name="memory_remote_hint">Когда вы говорите с devx на компьютере через этот телефон, ваше имя идёт вместе с чатом, а ассистент там может заглянуть в эти заметки, если ему нужно что-то о вас. Ничего не копируется на компьютер: он спрашивает, телефон отвечает. Прочитанное уходит модели того компьютера, как любое сообщение.</string>
+    <string name="memory_remote_hint">Когда вы говорите с devx на компьютере через этот телефон, ваше имя идёт вместе с чатом, а ассистент там может заглянуть в эти заметки, если ему нужно что-то о вас. Ничего не копируется на компьютер: он спрашивает, телефон отвечает. Прочитанное уходит модели того компьютера, как любое сообщение. Пока вы её не включите, она выключена.</string>
     <string name="remote_disconnect">Отключиться</string>
     <string name="remote_service_text">Подключено к %1$s</string>
+    <string name="remote_link_title">Подключиться к %1$s?</string>
+    <string name="remote_link_body">Эта ссылка пришла из другого приложения. Сопряжённый компьютер может открывать чаты и пользоваться инструментами этого телефона: сопрягайте только знакомый компьютер.</string>
+    <string name="service_paused_title">Приостановлено Android</string>
+    <string name="service_paused_text">Фоновая работа прерывается через 6 часов. Она продолжится, когда вы вернётесь в приложение.</string>
     <string name="remote_notif_perm">нужно ваше подтверждение</string>
     <string name="remote_notif_ask">задаёт вопрос</string>
     <string name="remote_notif_done">ответ готов</string>

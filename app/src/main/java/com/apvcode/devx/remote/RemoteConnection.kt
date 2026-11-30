@@ -151,16 +151,26 @@ class RemoteConnection(
     private val nextId = AtomicInteger()
     private val waiting = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
 
+    /**
+     * Which round of the loop is the one that counts. Cancelling a coroutine only asks it to stop: the round that is on its
+     * way out can still come back from a connection attempt a moment later, and what it sets then (state, channel, via)
+     * belongs to a link the person has already left or replaced. Every round knows its number and writes nothing once it
+     * is no longer the current one.
+     */
+    private val generation = AtomicInteger()
+
     fun start(initial: SecureChannel? = null) {
         if (loop?.isActive == true) return
         revoked = false
         gaveUp = false
         attempts = 0
-        loop = scope.launch(Dispatchers.IO) { run(initial) }
+        val gen = generation.incrementAndGet()
+        loop = scope.launch(Dispatchers.IO) { run(gen, initial) }
     }
 
     fun stop() {
         RLog.d("stop() called")
+        generation.incrementAndGet()
         if (state == LinkState.Online) markSeen()
         loop?.cancel()
         loop = null
@@ -178,7 +188,8 @@ class RemoteConnection(
             loop?.cancel()
             gaveUp = false
             attempts = 0
-            loop = scope.launch(Dispatchers.IO) { run(null) }
+            val gen = generation.incrementAndGet()
+            loop = scope.launch(Dispatchers.IO) { run(gen, null) }
         }
     }
 
@@ -189,15 +200,17 @@ class RemoteConnection(
         onComputerChanged(updated)
     }
 
-    private suspend fun run(initial: SecureChannel?) {
+    private suspend fun run(gen: Int, initial: SecureChannel?) {
+        val stale = { generation.get() != gen }
         var next = initial
         var wait = 1000L
         while (scope.isActive) {
+            if (stale()) { next?.close(); return }
             try {
                 state = LinkState.Connecting
                 val ch = next ?: raceConnect(computer.hostPub, signer, computer.did, computer.addresses, computer.brokers)
                 next = null
-                adopt(ch)
+                if (!adopt(gen, ch)) return
                 attempts = 0
                 wait = 1000L
                 suspendCancellableCoroutine<Unit> { cont ->
@@ -205,12 +218,15 @@ class RemoteConnection(
                     cont.invokeOnCancellation { ch.close() }
                     if (!ch.isOpen && cont.isActive) cont.resumeWith(Result.success(Unit))
                 }
+                if (stale()) { ch.close(); return }
                 markSeen()
                 state = LinkState.Offline
                 error = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // A round that is no longer current says nothing about the link the person has now.
+                if (stale()) return
                 state = LinkState.Offline
                 error = e.message
                 attempts++
@@ -226,6 +242,7 @@ class RemoteConnection(
                     return
                 }
             }
+            if (stale()) return
             channel = null
             via = null
             waiting.values.forEach { it.completeExceptionally(RemoteException("the connection dropped")) }
@@ -235,7 +252,9 @@ class RemoteConnection(
         }
     }
 
-    private fun adopt(ch: SecureChannel) {
+    /** Takes the new channel, unless this round of the loop was replaced while it was being opened (then it is closed). */
+    private fun adopt(gen: Int, ch: SecureChannel): Boolean {
+        if (generation.get() != gen) { ch.close(); return false }
         channel = ch
         via = ch.link.kind
         ch.onMessage = { handle(it) }
@@ -257,6 +276,7 @@ class RemoteConnection(
             attempt("remoteconnection") { request("hello", profile()) }
             _online.emit(Unit)
         }
+        return true
     }
 
     private fun handle(msg: JSONObject) {

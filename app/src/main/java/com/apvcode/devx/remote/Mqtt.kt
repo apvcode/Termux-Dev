@@ -45,6 +45,9 @@ class MqttConn(private val ws: WsConn, private val onPublish: (topic: String, pa
         val PING = byteArrayOf(0xC0.toByte(), 0)
         val DISCONNECT = byteArrayOf(0xE0.toByte(), 0)
 
+        /** The biggest packet that is taken: our relay packets are a few kilobytes, and the broker is public. */
+        const val MAX_PACKET_BYTES = 1024 * 1024
+
         /** Reads one packet from the front of [data]: (first byte, body, total length), or null if it is not complete yet. */
         fun parse(data: ByteArray): Triple<Int, ByteArray, Int>? {
             if (data.size < 2) return null
@@ -59,7 +62,9 @@ class MqttConn(private val ws: WsConn, private val onPublish: (topic: String, pa
                 if (d and 0x80 == 0) break
                 mult *= 128
                 if (mult > 128 * 128 * 128) throw IllegalStateException("bad length")
+                if (len > MAX_PACKET_BYTES) throw IllegalStateException("packet too large")
             }
+            if (len > MAX_PACKET_BYTES) throw IllegalStateException("packet too large")
             if (data.size < i + len) return null
             return Triple(data[0].toInt() and 0xff, data.copyOfRange(i, i + len), i + len)
         }
@@ -72,6 +77,7 @@ class MqttConn(private val ws: WsConn, private val onPublish: (topic: String, pa
 
     @Synchronized
     private fun feed(bytes: ByteArray) {
+        if (closed) return
         buffer.write(bytes)
         var data = buffer.toByteArray()
         while (true) {
@@ -80,6 +86,13 @@ class MqttConn(private val ws: WsConn, private val onPublish: (topic: String, pa
             data = data.copyOfRange(p.third, data.size)
         }
         buffer.reset()
+        // What is left is one packet not yet complete, and no packet may be bigger than MAX_PACKET_BYTES: anything
+        // longer than that is a public broker's garbage, and keeping it would fill the memory of the phone.
+        if (data.size > MAX_PACKET_BYTES + 8) {
+            RLog.d("mqtt: a packet that never completes, closing the link")
+            ws.close()
+            return
+        }
         buffer.write(data)
     }
 
@@ -89,7 +102,9 @@ class MqttConn(private val ws: WsConn, private val onPublish: (topic: String, pa
             9 -> suback.countDown()
             3 -> {
                 if ((first shr 1) and 3 != 0) return // only QoS 0 is used
+                if (body.size < 2) return
                 val tl = ((body[0].toInt() and 0xff) shl 8) or (body[1].toInt() and 0xff)
+                if (2 + tl > body.size) return
                 onPublish(String(body, 2, tl), body.copyOfRange(2 + tl, body.size))
             }
         }

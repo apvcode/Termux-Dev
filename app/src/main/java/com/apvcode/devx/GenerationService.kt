@@ -67,6 +67,30 @@ class GenerationService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Android 15 ends a dataSync service after six hours and kills the app if the service does not stop itself first.
+     * The answer keeps its place in the chat; it goes on when the app is back in front.
+     */
+    override fun onTimeout(startId: Int) {
+        runCatching {
+            val manager = NotificationManagerCompat.from(this)
+            if (manager.areNotificationsEnabled()) {
+                val text = getString(R.string.service_paused_text)
+                val n = NotificationCompat.Builder(this, CHANNEL_ANSWERS)
+                    .setSmallIcon(R.drawable.ic_message_circle)
+                    .setContentTitle(getString(R.string.service_paused_title))
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setAutoCancel(true)
+                    .setContentIntent(openApp(this, null))
+                    .build()
+                @Suppress("MissingPermission")
+                manager.notify(WORK_ID + 1, n)
+            }
+        }.logged("generationservice")
+        stopSelf()
+    }
+
     /** The person swiped the app away: it does not go on working in the background. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         stopSelf()

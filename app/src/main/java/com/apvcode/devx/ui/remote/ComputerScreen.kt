@@ -184,7 +184,11 @@ fun ComputerScreen(hostId: String, onBack: () -> Unit, onOpenSession: (String) -
         open = forgetting, onDismiss = { forgetting = false },
         icon = DevxIcons.Unlink, title = stringResource(R.string.remote_forget), body = stringResource(R.string.remote_forget_body, conn.computer.name),
         confirm = stringResource(R.string.remote_forget_confirm), cancel = stringResource(R.string.dialog_cancel),
-        onConfirm = { forgetting = false; RemoteHub.forget(hostId); onForgotten() },
+        onConfirm = {
+            forgetting = false
+            // Cuts the link and writes the list of computers: off the main thread, then the screen goes.
+            scope.launch { withContext(Dispatchers.IO) { RemoteHub.forget(hostId) }; onForgotten() }
+        },
     )
     }
 

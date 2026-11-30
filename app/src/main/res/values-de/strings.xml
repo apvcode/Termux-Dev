@@ -495,6 +495,7 @@
     <string name="remote_effort">Reasoning</string>
     <string name="remote_empty_body">Verbinde dieses Handy mit dem Computer, auf dem devx läuft. Dann kannst du von überall Aufgaben starten, Fragen beantworten und Aktionen genehmigen.</string>
     <string name="remote_empty_title">Steuere devx auf deinem Computer</string>
+    <string name="remote_err_busy">Der Computer fragt bereits nach etwas anderem. Versuche es gleich noch einmal.</string>
     <string name="remote_err_generic">Etwas ist schiefgelaufen.</string>
     <string name="remote_err_no_terminal">Niemand am Computer konnte es bestätigen. Öffne dort devx.</string>
     <string name="remote_err_nobody">Niemand hat es rechtzeitig am Computer bestätigt.</string>
@@ -732,9 +733,13 @@
     <string name="remote_via_relay">Relay</string>
     <string name="remote_working">arbeitet</string>
     <string name="memory_remote">Mit devx auf dem Computer teilen</string>
-    <string name="memory_remote_hint">Wenn du von diesem Handy aus mit devx auf einem Computer sprichst, geht dein Name mit dem Chat mit, und der Assistent dort kann in diese Notizen schauen, wenn er etwas über dich braucht. Nichts wird auf den Computer kopiert: Er fragt, das Handy antwortet. Was er liest, geht wie jede Nachricht an das Modell dieses Computers.</string>
+    <string name="memory_remote_hint">Wenn du von diesem Handy aus mit devx auf einem Computer sprichst, geht dein Name mit dem Chat mit, und der Assistent dort kann in diese Notizen schauen, wenn er etwas über dich braucht. Nichts wird auf den Computer kopiert: Er fragt, das Handy antwortet. Was er liest, geht wie jede Nachricht an das Modell dieses Computers. Sie ist aus, bis du sie einschaltest.</string>
     <string name="remote_disconnect">Trennen</string>
     <string name="remote_service_text">Verbunden mit %1$s</string>
+    <string name="remote_link_title">Mit %1$s verbinden?</string>
+    <string name="remote_link_body">Dieser Link kam aus einer anderen App. Ein gekoppelter Computer kann Chats öffnen und die Werkzeuge dieses Handys nutzen: kopple nur mit einem Computer, den du kennst.</string>
+    <string name="service_paused_title">Von Android pausiert</string>
+    <string name="service_paused_text">Hintergrundarbeit endet nach 6 Stunden. Sie läuft weiter, sobald du zur App zurückkehrst.</string>
     <string name="remote_notif_perm">braucht deine Genehmigung</string>
     <string name="remote_notif_ask">hat eine Frage</string>
     <string name="remote_notif_done">Antwort ist fertig</string>

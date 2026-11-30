@@ -9,7 +9,8 @@ plugins {
 
 // The key that signs the release APK lives outside the repository: in ~/.config/devx-android/signing.properties (storeFile,
 // storePassword, keyAlias, keyPassword), or in the file named by DEVX_SIGNING_PROPERTIES, or in keystore.properties here (not
-// committed). Without any of them the release is signed with the debug key, which is fine for trying it out but not for sharing.
+// committed). Without it a release is NOT built: see checkReleaseSigning at the bottom (-PallowDebugSigning is the way out,
+// for trying the build out only).
 val signing = Properties().apply {
     val file = System.getenv("DEVX_SIGNING_PROPERTIES")?.let { file(it) }
         ?: file("${System.getProperty("user.home")}/.config/devx-android/signing.properties").takeIf { it.exists() }
@@ -26,8 +27,8 @@ android {
         applicationId = "com.apvcode.devx"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.5.2"
+        versionCode = 12
+        versionName = "2.6.0"
         // Python (Chaquopy) comes for the two kinds of processor that matter: phones and the emulator.
         ndk { abiFilters += ((project.findProperty("abis") as String?) ?: "arm64-v8a,x86_64").split(",") }
     }
@@ -49,7 +50,10 @@ android {
             if (project.hasProperty("devSuffix")) applicationIdSuffix = ".dev"
         }
         release {
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // The debug key only when it is asked for by name: a debug-signed APK cannot be updated over a properly signed one
+            // (Android refuses the install), and Play refuses it.
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (project.hasProperty("allowDebugSigning")) signingConfigs.getByName("debug") else null
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -150,3 +154,23 @@ dependencies {
     testImplementation(libs.org.json)
     testImplementation(libs.okhttp.mockwebserver)
 }
+
+/**
+ * A release is only built with a real key. Checked when a release is actually built, not while the project is configured (which
+ * happens for every debug build too). `./gradlew assembleRelease -PallowDebugSigning` builds one with the debug key: for trying
+ * it on a phone of your own, never for sharing — a phone that has the real app refuses to install it.
+ */
+val checkReleaseSigning = tasks.register("checkReleaseSigning") {
+    doFirst {
+        if (releaseKey == null && !project.hasProperty("allowDebugSigning")) {
+            throw GradleException(
+                "The release is not signed: no key found. Put storeFile, storePassword, keyAlias and keyPassword in " +
+                    "~/.config/devx-android/signing.properties (or the file named by DEVX_SIGNING_PROPERTIES, or " +
+                    "keystore.properties here). To build one with the debug key for trying it out: -PallowDebugSigning",
+            )
+        }
+    }
+}
+
+tasks.matching { it.name in setOf("assembleRelease", "bundleRelease", "packageRelease", "packageReleaseBundle", "packageReleaseUniversalApk") }
+    .configureEach { dependsOn(checkReleaseSigning) }

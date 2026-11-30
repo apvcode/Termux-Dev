@@ -98,6 +98,10 @@ class ComputerStore(context: Context, name: String = "remote_computers.json") {
 
     private fun save() {
         val json = JSONArray().also { a -> items.forEach { a.put(it.toJson()) } }.toString()
-        AtomicFile.writeQuietly("computers", file, json)
+        // A small file, but written on every change (a chat list coming online, a computer forgotten): not on the main thread,
+        // where the screen of the list would wait for the disk. One thread, so the writes keep their order.
+        writer.execute { AtomicFile.writeQuietly("computers", file, json) }
     }
+
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "devx-computers").apply { isDaemon = true } }
 }

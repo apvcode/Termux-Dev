@@ -17,6 +17,9 @@ import java.io.IOException
 import java.net.URI
 import java.security.SecureRandom
 
+/** The most one message (all its frames together) may take; our own are far smaller. */
+private const val MAX_MESSAGE_BYTES = 16L * 1024 * 1024
+
 /**
  * A small WebSocket client over a plain socket (binary messages, ping/pong, close). It is used instead of OkHttp
  * because the link to the computer must also work over `ws://` to an address on the local network, which the
@@ -118,6 +121,12 @@ class WsConn private constructor(
                         0xA -> Unit
                         0x1, 0x2, 0x0 -> {
                             if (opcode != 0x0) { message.reset(); binary = opcode == 0x2 }
+                            // Frames may go on for ever: a message that never ends is not one of ours, and its pieces
+                            // would fill the memory of the phone a few kilobytes at a time.
+                            if (message.size().toLong() + payload.size > MAX_MESSAGE_BYTES) {
+                                RLog.d("ws reader: a message over ${MAX_MESSAGE_BYTES / (1024 * 1024)} MB, closing the link")
+                                break
+                            }
                             message.write(payload)
                             if (fin) {
                                 val whole = message.toByteArray()

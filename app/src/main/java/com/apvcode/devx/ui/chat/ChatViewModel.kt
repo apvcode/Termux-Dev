@@ -1,6 +1,7 @@
 package com.apvcode.devx.ui.chat
 
 import com.apvcode.devx.data.logged
+import com.apvcode.devx.data.RequestBudget
 import com.apvcode.devx.data.SpaceBook
 import com.apvcode.devx.data.branchPosition
 import com.apvcode.devx.data.addContinuation
@@ -1407,7 +1408,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val file = attachmentStore.fileOf(a)
         val ext = a.name.substringAfterLast('.', "").lowercase()
         return when {
-            a.kind == AttachmentKind.Image -> "(the picture is attached)" to listOf(WireImage(a.mime, attachmentStore.readBase64(a)))
+            // The same ceiling as a chat request: a huge picture is described by its name, not by being read into memory.
+            a.kind == AttachmentKind.Image ->
+                if (attachmentStore.requestBytes(a) <= RequestBudget.MAX_REQUEST_BYTES) {
+                    "(the picture is attached)" to listOf(WireImage(a.mime, attachmentStore.readBase64(a)))
+                } else "(a picture too large to send: ${a.size / 1024} KB)" to emptyList()
             a.kind == AttachmentKind.Video -> "(a video, three frames are attached)" to attachmentStore.videoFrames(a, 3).map { WireImage("image/jpeg", it) }
             a.kind == AttachmentKind.Pdf -> {
                 val text = runCatching {
@@ -1616,6 +1621,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         syncService()
         jobs[chat.id] = viewModelScope.launch {
             val self = coroutineContext[Job]
+            // The words of the answer as they arrive: appended to a builder and shown a few times a second. Building the text
+            // with `+=` copies all of it for every piece (five characters at a time): for a long answer that is a lot of copying.
+            // It is declared before the try, so the "finally" below can hand over the last pieces.
+            val live = StringBuilder(assistant.text)
+            var liveAt = 0L
+            fun showLive(force: Boolean = false) {
+                if (!force && now() - liveAt < 80) return
+                liveAt = now()
+                assistant.text = live.toString()
+            }
             try {
                 // The tools it may use: the files attached to this chat (never anything else on the phone), and
                 // the web when the person has allowed it. Without any tool this is the plain request it always was.
@@ -1702,7 +1717,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     override fun artifact(artifact: Artifact) {
                         // The card stands in the answer where the assistant made it: a fenced block the screen turns into a card.
                         viewModelScope.launch(Dispatchers.Main.immediate) {
-                            assistant.text += "\n\n```devx-file\n" + artifact.id + "\n```\n\n"
+                            live.append("\n\n```devx-file\n" + artifact.id + "\n```\n\n")
+                            showLive(force = true)
                         }
                     }
 
@@ -1719,7 +1735,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 var thinkingFrom = 0L
                 var savedAt = now()
                 // What came last: 0 nothing, 1 words of the answer, 2 thinking, 3 a step. A new paragraph starts after 2 and 3.
-                var lastKind = if (assistant.text.isNotEmpty()) 3 else 0
+                var lastKind = if (live.isNotEmpty()) 3 else 0
                 class Round {
                     val calls = ArrayList<Piece.ToolCall>()
                     val thinking = ArrayList<Piece.ThinkingBlock>()
@@ -1743,7 +1759,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 if (thinkingFrom != 0L && assistant.thoughtSeconds == 0) {
                                     assistant.thoughtSeconds = ((now() - thinkingFrom) / 1000).toInt().coerceAtLeast(1)
                                 }
-                                val glued = assistant.text.isNotEmpty() && !assistant.text.last().isWhitespace()
+                                val glued = live.isNotEmpty() && !live.last().isWhitespace()
                                 if (TitleChunk.looksLikeSummary(piece.text, glued || lastKind == 2 && round.reasoning.endsWith("\n\n"))) {
                                     // A gateway handed a thinking summary over as words of the answer: it belongs to the thinking.
                                     if (thinkingFrom == 0L) thinkingFrom = now()
@@ -1753,8 +1769,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                     lastKind = 2
                                 } else {
                                     // After thinking or a step the next words start a paragraph, they are not glued to the last ones.
-                                    if (lastKind != 1 && assistant.text.isNotEmpty() && !assistant.text.endsWith("\n")) assistant.text += "\n\n"
-                                    assistant.text += piece.text
+                                    if (lastKind != 1 && live.isNotEmpty() && !live.endsWith("\n")) live.append("\n\n")
+                                    live.append(piece.text)
+                                    showLive()
                                     round.text.append(piece.text)
                                     lastKind = 1
                                 }
@@ -1764,7 +1781,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             is Piece.Usage -> { usedIn = piece.input; usedOut = piece.output }
                         }
                         // Keep what is written so far on disk, so a killed app loses almost nothing.
-                        if (now() - savedAt > 2000) {
+                        // Every five seconds the chat is written down again, so a killed app loses a few words, not the answer.
+                        if (now() - savedAt > 5000) {
                             savedAt = now()
                             save(chat)
                         }
@@ -1785,6 +1803,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val round = try {
                         runRound(attempt, messages, params, tools)
                     } catch (e: ApiException) {
+                        showLive(force = true)
                         val nothingYet = assistant.text.isEmpty() && assistant.reasoning.isEmpty()
                         if (e.kind == ErrorKind.BadRequest && nothingYet && tools.isNotEmpty() && toolRounds == 0) {
                             // The provider does not take tools: go on without them, with the files given whole as before.
@@ -1824,7 +1843,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             calls = found
                             if (TextToolCalls.has(roundText)) {
                                 roundText = TextToolCalls.strip(roundText)
-                                assistant.text = TextToolCalls.strip(assistant.text)
+                                val whole = TextToolCalls.strip(live.toString())
+                                live.clear(); live.append(whole)
+                                showLive(force = true)
                             }
                         }
                     }
@@ -1871,6 +1892,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 assistant.errorDetail = e.message
             } finally {
                 withContext(NonCancellable) {
+                    // The last pieces may still be in the builder (they are shown every 80 ms).
+                    showLive(force = true)
                     // Only if it is still ours: after "stop" a new answer may already have begun.
                     if (streaming[chat.id] == assistant.id) streaming.remove(chat.id)
                     if (jobs[chat.id] === self) jobs.remove(chat.id)
@@ -2038,7 +2061,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     AttachmentKind.Image ->
                         if (m.id in recent) {
-                            images += WireImage(a.mime, attachmentStore.readBase64(a).also { bytes += it.length })
+                            // Counted before it is read: an oversized picture is refused, not loaded into memory first.
+                            bytes += attachmentStore.requestBytes(a)
+                            if (bytes > MAX_REQUEST_BYTES) throw requestTooLarge(bytes)
+                            images += WireImage(a.mime, attachmentStore.readBase64(a))
                             // A reduced copy is what the model sees: it is told the name and that the full one can be looked at closer.
                             if (withTools && attachmentStore.originalOf(a) != attachmentStore.fileOf(a)) {
                                 text += "\n\n[Photo: ${a.name}. The picture is a reduced copy; the full-size one is kept: if something is too small, dark or unclear, look closer with edit_image (cut out an area, rotate, brighten) instead of guessing.]"
@@ -2057,7 +2083,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (withTools) {
                             val pages = attachmentStore.pdfPages(a)
                             text += "\n\n[Attached file: ${a.name}: PDF, ${pages?.let { "$it pages" } ?: "pages unknown"}, ${a.size / 1024} KB. Its contents are not included: use the file tools (read_pdf_pages, search_in_file, render_pdf_page; list_pdf_images and edit_image for the pictures inside) to read what you need.]"
-                        } else if (m.id in recent && a.size <= WHOLE_PDF_MAX) documents += WireDocument(a.name, a.mime, attachmentStore.readBase64(a).also { bytes += it.length }) else skipped += a.name
+                        } else if (m.id in recent && a.size <= WHOLE_PDF_MAX && bytes + attachmentStore.requestBytes(a) <= MAX_REQUEST_BYTES) {
+                            bytes += attachmentStore.requestBytes(a)
+                            documents += WireDocument(a.name, a.mime, attachmentStore.readBase64(a))
+                        } else skipped += a.name
                 }
             }
             if (skipped.isNotEmpty()) text += "\n\n[Attached earlier and not sent again: ${skipped.joinToString()}]"
@@ -2068,11 +2097,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 out += WireMessage(role, text, images, documents)
             }
         }
-        if (bytes > MAX_REQUEST_BYTES) {
-            throw ApiException(ErrorKind.BadRequest, null, "The attachments are too large for one request (${bytes / 1_000_000} MB). Remove some photos.")
-        }
+        if (bytes > MAX_REQUEST_BYTES) throw requestTooLarge(bytes)
         return out
     }
+
+    private fun requestTooLarge(bytes: Long) = ApiException(
+        ErrorKind.BadRequest, null,
+        "The attachments are too large for one request (${RequestBudget.mb(bytes)} of ${RequestBudget.mb(MAX_REQUEST_BYTES)}). Remove some photos.",
+    )
 
     /** The chat whose context is being compressed now (null when none). */
     var compacting by mutableStateOf<String?>(null)
@@ -2497,7 +2529,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         const val MAX_SNIPPET = 20_000
 
         /** Anthropic accepts 32 MB per request; stay below it. */
-        const val MAX_REQUEST_BYTES = 30_000_000L
+        const val MAX_REQUEST_BYTES = RequestBudget.MAX_REQUEST_BYTES
         /** Without the file tools a PDF goes whole inside the request: a bigger one is not sent (and not even read into memory). */
         const val WHOLE_PDF_MAX = 20L * 1024 * 1024
     }

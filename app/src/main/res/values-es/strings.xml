@@ -495,6 +495,7 @@
     <string name="remote_effort">Razonamiento</string>
     <string name="remote_empty_body">Conecta este teléfono al ordenador donde se ejecuta devx. Así podrás iniciar tareas, responder preguntas y aprobar acciones desde cualquier lugar.</string>
     <string name="remote_empty_title">Controla devx en tu ordenador</string>
+    <string name="remote_err_busy">El ordenador ya está preguntando por otra cosa. Inténtalo de nuevo en un momento.</string>
     <string name="remote_err_generic">Algo salió mal.</string>
     <string name="remote_err_no_terminal">Nadie en el ordenador pudo confirmarlo. Abre devx allí.</string>
     <string name="remote_err_nobody">Nadie lo confirmó en el ordenador a tiempo.</string>
@@ -732,9 +733,13 @@
     <string name="remote_via_relay">relé</string>
     <string name="remote_working">trabajando</string>
     <string name="memory_remote">Compartir con devx en el ordenador</string>
-    <string name="memory_remote_hint">Cuando hablas con devx en un ordenador desde este teléfono, tu nombre va con el chat y el asistente de allí puede consultar estas notas cuando necesite algo sobre ti. No se copia nada al ordenador: él pregunta, el teléfono responde. Lo que lee va al modelo de ese ordenador, como cualquier mensaje.</string>
+    <string name="memory_remote_hint">Cuando hablas con devx en un ordenador desde este teléfono, tu nombre va con el chat y el asistente de allí puede consultar estas notas cuando necesite algo sobre ti. No se copia nada al ordenador: él pregunta, el teléfono responde. Lo que lee va al modelo de ese ordenador, como cualquier mensaje. Está desactivado hasta que lo actives.</string>
     <string name="remote_disconnect">Desconectar</string>
     <string name="remote_service_text">Conectado a %1$s</string>
+    <string name="remote_link_title">¿Conectar con %1$s?</string>
+    <string name="remote_link_body">Este enlace viene de otra app. Un ordenador emparejado puede abrir chats y usar las herramientas de este teléfono: empareja solo con un ordenador que conozcas.</string>
+    <string name="service_paused_title">Pausado por Android</string>
+    <string name="service_paused_text">El trabajo en segundo plano termina a las 6 horas. Sigue cuando vuelves a la app.</string>
     <string name="remote_notif_perm">necesita tu aprobación</string>
     <string name="remote_notif_ask">tiene una pregunta</string>
     <string name="remote_notif_done">la respuesta está lista</string>

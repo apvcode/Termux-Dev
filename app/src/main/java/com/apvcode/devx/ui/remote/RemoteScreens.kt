@@ -281,8 +281,16 @@ fun PairScreen(onBack: () -> Unit, onDone: (String) -> Unit) {
         }
     }
 
+    // A code that came as a link (devx1:…) does not pair by itself. Any app on the phone can open a link like that, and a
+    // paired computer may open chats and use the tools of this phone: the person is shown whose computer it is and says yes.
+    var incoming by remember { mutableStateOf<Pairing?>(null) }
+    var incomingCode by remember { mutableStateOf("") }
     LaunchedEffect(pending) {
-        if (pending != null && stage == PairStage.Scan) { PendingPairing.code = null; begin(pending) }
+        if (pending != null && stage == PairStage.Scan && incoming == null) {
+            PendingPairing.code = null
+            val p = Pairing.parse(pending)
+            if (p == null) stage = PairStage.Failed(context.getString(R.string.remote_bad_code)) else { incomingCode = pending; incoming = p }
+        }
     }
 
     Column(Modifier.fillMaxSize().background(DevxColors.Bg).statusBarsPadding()) {
@@ -350,6 +358,18 @@ fun PairScreen(onBack: () -> Unit, onDone: (String) -> Unit) {
     }
 
     if (asking) PasteCodeDialog(onDismiss = { asking = false }, onCode = { asking = false; begin(it) })
+
+    incoming?.let { p ->
+        RemoteDialog(stringResource(R.string.remote_link_title, p.name), onDismiss = { incoming = null }) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(stringResource(R.string.remote_link_body), style = DevxType.Body, color = DevxColors.TextSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PillButton(stringResource(R.string.mcp_ask_deny), onClick = { incoming = null }, filled = false, modifier = Modifier.weight(1f))
+                    PillButton(stringResource(R.string.remote_connect), onClick = { incoming = null; begin(incomingCode) }, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -358,17 +378,26 @@ internal fun friendly(raw: String): String = friendlyText(LocalContext.current, 
 /** The same in a place that is not a composable (a notice written from a coroutine). */
 internal fun friendlyText(context: Context, raw: String): String {
     val r = raw.lowercase()
+    // Only the computer's own sentences are matched, never a word that a file name or a message could contain: "token" once
+    // turned "max tokens" into "the code is expired", and "removed" turned anything about a deleted file into "this phone was
+    // removed". The computer says these, and the phone quotes them as they are (see secure.ts and host.ts).
     return when {
-        // A wish of a phone that needs a yes at the computer: nobody there, nobody in a minute, or a plain no.
+        raw.isBlank() -> context.getString(R.string.remote_err_generic)
+        // Nothing came back at all: the first thing to tell apart, since a link that is down answers none of the rest.
+        "no answer" in r || "timeout" in r || "timed out" in r || "does not answer" in r || "closed" in r ||
+            "no connection" in r || "unreachable" in r || "failed to connect" in r || "econnrefused" in r ||
+            "connection reset" in r || "broken pipe" in r || "unknown host" in r || "socket" in r ->
+            context.getString(R.string.remote_err_unreachable)
+        // A wish of a phone that needs a yes at the computer: nobody there, nobody in a minute, a plain no, or a question that
+        // was already waiting there (one at a time).
+        "already asking" in r -> context.getString(R.string.remote_err_busy)
         "no devx terminal" in r -> context.getString(R.string.remote_err_no_terminal)
         "nobody answered" in r -> context.getString(R.string.remote_err_nobody)
         "said no" in r -> context.getString(R.string.remote_err_said_no)
-        "refused" in r -> context.getString(R.string.remote_err_refused)
-        "token" in r -> context.getString(R.string.remote_err_token)
-        "unknown device" in r || "removed" in r -> context.getString(R.string.remote_err_removed)
-        "not the one" in r -> context.getString(R.string.remote_err_wrong_host)
-        raw.isBlank() -> context.getString(R.string.remote_err_generic)
-        "no answer" in r || "timeout" in r || "does not answer" in r || "closed" in r || "no connection" in r -> context.getString(R.string.remote_err_unreachable)
+        "denied: refused" in r -> context.getString(R.string.remote_err_refused)
+        "denied: token" in r -> context.getString(R.string.remote_err_token)
+        "denied: unknown device" in r -> context.getString(R.string.remote_err_removed)
+        "not the one" in r || "denied: bad signature" in r -> context.getString(R.string.remote_err_wrong_host)
         else -> raw
     }
 }

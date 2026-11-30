@@ -56,6 +56,9 @@ class AttachmentStore(private val context: Context) {
 
     fun readBase64(a: Attachment): String = Base64.encodeToString(fileOf(a).readBytes(), Base64.NO_WRAP)
 
+    /** What this file will weigh in a request once it is base64, known without reading it into memory. */
+    fun requestBytes(a: Attachment): Long = RequestBudget.encoded(fileOf(a))
+
     fun readText(a: Attachment): String = fileOf(a).readText()
 
     /** Words the person picked out of a message: they join the next message as a text file ("Fragment 1.txt"), as if one had been attached. */

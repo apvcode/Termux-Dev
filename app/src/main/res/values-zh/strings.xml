@@ -495,6 +495,7 @@
     <string name="remote_effort">推理</string>
     <string name="remote_empty_body">将这部手机连接到运行 devx 的电脑。之后你可以随时随地启动任务、回答问题并批准操作。</string>
     <string name="remote_empty_title">在你的电脑上控制 devx</string>
+    <string name="remote_err_busy">电脑正在询问另一件事。请稍后再试。</string>
     <string name="remote_err_generic">出了点问题。</string>
     <string name="remote_err_no_terminal">电脑上没有人能确认。请在电脑上打开 devx。</string>
     <string name="remote_err_nobody">没有人在电脑上及时确认。</string>
@@ -732,9 +733,13 @@
     <string name="remote_via_relay">中继</string>
     <string name="remote_working">工作中</string>
     <string name="memory_remote">与电脑上的 devx 共享</string>
-    <string name="memory_remote_hint">当你通过这部手机与电脑上的 devx 对话时，你的名字会随聊天一起发送，那边的助手在需要了解你时可以查看这些笔记。不会向电脑复制任何内容：它提问，手机回答。它读取的内容会像普通消息一样发送给那台电脑的模型。</string>
+    <string name="memory_remote_hint">当你通过这部手机与电脑上的 devx 对话时，你的名字会随聊天一起发送，那边的助手在需要了解你时可以查看这些笔记。不会向电脑复制任何内容：它提问，手机回答。它读取的内容会像普通消息一样发送给那台电脑的模型。 在你打开之前它是关闭的。</string>
     <string name="remote_disconnect">断开连接</string>
     <string name="remote_service_text">已连接到 %1$s</string>
+    <string name="remote_link_title">连接到 %1$s？</string>
+    <string name="remote_link_body">这个链接来自其他应用。配对后的电脑可以打开聊天并使用这部手机的工具，所以只与你了解的电脑配对。</string>
+    <string name="service_paused_title">已被 Android 暂停</string>
+    <string name="service_paused_text">后台工作将在 6 小时后结束，回到应用后会继续。</string>
     <string name="remote_notif_perm">需要你的批准</string>
     <string name="remote_notif_ask">有一个问题</string>
     <string name="remote_notif_done">的回答已就绪</string>

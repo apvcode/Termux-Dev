@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
             val session = intent.getStringExtra(EXTRA_SESSION)
             if (host != null && session != null) PendingRemoteChat.target = host to session
         }
+        // A pairing code from a link only opens the pairing screen; the screen itself asks whether to pair (any app can send a link).
         if (intent?.action == Intent.ACTION_VIEW) intent.dataString?.takeIf { it.startsWith("devx1:") }?.let { PendingPairing.code = it }
     }
 

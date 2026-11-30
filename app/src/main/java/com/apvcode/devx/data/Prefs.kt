@@ -121,8 +121,8 @@ object Prefs {
     var memory by mutableStateOf(true)
         private set
 
-    /** The assistant on the computer may read the notes of the memory (through the phone, one request at a time). On until switched off. */
-    var remoteMemory by mutableStateOf(true)
+    /** The assistant on the computer may read the notes of the memory (through the phone, one request at a time). Off until switched on. */
+    var remoteMemory by mutableStateOf(false)
         private set
 
     /** Keeps the connection to the computers while the app is in the background (a quiet notification says so), so that approvals and answers reach the phone. */
@@ -174,7 +174,8 @@ object Prefs {
         assistantSwipeHintSeen = p.getBoolean("assistantSwipeHintSeen2", false)
         voiceHandsFree = p.getBoolean("voiceHandsFree", true)
         memory = p.getBoolean("memory", true)
-        remoteMemory = p.getBoolean("remoteMemory", true)
+        // Off for a fresh install: the memory notes were not written for a computer to read them.
+        remoteMemory = p.getBoolean("remoteMemory", false)
         remoteKeepAlive = p.getBoolean("remoteKeepAlive", true)
         val provider = p.getString("summaryProvider", null)
         val model = p.getString("summaryModel", null)

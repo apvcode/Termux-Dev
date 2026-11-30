@@ -520,6 +520,7 @@
     <string name="remote_effort">Reasoning</string>
     <string name="remote_empty_body">Connect this phone to the computer where devx runs. Then you can start tasks, answer questions and approve actions from anywhere.</string>
     <string name="remote_empty_title">Control devx on your computer</string>
+    <string name="remote_err_busy">The computer is already asking about something else. Try again in a moment.</string>
     <string name="remote_err_generic">Something went wrong.</string>
     <string name="remote_err_no_terminal">Nobody at the computer could confirm it. Open devx there.</string>
     <string name="remote_err_nobody">Nobody confirmed it at the computer in time.</string>
@@ -757,9 +758,13 @@
     <string name="remote_via_relay">relay</string>
     <string name="remote_working">working</string>
     <string name="memory_remote">Share with devx on the computer</string>
-    <string name="memory_remote_hint">When you talk to devx on a computer from this phone, your name goes with the chat and the assistant there can look into these notes when it needs something about you. Nothing is copied to the computer: it asks, the phone answers. What it reads goes to the model of that computer, like any message.</string>
+    <string name="memory_remote_hint">When you talk to devx on a computer from this phone, your name goes with the chat and the assistant there can look into these notes when it needs something about you. Nothing is copied to the computer: it asks, the phone answers. What it reads goes to the model of that computer, like any message. It is off until you turn it on.</string>
     <string name="remote_disconnect">Disconnect</string>
     <string name="remote_service_text">Connected to %1$s</string>
+    <string name="remote_link_title">Connect to %1$s?</string>
+    <string name="remote_link_body">This link came from another app. A paired computer can open chats and use the tools of this phone, so pair only with a computer you know.</string>
+    <string name="service_paused_title">Paused by Android</string>
+    <string name="service_paused_text">Background work stops after 6 hours. It opens again when you return to the app.</string>
     <string name="remote_notif_perm">needs your approval</string>
     <string name="remote_notif_ask">has a question</string>
     <string name="remote_notif_done">answer is ready</string>

@@ -40,6 +40,8 @@ class SecureChannel internal constructor(
     @Volatile private var dead = false
     @Volatile private var lastHeard = System.currentTimeMillis()
     private val timer = Timer("devx-remote-keepalive", true)
+    /** Sealing and sending share one lock: the peer drops any frame that arrives out of seq order. */
+    private val sendLock = Any()
 
     internal fun start() {
         link.onMessage = { data ->
@@ -68,7 +70,13 @@ class SecureChannel internal constructor(
 
     fun send(msg: JSONObject) {
         if (dead) return
-        link.send(byteArrayOf(PKT_DATA.toByte()) + sealer.seal(msg.toString().toByteArray()))
+        val plain = msg.toString().toByteArray()
+        // seal+send under one lock: two threads sealing first and sending second would swap seq numbers,
+        // and the receiver drops every frame whose seq is not higher than the last one it saw.
+        synchronized(sendLock) {
+            if (dead) return
+            attempt("secure") { link.send(byteArrayOf(PKT_DATA.toByte()) + sealer.seal(plain)) }
+        }
     }
 
     val isOpen: Boolean get() = !dead
@@ -159,10 +167,12 @@ suspend fun connectSecure(
                 when (msg.optString("k")) {
                     "denied" -> fail(RemoteException("denied: " + msg.optString("why"), denied = true))
                     "ready" -> {
-                        state = 2
                         timer.cancel()
                         val channel = SecureChannel(link, sealer!!, opener!!, msg, sas)
+                        // start() takes over the link handlers first: setting state=2 before it dropped
+                        // every frame the computer sent right after "ready".
                         channel.start()
+                        state = 2
                         if (cont.isActive) cont.resume(channel)
                     }
                     else -> fail(RemoteException("unexpected reply"))
