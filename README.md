@@ -52,7 +52,7 @@ On Android, first run `pkg install nodejs-lts` in Termux.
 
 ## Highlights
 
-The terminal interface is built around a framed prompt that carries the status in its borders — mode (`agent` / `plan` / `yolo`), model, folder, git branch, context meter and cost — a header card, a shaded echo of your message, a `●` gutter for the assistant, `◆` lines for tool calls with quiet one-line results and diff boxes for edits, and a live working indicator. Every layout has a narrow variant for Termux in portrait and measures emoji and CJK text correctly. Switch to the original ASCII layout in `/settings` → `Interface`.
+The terminal interface is built around a framed prompt that carries the status in its borders — mode (`agent` / `plan` / `yolo`), model, folder, git branch, context meter and cost — a header card, a shaded echo of your message, a `●` gutter for the assistant, `◆` lines for tool calls with quiet one-line results and diff boxes for edits, and a live working indicator. Every layout has a narrow variant for Termux in portrait and measures emoji and CJK text correctly.
 
 - **Dual-Brain Architecture (PLAN & AGENT Modes):**  
   Instantly toggle between **PLAN** (safe architect, interactive requirements questionnaire, no code dumps) and **AGENT** (autonomous file edits, terminal commands, auto-installer).
@@ -67,7 +67,7 @@ The terminal interface is built around a framed prompt that carries the status i
 - **Background tasks (`/tasks`):**  
   The agent can start a dev server, a watcher or a long test run in the background and keep working. It can wait for a line (`ready|error`), read the output later, and is told when a task ends or prints something it asked about; if you are at the prompt then, it picks the news up by itself. A `◈ 2 bg` badge in the prompt frame shows what runs, and `· 1 failed` is added when a task ended badly until devx has told the agent about it; `/tasks` lists tasks, `/tasks <id>` shows output, `/tasks stop <id|all>` ends them. Starting a task asks for approval like `bash`; everything is stopped when devx exits. Set `"backgroundAutoWake": false` to stop the agent from reacting by itself.
 - **Instant Snapshot Rollback (`/undo`):**  
-  Every edit made with the file tools (`write_file`, `edit_file`) is recorded and can be rolled back with a single command. Changes made by shell commands (`bash`) are **not** tracked, and snapshots live in memory for the current session only.
+  Every edit made with the file tools (`write_file`, `edit_file`) is recorded and can be rolled back with a single command. In a git repository `/undo` puts the whole folder back to how it was before the last turn, shell commands included (files in `.gitignore` are not touched); without git only the file-tool edits come back, from memory for the current session.
 - **Self-Healing Diagnostics & Auto-Installer:**  
   Built-in support for TypeScript (`tsc`), JavaScript (`node --check`), Python (`py_compile`), and Rust (`cargo check`). The AI automatically finds and fixes errors before finishing turns.
 - **Project Memory Bank (`.devx/memory.md`):**  
@@ -153,6 +153,7 @@ devx
 git clone https://github.com/apvcode/Termux-Dev.git
 cd Termux-Dev
 npm install
+npm run build
 npm link
 ```
 
@@ -256,13 +257,15 @@ Type `/` in the prompt to open the autocomplete command palette:
 | **`/session`** | View active session ID, stats, and metadata |
 | **`/resume`** | Browse and resume saved chat sessions |
 | **`/session del`** | Selectively or bulk delete saved sessions |
-| **`/settings`** | Configure theme, interface, YOLO auto-approve, project memory, update checks and the interface language |
+| **`/settings`** | Configure theme, YOLO auto-approve, project memory, update checks and the interface language |
 | **`/update`** | Check for a new version: a card with what is new, then **Update now**, **Later** or (at start-up) **Skip this version**. The install runs on a live screen step by step, checks that npm really has the version, and restarts devx. If it fails you get the reason and the command to run by hand |
 | **`/model`** | Switch model for the active provider with live search |
 | **`/effort [level]`** | Set the reasoning effort. Only the levels the current model supports are offered (see [Reasoning effort](#reasoning-effort)) |
 | **`/provider`** | Switch provider (OpenRouter, Gemini, Groq, DeepSeek, Local) |
 | **`/compact`** | Compact and summarize chat context tokens (the compacted chat is saved at once, so `/resume` gives the short one) |
+| **`/new [prompt]`** | Start a new chat with an empty context (the old one stays saved); with a prompt devx starts on it at once |
 | **`/clear`** | Clear the context and start a new session (the old one stays saved, see `/resume`) |
+| **`/config`** | Show the current configuration, with API keys masked |
 | **`/init`** | Generate `AGENTS.md` developer guide in project root |
 | **`/help`** | Display all available commands |
 | **`/exit`** | Exit devx cleanly |

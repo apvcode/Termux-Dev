@@ -52,7 +52,7 @@ En Android, primero ejecuta en Termux `pkg install nodejs-lts`.
 
 ## Características
 
-La interfaz de terminal gira en torno a un prompt enmarcado que lleva el estado en sus bordes —modo (`agent` / `plan` / `yolo`), modelo, carpeta, rama de git, medidor de contexto y coste—, una tarjeta de cabecera, un eco sombreado de tu mensaje, un margen `●` para el asistente, líneas `◆` para las llamadas a herramientas con resultados discretos de una línea y cuadros de diff para las ediciones, y un indicador de trabajo en vivo. Cada diseño tiene una variante estrecha para Termux en vertical y mide bien los emojis y el texto CJK. Vuelve al diseño ASCII original en `/settings` → `Interface`.
+La interfaz de terminal gira en torno a un prompt enmarcado que lleva el estado en sus bordes —modo (`agent` / `plan` / `yolo`), modelo, carpeta, rama de git, medidor de contexto y coste—, una tarjeta de cabecera, un eco sombreado de tu mensaje, un margen `●` para el asistente, líneas `◆` para las llamadas a herramientas con resultados discretos de una línea y cuadros de diff para las ediciones, y un indicador de trabajo en vivo. Cada diseño tiene una variante estrecha para Termux en vertical y mide bien los emojis y el texto CJK.
 
 - **Arquitectura de doble cerebro (modos PLAN y AGENT):**  
   Cambia al instante entre **PLAN** (arquitecto seguro, cuestionario interactivo de requisitos, sin volcados de código) y **AGENT** (ediciones autónomas de archivos, comandos de terminal, instalador automático).
@@ -67,7 +67,7 @@ La interfaz de terminal gira en torno a un prompt enmarcado que lleva el estado 
 - **Tareas en segundo plano (`/tasks`):**
   El agente puede iniciar un servidor de desarrollo, un watcher o una prueba larga en segundo plano y seguir trabajando. Puede esperar una línea (`ready|error`), leer la salida más tarde y se le avisa cuando una tarea termina o imprime algo por lo que preguntó; si entonces estás en el prompt, recoge la noticia por sí mismo. Una insignia `◈ 2 bg` en el marco del prompt muestra lo que se ejecuta, y se añade `· 1 failed` cuando una tarea acabó mal hasta que devx se lo haya dicho al agente; `/tasks` lista las tareas, `/tasks <id>` muestra la salida, `/tasks stop <id|all>` las termina. Iniciar una tarea pide aprobación como `bash`; todo se detiene cuando devx sale. Con `"backgroundAutoWake": false` el agente deja de reaccionar por sí mismo.
 - **Reversión instantánea (`/undo`):**  
-  Cada edición hecha con las herramientas de archivos (`write_file`, `edit_file`) se registra y se puede deshacer con un solo comando. Los cambios hechos por comandos de shell (`bash`) **no** se registran, y las instantáneas viven solo en la memoria de la sesión actual.
+  Cada edición hecha con las herramientas de archivos (`write_file`, `edit_file`) se registra y se puede deshacer con un solo comando. En un repositorio git, `/undo` devuelve toda la carpeta a como estaba antes del último turno, incluidos los comandos de shell (los archivos de `.gitignore` no se tocan); sin git solo vuelven las ediciones de las herramientas de archivos, desde la memoria de la sesión actual.
 - **Diagnóstico autocurativo e instalador automático:**  
   Soporte integrado para TypeScript (`tsc`), JavaScript (`node --check`), Python (`py_compile`) y Rust (`cargo check`). La IA encuentra y corrige errores automáticamente antes de terminar el turno.
 - **Banco de memoria del proyecto (`.devx/memory.md`):**  
@@ -153,6 +153,7 @@ devx
 git clone https://github.com/apvcode/Termux-Dev.git
 cd Termux-Dev
 npm install
+npm run build
 npm link
 ```
 
@@ -256,13 +257,15 @@ Escribe `/` en el prompt para abrir la paleta de comandos con autocompletado:
 | **`/session`** | Ver el ID de la sesión activa, estadísticas y metadatos |
 | **`/resume`** | Explorar y retomar sesiones de chat guardadas |
 | **`/session del`** | Borrar sesiones guardadas de forma selectiva o masiva |
-| **`/settings`** | Configurar tema, interfaz, autoaprobación YOLO, memoria del proyecto, comprobación de actualizaciones e idioma de la interfaz |
+| **`/settings`** | Configurar tema, autoaprobación YOLO, memoria del proyecto, comprobación de actualizaciones e idioma de la interfaz |
 | **`/update`** | Buscar una versión nueva: una tarjeta con las novedades y luego **Actualizar ahora**, **Más tarde** o (al iniciar) **Omitir esta versión**. La instalación se muestra paso a paso en una pantalla en vivo, comprueba que npm tenga la versión y reinicia devx. Si falla, muestra el motivo y el comando para hacerlo a mano |
 | **`/model`** | Cambiar el modelo del proveedor activo con búsqueda en vivo |
 | **`/effort [level]`** | Fijar el esfuerzo de razonamiento. Solo se ofrecen los niveles que admite el modelo actual (consulta [Esfuerzo de razonamiento](#esfuerzo-de-razonamiento)) |
 | **`/provider`** | Cambiar de proveedor (OpenRouter, Gemini, Groq, DeepSeek, Local) |
 | **`/compact`** | Compactar y resumir los tokens del contexto del chat (el chat compactado se guarda al instante, así que `/resume` devuelve el corto) |
+| **`/new [petición]`** | Empezar un chat nuevo con el contexto vacío (el anterior queda guardado); con una petición, devx empieza con ella de inmediato |
 | **`/clear`** | Vaciar el contexto y empezar una sesión nueva (la anterior queda guardada, consulta `/resume`) |
+| **`/config`** | Mostrar la configuración actual, con las claves de API ocultas |
 | **`/init`** | Generar la guía de desarrollo `AGENTS.md` en la raíz del proyecto |
 | **`/help`** | Mostrar todos los comandos disponibles |
 | **`/exit`** | Salir de devx limpiamente |

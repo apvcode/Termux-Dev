@@ -52,7 +52,7 @@ Unter Android zuerst in Termux `pkg install nodejs-lts` ausführen.
 
 ## Highlights
 
-Die Terminaloberfläche besteht aus einem umrahmten Prompt, der den Status in seinen Rändern trägt – Modus (`agent` / `plan` / `yolo`), Modell, Ordner, Git-Branch, Kontextanzeige und Kosten –, einer Kopfkarte, einem schattierten Echo deiner Nachricht, einem `●`-Rand für den Assistenten, `◆`-Zeilen für Werkzeugaufrufe mit ruhigen einzeiligen Ergebnissen und Diff-Boxen für Änderungen sowie einer Live-Arbeitsanzeige. Jedes Layout hat eine schmale Variante für Termux im Hochformat und misst Emoji und CJK-Text korrekt. Das ursprüngliche ASCII-Layout schaltest du in `/settings` → `Interface` ein.
+Die Terminaloberfläche besteht aus einem umrahmten Prompt, der den Status in seinen Rändern trägt – Modus (`agent` / `plan` / `yolo`), Modell, Ordner, Git-Branch, Kontextanzeige und Kosten –, einer Kopfkarte, einem schattierten Echo deiner Nachricht, einem `●`-Rand für den Assistenten, `◆`-Zeilen für Werkzeugaufrufe mit ruhigen einzeiligen Ergebnissen und Diff-Boxen für Änderungen sowie einer Live-Arbeitsanzeige. Jedes Layout hat eine schmale Variante für Termux im Hochformat und misst Emoji und CJK-Text korrekt.
 
 - **Zwei-Gehirne-Architektur (PLAN- und AGENT-Modus):**  
   Wechsle sofort zwischen **PLAN** (sicherer Architekt, interaktiver Anforderungsfragebogen, keine Code-Dumps) und **AGENT** (autonome Dateiänderungen, Terminalbefehle, automatische Paketinstallation).
@@ -67,7 +67,7 @@ Die Terminaloberfläche besteht aus einem umrahmten Prompt, der den Status in se
 - **Hintergrundaufgaben (`/tasks`):**
   Der Agent kann einen Dev-Server, einen Watcher oder einen langen Testlauf im Hintergrund starten und weiterarbeiten. Er kann auf eine Zeile warten (`ready|error`), die Ausgabe später lesen und erfährt, wenn eine Aufgabe endet oder etwas ausgibt, wonach er gefragt hat; bist du dann am Prompt, greift er die Neuigkeit selbst auf. Ein Badge `◈ 2 bg` im Prompt-Rahmen zeigt, was läuft, und `· 1 failed` kommt hinzu, wenn eine Aufgabe schlecht endete, bis devx es dem Agenten gesagt hat; `/tasks` listet die Aufgaben, `/tasks <id>` zeigt die Ausgabe, `/tasks stop <id|all>` beendet sie. Das Starten einer Aufgabe verlangt wie `bash` eine Freigabe; beim Beenden von devx wird alles gestoppt. Mit `"backgroundAutoWake": false` reagiert der Agent nicht mehr von selbst.
 - **Sofortiges Zurückrollen (`/undo`):**  
-  Jede Änderung mit den Dateiwerkzeugen (`write_file`, `edit_file`) wird aufgezeichnet und lässt sich mit einem Befehl zurücknehmen. Änderungen durch Shell-Befehle (`bash`) werden **nicht** erfasst, und Snapshots liegen nur im Speicher der aktuellen Sitzung.
+  Jede Änderung mit den Dateiwerkzeugen (`write_file`, `edit_file`) wird aufgezeichnet und lässt sich mit einem Befehl zurücknehmen. In einem Git-Repository setzt `/undo` den ganzen Ordner auf den Stand vor dem letzten Durchgang zurück, Shell-Befehle eingeschlossen (Dateien in `.gitignore` bleiben unberührt); ohne Git kommen nur die Änderungen der Dateiwerkzeuge zurück, aus dem Speicher der aktuellen Sitzung.
 - **Selbstheilende Diagnose und Auto-Installer:**  
   Eingebaute Unterstützung für TypeScript (`tsc`), JavaScript (`node --check`), Python (`py_compile`) und Rust (`cargo check`). Die KI findet und behebt Fehler automatisch, bevor ein Durchgang endet.
 - **Projekt-Gedächtnis (`.devx/memory.md`):**  
@@ -153,6 +153,7 @@ devx
 git clone https://github.com/apvcode/Termux-Dev.git
 cd Termux-Dev
 npm install
+npm run build
 npm link
 ```
 
@@ -256,13 +257,15 @@ Tippe `/` im Prompt, um die Befehlspalette mit Autovervollständigung zu öffnen
 | **`/session`** | Aktive Sitzungs-ID, Statistik und Metadaten anzeigen |
 | **`/resume`** | Gespeicherte Chat-Sitzungen durchsuchen und fortsetzen |
 | **`/session del`** | Gespeicherte Sitzungen gezielt oder gesammelt löschen |
-| **`/settings`** | Farbschema, Oberfläche, YOLO-Auto-Freigabe, Projektgedächtnis, Updateprüfung und Sprache der Oberfläche einstellen |
+| **`/settings`** | Farbschema, YOLO-Auto-Freigabe, Projektgedächtnis, Updateprüfung und Sprache der Oberfläche einstellen |
 | **`/update`** | Nach einer neuen Version suchen: eine Karte mit den Neuerungen, dann **Jetzt aktualisieren**, **Später** oder (beim Start) **Diese Version überspringen**. Die Installation läuft Schritt für Schritt auf einem Live-Bildschirm, prüft, dass npm die Version wirklich hat, und startet devx neu. Bei einem Fehler siehst du den Grund und den Befehl für die Handarbeit |
 | **`/model`** | Das Modell des aktiven Anbieters mit Live-Suche wechseln |
 | **`/effort [level]`** | Den Denkaufwand setzen. Angeboten werden nur Stufen, die das aktuelle Modell unterstützt (siehe [Denkaufwand](#denkaufwand)) |
 | **`/provider`** | Den Anbieter wechseln (OpenRouter, Gemini, Groq, DeepSeek, Local) |
 | **`/compact`** | Chat-Kontext-Tokens verdichten und zusammenfassen (der verdichtete Chat wird sofort gespeichert, `/resume` liefert also den kurzen) |
+| **`/new [Auftrag]`** | Einen neuen Chat mit leerem Kontext beginnen (der alte bleibt gespeichert); mit einem Auftrag legt devx sofort damit los |
 | **`/clear`** | Den Kontext leeren und eine neue Sitzung beginnen (die alte bleibt gespeichert, siehe `/resume`) |
+| **`/config`** | Die aktuelle Konfiguration zeigen, API-Schlüssel ausgeblendet |
 | **`/init`** | Einen `AGENTS.md`-Entwicklerleitfaden im Projektstamm erzeugen |
 | **`/help`** | Alle verfügbaren Befehle anzeigen |
 | **`/exit`** | devx sauber beenden |
