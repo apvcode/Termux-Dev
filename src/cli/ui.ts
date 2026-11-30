@@ -6,9 +6,13 @@ import { t } from '../core/i18n.js';
 import { newlineKeyLabel } from './keys.js';
 import { CostState, formatMoney } from '../core/cost.js';
 import {
+  clipLine,
+  clipLines,
   codePointWidth,
   displayWidth,
+  frameBorder,
   padEndWidth,
+  ruleCells,
   stripAnsi,
   truncateWidth,
   wrapKeepSpaces,
@@ -125,7 +129,8 @@ export function renderMeter(percent: number, cells: number): string {
   const clamped = Math.max(0, Math.min(100, percent));
   const filled = Math.round((clamped / 100) * cells);
   const color = clamped >= 90 ? palette.err : clamped >= 75 ? palette.warn : palette.accent;
-  return color('━'.repeat(filled)) + palette.faint('─'.repeat(Math.max(0, cells - filled)));
+  const border = frameBorder();
+  return color(ruleCells(border.meterFull, filled)) + palette.faint(ruleCells(border.meterEmpty, Math.max(0, cells - filled)));
 }
 
 const BADGE = /(\[(?:Pasted text #\d+ \+\d+ lines|\d+\.png \d+kb)\])/g;
@@ -213,8 +218,9 @@ export function renderHeader(info: HeaderInfo, cols: number): string[] {
   }
 
   const inner = W - 4; // two border cells + one space of padding on each side
+  const border = frameBorder();
   const row = (content: string) =>
-    palette.rule('│') + ' ' + padEndWidth(content, inner) + ' ' + palette.rule('│');
+    palette.rule(border.v) + ' ' + padEndWidth(content, inner) + ' ' + palette.rule(border.v);
   const labelW = 9;
   const field = (label: string, value: string, right = '') => {
     const room = inner - labelW - (right ? displayWidth(right) + 2 : 0);
@@ -222,19 +228,19 @@ export function renderHeader(info: HeaderInfo, cols: number): string[] {
     return palette.faint(label.padEnd(labelW)) + palette.text(truncateWidth(value, Math.max(6, room))) + (right ? '  ' + right : '');
   };
 
-  lines.push(palette.rule('╭' + '─'.repeat(W - 2) + '╮'));
+  lines.push(palette.rule(border.tl + ruleCells(border.h, W - 2) + border.tr));
   lines.push(row(brand(info.version) + (modePill ? '  ' + modePill : '')));
   lines.push(row(''));
   lines.push(row(field('model', info.model, palette.faint('/model'))));
   if (info.provider) lines.push(row(field('provider', info.provider)));
   lines.push(row(field('cwd', shortenPath(info.cwd, Math.max(10, inner - labelW - (branch ? 16 : 0))), branch)));
-  lines.push(palette.rule('╰' + '─'.repeat(W - 2) + '╯'));
+  lines.push(palette.rule(border.bl + ruleCells(border.h, W - 2) + border.br));
 
   if (info.tip) {
     const room = W - 7;
     lines.push(` ${palette.accent('tip')}  ${palette.muted(truncateWidth(info.tip, room))}`);
   }
-  return lines;
+  return clipLines(lines, cols);
 }
 
 // ───────────────────────── prompt frame ─────────────────────────
@@ -522,7 +528,12 @@ export function buildPromptFrame(input: FrameInput): Frame {
   if (isCompact(f.cols)) return buildCompactFrame(f);
   const W = frameWidth(f.cols);
   const style = modeStyle(f.mode);
+  const border = frameBorder();
   const rule = palette.rule;
+  // Of the frame's cells, these belong to the side borders and the marker: `│ ❯ text │`.
+  // The marker is measured as well: a terminal that draws `❯` two cells wide needs one cell less of text.
+  const markerW = displayWidth(palette.accent('❯'));
+  const side = displayWidth(border.v) * 2 + markerW + 3;
 
   // ── top border: ╭─ ● agent ───────── model ─╮
   const pill = ` ${style.color(palette.bold(`${style.glyph} ${style.label}`))} `;
@@ -532,16 +543,20 @@ export function buildPromptFrame(input: FrameInput): Frame {
   if (f.model && topFree >= 18) {
     topRight = ' ' + palette.muted(fitModelLabel(f.model, Math.min(48, topFree - 4))) + ' ';
   }
-  const top = rule('╭─') + pill + rule('─'.repeat(Math.max(0, topFree - displayWidth(topRight)))) + topRight + rule('─╮');
+  const top = rule(border.tl + border.h) + pill + rule(ruleCells(border.h, Math.max(0, topFree - displayWidth(topRight)))) + topRight + rule(border.h + border.tr);
 
   // ── input rows: │ ❯ text │, the text wraps onto further rows instead of scrolling sideways
-  const contentCells = W - 6;
+  const contentCells = W - side;
   const body = inputRows(f, contentCells);
   const inputLines = body.rows.map((content, i) => {
-    const glyph = i === 0 ? (body.firstRow > 0 ? palette.faint('…') : palette.accent('❯')) : ' ';
-    return rule('│') + ' ' + glyph + ' ' + padEndWidth(content, contentCells) + ' ' + rule('│');
+    // The marker (and the `…` of a scrolled line) is as wide as the marker is here; a line that
+    // continues under it starts where the text starts.
+    const glyph = i === 0 ? (body.firstRow > 0 ? palette.faint('…') : palette.accent('❯')) : ' '.repeat(markerW);
+    return rule(border.v) + ' ' + glyph + ' ' + padEndWidth(content, contentCells) + ' ' + rule(border.v);
   });
-  const cursorCol = 4 + body.cursorCol;
+  // Where the cursor of the line lands: the border, a space, the marker and a space come first.
+  const cursorBase = displayWidth(border.v) + 1 + markerW + 1;
+  const cursorCol = cursorBase + body.cursorCol;
 
   // ── bottom border: ╰─ ~/project git:main* ──── ━━━━──── 12% · $0.0123 ─╯
   const bottomFree = W - 4;
@@ -572,16 +587,19 @@ export function buildPromptFrame(input: FrameInput): Frame {
     bottomLeft += (bottomLeft ? '' : ' ') + bgBadge + ' ';
   }
   const bottom =
-    rule('╰─') +
+    rule(border.bl + border.h) +
     bottomLeft +
-    rule('─'.repeat(Math.max(0, bottomFree - displayWidth(bottomLeft) - displayWidth(bottomRight)))) +
+    rule(ruleCells(border.h, Math.max(0, bottomFree - displayWidth(bottomLeft) - displayWidth(bottomRight)))) +
     bottomRight +
-    rule('─╯');
+    rule(border.h + border.br);
 
   // ── footer: key hints, or the suggestion list while one is open
   const footer = f.below && f.below.length > 0 ? f.below.map((l) => '  ' + l) : [hintsRow(f.cols, f.mode)];
 
-  return { lines: [top, ...inputLines, bottom, ...footer], cursorRow: 1 + body.cursorRow, cursorCol };
+  // Every row is cut to the terminal's width: a glyph this terminal draws wider than devx measured
+  // must not push the next row, and with the autowrap off around the frame it is cut, not wrapped.
+  const lines = clipLines([top, ...inputLines, bottom, ...footer], f.cols);
+  return { lines, cursorRow: 1 + body.cursorRow, cursorCol: Math.min(cursorCol, Math.max(0, f.cols - 2)) };
 }
 
 /**
@@ -594,19 +612,22 @@ function buildCompactFrame(f: FrameInput): Frame {
   const W = frameWidth(f.cols);
   const style = modeStyle(f.mode);
   const prefix = style.color(style.glyph) + ' ' + palette.accent('❯') + ' ';
+  // The marker glyphs are measured, not assumed: on a terminal that draws them two cells wide the
+  // input starts two cells further right and the cursor has to land there.
+  const leadW = displayWidth(prefix);
   const pct = Math.max(0, Math.min(100, Math.round(f.contextPercent)));
   const bgShort = backgroundBadge(f.background, true);
   const statText = `${bgShort ? stripAnsi(bgShort) + ' ' : ''}${pct}%`;
   const statColor = pct >= 90 ? palette.err : pct >= 75 ? palette.warn : palette.faint;
   const statWidth = displayWidth(statText) + 1;
-  const cells = W - 4;
+  const cells = W - leadW;
   // The count sits at the end of the last row, and only when the text there leaves it room.
   const withStat = cells - statWidth >= 14;
 
   const body = inputRows(f, cells);
   const statShown = bgShort && withStat ? bgShort + ' ' + statColor(`${pct}%`) : statColor(statText);
   const rows = body.rows.map((content, i) => {
-    const lead = i === 0 ? (body.firstRow > 0 ? style.color(style.glyph) + ' ' + palette.faint('…') + ' ' : prefix) : '    ';
+    const lead = i === 0 ? (body.firstRow > 0 ? style.color(style.glyph) + ' ' + palette.faint('…') + ' ' : prefix) : ' '.repeat(leadW);
     const room = cells - displayWidth(stripAnsi(content));
     const stat = i === body.rows.length - 1 && withStat && room >= statWidth ? ' '.repeat(room - statWidth + 1) + statShown : '';
     return lead + (stat ? content + stat : padEndWidth(content, cells));
@@ -614,9 +635,9 @@ function buildCompactFrame(f: FrameInput): Frame {
   const below = (f.below ?? []).map((l) => '  ' + l);
 
   return {
-    lines: [...rows, ...below],
+    lines: clipLines([...rows, ...below], f.cols),
     cursorRow: body.cursorRow,
-    cursorCol: 4 + body.cursorCol,
+    cursorCol: Math.min(leadW + body.cursorCol, Math.max(0, f.cols - 2)),
   };
 }
 
@@ -737,9 +758,10 @@ export function renderTaskCard(tasks: PlanTask[], cols: number): string[] {
   const title = ` ${palette.bold(palette.accent('Plan & Tasks'))} `;
   const count = ` ${palette.muted(`${done}/${tasks.length}`)} `;
   const fill = Math.max(1, W - 4 - displayWidth(title) - displayWidth(count));
-  const top = rule('╭─') + title + rule('─'.repeat(fill)) + count + rule('─╮');
+  const border = frameBorder();
+  const top = rule(border.tl + border.h) + title + rule(ruleCells(border.h, fill)) + count + rule(border.h + border.tr);
 
-  const row = (content: string) => rule('│') + ' ' + padEndWidth(content, inner) + ' ' + rule('│');
+  const row = (content: string) => rule(border.v) + ' ' + padEndWidth(content, inner) + ' ' + rule(border.v);
   const rows: string[] = [];
   for (const task of tasks) {
     const marker =
@@ -757,8 +779,8 @@ export function renderTaskCard(tasks: PlanTask[], cols: number): string[] {
     const lines = wrapWords(String(task.text ?? '').replace(/\s+/g, ' ').trim() || '…', Math.max(8, inner - 4));
     lines.forEach((line, i) => rows.push(row((i === 0 ? marker : '   ') + ' ' + paint(line))));
   }
-  const bottom = rule('╰' + '─'.repeat(W - 2) + '╯');
-  return [top, ...rows, bottom].map((l) => indent + l);
+  const bottom = rule(border.bl + ruleCells(border.h, W - 2) + border.br);
+  return clipLines([top, ...rows, bottom].map((l) => indent + l), cols);
 }
 
 /** Command output as printable rows: no colour codes, tabs or carriage returns, no blank edges. */
@@ -810,9 +832,10 @@ export function renderPlanCard(plan: { summary: string; files?: string[]; steps?
   const W = Math.max(24, Math.min(cols - 1 - indent.length, 84));
   const inner = W - 4;
   const rule = palette.rule;
-  const row = (content: string) => rule('│') + ' ' + padEndWidth(content, inner) + ' ' + rule('│');
+  const border = frameBorder();
+  const row = (content: string) => rule(border.v) + ' ' + padEndWidth(content, inner) + ' ' + rule(border.v);
   const title = ` ${palette.bold(palette.accent(t('plan.cardTitle')))} `;
-  const top = rule('╭─') + title + rule('─'.repeat(Math.max(1, W - 4 - displayWidth(title)))) + rule('─╮');
+  const top = rule(border.tl + border.h) + title + rule(ruleCells(border.h, Math.max(1, W - 4 - displayWidth(title)))) + rule(border.h + border.tr);
 
   const rows: string[] = [];
   for (const line of wrapText(plan.summary.replace(/\s+/g, ' ').trim() || '…', inner)) rows.push(row(palette.bold(palette.text(line))));
@@ -837,7 +860,7 @@ export function renderPlanCard(plan: { summary: string; files?: string[]; steps?
       });
     });
   }
-  return [top, ...rows, rule('╰' + '─'.repeat(W - 2) + '╯')].map((l) => indent + l);
+  return clipLines([top, ...rows, rule(border.bl + ruleCells(border.h, W - 2) + border.br)].map((l) => indent + l), cols);
 }
 
 /** Rows of raw output for the expanded view (ctrl+o): all of it, up to a generous cap. */
@@ -1127,13 +1150,14 @@ export function renderPermissionCard(req: PermissionRequest, cols: number): stri
   }
 
   const inner = W - 4;
+  const border = frameBorder();
   const titleSeg = ` ${color(palette.bold(label))} ${palette.faint('·')} ${palette.text(truncateWidth(req.title, Math.max(6, inner - displayWidth(label) - 6)))} `;
-  const top = color('╭─') + titleSeg + color('─'.repeat(Math.max(0, W - 4 - displayWidth(titleSeg)))) + color('─╮');
-  const row = (content: string) => color('│') + ' ' + padEndWidth(content, inner) + ' ' + color('│');
+  const top = color(border.tl + border.h) + titleSeg + color(ruleCells(border.h, Math.max(0, W - 4 - displayWidth(titleSeg)))) + color(border.h + border.tr);
+  const row = (content: string) => color(border.v) + ' ' + padEndWidth(content, inner) + ' ' + color(border.v);
   const rows = shown.map((l) => row(palette.text(truncateWidth(l, inner))));
   if (hidden > 0) rows.push(row(palette.faint(`… +${hidden} more line${hidden === 1 ? '' : 's'}`)));
   if (rows.length === 0) rows.push(row(''));
-  return [top, ...rows, color('╰' + '─'.repeat(W - 2) + '╯'), ...notes];
+  return clipLines([top, ...rows, color(border.bl + ruleCells(border.h, W - 2) + border.br), ...notes], cols);
 }
 
 export type PermissionAnswer = 'allow' | 'session' | 'always' | 'deny';
@@ -1223,7 +1247,8 @@ export function renderStatusLine({ label: rawLabel, elapsedMs, meta = '', frame,
   // The details sit close to the label, a little further the longer it is: in steps of 8 cells, so they do not shake.
   const field = Math.min(room, Math.max(12, Math.ceil((displayWidth(cut) + 1) / 8) * 8));
   const text = padEndWidth(cut, field);
-  return `  ${glyph} ${palette.text(text)}${' '.repeat(GAP)}${suffix}`;
+  // One row, always: the status line is redrawn in place, so it must never be wrapped by the terminal.
+  return clipLine(`  ${glyph} ${palette.text(text)}${' '.repeat(GAP)}${suffix}`, Math.max(1, columns - 1));
 }
 
 /**

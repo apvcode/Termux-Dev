@@ -351,6 +351,11 @@ export const en = {
   'commands.placeholder': 'type to find a command',
   'compact.done': 'Context compacted, summary kept',
   'compact.summary': 'what the model wrote',
+  'frame.ascii': 'This terminal draws the box characters double-width: the frame uses + - | now.',
+  'status.silent': 'still waiting for a reply',
+  'stop.bgStopped': 'background tasks from this turn stopped: {n}',
+  'stop.bgRemain': '{list} still running (/tasks)',
+  'frame.small': 'The window is too small for the prompt frame: type in the terminal and press Enter, the line is queued for the model (Esc or Ctrl+C still stops).',
 };
 
 export type Messages = typeof en;

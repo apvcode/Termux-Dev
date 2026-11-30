@@ -6,13 +6,22 @@ import { CustomCommandManager } from '../core/commands.js';
 import { filterCommandPalette } from './prompt_palette.js';
 import { PromptHistoryNavigator } from './history_search.js';
 import { buildPromptFrame, moveCursorRow, palette, renderUserEcho, resolveMode } from './ui.js';
-import { displayWidth, rowsToTop } from './width.js';
+import { clipLines, columnsOf, displayWidth, frameMode, noWrap, rowsToTop } from './width.js';
 import { extendedKeysOff, extendedKeysOn, isNewlineKey, normalizeKey } from './keys.js';
 import { startsWithPath } from './slash.js';
 import { loadPromptHistory, promptHistory, recordPrompt } from './prompt_history.js';
 import { renderDropdown } from './dropdown.js';
+import { probeFrameWidth, probeInFlight } from './termprobe.js';
+import { trace } from '../core/trace.js';
 
 import { UIConfig } from '../core/types.js';
+import { t } from '../core/i18n.js';
+
+/**
+ * What the terminal does with the border glyphs is a property of the terminal, not of one prompt:
+ * it is asked once, and again after a resize (a different font may be used for the new size).
+ */
+let widthChecked = false;
 
 export const SLASH_COMMANDS = [
   { cmd: '/new', desc: 'Start a new clean chat session' },
@@ -133,6 +142,13 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     let disposed = false;
 
+    // The terminal-width check: declared up here because the prompt may be closed (cleanup) before
+    // the drawing code below is even reached.
+    let checking = false;
+    let renderAgain = false;
+    let checkTimer: ReturnType<typeof setTimeout> | null = null;
+    let announcedMode = false;
+
     process.stdin.resume();
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
@@ -150,7 +166,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
     // (the terminal re-wraps the rows, so the number of lines is not the number of rows).
     let frameLineWidths: number[] = [];
     let frameCursorCol = 0;
-    const rowsUpToFrameTop = () => rowsToTop(frameLineWidths, frameCursorRow, frameCursorCol, process.stdout.columns || 80);
+    const rowsUpToFrameTop = () => rowsToTop(frameLineWidths, frameCursorRow, frameCursorCol, columnsOf(process.stdout.columns));
 
     function cleanDropdownRows(items: DropdownItem[], cols: number, rows: number): string[] {
       if (items.length === 0) return [];
@@ -160,7 +176,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
     }
 
     function drawFrame() {
-      const cols = process.stdout.columns || 80;
+      const cols = columnsOf(process.stdout.columns);
       const rows = process.stdout.rows || 24;
       const frame = buildPromptFrame({
         cols,
@@ -179,25 +195,30 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
         below: cleanDropdownRows(getDropdownItems(), cols, rows),
       });
 
+      // The rows are cut to the terminal's width here as well: a glyph the terminal draws wider
+      // than devx measured must be cut, not wrapped, or the whole frame moves down a row.
+      const lines = clipLines(frame.lines, cols);
       let buf = '\x1b[0m';
       const up = frameRowsDrawn > 0 ? rowsUpToFrameTop() : 0;
       if (up > 0) buf += `\x1b[${up}A`;
       buf += '\r';
-      frame.lines.forEach((line, i) => {
-        buf += '\x1b[2K' + line + '\x1b[0m' + (i < frame.lines.length - 1 ? '\n' : '');
+      lines.forEach((line, i) => {
+        buf += '\x1b[2K' + line + '\x1b[0m' + (i < lines.length - 1 ? '\n' : '');
       });
-      let rowNow = frame.lines.length - 1;
-      for (let k = frame.lines.length; k < frameRowsDrawn; k++) {
+      let rowNow = lines.length - 1;
+      for (let k = lines.length; k < frameRowsDrawn; k++) {
         buf += '\n\x1b[2K'; // wipe rows left over from a taller previous frame
         rowNow++;
       }
       if (rowNow > frame.cursorRow) buf += `\x1b[${rowNow - frame.cursorRow}A`;
       buf += '\r' + (frame.cursorCol > 0 ? `\x1b[${frame.cursorCol}C` : '');
-      process.stdout.write(buf);
-      frameRowsDrawn = frame.lines.length;
+      // Autowrap is off for the rows themselves and on again before the cursor moves that follow.
+      process.stdout.write(noWrap(buf));
+      trace('frame', { rows: lines.length, cols, termRows: rows, mode: frameMode(), cursorRow: frame.cursorRow, cursorCol: frame.cursorCol }, 250);
+      frameRowsDrawn = lines.length;
       frameCursorRow = frame.cursorRow;
       frameCursorCol = frame.cursorCol;
-      frameLineWidths = frame.lines.map((line) => displayWidth(line));
+      frameLineWidths = lines.map((line) => displayWidth(line));
     }
 
     function eraseFrame() {
@@ -212,8 +233,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     const onResize = () => {
       if (disposed) return;
-      eraseFrame();
-      render();
+      onResizeProbe();
     };
     process.stdout.on('resize', onResize);
     // Declared before the owner is asked to subscribe: it may signal at once (a phone's question was already waiting when
@@ -235,7 +255,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     /** Up / down inside a text that wraps onto several rows; false when there is no row to go to (history takes over). */
     function moveInInput(dir: -1 | 1): boolean {
-      let to = moveCursorRow(input, cursorPos, process.stdout.columns || 80, dir);
+      let to = moveCursorRow(input, cursorPos, columnsOf(process.stdout.columns), dir);
       if (to === null) return false;
       // Never land inside an attachment tag: go to its start.
       const inside = getTagSpans().find((sp) => to! > sp.start && to! < sp.end);
@@ -414,11 +434,53 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     function render() {
       if (disposed) return;
+      // While the terminal is being asked, the frame is off screen: a key pressed now only marks
+      // that it has to be drawn again.
+      if (checking) { renderAgain = true; return; }
       drawFrame();
     }
 
+    /**
+     * Asks the terminal how wide it draws one border glyph, at start-up (a line of its own) and
+     * after a resize (on the empty row the frame left). When the frame mode changes, the frame is
+     * drawn again, and the switch to `+ - |` is said in one line.
+     */
+    async function checkTerminalWidth(announce: boolean): Promise<void> {
+      if (disposed || checking) return;
+      checking = true;
+      eraseFrame();
+      const result = await probeFrameWidth({ input: process.stdin, output: process.stdout });
+      checking = false;
+      if (disposed) return;
+      if (result.mode !== 'narrow' && announce && !announcedMode) {
+        announcedMode = true;
+        say(t('frame.ascii'));
+        return;
+      }
+      if (renderAgain) renderAgain = false;
+      render();
+    }
+
+    const onResizeProbe = () => {
+      if (disposed) return;
+      if (checkTimer) clearTimeout(checkTimer);
+      // Several resize events come for one drag; the terminal is asked once the size has settled.
+      checkTimer = setTimeout(() => {
+        checkTimer = null;
+        void checkTerminalWidth(false);
+      }, 120);
+      checkTimer.unref?.();
+    };
+
+    // The first prompt of the run asks the terminal about the width of its glyphs before anything is
+    // drawn (a frame that is drawn and then erased again for the question is a visible flicker).
     // The owner may have closed the prompt already (a signal during subscribe): then nothing is drawn and no key is taken.
-    if (!disposed) render();
+    if (!disposed && !widthChecked) {
+      widthChecked = true;
+      void checkTerminalWidth(true);
+    } else if (!disposed) {
+      render();
+    }
 
     /** Gives the terminal back: once only (a signal from the owner and a key pressed at the same moment must not do it twice). */
     function cleanup() {
@@ -429,6 +491,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
         process.stdout.write('\x1b[?2004l' + extendedKeysOff());
       }
       process.stdout.removeListener('resize', onResize);
+      if (checkTimer) clearTimeout(checkTimer);
       process.stdin.removeListener('data', onData);
       if (process.stdin.isTTY) {
         process.stdin.setRawMode(false);
@@ -464,7 +527,11 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
         return;
       }
       // With the extended keyboard mode on, Ctrl+C, Esc, Ctrl+V... arrive as `CSI … u`: the usual keys again.
-      const str = normalizeKey(raw);
+      let str = normalizeKey(raw);
+      // The answer to the terminal-width query is not a key (it is usually swallowed by the probe,
+      // but may arrive after it gave up).
+      if (probeInFlight() || /\x1b\[\d+;\d+R/.test(str)) str = str.replace(/\x1b\[\d+;\d+R/g, '');
+      if (!str) return;
 
       // Bracketed paste mode handling
       if (str.includes('\x1b[200~')) {

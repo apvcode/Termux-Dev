@@ -342,4 +342,9 @@ export const de: Messages = {
   'commands.placeholder': 'tippen, um einen Befehl zu finden',
   'compact.done': 'Kontext verdichtet, Zusammenfassung behalten',
   'compact.summary': 'was das Modell geschrieben hat',
+  'frame.ascii': 'Dieses Terminal zeichnet die Rahmenzeichen doppelt breit: der Rahmen besteht jetzt aus + - |.',
+  'status.silent': 'warte weiter auf eine Antwort',
+  'stop.bgStopped': 'Hintergrundaufgaben dieses Durchlaufs gestoppt: {n}',
+  'stop.bgRemain': '{list} laufen weiter (/tasks)',
+  'frame.small': 'Das Fenster ist zu klein für den Eingaberahmen: im Terminal tippen und Enter drücken, die Zeile geht an das Modell (Esc und Ctrl+C stoppen weiterhin).',
 };

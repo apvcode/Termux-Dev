@@ -1,4 +1,4 @@
-import { displayWidth } from './width.js';
+import { clipLines, columnsOf, displayWidth, noWrap } from './width.js';
 
 export interface BlockOutput {
   write(chunk: string): unknown;
@@ -31,7 +31,8 @@ export class LiveBlock {
   }
 
   private columns(): number {
-    return Math.max(1, this.out.columns || process.stdout.columns || 80);
+    // columns is 0 or missing on a ConPTY right after a resize: the last good value is used then.
+    return columnsOf(this.out.columns ?? process.stdout.columns);
   }
 
   /** Rows of the screen the given lines take at the current width. */
@@ -41,22 +42,26 @@ export class LiveBlock {
   }
 
   draw(lines: string[]): void {
+    const cols = this.columns();
+    // Autowrap off and every row cut to the terminal's width: a row that is a cell too wide must be
+    // cut, not wrapped, or it takes two rows and every "up N rows" after it lands on the wrong line.
+    const shown = clipLines(lines, cols);
     const before = this.rowsOf(this.widths);
     let buf = '\x1b[?25l';
     if (before > 1) buf += `\x1b[${before - 1}A`;
     buf += '\r';
-    lines.forEach((line, i) => {
-      buf += '\x1b[2K' + line + '\x1b[0m' + (i < lines.length - 1 ? '\n' : '');
-    });
-    const widths = lines.map((line) => displayWidth(line));
+    const frame = shown
+      .map((line, i) => '\x1b[2K' + line + '\x1b[0m' + (i < shown.length - 1 ? '\n' : ''))
+      .join('');
+    const widths = shown.map((line) => displayWidth(line));
     const now = this.rowsOf(widths);
     let extra = 0;
+    let wipe = '';
     for (let k = now; k < before; k++) {
-      buf += '\n\x1b[2K';
+      wipe += '\n\x1b[2K';
       extra++;
     }
-    if (extra > 0) buf += `\x1b[${extra}A`;
-    this.out.write(buf);
+    this.out.write(noWrap(buf + frame + wipe) + (extra > 0 ? `\x1b[${extra}A` : ''));
     this.widths = widths;
   }
 

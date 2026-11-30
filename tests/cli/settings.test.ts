@@ -40,21 +40,21 @@ describe('LiveBlock', () => {
 
   it('draws rows separated by newlines and hides the cursor', () => {
     block.draw(['one', 'two', 'three']);
-    expect(chunks[0]).toBe('\x1b[?25l\r\x1b[2Kone\x1b[0m\n\x1b[2Ktwo\x1b[0m\n\x1b[2Kthree\x1b[0m');
+    expect(chunks[0]).toBe('\x1b[?7l\x1b[?25l\r\x1b[2Kone\x1b[0m\n\x1b[2Ktwo\x1b[0m\n\x1b[2Kthree\x1b[0m\x1b[?7h');
     expect(block.height).toBe(3);
   });
 
   it('redraws in place: goes back up to the first row instead of printing below', () => {
     block.draw(['a', 'b', 'c']);
     block.draw(['a', 'B', 'c']);
-    expect(chunks[1].startsWith('\x1b[?25l\x1b[2A\r')).toBe(true);
+    expect(chunks[1].startsWith('\x1b[?7l\x1b[?25l\x1b[2A\r')).toBe(true);
     expect(chunks[1]).not.toMatch(/\n\x1b\[2K[^\n]*\n\x1b\[2K[^\n]*\n\x1b\[2K[^\n]*\n/); // no extra rows
   });
 
   it('wipes leftover rows when the block gets shorter, and returns the cursor', () => {
     block.draw(['a', 'b', 'c', 'd']);
     block.draw(['a', 'b']);
-    expect(chunks[1].endsWith('\n\x1b[2K\n\x1b[2K\x1b[2A')).toBe(true);
+    expect(chunks[1].endsWith('\n\x1b[2K\n\x1b[2K\x1b[?7h\x1b[2A')).toBe(true);
     expect(block.height).toBe(2);
   });
 
@@ -360,7 +360,7 @@ describe('runSettings', () => {
     const redraws = chunks.slice(1);
     expect(redraws.length).toBe(40);
     for (const chunk of redraws) {
-      expect(chunk.startsWith(`\x1b[?25l\x1b[${height - 1}A\r`), 'every redraw goes back up').toBe(true);
+      expect(chunk.startsWith(`\x1b[?7l\x1b[?25l\x1b[${height - 1}A\r`), 'every redraw goes back up').toBe(true);
       expect((chunk.match(/\n/g) || []).length, 'same number of rows each time').toBe(height - 1);
     }
     press('\x1b');

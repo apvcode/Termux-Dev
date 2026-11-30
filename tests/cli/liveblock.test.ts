@@ -25,7 +25,7 @@ describe('LiveBlock', () => {
     const block = new LiveBlock(out);
     block.draw([line(10), line(10), line(10)]);
     block.draw([line(10), line(10), line(10)]);
-    expect(chunks[1].startsWith('\x1b[?25l\x1b[2A\r')).toBe(true);
+    expect(chunks[1].startsWith('\x1b[?7l\x1b[?25l\x1b[2A\r')).toBe(true);
   });
 
   it('goes up by the rows the terminal re-wrapped the lines to when the window got narrower', () => {
@@ -34,7 +34,7 @@ describe('LiveBlock', () => {
     block.draw([line(100), line(100), line(50)]); // 3 rows at 100 columns
     out.resize(40);                                 // 3 + 3 + 2 = 8 rows now
     block.draw([line(30), line(30)]);
-    expect(chunks[1].startsWith('\x1b[?25l\x1b[7A\r')).toBe(true);
+    expect(chunks[1].startsWith('\x1b[?7l\x1b[?25l\x1b[7A\r')).toBe(true);
   });
 
   it('wipes the rows an old, taller block leaves behind, counted in rows too', () => {
@@ -43,7 +43,7 @@ describe('LiveBlock', () => {
     block.draw([line(100), line(100)]); // 2 rows
     out.resize(50);                      // 4 rows
     block.draw([line(10), line(10)]);    // 2 rows: 2 left over
-    expect(chunks[1].endsWith('\n\x1b[2K\n\x1b[2K\x1b[2A')).toBe(true);
+    expect(chunks[1].endsWith('\n\x1b[2K\n\x1b[2K\x1b[?7h\x1b[2A')).toBe(true);
   });
 
   it('erases the whole block, counted in rows after a resize', () => {

@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clipLine,
+  clipLines,
+  columnsOf,
+  resetColumns,
+  ruleCells,
+  setFrameMode,
+  frameBorder,
+  frameMode,
   columnAfter,
   rowsToTop,
   displayWidth,
@@ -176,5 +184,115 @@ describe('columnAfter', () => {
     expect(columnAfter(10, 'b', 10)).toBe(1);                // the next character starts a new row
     expect(columnAfter(0, 'a'.repeat(13), 10)).toBe(3);
     expect(columnAfter(9, '日', 10)).toBe(2);                // a wide character that does not fit moves to the next row
+  });
+});
+
+describe('the width of the glyphs devx draws itself', () => {
+  const savedEnv = process.env.DEVX_AMBIGUOUS_WIDE;
+  afterEach(() => {
+    setFrameMode('narrow');
+    if (savedEnv === undefined) delete process.env.DEVX_AMBIGUOUS_WIDE;
+    else process.env.DEVX_AMBIGUOUS_WIDE = savedEnv;
+  });
+
+  it('counts the box glyphs as one cell by default, and as two in the wide mode', () => {
+    setFrameMode('narrow');
+    expect(displayWidth('│─╭╮╰╯━●◆▲❯◈')).toBe(12);
+    expect(displayWidth('❯ hello')).toBe(7);
+
+    setFrameMode('wide');
+    expect(displayWidth('│─╭╮╰╯━●◆▲❯◈')).toBe(24);
+    expect(displayWidth('❯ hello')).toBe(8);
+    // Text that is not ours keeps its width.
+    expect(displayWidth('привет')).toBe(6);
+    expect(displayWidth('日本語')).toBe(6);
+  });
+
+  it('switches to the plain border together with the wide mode, and back', () => {
+    setFrameMode('narrow');
+    expect(frameBorder()).toMatchObject({ tl: '╭', h: '─', v: '│' });
+    setFrameMode('wide');
+    expect(frameBorder()).toMatchObject({ tl: '+', h: '-', v: '|' });
+    setFrameMode('ascii');
+    expect(frameMode()).toBe('ascii');
+    expect(frameBorder()).toMatchObject({ h: '-' });
+    setFrameMode('narrow');
+    expect(frameMode()).toBe('narrow');
+    expect(frameBorder()).toMatchObject({ h: '─' });
+  });
+
+  it('takes DEVX_AMBIGUOUS_WIDE=1 as the wide mode', async () => {
+    vi.resetModules();
+    process.env.DEVX_AMBIGUOUS_WIDE = '1';
+    const fresh = await import('../../src/cli/width.js');
+    expect(fresh.frameMode()).toBe('wide');
+    expect(fresh.displayWidth('─')).toBe(2);
+    delete process.env.DEVX_AMBIGUOUS_WIDE;
+    vi.resetModules();
+  });
+});
+
+describe('columnsOf', () => {
+  afterEach(() => resetColumns());
+
+  it('refuses 0 and undefined, and keeps the last width the terminal really reported', () => {
+    resetColumns();
+    expect(columnsOf(120)).toBe(120);
+    // A ConPTY reports 0 for a moment after a resize: 80 would be a frame for the wrong width.
+    expect(columnsOf(0)).toBe(120);
+    expect(columnsOf(undefined)).toBe(120);
+    expect(columnsOf(NaN)).toBe(120);
+    expect(columnsOf(64)).toBe(64);
+  });
+
+  it('falls back to the environment, then to 80, before any width was seen', () => {
+    resetColumns();
+    const saved = process.env.COLUMNS;
+    process.env.COLUMNS = '100';
+    expect(columnsOf(undefined)).toBe(100);
+    delete process.env.COLUMNS;
+    resetColumns();
+    expect(columnsOf(undefined)).toBe(80);
+    if (saved !== undefined) process.env.COLUMNS = saved;
+  });
+});
+
+describe('clipLine / clipLines', () => {
+  it('cuts to the cells asked for and keeps the colours', () => {
+    // A cut closes the style it happened in (the reset is invisible, displayWidth counts the text).
+    expect(clipLine('abcdef', 4)).toBe('abcd\x1b[0m');
+    expect(stripAnsi(clipLine('\x1b[31mabcdef\x1b[39m', 4))).toBe('abcd');
+    expect(clipLine('\x1b[31mabcdef\x1b[39m', 4)).toContain('\x1b[0m');
+    expect(displayWidth(clipLine('\x1b[31mабвгд\x1b[39m', 3))).toBe(3);
+  });
+
+  it('never splits a wide character', () => {
+    expect(clipLine('日本語', 3)).toBe('日\x1b[0m');
+    expect(displayWidth(clipLine('日本語', 3))).toBe(2);
+  });
+
+  it('leaves a line that fits alone, and cuts every line of a frame', () => {
+    expect(clipLine('abc', 10)).toBe('abc');
+    const lines = clipLines(['12345678', 'ok'], 5);
+    expect(lines[0]).toBe('1234\x1b[0m');
+    expect(lines[1]).toBe('ok');
+    // One cell short of the edge: the last cell of a row makes some terminals hold the cursor there.
+    expect(displayWidth(clipLines(['x'.repeat(200)], 80)[0])).toBe(79);
+  });
+
+  it('draws a rule in cells, with a space for a half cell', () => {
+    expect(ruleCells('─', 5)).toBe('─────');
+    expect(displayWidth(ruleCells('─', 5))).toBe(5);
+    setFrameMode('wide');
+    // In the wide mode the plain rule is used, which is one cell again.
+    expect(ruleCells(frameBorder().h, 5)).toBe('-----');
+    setFrameMode('narrow');
+  });
+});
+
+describe('a broken escape sequence in a line', () => {
+  it('is dropped instead of being written to the terminal', () => {
+    expect(clipLine('a\x1bb', 10)).toBe('ab');
+    expect(stripAnsi(clipLine('\x1b[31mab\x1b', 10))).toBe('ab');
   });
 });

@@ -342,4 +342,9 @@ export const pt: Messages = {
   'commands.placeholder': 'digite para encontrar um comando',
   'compact.done': 'Contexto compactado, resumo mantido',
   'compact.summary': 'o que o modelo escreveu',
+  'frame.ascii': 'Este terminal desenha os caracteres de moldura com o dobro da largura: a moldura agora usa + - |.',
+  'status.silent': 'ainda à espera de resposta',
+  'stop.bgStopped': 'tarefas em segundo plano deste turno paradas: {n}',
+  'stop.bgRemain': '{list} continuam a correr (/tasks)',
+  'frame.small': 'A janela é demasiado pequena para a moldura de entrada: escreve no terminal e prime Enter, a linha fica na fila para o modelo (Esc e Ctrl+C continuam a parar).',
 };

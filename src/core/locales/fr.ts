@@ -342,4 +342,9 @@ export const fr: Messages = {
   'commands.placeholder': 'tape pour trouver une commande',
   'compact.done': 'Contexte compacté, résumé conservé',
   'compact.summary': 'ce que le modèle a écrit',
+  'frame.ascii': 'Ce terminal dessine les caractères de cadre sur deux cellules : le cadre utilise désormais + - |.',
+  'status.silent': 'toujours en attente d’une réponse',
+  'stop.bgStopped': 'tâches de fond de ce tour arrêtées : {n}',
+  'stop.bgRemain': '{list} tournent encore (/tasks)',
+  'frame.small': 'La fenêtre est trop petite pour le cadre de saisie : tapez dans le terminal et appuyez sur Entrée, la ligne part vers le modèle (Échap et Ctrl+C arrêtent toujours).',
 };

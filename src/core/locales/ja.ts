@@ -342,4 +342,9 @@ export const ja: Messages = {
   'commands.placeholder': '入力してコマンドを探す',
   'compact.done': 'コンテキスト圧縮済み、要約を保持',
   'compact.summary': 'モデルが書いた内容',
+  'frame.ascii': 'この端末は枠線の文字を倍幅で描画します: 枠線は + - | になりました。',
+  'status.silent': '応答を待っています',
+  'stop.bgStopped': 'このターンで開始したバックグラウンドタスクを停止しました: {n}',
+  'stop.bgRemain': '{list} はまだ実行中です（/tasks）',
+  'frame.small': 'ウインドウが入力枠には小さすぎます: 端末に直接入力して Enter を押すと、その行がモデルへの待ち行列に入ります（Esc と Ctrl+C はそのまま停止します）。',
 };

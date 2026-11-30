@@ -342,4 +342,9 @@ export const zh: Messages = {
   'commands.placeholder': '输入以查找命令',
   'compact.done': '上下文已压缩，摘要已保留',
   'compact.summary': '模型写的内容',
+  'frame.ascii': '此终端把边框字符画成双宽：边框现在使用 + - |。',
+  'status.silent': '仍在等待回复',
+  'stop.bgStopped': '已停止本轮的 {n} 个后台任务',
+  'stop.bgRemain': '{list} 仍在运行（/tasks）',
+  'frame.small': '窗口太小，放不下输入框：直接在终端里输入并按 Enter，这一行会排队发给模型（Esc 和 Ctrl+C 仍然可以停止）。',
 };

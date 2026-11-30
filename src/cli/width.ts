@@ -17,10 +17,97 @@ export function stripAnsi(text: string): string {
   return stripEscapes(text);
 }
 
+// ───────────────────────── what this terminal does with our own glyphs ─────────────────────────
+
+/**
+ * Every glyph devx draws itself: the frame, the mode markers, the meter, the badges, the spinner,
+ * the checks and the ellipsis. They are all East-Asian "ambiguous": a terminal with a CJK font or
+ * a CJK locale may draw them two cells wide. By default they are counted as one cell (what the
+ * great majority of terminals do); `DEVX_AMBIGUOUS_WIDE=1` or the cursor-position check at start-up
+ * (see cli/termprobe.ts) says otherwise.
+ *
+ * The ASCII frame is switched on together with the wide mode: rules made of a two-cell `─` cannot
+ * hold a layout built in cells, while `+ - |` are one cell everywhere.
+ */
+const AMBIGUOUS_GLYPHS = new Set<number>(
+  Array.from('│─╭╮╰╯━●◆▲❯▍◈∴○■✓↳…·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏').map((ch) => ch.codePointAt(0)!)
+);
+
+const truthy = (value: unknown): boolean => ['1', 'on', 'true', 'yes'].includes(String(value ?? '').trim().toLowerCase());
+
+let ambiguousWide = truthy(process.env.DEVX_AMBIGUOUS_WIDE);
+let asciiFrame = ambiguousWide;
+
+export type FrameMode = 'narrow' | 'wide' | 'ascii';
+
+/** Which frame devx draws: the rounded one, or `+ - |` with the ambiguous glyphs counted as wide. */
+export function frameMode(): FrameMode {
+  return ambiguousWide ? 'wide' : asciiFrame ? 'ascii' : 'narrow';
+}
+
+/**
+ * The state the terminal check arrived at:
+ *  - `narrow`: our glyphs are one cell, the rounded frame is drawn;
+ *  - `wide`: our glyphs are two cells (`+ - |` borders, everything measured at two cells);
+ *  - `ascii`: the answer was neither (a multiplexer, a font fallback): `+ - |` borders, one cell.
+ */
+export function setFrameMode(mode: FrameMode): void {
+  ambiguousWide = mode === 'wide';
+  asciiFrame = mode !== 'narrow';
+}
+
+export interface FrameBorder {
+  tl: string;
+  tr: string;
+  bl: string;
+  br: string;
+  /** Horizontal rule. */
+  h: string;
+  /** Vertical rule. */
+  v: string;
+  /** Filled / empty cell of the context meter. */
+  meterFull: string;
+  meterEmpty: string;
+}
+
+const ROUNDED: FrameBorder = { tl: '╭', tr: '╮', bl: '╰', br: '╯', h: '─', v: '│', meterFull: '━', meterEmpty: '─' };
+const PLAIN: FrameBorder = { tl: '+', tr: '+', bl: '+', br: '+', h: '-', v: '|', meterFull: '=', meterEmpty: '-' };
+
+/** The border glyphs of the current frame mode. */
+export function frameBorder(): FrameBorder {
+  return asciiFrame ? PLAIN : ROUNDED;
+}
+
+// ───────────────────────── width of the terminal ─────────────────────────
+
+let lastColumns = 0;
+
+/**
+ * A width a terminal really reported. `columns` is 0 or missing on a ConPTY (Windows Terminal)
+ * right after a resize, and falling back to 80 then paints a frame for the wrong width: the last
+ * good value is used instead, and 80 only until one was seen.
+ */
+export function columnsOf(value: unknown, fallback = 80): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    lastColumns = Math.floor(value);
+    return lastColumns;
+  }
+  if (lastColumns > 0) return lastColumns;
+  const env = Number(process.env.COLUMNS);
+  if (Number.isFinite(env) && env > 0) return Math.floor(env);
+  return fallback;
+}
+
+/** Forgets the remembered width (tests, and a terminal that is handed over to a new process). */
+export function resetColumns(): void {
+  lastColumns = 0;
+}
+
 /** Width in terminal cells of a single code point. */
 export function codePointWidth(cp: number): number {
   if (cp === 0) return 0;
   if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0; // control characters
+  if (ambiguousWide && AMBIGUOUS_GLYPHS.has(cp)) return 2;
   if (
     (cp >= 0x0300 && cp <= 0x036f) || // combining diacritics
     (cp >= 0x200b && cp <= 0x200f) || // zero width space / joiners / marks
@@ -70,7 +157,9 @@ export function displayWidth(text: string): number {
 export function truncateWidth(text: string, max: number): string {
   if (max <= 0) return '';
   if (displayWidth(text) <= max) return text;
-  const budget = max - 1; // room for the ellipsis
+  const ellipsis = codePointWidth(0x2026);
+  if (max <= ellipsis) return ' '.repeat(max);
+  const budget = max - ellipsis; // room for the ellipsis
   let out = '';
   let width = 0;
   for (const ch of text) {
@@ -310,4 +399,84 @@ export function columnAfter(col: number, text: string, cols: number): number {
     at += w;
   }
   return at;
+}
+
+// ───────────────────────── drawing a frame of rows ─────────────────────────
+
+/**
+ * Autowrap off / on. A frame is a block of rows that is redrawn in place: if the terminal wraps
+ * one line that is a cell too wide, every row below it moves and the "up N rows" of the next frame
+ * lands on the wrong line (the block shows twice, or the prompt jumps a row up). With wrapping off
+ * for the length of the frame, an over-long line is cut at the right edge instead. Always write the
+ * two around the frame itself, never around the cursor moves that follow it.
+ */
+export const WRAP_OFF = '\x1b[?7l';
+export const WRAP_ON = '\x1b[?7h';
+
+/** Wraps a drawing sequence in autowrap-off / autowrap-on. */
+export function noWrap(sequence: string): string {
+  return WRAP_OFF + sequence + WRAP_ON;
+}
+
+const ESCAPE_AT = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/y;
+
+/** Index just past the escape sequence starting at `at`, or -1 when there is none. */
+function escapeEnd(text: string, at: number): number {
+  if (text.charCodeAt(at) !== 0x1b) return -1;
+  ESCAPE_AT.lastIndex = at;
+  const match = ESCAPE_AT.exec(text);
+  return match ? at + match[0].length : -1;
+}
+
+/**
+ * Cuts a coloured line to at most `maxCells` cells, keeping every escape sequence it passes
+ * (a style is closed with a reset when the cut happens inside it). The last cell of a terminal
+ * row is never used for text: a line that fills it makes some terminals hold the cursor there.
+ */
+export function clipLine(text: string, maxCells: number): string {
+  if (maxCells <= 0) return '';
+  let out = '';
+  let cells = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 0x1b) {
+      const end = escapeEnd(text, i);
+      if (end > i) {
+        out += text.slice(i, end);
+        i = end;
+        continue;
+      }
+      // A lone ESC would move the cursor of the terminal that receives it: it is dropped.
+      i++;
+      continue;
+    }
+    const cp = text.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    const w = codePointWidth(cp);
+    if (cells + w > maxCells) {
+      // The style of the text before the cut must not paint whatever comes next (the row wipe).
+      return out + '\x1b[0m';
+    }
+    out += ch;
+    cells += w;
+    i += ch.length;
+  }
+  return out;
+}
+
+/** Cuts every line of a frame to the cells the terminal has, one cell short of the edge. */
+export function clipLines(lines: string[], cols: number): string[] {
+  const max = Math.max(1, Math.floor(cols) - 1);
+  return lines.map((line) => clipLine(line, max));
+}
+
+/**
+ * `cells` cells of a single rule glyph. In the rounded frame one glyph is one cell, so this is a
+ * plain repeat; it stays correct if a glyph ever takes more than one cell (the last cell is a space).
+ */
+export function ruleCells(glyph: string, cells: number): string {
+  const each = displayWidth(glyph) || 1;
+  const count = Math.floor(cells / each);
+  const rest = cells - count * each;
+  return glyph.repeat(Math.max(0, count)) + ' '.repeat(Math.max(0, rest));
 }

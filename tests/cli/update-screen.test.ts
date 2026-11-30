@@ -211,7 +211,7 @@ describe('LiveBlock.release', () => {
     block.release();
     expect(chunks[chunks.length - 1]).toBe('\n\x1b[?25h');
     block.draw(['three']);
-    expect(chunks[chunks.length - 1].startsWith('\x1b[?25l\r')).toBe(true);   // no climb back into the old block
+    expect(chunks[chunks.length - 1].startsWith('\x1b[?7l\x1b[?25l\r')).toBe(true);   // no climb back into the old block
     expect(chunks[chunks.length - 1]).not.toMatch(/\x1b\[\d+A/);
   });
 });

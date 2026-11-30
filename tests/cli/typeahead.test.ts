@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
-import { DraftState, FrameBase, TurnComposer, applyKey, renderComposer } from '../../src/cli/typeahead.js';
+import { DraftState, FrameBase, TurnComposer, applyKey, renderComposer, splitTypedLines } from '../../src/cli/typeahead.js';
 import { setActiveTheme } from '../../src/cli/theme.js';
 import { displayWidth, stripAnsi } from '../../src/cli/width.js';
 import { CTRL_ENTER, normalizeKey, splitKeys } from '../../src/cli/keys.js';
@@ -824,5 +824,39 @@ describe('commands, the list of them, and the history on the line under the outp
     expect(composer.draft).toBe('waiting');
     expect(composer.queued).toEqual([]);
     composer.stop();
+  });
+});
+
+describe('a window too small for the frame', () => {
+  let written: string[];
+  const out = () => ({ write: (c: any) => { written.push(String(c)); return true; }, columns: 80, rows: 8, isTTY: true });
+
+  beforeEach(() => {
+    setActiveTheme('cyan');
+    written = [];
+  });
+
+  it('does not start, and a line typed in the terminal\'s own mode is queued instead of lost', () => {
+    const terminal = out();
+    const composer = new TurnComposer(terminal, () => BASE);
+    expect(composer.start()).toBe(false);
+    expect(composer.enabled).toBe(false);
+    // The terminal has the keyboard: nothing is read or drawn by devx.
+    composer.handleData('ignored\r');
+    expect(composer.hasQueued()).toBe(false);
+
+    composer.enqueue('fix the tests');
+    composer.enqueue('   ');                    // an empty line is not a message
+    expect(composer.queued).toEqual(['fix the tests']);
+    expect(composer.takeQueued()).toEqual(['fix the tests']);
+    expect(composer.hasQueued()).toBe(false);
+  });
+
+  it('cuts what the terminal hands over into lines on Enter', () => {
+    expect(splitTypedLines('one\r\ntwo\r')).toEqual({ lines: ['one', 'two'], rest: '' });
+    // The last line has no Enter yet: it stays in the buffer until it is sent.
+    expect(splitTypedLines('done\nhalf a li')).toEqual({ lines: ['done'], rest: 'half a li' });
+    expect(splitTypedLines('a\n\nb\n')).toEqual({ lines: ['a', 'b'], rest: '' });
+    expect(splitTypedLines('no newline yet')).toEqual({ lines: [], rest: 'no newline yet' });
   });
 });

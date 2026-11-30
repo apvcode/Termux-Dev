@@ -3,13 +3,14 @@ import os from 'os';
 import path from 'path';
 import { extendedKeysOff, extendedKeysOn, isNewlineKey, newlineKeyLabel, normalizeKey, splitKeys } from './keys.js';
 import { FrameInput, buildPromptFrame, palette } from './ui.js';
-import { columnAfter, displayWidth, truncateWidth } from './width.js';
+import { clipLines, columnAfter, columnsOf, displayWidth, frameMode, noWrap, truncateWidth } from './width.js';
 import { renderDropdown } from './dropdown.js';
 import { CommandItem, filterCommandPalette } from './prompt_palette.js';
 import { PromptHistoryNavigator } from './history_search.js';
 import { promptHistory, recordPrompt } from './prompt_history.js';
 import { pathExists, startsWithPath } from './slash.js';
 import { t } from '../core/i18n.js';
+import { trace } from '../core/trace.js';
 
 /**
  * Typing while the agent works.
@@ -258,6 +259,23 @@ export class TurnComposer {
     return this.queue.length > 0;
   }
 
+  /**
+   * Queues a line that was typed while the frame could not be drawn (a window too small for it):
+   * the terminal keeps its own line mode then, and the line arrives on Enter. It waits for the
+   * model exactly like a message typed into the frame.
+   */
+  enqueue(text: string): void {
+    const line = text.trim();
+    if (!line) return;
+    recordPrompt(line);
+    this.queue.push(line);
+    this.onQueue?.(line);
+    if (this.active) {
+      this.lines = this.render();
+      this.redraw();
+    }
+  }
+
   /** Hands over the queued messages (oldest first) and empties the queue. */
   takeQueued(): string[] {
     const taken = this.queue;
@@ -270,8 +288,9 @@ export class TurnComposer {
 
   /** Shows the frame under the cursor and takes over the terminal output. Returns false when that is not possible here. */
   start(initialDraft = ''): boolean {
-    const rows = this.out.rows ?? 0;
-    const cols = this.out.columns ?? 0;
+    // A ConPTY reports 0 rows / 0 columns for a moment after a resize; the known value is used then.
+    const rows = this.out.rows || process.stdout.rows || 0;
+    const cols = this.out.columns || process.stdout.columns || 0;
     if (!this.out.isTTY || rows < MIN_ROWS || cols < MIN_COLS) return false;
 
     this.state = { text: initialDraft, cursor: Array.from(initialDraft).length };
@@ -448,7 +467,7 @@ export class TurnComposer {
 
   /** Where the cursor is after this text (also while a card has the screen, so that the frame comes back to the right column). */
   private advanceColumn(text: string): void {
-    this.col = columnAfter(this.col, text, this.out.columns ?? 80);
+    this.col = columnAfter(this.col, text, this.cols());
   }
 
   private write(text: string): void {
@@ -475,9 +494,9 @@ export class TurnComposer {
   private render(): string[] {
     const items = this.menuItems();
     const menu = items.length > 0
-      ? renderDropdown(items.map((i) => ({ label: i.cmd, desc: i.desc })), Math.min(this.menuIndex, items.length - 1), this.out.columns ?? 80, Math.max(12, (this.out.rows ?? 24) - 8))
+      ? renderDropdown(items.map((i) => ({ label: i.cmd, desc: i.desc })), Math.min(this.menuIndex, items.length - 1), this.cols(), Math.max(12, (this.out.rows ?? 24) - 8))
       : undefined;
-    const frame = renderComposer({ state: this.state, queued: this.queue, cols: this.out.columns ?? 80, base: this.frameBase(), menu });
+    const frame = renderComposer({ state: this.state, queued: this.queue, cols: this.cols(), base: this.frameBase(), menu });
     // the live reasoning, then the working line right above the frame (always in the same place), and a blank row
     return this.status ? ['', this.oneRow(this.live?.() ?? ''), this.oneRow(this.status()), '', ...frame] : ['', ...frame];
   }
@@ -487,9 +506,14 @@ export class TurnComposer {
     return line.replace(/[\r\n\x00-\x08\x0b-\x1a\x1c-\x1f]+/g, ' ');
   }
 
+  /** The width to draw for: the last one the terminal really reported (0 and undefined are not widths). */
+  private cols(): number {
+    return columnsOf(this.out.columns);
+  }
+
   /** Puts the cursor back in the column of the output, on the row it is on. */
   private backToColumn(): string {
-    const cols = Math.max(1, this.out.columns ?? 80);
+    const cols = this.cols();
     return `\x1b[${Math.min(this.col, cols - 1) + 1}G`;
   }
 
@@ -510,15 +534,31 @@ export class TurnComposer {
 
   /** Draws the frame under the cursor row and puts the cursor back where the text goes on. */
   private drawSeq(): string {
-    const lines = this.lines;
+    const lines = clipLines(this.lines, this.cols());
     if (lines.length === 0) return '';
     this.shown = true;
     const n = lines.length;
     // The real cursor only marks where the output goes on. Whatever showed it in the meantime
     // (an approval card, a spinner that stopped) must not leave it blinking under the output.
     // ESC D moves down (scrolling at the bottom edge) and keeps the column; then back up.
+    // The rows are drawn with autowrap off: a row one cell too wide is cut, not wrapped, so it
+    // cannot take two rows and shift the frame that is counted in rows.
     let seq = '\x1b[?25l' + '\x1bD'.repeat(n) + `\x1b[${n}A`;
     for (const line of lines) seq += `\x1b[0m\x1b[1B\r\x1b[2K${line}\x1b[0m`;
-    return seq + `\x1b[${n}A` + this.backToColumn();
+    trace('frame', { rows: n, cols: this.cols(), termRows: this.out.rows, mode: frameMode() }, 250);
+    return noWrap(seq) + `\x1b[${n}A` + this.backToColumn();
   }
+}
+
+/**
+ * Input that arrives while the frame cannot be drawn (a window too small for it).
+ *
+ * The terminal is then left in its own line mode: it echoes what is typed and hands the program
+ * one line per Enter. That line is queued for the model instead of being lost in a keyboard that
+ * nothing reads.
+ */
+export function splitTypedLines(buffer: string): { lines: string[]; rest: string } {
+  const parts = buffer.split(/\r\n|\r|\n/);
+  const rest = parts.pop() ?? '';
+  return { lines: parts.map((l) => l.trim()).filter(Boolean), rest };
 }

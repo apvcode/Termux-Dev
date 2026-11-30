@@ -1,4 +1,5 @@
 import { splitKeys } from './keys.js';
+import { clipLines, columnsOf, noWrap } from './width.js';
 import {
   PermissionAnswer,
   PermissionOffer,
@@ -57,8 +58,8 @@ function showPermissionCard(
   return new Promise((resolve) => {
     const { input, output } = io;
     const resumeSpinner = pauseSpinners();
-    const cols = output.columns || 80;
-    const card = renderPermissionCard(request, cols);
+    const cols = columnsOf(output.columns);
+    const card = clipLines(renderPermissionCard(request, cols), cols);
     const order = choices(offer);
     let selected: PermissionAnswer = order.includes(defaultAnswer) ? defaultAnswer : 'deny';
 
@@ -66,9 +67,11 @@ function showPermissionCard(
     input.setRawMode?.(true);
     input.resume();
 
-    output.write('\x1b[?25l' + card.join('\n') + '\n' + renderPermissionChoice(selected, cols, offer));
+    // The card is a block of rows that is erased as a whole: with autowrap off, a row that is a
+    // cell too wide is cut instead of taking two rows (which would leave its second row on screen).
+    output.write(noWrap('\x1b[?25l' + card.join('\n') + '\n' + renderPermissionChoice(selected, cols, offer)));
 
-    const redraw = () => output.write('\r\x1b[2K' + renderPermissionChoice(selected, cols, offer));
+    const redraw = () => output.write(noWrap('\r\x1b[2K' + renderPermissionChoice(selected, cols, offer)));
 
     const finish = (answer: PermissionAnswer) => {
       input.off('data', onData);

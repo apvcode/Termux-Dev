@@ -122,7 +122,8 @@ describe('askPermission', () => {
   it('draws the card and the choice, hiding the cursor', () => {
     void ask();
     const screen = written.join('');
-    expect(screen.startsWith('\x1b[?25l')).toBe(true);
+    // The card is drawn with autowrap off: a row a cell too wide is cut instead of taking two rows.
+    expect(screen.startsWith('\x1b[?7l\x1b[?25l')).toBe(true);
     expect(stripAnsi(screen)).toContain('permission · bash');
     expect(stripAnsi(screen)).toContain('● Allow');
     expect(input.listenerCount('data')).toBe(1);
@@ -163,7 +164,7 @@ describe('askPermission', () => {
     const before = written.length;
     press('\x1b[C');
     expect(written.length).toBe(before + 1);
-    expect(written[before].startsWith('\r\x1b[2K')).toBe(true);
+    expect(written[before].startsWith('\x1b[?7l\r\x1b[2K')).toBe(true);
     expect(stripAnsi(written[before])).toContain('● Deny');
   });
 

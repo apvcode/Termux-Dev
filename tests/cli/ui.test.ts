@@ -31,7 +31,7 @@ import {
   visibleWindow,
   TIPS,
 } from '../../src/cli/ui.js';
-import { displayWidth, stripAnsi } from '../../src/cli/width.js';
+import { displayWidth, setFrameMode, stripAnsi } from '../../src/cli/width.js';
 import { setActiveTheme } from '../../src/cli/theme.js';
 
 const plain = (lines: string | string[]) => (Array.isArray(lines) ? lines.map(stripAnsi) : stripAnsi(lines));
@@ -893,5 +893,51 @@ describe('fitModelLabel', () => {
   it('shows the level in the border of the prompt frame for a long name', () => {
     const frame = buildPromptFrame({ cols: 120, mode: 'agent', model: 'deepseek-v4.1-flash-abliterated · think max', cwd: '/x', contextPercent: 1, cost: 0, input: '', cursorPos: 0, placeholder: 'x' } as any);
     expect(stripAnsi(frame.lines[0])).toContain('think max');
+  });
+});
+
+describe('the frame when the terminal draws the box glyphs two cells wide', () => {
+  const base = {
+    mode: 'agent' as const,
+    model: 'deepseek-v4.1-flash',
+    cwd: path.join(os.homedir(), 'Projects', 'termux-dev'),
+    branch: 'main',
+    dirty: false,
+    contextPercent: 42,
+    cost: 0.0123,
+    input: '',
+    cursorPos: 0,
+    placeholder: 'Ask or describe a task…',
+  };
+
+  afterEach(() => setFrameMode('narrow'));
+
+  it.each([60, 80, 100, 120])('draws a + - | frame that still fits %i columns', (cols) => {
+    setFrameMode('wide');
+    for (const input of ['', 'short', 'x'.repeat(300), 'привет 日本語']) {
+      const frame = buildPromptFrame({ ...base, cols, input, cursorPos: input.length });
+      const lines = plain(frame.lines);
+      expect(lines[0].startsWith('+-')).toBe(true);
+      for (const line of lines) expect(displayWidth(line)).toBeLessThanOrEqual(cols - 1);
+      // The borders line up: the frame is still a rectangle in the cells the terminal uses.
+      const box = lines.filter((l) => /^[+|]/.test(l));
+      expect(new Set(box.map((l) => displayWidth(l))).size).toBe(1);
+    }
+  });
+
+  it('keeps the single row of the phone layout inside the screen too', () => {
+    setFrameMode('wide');
+    for (const cols of [24, 32, 40]) {
+      const frame = buildPromptFrame({ ...base, cols, input: 'привет', cursorPos: 6 });
+      for (const line of frame.lines) expect(displayWidth(line)).toBeLessThanOrEqual(cols - 1);
+      expect(frame.cursorCol).toBeLessThanOrEqual(cols - 2);
+    }
+  });
+
+  it('puts the cursor on the typed text, counted in the cells of this terminal', () => {
+    setFrameMode('wide');
+    const frame = buildPromptFrame({ ...base, cols: 80, input: 'abc', cursorPos: 3 });
+    // | + space + marker + space: the first text cell is the fifth.
+    expect(frame.cursorCol).toBe(5 + 3);
   });
 });
