@@ -136,13 +136,7 @@ export interface LLMProvider {
 }
 
 export interface UIConfig {
-  layout?: 'clean' | 'classic';
-  liveTelemetry?: boolean;
-  powerlineStatus?: boolean;
-  modeBorder?: boolean;
   diffColors?: boolean;
-  commandPalette?: boolean;
-  inputTokenCounter?: boolean;
   promptHistoryFuzzy?: boolean;
 }
 

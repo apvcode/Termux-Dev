@@ -10,8 +10,6 @@ describe('the prompt and a question from a phone', () => {
   it('closes at once when the owner signals while it is being built', async () => {
     let unsubscribed = 0;
     const closed = askPrompt({
-      message: 'Ask anything...',
-      ui: { layout: 'classic' } as any,
       initialValue: 'half typed',
       subscribe: (signal) => {
         // Exactly what index.ts does with a question that was already waiting.
@@ -25,8 +23,6 @@ describe('the prompt and a question from a phone', () => {
 
   it('keeps what was typed when news of a background task closes it', async () => {
     const closed = askPrompt({
-      message: 'Ask anything...',
-      ui: { layout: 'classic' } as any,
       initialValue: 'draft',
       subscribe: (signal) => { signal('wake'); return () => {}; },
     });
@@ -35,8 +31,6 @@ describe('the prompt and a question from a phone', () => {
 
   it('closes the same way when the signal comes a moment later', async () => {
     const closed = askPrompt({
-      message: 'Ask anything...',
-      ui: { layout: 'classic' } as any,
       initialValue: 'later',
       subscribe: (signal) => { setTimeout(() => signal('confirm'), 20); return () => {}; },
     });

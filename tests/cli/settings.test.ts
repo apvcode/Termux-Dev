@@ -17,7 +17,6 @@ import { displayWidth, stripAnsi } from '../../src/cli/width.js';
 
 const base: SettingsState = {
   themeId: 'dracula',
-  layout: 'clean',
   pureBlack: true,
   autoApprove: false,
   maxIterations: 30,
@@ -77,14 +76,12 @@ describe('changing settings', () => {
     expect(changeSetting({ ...base, themeId: THEME_IDS[THEME_IDS.length - 1] }, 'theme', 1).themeId).toBe('cyan');
   });
 
-  it('flips toggles whichever way they are pressed, and the layout between its two values', () => {
+  it('flips toggles whichever way they are pressed', () => {
     for (const key of ['pureBlack', 'autoApprove', 'memory', 'updates'] as const) {
       for (const direction of [1, -1] as const) {
         expect(changeSetting(base, key, direction)[key]).toBe(!base[key]);
       }
     }
-    expect(changeSetting(base, 'layout', 1).layout).toBe('classic');
-    expect(changeSetting({ ...base, layout: 'classic' }, 'layout', -1).layout).toBe('clean');
   });
 
   it('steps through the iteration limits and handles values written by hand', () => {
@@ -172,15 +169,15 @@ describe('renderSettings', () => {
   });
 
   it('shows the value of every setting', () => {
-    const text = plain(renderSettings({ ...base, themeId: 'nord', layout: 'classic', maxIterations: 9999, updates: true, memory: false }, 0, 100, 40, '1.7.0')).join('\n');
+    const text = plain(renderSettings({ ...base, themeId: 'nord', maxIterations: 9999, updates: true, memory: false }, 0, 100, 40, '1.7.0')).join('\n');
     expect(text).toContain('Nord Frost');
-    expect(text).toContain('Classic');
     expect(text).toContain('unlimited');
     expect(text).toMatch(/Black background\s+● on/);
     expect(text).toMatch(/Auto-approve \(YOLO\)\s+○ off/);
     expect(text).toMatch(/Project memory\s+○ off/);
     expect(text).toMatch(/Update check\s+● on/);
-    expect(plain(renderSettings({ ...base, autoApprove: true }, 3, 100, 40, '1.7.0')).join('\n')).toMatch(/Auto-approve \(YOLO\)\s+▲ on/);
+    const yoloIndex = visibleRows({ ...base, autoApprove: true }).findIndex((r) => r.key === 'autoApprove');
+    expect(plain(renderSettings({ ...base, autoApprove: true }, yoloIndex, 100, 40, '1.7.0')).join('\n')).toMatch(/Auto-approve \(YOLO\)\s+▲ on/);
   });
 
   it('marks exactly the focused row and explains it', () => {
@@ -230,9 +227,10 @@ describe('help text under the list', () => {
   });
 
   it('keeps the YOLO warning visible even when the explanation has to be cut', () => {
-    const lines = plain(renderSettings({ ...base, autoApprove: true }, 3, 40, 28, '1.7.0')).join('\n');
+    const yoloIndex = visibleRows({ ...base, autoApprove: true }).findIndex((r) => r.key === 'autoApprove');
+    const lines = plain(renderSettings({ ...base, autoApprove: true }, yoloIndex, 40, 28, '1.7.0')).join('\n');
     expect(lines).toContain('On: the agent runs commands');
-    const wide = plain(renderSettings({ ...base, autoApprove: true }, 3, 100, 22, '1.7.0')).join('\n');
+    const wide = plain(renderSettings({ ...base, autoApprove: true }, yoloIndex, 100, 22, '1.7.0')).join('\n');
     expect(wide).toContain('On: the agent runs commands and edits files without asking.');
   });
 
@@ -279,17 +277,16 @@ describe('runSettings', () => {
 
   it('changes the focused setting with the arrows and reports every change', async () => {
     const result = open();
-    press(DOWN, RIGHT);                 // Interface -> Classic
     press(DOWN, RIGHT);                 // Black background -> off
     press(DOWN, RIGHT);                 // Auto-approve -> on (the Extra row appears under it)
     press(DOWN, DOWN, LEFT);            // Extra stays off; Max iterations 30 -> 20
     press('\x1b');
     const final = await result;
-    expect(final).toMatchObject({ layout: 'classic', pureBlack: false, autoApprove: true, maxIterations: 20 });
+    expect(final).toMatchObject({ pureBlack: false, autoApprove: true, maxIterations: 20 });
     expect(final.extra).toBeFalsy();
-    expect(changes.map(([key]) => key)).toEqual(['layout', 'pureBlack', 'autoApprove', 'maxIterations']);
-    expect(changes[3][1].maxIterations).toBe(20);
-    expect(base.layout).toBe('clean'); // the initial state is not touched
+    expect(changes.map(([key]) => key)).toEqual(['pureBlack', 'autoApprove', 'maxIterations']);
+    expect(changes[2][1].maxIterations).toBe(20);
+    expect(base.pureBlack).toBe(true); // the initial state is not touched
   });
 
   it('applies a theme change before the redraw, so the panel is repainted in the new colours', async () => {
@@ -326,7 +323,7 @@ describe('runSettings', () => {
     expect(stripAnsi(chunks[chunks.length - 1])).toMatch(/❯ About devx/);
     press('\x1b[H');
     expect(stripAnsi(chunks[chunks.length - 1])).toMatch(/❯ Theme/);
-    press('j', 'j', 'l'); // third row: black background, flip
+    press('j', 'l'); // second row: black background, flip
     press('h');
     press('q');
     const final = await result;
@@ -347,7 +344,7 @@ describe('runSettings', () => {
 
   it('flips a toggle with Enter and Space, and ignores them on the info row', async () => {
     const result = open();
-    press(DOWN, DOWN, '\r');             // Black background
+    press(DOWN, '\r');                   // Black background
     press(' ');
     press('\x1b[F', '\r', ' ');          // About: nothing changes
     press('\x1b');
@@ -393,7 +390,7 @@ describe('runSettings', () => {
 
   it('handles several key presses that arrive in one chunk', async () => {
     const result = open();
-    press(DOWN + DOWN + DOWN);                      // three Down presses in one read
+    press(DOWN + DOWN);                             // two Down presses in one read
     expect(stripAnsi(chunks[chunks.length - 1])).toMatch(/❯ Auto-approve/);
     press(RIGHT + RIGHT);                           // flipped twice: back where it was
     press(DOWN + RIGHT + '\x1b' + RIGHT);          // iterations change, then Esc: the last key is ignored
@@ -459,7 +456,7 @@ describe('Extra: YOLO without the safety net', () => {
     const result = runSettings({ ...base, autoApprove: true }, { version: '1.9.11', io: { input, output }, onChange: (k) => changes.push(k) });
     const press = (...keys: string[]) => keys.forEach((k) => input.emit('data', Buffer.from(k)));
     const DOWN = '\x1b[B', UP = '\x1b[A', RIGHT = '\x1b[C';
-    press(DOWN, DOWN, DOWN, DOWN, RIGHT);        // theme, layout, black, YOLO, Extra: on
+    press(DOWN, DOWN, DOWN, RIGHT);              // theme, black, YOLO, Extra: on
     press(UP, RIGHT);                              // YOLO off: Extra goes too
     press(DOWN);                                   // the row under YOLO is now Max iterations
     press(RIGHT);

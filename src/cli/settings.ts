@@ -22,7 +22,6 @@ export const COST_LIMIT_STEPS = [0, 0.5, 1, 2, 5, 10, 20, 50];
 
 export interface SettingsState {
   themeId: string;
-  layout: 'clean' | 'classic';
   pureBlack: boolean;
   autoApprove: boolean;
   /** Extra: with YOLO on, nothing is asked at all (dangerous commands and credential files too). */
@@ -38,7 +37,7 @@ export interface SettingsState {
   remoteAutostart: boolean;
 }
 
-export type SettingKey = 'theme' | 'layout' | 'pureBlack' | 'autoApprove' | 'extra' | 'maxIterations' | 'memory' | 'updates' | 'costLimit' | 'language' | 'remoteAutostart' | 'about';
+export type SettingKey = 'theme' | 'pureBlack' | 'autoApprove' | 'extra' | 'maxIterations' | 'memory' | 'updates' | 'costLimit' | 'language' | 'remoteAutostart' | 'about';
 
 type SectionKey = 'appearance' | 'agent' | 'general' | 'about';
 
@@ -65,7 +64,6 @@ function row(key: SettingKey, sectionKey: SectionKey, kind: RowDef['kind']): Row
 
 export const ROWS: RowDef[] = [
   row('theme', 'appearance', 'choice'),
-  row('layout', 'appearance', 'choice'),
   row('pureBlack', 'appearance', 'toggle'),
   row('autoApprove', 'agent', 'toggle'),
   row('extra', 'agent', 'toggle'),
@@ -108,8 +106,6 @@ export function changeSetting(state: SettingsState, key: SettingKey, direction: 
   switch (key) {
     case 'theme':
       return { ...state, themeId: cycle(THEME_IDS, getTheme(state.themeId).id, direction) };
-    case 'layout':
-      return { ...state, layout: state.layout === 'clean' ? 'classic' : 'clean' };
     case 'maxIterations': {
       const current = ITERATION_STEPS.includes(state.maxIterations) ? state.maxIterations : nearestStep(state.maxIterations);
       return { ...state, maxIterations: cycle(ITERATION_STEPS, current, direction) };
@@ -170,8 +166,6 @@ function valueText(key: SettingKey, state: SettingsState, version: string, room:
       const used = withSwatch ? 9 : 2;
       return swatch + palette.text(truncateWidth(theme.name, Math.max(4, room - used)));
     }
-    case 'layout':
-      return palette.text(state.layout === 'clean' ? t('settings.value.clean') : t('settings.value.classic'));
     case 'pureBlack':
       return onOff(state.pureBlack);
     case 'autoApprove':

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyLocalConfig, persistedConfig, withoutSessionOnlySettings } from '../../src/core/local-config.js';
+import { REMOVED_UI_KEYS, applyLocalConfig, persistedConfig, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../../src/core/local-config.js';
 
 const userConfig = () => ({
   provider: 'openrouter',
@@ -83,5 +83,26 @@ describe('YOLO lasts for one run', () => {
     applyLocalConfig(target, { autoApprove: true }, true);
     expect(target.autoApprove).toBe(true);
     applyLocalConfig(withoutSessionOnlySettings({ model: 'm' }), { autoApprove: true }, false);
+  });
+});
+
+describe('the classic interface is gone', () => {
+  it('drops the switches of it when the config is read', () => {
+    const read = withoutRemovedUiSettings({ model: 'm', ui: { layout: 'classic', modeBorder: true, powerlineStatus: true, inputTokenCounter: true, commandPalette: false, liveTelemetry: true, diffColors: true, promptHistoryFuzzy: true } });
+    expect(read.ui).toEqual({ diffColors: true, promptHistoryFuzzy: true });
+    expect(REMOVED_UI_KEYS).toContain('layout');
+  });
+
+  it('leaves a config without ui, or with an empty one, alone', () => {
+    expect(withoutRemovedUiSettings({ model: 'm' })).toEqual({ model: 'm' });
+    expect(withoutRemovedUiSettings({ model: 'm', ui: {} })).toEqual({ model: 'm', ui: {} });
+  });
+
+  it('never writes them back', () => {
+    const saved = persistedConfig({ model: 'm', ui: { layout: 'classic', diffColors: true } });
+    expect(saved).toEqual({ model: 'm', ui: { diffColors: true } });
+    const live = { model: 'm', ui: { layout: 'classic', diffColors: true } };
+    persistedConfig(live);
+    expect(live.ui.layout).toBe('classic'); // the running config is not changed under it
   });
 });

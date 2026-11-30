@@ -3,7 +3,7 @@ import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
 import { writeSecureFile } from '../core/secure-file.js';
-import { applyLocalConfig, withoutSessionOnlySettings } from '../core/local-config.js';
+import { applyLocalConfig, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
 import { getModelContextInfo } from '../core/models.js';
 import { discoverProjectMcpServers, hashProjectMcpServers } from '../mcp/manager.js';
 import { UsageTracker } from '../core/usage.js';
@@ -22,7 +22,7 @@ export interface LoadedConfig {
 export async function loadRemoteConfig(cwd: string): Promise<LoadedConfig> {
   let globalConfig: any;
   try {
-    globalConfig = withoutSessionOnlySettings(JSON.parse(await fs.readFile(CONFIG_PATH(), 'utf8')));
+    globalConfig = withoutRemovedUiSettings(withoutSessionOnlySettings(JSON.parse(await fs.readFile(CONFIG_PATH(), 'utf8'))));
   } catch {
     throw new Error('No configuration in ~/.devxrc.json. Run devx in a terminal once and choose a provider.');
   }

@@ -84,7 +84,7 @@ describe('what the interface says follows the language', () => {
 
 describe('the settings in every language', () => {
   const base: SettingsState = {
-    themeId: 'dracula', layout: 'clean', pureBlack: true, autoApprove: true, maxIterations: 30, memory: true, updates: true, costLimit: 0, language: 'en',
+    themeId: 'dracula', pureBlack: true, autoApprove: true, maxIterations: 30, memory: true, updates: true, costLimit: 0, language: 'en',
   };
 
   it('the language row cycles through all languages and wraps around', () => {

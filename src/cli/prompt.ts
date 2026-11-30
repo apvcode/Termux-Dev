@@ -2,13 +2,11 @@ import type { CostState } from '../core/cost.js';
 import pc from 'picocolors';
 import { scanProjectFiles } from './files.js';
 import { IMAGE_TAG_SOURCE, imageTag, pruneMedia, processPastedFilePath, readClipboardText, saveClipboardImage } from './clipboard.js';
-import { getCurrentTheme, listThemes } from './theme.js';
 import { CustomCommandManager } from '../core/commands.js';
-import { formatPromptHeader } from './modeborder.js';
-import { filterCommandPalette, estimatePromptTokens, formatPromptTokenBadge } from './prompt_palette.js';
+import { filterCommandPalette } from './prompt_palette.js';
 import { PromptHistoryNavigator } from './history_search.js';
 import { buildPromptFrame, moveCursorRow, palette, renderUserEcho, resolveMode } from './ui.js';
-import { displayWidth, padEndWidth, rowsToTop, truncateWidth } from './width.js';
+import { displayWidth, rowsToTop } from './width.js';
 import { extendedKeysOff, extendedKeysOn, isNewlineKey, normalizeKey } from './keys.js';
 import { startsWithPath } from './slash.js';
 import { loadPromptHistory, promptHistory, recordPrompt } from './prompt_history.js';
@@ -56,7 +54,6 @@ export const SLASH_COMMANDS = [
 
 
 export interface AskPromptOptions {
-  message?: string;
   placeholder?: string;
   initialValue?: string;
   planMode?: boolean;
@@ -64,7 +61,7 @@ export interface AskPromptOptions {
   /** Extra: YOLO without the safety net. */
   isExtra?: boolean;
   ui?: UIConfig;
-  /** Shown in the borders of the framed prompt (clean layout). */
+  /** Shown in the borders of the framed prompt. */
   model?: string;
   cwd?: string;
   branch?: string;
@@ -106,22 +103,6 @@ function stripAnsi(str: string): string {
 
 export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
   return new Promise((resolve) => {
-    const theme = getCurrentTheme();
-    const cleanLayout = opts.ui?.layout !== 'classic';
-    const promptPrefix = cleanLayout ? pc.cyan('›') + ' ' : pc.dim('│') + '  ';
-    const promptPrefixWidth = cleanLayout ? 2 : 3;
-    if (!cleanLayout) {
-      if (opts.ui?.modeBorder) {
-        const header = formatPromptHeader(!!opts.planMode, !!opts.isYolo, opts.message);
-        console.log(header);
-      } else {
-        const msg = opts.message
-          ? `${opts.message} ${pc.dim(`(Tab = ${opts.planMode ? 'AGENT' : 'PLAN'})`)}`
-          : `Ask anything... ${pc.dim(`(Tab = ${opts.planMode ? 'AGENT' : 'PLAN'})`)}`;
-        console.log(theme.colorFn('◆') + '  ' + pc.bold(msg));
-      }
-    }
-
     let availableFiles: string[] = [];
     let customCommandsList: Array<{ cmd: string; desc: string }> = [];
 
@@ -134,7 +115,6 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
     let input = opts.initialValue || '';
     let cursorPos = input.length;
     let selectedIndex = 0;
-    let lastRenderedDropdownLines = 0;
 
     // The lines sent before, in this chat and in earlier ones (kept in a file, see prompt_history.ts).
     void loadPromptHistory().catch(() => {});
@@ -161,7 +141,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       process.stdout.write(extendedKeysOn());
     }
 
-    // ── framed prompt (clean layout) ──
+    // ── framed prompt ──
     // The frame is a block of rows; the cursor rests on the input row. Redrawing moves up
     // to the top of the block, rewrites every row and returns to the cursor position.
     let frameRowsDrawn = 0;
@@ -232,7 +212,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     const onResize = () => {
       if (disposed) return;
-      if (cleanLayout) eraseFrame();
+      eraseFrame();
       render();
     };
     process.stdout.on('resize', onResize);
@@ -246,8 +226,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
         return;
       }
       // News for the model: close the prompt, the owner starts a turn. What was typed is kept.
-      if (cleanLayout) eraseFrame();
-      else process.stdout.write(`\x1b[0m\r\x1b[2K`);
+      eraseFrame();
       cleanup();
       resolve(kind === 'confirm' ? `__CONFIRM__:${input}` : `__WAKE__:${input}`);
     }) ?? (() => {});
@@ -256,7 +235,6 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     /** Up / down inside a text that wraps onto several rows; false when there is no row to go to (history takes over). */
     function moveInInput(dir: -1 | 1): boolean {
-      if (!cleanLayout) return false;
       let to = moveCursorRow(input, cursorPos, process.stdout.columns || 80, dir);
       if (to === null) return false;
       // Never land inside an attachment tag: go to its start.
@@ -274,13 +252,6 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
         spans.push({ start: match.index, end: match.index + match[0].length });
       }
       return spans;
-    }
-
-    function formatInputWithBadges(str: string): string {
-      return str.replace(
-        new RegExp(`(\\[Pasted text #\\d+ \\+\\d+ lines\\]|${IMAGE_TAG_SOURCE})`, 'g'),
-        (match) => (cleanLayout ? pc.dim(match) : theme.badgeFn(` ${match.slice(1, -1)} `)) + '\x1b[0m'
-      );
     }
 
     /** What the echo of the sent message shows: pasted text in full (images stay as their badges). */
@@ -319,7 +290,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     /** A one-line message above the prompt (it stays in the scrollback, like other notices). */
     function say(text: string) {
-      if (cleanLayout) eraseFrame();
+      eraseFrame();
       process.stdout.write(`\x1b[0m\r\x1b[2K${pc.yellow(text)}\n`);
       render();
     }
@@ -403,36 +374,19 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     function getDropdownItems(): DropdownItem[] {
       if (input.startsWith('/') && !startsWithPath(input)) {
-        const q = input.trim().toLowerCase();
-        if (cleanLayout || opts.ui?.commandPalette) {
-          const baseList = [
-            ...SLASH_COMMANDS.map((c) => ({ cmd: c.cmd, desc: c.desc })),
-            ...customCommandsList.map((c) => ({ cmd: c.cmd, desc: `(custom) ${c.desc}` }))
-          ];
+        const baseList = [
+          ...SLASH_COMMANDS.map((c) => ({ cmd: c.cmd, desc: c.desc })),
+          ...customCommandsList.map((c) => ({ cmd: c.cmd, desc: `(custom) ${c.desc}` }))
+        ];
 
-          const filtered = filterCommandPalette(input, baseList);   // all of them: the list scrolls
-          return filtered.map((item) => ({
-            label: item.cmd,
-            desc: item.desc,
-            replacement: `${item.cmd} `,
-            replaceStart: 0,
-            replaceLen: input.length
-          }));
-        } else {
-          const baseList = [
-            ...SLASH_COMMANDS.map((c) => ({ label: c.cmd, desc: c.desc, replacement: c.cmd })),
-            ...customCommandsList.map((c) => ({ label: c.cmd, desc: `(custom) ${c.desc}`, replacement: c.cmd }))
-          ];
-
-          const filtered = baseList.filter((c) => c.label.toLowerCase().startsWith(q) || q === '/');
-          return filtered.map((item) => ({
-            label: item.label,
-            desc: item.desc,
-            replacement: item.replacement,
-            replaceStart: 0,
-            replaceLen: input.length
-          }));
-        }
+        const filtered = filterCommandPalette(input, baseList);   // all of them: the list scrolls
+        return filtered.map((item) => ({
+          label: item.cmd,
+          desc: item.desc,
+          replacement: `${item.cmd} `,
+          replaceStart: 0,
+          replaceLen: input.length
+        }));
       }
 
       const beforeCursor = input.slice(0, cursorPos);
@@ -460,166 +414,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
     function render() {
       if (disposed) return;
-      if (cleanLayout) {
-        drawFrame();
-        return;
-      }
-
-      const cols = Math.max(20, process.stdout.columns || 40);
-      const rows = Math.max(8, process.stdout.rows || 20);
-
-      const items = getDropdownItems();
-      const dropdownLines: string[] = [];
-
-      if (items.length > 0) {
-        if (selectedIndex >= items.length) selectedIndex = items.length - 1;
-        if (selectedIndex < 0) selectedIndex = 0;
-
-        // Limit dropdown height gracefully so it always fits comfortably
-        const maxDropdownRows = Math.max(2, Math.min(rows - 3, 5));
-        const pageSize = Math.min(4, Math.max(2, Math.min(maxDropdownRows - 2, Math.floor(rows / 4))));
-        
-        const boxWidth = Math.max(12, Math.min(cols - 6, 46));
-        const innerWidth = Math.max(8, boxWidth - 2);
-        const total = items.length;
-
-        let startIndex = 0;
-        if (total > pageSize) {
-          if (selectedIndex >= pageSize) {
-            startIndex = Math.min(selectedIndex - pageSize + 1, total - pageSize);
-          }
-        }
-        const endIndex = Math.min(startIndex + pageSize, total);
-
-        if (cleanLayout) {
-          for (let i = startIndex; i < endIndex; i++) {
-            const item = items[i];
-            const selected = i === selectedIndex;
-            const labelWidth = Math.min(20, cols - 5);
-            const label = item.label.length > labelWidth ? `${item.label.slice(0, labelWidth - 1)}…` : item.label;
-            const descWidth = cols - label.length - 7;
-            const desc = descWidth >= 5
-              ? item.desc.slice(0, descWidth)
-              : '';
-            dropdownLines.push(`  ${selected ? pc.cyan('›') : ' '} ${selected ? pc.bold(label) : label}${desc ? `  ${pc.dim(desc)}` : ''}`);
-          }
-        } else {
-          const hasMoreUp = startIndex > 0;
-          const hasMoreDown = endIndex < total;
-
-          let topBorderStr = '─'.repeat(innerWidth);
-          if (hasMoreUp) {
-            const mid = Math.max(0, Math.floor(innerWidth / 2) - 2);
-            topBorderStr = '─'.repeat(mid) + ' ▲ ' + '─'.repeat(Math.max(0, innerWidth - mid - 3));
-          }
-
-          let botBorderStr = '─'.repeat(innerWidth);
-          if (hasMoreDown) {
-            const mid = Math.max(0, Math.floor(innerWidth / 2) - 2);
-            botBorderStr = '─'.repeat(mid) + ' ▼ ' + '─'.repeat(Math.max(0, innerWidth - mid - 3));
-          }
-
-          dropdownLines.push(pc.dim('│ ') + pc.dim('╭' + topBorderStr + '╮') + '\x1b[0m');
-
-          for (let i = startIndex; i < endIndex; i++) {
-            const item = items[i];
-            const isSelected = i === selectedIndex;
-            const pointer = isSelected ? '› ' : '  ';
-            const avail = Math.max(4, innerWidth - pointer.length);
-
-            let rowText = '';
-            if (avail < 16) {
-              const labelStr =
-                item.label.length > avail
-                  ? item.label.slice(0, avail - 1) + '…'
-                  : item.label.padEnd(avail, ' ');
-              rowText = pointer + (isSelected ? theme.boldFn(labelStr) : labelStr);
-            } else {
-              const labelMax = Math.min(12, Math.max(6, Math.floor(avail * 0.38)));
-              const labelStr =
-                item.label.length > labelMax
-                  ? item.label.slice(0, labelMax - 1) + '…'
-                  : item.label.padEnd(labelMax, ' ');
-              const descMax = Math.max(3, avail - labelMax - 1);
-              const descStr =
-                item.desc.length > descMax
-                  ? item.desc.slice(0, descMax - 1) + '…'
-                  : item.desc.padEnd(descMax, ' ');
-              rowText = pointer + (isSelected ? theme.boldFn(labelStr) : labelStr) + ' ' + pc.gray(descStr);
-            }
-
-            const plainLen = rowText.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').length;
-            const padCount = Math.max(0, innerWidth - plainLen);
-            const fullRow = rowText + ' '.repeat(padCount);
-
-            if (isSelected) {
-              const cleanFull = fullRow.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
-              dropdownLines.push(pc.dim('│ ') + pc.dim('│') + theme.badgeFn(cleanFull) + pc.dim('│') + '\x1b[0m');
-            } else {
-              dropdownLines.push(pc.dim('│ ') + pc.dim('│') + fullRow + pc.dim('│') + '\x1b[0m');
-            }
-          }
-
-          dropdownLines.push(pc.dim('│ ') + pc.dim('╰' + botBorderStr + '╯') + '\x1b[0m');
-        }
-      }
-
-      // 1. Format and write the Prompt line safely
-      let inputDisplay = promptPrefix;
-      let renderCursorCol = promptPrefixWidth;
-
-      if (input.length === 0) {
-        const maxPlace = Math.max(10, cols - promptPrefixWidth - 2);
-        const displayPlace =
-          placeholder.length > maxPlace ? placeholder.slice(0, maxPlace - 1) + '…' : placeholder;
-        inputDisplay += pc.dim(displayPlace) + '\x1b[0m';
-        renderCursorCol = promptPrefixWidth;
-      } else {
-        const tokenBadge = !cleanLayout && opts.ui?.inputTokenCounter ? formatPromptTokenBadge(estimatePromptTokens(input), 40) : '';
-        const badgeSuffix = tokenBadge ? ` ${tokenBadge}` : '';
-        const maxInputLen = Math.max(10, cols - promptPrefixWidth - 3 - (tokenBadge ? 12 : 0));
-        if (input.length <= maxInputLen) {
-          inputDisplay += formatInputWithBadges(input) + badgeSuffix + '\x1b[0m';
-          renderCursorCol = promptPrefixWidth + cursorPos;
-        } else {
-          // Horizontal scrolling to prevent auto-wrapping
-          const start = Math.max(0, Math.min(cursorPos - Math.floor(maxInputLen / 2), input.length - maxInputLen));
-          const visibleChunk = input.slice(start, start + maxInputLen);
-          const prefix = start > 0 ? '…' : '';
-          const suffix = start + maxInputLen < input.length ? '…' : '';
-          inputDisplay += pc.dim(prefix) + formatInputWithBadges(visibleChunk) + pc.dim(suffix) + badgeSuffix + '\x1b[0m';
-          renderCursorCol = promptPrefixWidth + (prefix ? 1 : 0) + (cursorPos - start);
-        }
-      }
-
-      // Write prompt line
-      process.stdout.write(`\x1b[0m\r\x1b[2K${inputDisplay}\x1b[0m`);
-
-      // 2. Draw or update dropdown lines safely
-      if (dropdownLines.length > lastRenderedDropdownLines) {
-        // Allocate additional new lines that don't exist yet
-        for (let i = 0; i < lastRenderedDropdownLines; i++) {
-          process.stdout.write(`\x1b[1B\r\x1b[0m\x1b[2K${dropdownLines[i]}\x1b[0m`);
-        }
-        for (let i = lastRenderedDropdownLines; i < dropdownLines.length; i++) {
-          process.stdout.write(`\n\x1b[0m\x1b[2K${dropdownLines[i]}\x1b[0m`);
-        }
-        process.stdout.write(`\x1b[${dropdownLines.length}A`);
-        lastRenderedDropdownLines = dropdownLines.length;
-      } else if (lastRenderedDropdownLines > 0) {
-        // Redraw over existing lines without allocating new ones (0 scrolling!)
-        for (let i = 0; i < lastRenderedDropdownLines; i++) {
-          process.stdout.write(`\x1b[1B\r\x1b[0m\x1b[2K`);
-          if (i < dropdownLines.length) {
-            process.stdout.write(`${dropdownLines[i]}\x1b[0m`);
-          }
-        }
-        process.stdout.write(`\x1b[${lastRenderedDropdownLines}A`);
-        lastRenderedDropdownLines = dropdownLines.length;
-      }
-
-      // 3. Position cursor on the prompt line
-      process.stdout.write(`\r\x1b[${renderCursorCol}C`);
+      drawFrame();
     }
 
     // The owner may have closed the prompt already (a signal during subscribe): then nothing is drawn and no key is taken.
@@ -642,27 +437,10 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
     }
 
     function clearBoxAndExit(finalInput: string) {
-      if (cleanLayout) {
-        eraseFrame();
-        const fullTextClean = expandPastes(finalInput);
-        recordPrompt(fullTextClean);
-        process.stdout.write(renderUserEcho(echoText(finalInput), process.stdout.columns || 80).join('\n') + '\n');
-        cleanup();
-        resolve(fullTextClean);
-        return;
-      }
-      if (lastRenderedDropdownLines > 0) {
-        for (let i = 0; i < lastRenderedDropdownLines; i++) {
-          process.stdout.write(`\x1b[1B\r\x1b[0m\x1b[2K`);
-        }
-        process.stdout.write(`\x1b[${lastRenderedDropdownLines}A`);
-        lastRenderedDropdownLines = 0;
-      }
-
+      eraseFrame();
       const fullText = expandPastes(finalInput);
       recordPrompt(fullText);
-
-      process.stdout.write(`\x1b[0m\r\x1b[2K${promptPrefix}${formatInputWithBadges(finalInput)}\x1b[0m\n\n`);
+      process.stdout.write(renderUserEcho(echoText(finalInput), process.stdout.columns || 80).join('\n') + '\n');
       cleanup();
       resolve(fullText);
     }
@@ -681,7 +459,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       if (disposed) return;
       const raw = data.toString('utf-8');
       // Ctrl+Enter, Alt+Enter and Shift+Enter break the line instead of sending it.
-      if (cleanLayout && isNewlineKey(raw)) {
+      if (isNewlineKey(raw)) {
         insertNewline();
         return;
       }
@@ -719,7 +497,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
       // Ctrl+P and Ctrl+O: fold or unfold the reasoning / the tool output of the whole chat.
       const viewKey = str === '\x10' || str === '\x1b[112;5u' ? 'thinking' : str === '\x0f' || str === '\x1b[111;5u' ? 'output' : null;
-      if (viewKey && opts.onViewToggle && cleanLayout) {
+      if (viewKey && opts.onViewToggle) {
         eraseFrame();
         opts.onViewToggle(viewKey);
         render();
@@ -745,20 +523,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
 
       // Ctrl+C / SIGINT
       if (str === '\x03') {
-        if (cleanLayout) {
-          eraseFrame();
-          cleanup();
-          resolve('__CANCEL__');
-          return;
-        }
-        if (lastRenderedDropdownLines > 0) {
-          for (let i = 0; i < lastRenderedDropdownLines; i++) {
-            process.stdout.write(`\x1b[1B\r\x1b[0m\x1b[2K`);
-          }
-          process.stdout.write(`\x1b[${lastRenderedDropdownLines}A`);
-          lastRenderedDropdownLines = 0;
-        }
-        process.stdout.write(`\x1b[0m\r\x1b[2K\n`);
+        eraseFrame();
         cleanup();
         resolve('__CANCEL__');
         return;
@@ -767,7 +532,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       const items = getDropdownItems();
 
       // Esc with the command list (or the file list of an @) open: that entry is cancelled, the line is cleared.
-      if (str === '\x1b' && cleanLayout && items.length > 0) {
+      if (str === '\x1b' && items.length > 0) {
         input = '';
         cursorPos = 0;
         selectedIndex = 0;
@@ -783,7 +548,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       ) {
         // A backslash right before the cursor turns Enter into a line break (a terminal that cannot
         // tell Ctrl+Enter from Enter, a phone keyboard for one).
-        if (cleanLayout && items.length === 0 && cursorPos > 0 && input[cursorPos - 1] === '\\') {
+        if (items.length === 0 && cursorPos > 0 && input[cursorPos - 1] === '\\') {
           input = input.slice(0, cursorPos - 1) + input.slice(cursorPos);
           cursorPos--;
           insertNewline();
@@ -844,8 +609,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
             return;
           }
         } else {
-          if (cleanLayout) eraseFrame();
-          else process.stdout.write(`\x1b[0m\r\x1b[2K`);
+          eraseFrame();
           cleanup();
           resolve(`__TOGGLE_MODE__:${input}`);
         }

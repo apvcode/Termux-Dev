@@ -56,7 +56,27 @@ export const SESSION_ONLY_SETTINGS = ['autoApprove', 'autoApproveAll', 'projectM
 export function persistedConfig<T extends Record<string, any>>(config: T): Partial<T> {
   const out: Record<string, any> = { ...config };
   for (const key of SESSION_ONLY_SETTINGS) delete out[key];
+  if (out.ui && typeof out.ui === 'object') out.ui = withoutRemovedUiKeys(out.ui);
   return out as Partial<T>;
+}
+
+/**
+ * Switches of `ui` that no longer exist: the classic ASCII layout and the flags that only it
+ * used. devx has one interface now; a value left in ~/.devxrc.json by an older version is dropped
+ * when the config is read, and never written back.
+ */
+export const REMOVED_UI_KEYS = ['layout', 'modeBorder', 'powerlineStatus', 'inputTokenCounter', 'commandPalette', 'liveTelemetry'] as const;
+
+function withoutRemovedUiKeys(ui: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = { ...ui };
+  for (const key of REMOVED_UI_KEYS) delete out[key];
+  return out;
+}
+
+/** Drops the `ui` switches that no longer exist (see REMOVED_UI_KEYS). */
+export function withoutRemovedUiSettings<T extends Record<string, any>>(config: T): T {
+  if (!config.ui || typeof config.ui !== 'object') return config;
+  return { ...config, ui: withoutRemovedUiKeys(config.ui) };
 }
 
 /** The config as it was read from disk: a value left there by an older version is dropped. */

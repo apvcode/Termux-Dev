@@ -301,7 +301,7 @@ describe.skipIf(!canRunE2E)('Extra in the settings', () => {
       { ms: 300, send: '/settings' },
       { ms: 300, send: KEY.enter },
       { wait: 'Auto-approve \\(YOLO\\)', timeout: 10 },
-      { ms: 200, send: KEY.down }, { ms: 100, send: KEY.down }, { ms: 100, send: KEY.down },     // theme, interface, background, YOLO
+      { ms: 200, send: KEY.down }, { ms: 100, send: KEY.down },                              // theme, background, YOLO
       { ms: 200, send: '\x1b[C' },                                          // YOLO on: the row appears under it
       { wait: 'Extra \\(ask nothing\\)', timeout: 10 },
       { ms: 200, send: KEY.down },

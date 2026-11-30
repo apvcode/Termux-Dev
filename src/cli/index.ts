@@ -1,5 +1,4 @@
 import { Command } from 'commander';
-import * as p from '@clack/prompts';
 import pc from 'picocolors';
 import os from 'os';
 import path from 'path';
@@ -46,15 +45,13 @@ import { CostLedger, CostState } from '../core/cost.js';
 import { SessionExporter } from './export.js';
 import { MCPManager, discoverProjectMcpServers, hashProjectMcpServers, readClaudeServers, removeUserServer, saveUserServers } from '../mcp/manager.js';
 import { writeSecureFile } from '../core/secure-file.js';
-import { applyLocalConfig, persistedConfig, withoutSessionOnlySettings } from '../core/local-config.js';
+import { applyLocalConfig, persistedConfig, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
 import { cloneConfig, mergeConfigChanges } from '../core/config-merge.js';
 import { BackgroundNote, getBackgroundManager } from '../core/background.js';
 import { backgroundSummary, noteRows, runTasksCommand } from './background-ui.js';
 import { LiveTelemetryTracker } from './telemetry.js';
-import { renderCleanStatus, renderPowerlineStatus, GitStatusCache } from './statusline.js';
-import { formatDiffBox } from './diff.js';
+import { GitStatusCache } from './statusline.js';
 import { drawBanner, BannerMode } from './banner.js';
-import { getModeIndicator, formatPromptHeader } from './modeborder.js';
 import { reportRuntimeError } from './runtime_errors.js';
 import {
   GutterWriter,
@@ -161,7 +158,7 @@ async function writeConfigFile(config: any) {
   let disk: Record<string, any> | null = null;
   try {
     const parsed = JSON.parse(await fs.readFile(CONFIG_PATH(), 'utf8'));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) disk = withoutSessionOnlySettings(parsed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) disk = withoutRemovedUiSettings(withoutSessionOnlySettings(parsed));
   } catch {}
   const merged = disk ? mergeConfigChanges(configBaseline ?? {}, mine, disk) : mine;
 
@@ -522,7 +519,7 @@ async function loadConfig(interactive: boolean = true): Promise<any> {
   let globalConfig: any = {};
   try {
     const data = await fs.readFile(CONFIG_PATH(), 'utf8');
-    globalConfig = withoutSessionOnlySettings(JSON.parse(data));
+    globalConfig = withoutRemovedUiSettings(withoutSessionOnlySettings(JSON.parse(data)));
     setLanguage(globalConfig.language);   // the questions below are asked in the chosen language
     if (!globalConfig.model || !globalConfig.baseUrl) throw new Error('Invalid config');
     globalConfig.maxContextTokens = resolveContextLimit(globalConfig).limit;
@@ -694,7 +691,7 @@ function modelLabel(config: any): string {
 // model / mode / folder in the header card.
 let headerProvider: (() => HeaderInfo) | null = null;
 
-function drawLogo(bannerMode: BannerMode = 'full') {
+function drawLogo(bannerMode: BannerMode = 'clean') {
   const cols = process.stdout.columns || 80;
   clearTerminalScreen();
   if (bannerMode === 'clean' && headerProvider) {
@@ -798,15 +795,13 @@ async function handleThemeSelect(config: any): Promise<void> {
     await saveConfig(config);
     const th = setActiveTheme(selected);
     // No redraw of the screen: that would wipe the conversation. New output uses the new colours.
-    if (config.ui?.layout === 'classic') log.success(th.boldFn(`Theme switched to ${th.colorFn(th.symbol)} ${th.name}!`));
-    else console.log(renderNotice('ok', `theme ${th.name}`));
+    console.log(renderNotice('ok', `theme ${th.name}`));
   }
 }
 
 async function handleSettings(config: any): Promise<any> {
   const initial: SettingsState = {
     themeId: getCurrentTheme().id,
-    layout: config.ui?.layout === 'classic' ? 'classic' : 'clean',
     pureBlack: config.pureBlackTheme !== false,
     autoApprove: !!config.autoApprove,
     extra: !!config.autoApprove && !!config.autoApproveAll,
@@ -833,9 +828,7 @@ async function handleSettings(config: any): Promise<any> {
   });
 
   config.theme = final.themeId;
-  config.ui = config.ui || {};
-  config.ui.layout = final.layout;
-  config.banner = final.layout === 'clean' ? (config.banner === 'off' ? 'off' : 'clean') : 'full';
+  config.banner = config.banner === 'off' ? 'off' : 'clean';
   config.pureBlackTheme = final.pureBlack;
   config.autoApprove = final.autoApprove;
   // Extra goes with YOLO and, like YOLO, is never saved: it is off again at the next start.
@@ -950,9 +943,7 @@ export async function main() {
   // What each model offers for reasoning: the stored answers of the endpoint and the catalogue.
   installCapabilities();
   probeEndpointsAllowed = config.probeEndpoints !== false;
-  config.banner = config.ui?.layout === 'classic'
-    ? config.banner || 'full'
-    : config.banner === 'off' ? 'off' : 'clean';
+  config.banner = config.banner === 'off' ? 'off' : 'clean';
 
   if (options.model) {
     config.model = options.model;
@@ -1039,7 +1030,7 @@ export async function main() {
   void trimPromptHistoryFile();
   await loadPromptHistory().catch(() => null);
 
-  drawLogo(config.banner || 'full');
+  drawLogo(config.banner || 'clean');
   if ((await runStartupUpdateCheck(config, { save: saveConfig })) === 'updated') await waitForRestartedDevx();
   history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode) });
   // The servers start while the prompt is already there (starting them takes seconds: `npx` and the
@@ -1122,7 +1113,7 @@ export async function main() {
   if (process.stdout.isTTY) process.stdout.write(SAVE_TERMINAL_TITLE);
   /** Clears the screen and draws the whole conversation again, folded or unfolded as the switches say. */
   const redrawChat = () => {
-    drawLogo(config.banner || 'full');
+    drawLogo(config.banner || 'clean');
     const rows = renderTranscript(transcript, { cols: process.stdout.columns || 80, thinkingExpanded, outputExpanded, diffColors: !!config.ui?.diffColors });
     if (rows.length > 0) console.log(rows.join('\n'));
   };
@@ -1150,11 +1141,10 @@ export async function main() {
     UsageTracker.getInstance().reset();
     globalSnapshotManager.reset();
     GitStatusCache.invalidate();
-    drawLogo(config.banner || 'full');
+    drawLogo(config.banner || 'clean');
   };
   const announce = (message: string) => {
-    if (config.ui?.layout === 'classic') log.success(message);
-    else console.log(renderNotice('ok', message));
+    console.log(renderNotice('ok', message));
   };
 
   /**
@@ -1404,15 +1394,8 @@ export async function main() {
     }
     if (cmd === '/effort') {
       const showSay = (say: Say) => {
-        if (config.ui?.layout === 'classic') {
-          const text = say.detail ? `${say.text}\n${say.detail}` : say.text;
-          if (say.kind === 'ok') log.success(text);
-          else if (say.kind === 'warn') log.warn(text);
-          else log.info(text);
-        } else {
-          console.log(renderNotice(say.kind, say.text));
-          if (say.detail) console.log(renderResultBlock(say.detail, 'muted', process.stdout.columns || 80));
-        }
+        console.log(renderNotice(say.kind, say.text));
+        if (say.detail) console.log(renderResultBlock(say.detail, 'muted', process.stdout.columns || 80));
       };
       const argText = parts.slice(1).join(' ').trim();
       if (/^(refresh|update)$/i.test(argText)) {
@@ -1474,54 +1457,8 @@ export async function main() {
     const currentTokens = ctxNow.inUse;
     const usagePercent = Math.min(100, Math.round((currentTokens / maxTokens) * 100));
     
-    const formatTokens = (n: number) => {
-      if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-      if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-      return `${n}`;
-    };
-
-    const costStr = `Cost: ${sessionCost.format()}`;
-    const tokenStats = `Context: ${formatTokens(currentTokens)} / ${formatTokens(maxTokens)} (${usagePercent}%) • ${costStr}`;
-
     const cols = process.stdout.columns || 80;
-    const modeName = planMode ? 'PLAN' : 'AGENT';
-    const theme = getCurrentTheme();
-
-    if (config.ui?.layout !== 'classic') {
-      // Clean layout: mode, model, context and cost live in the borders of the prompt frame.
-    } else if (config.ui?.powerlineStatus) {
-      const statusLine = renderPowerlineStatus({
-        mode: modeName as 'PLAN' | 'AGENT',
-        model: config.model,
-        currentTokens,
-        maxTokens,
-        cost: sessionCost.total,
-        cols,
-        maxCostUSD: config.maxCostUSD,
-        isYolo: !!config.autoApprove
-      });
-      p.intro(statusLine);
-    } else {
-      // Shorten model name if too long on narrow mobile screens
-      let displayModel = config.model;
-      if (cols < 75 && displayModel.length > 20) {
-        const parts = displayModel.split('/');
-        displayModel = parts.length > 1 ? parts.slice(1).join('/') : displayModel;
-        if (displayModel.length > 20) {
-          displayModel = displayModel.slice(0, 17) + '...';
-        }
-      }
-
-      const badge = theme.badgeFn(`devx | ${modeName} | ${displayModel}`);
-
-      if (cols < 75) {
-        // 2-line layout for mobile screens: perfectly aligned with clack box borders
-        p.intro(`${badge}\n${pc.dim('│')}  ${pc.dim(tokenStats)}`);
-      } else {
-        // 1-line layout for wider desktop screens
-        p.intro(`${badge}  ${pc.dim(tokenStats)}`);
-      }
-    }
+    // Mode, model, context and cost live in the borders of the prompt frame.
 
     if (!autoTriggerPrompt && pendingCommands.length > 0) autoTriggerPrompt = pendingCommands.shift()!;
     // A phone wrote in this chat while the terminal waited: it is taken up as if it had been typed here. What came from a
@@ -1537,15 +1474,10 @@ export async function main() {
     if (autoTriggerPrompt) {
       answer = autoTriggerPrompt;
       autoTriggerPrompt = '';
-      console.log(config.ui?.layout === 'classic'
-        ? theme.colorFn('◆') + '  ' + pc.bold(pc.white(answer))
-        : renderUserEcho(answer, cols).join('\n'));
+      console.log(renderUserEcho(answer, cols).join('\n'));
     } else {
       const inputStr = await askPrompt({
-        message: 'Ask anything...',
-        placeholder: config.ui?.layout === 'classic'
-          ? 'Fix a TODO, type /help, or press Tab to switch mode'
-          : t('composer.placeholder'),
+        placeholder: t('composer.placeholder'),
         initialValue: currentDraft,
         // Between turns the same keys work at the prompt: the chat above is drawn again.
         onViewToggle: (kind) => {
@@ -1592,13 +1524,7 @@ export async function main() {
         planMode = !planMode;
         const newSys = await buildSystemPrompt(planMode);
         history.updateSystemPrompt(newSys);
-        // Clean layout: the prompt frame changes colour and label, no extra line needed.
-        if (config.ui?.layout === 'classic') {
-          log.info(planMode 
-            ? pc.bold(pc.cyan('Mode: PLAN (Architect & Planner) — Press Tab to switch to AGENT'))
-            : pc.bold(pc.green('Mode: AGENT (Coder & Executor) — Press Tab to switch to PLAN'))
-          );
-        }
+        // The prompt frame changes colour and label, no extra line needed.
         continue;
       }
 
@@ -1717,7 +1643,7 @@ export async function main() {
               continue;
             }
             if (picked === '/session del') {
-              await handleSessionDelete(config.banner || 'full');
+              await handleSessionDelete(config.banner || 'clean');
               continue;
             }
             cmd = picked;
@@ -1757,7 +1683,7 @@ export async function main() {
       } else if (cmd === '/session' || cmd === '/sessions' || cmd === '/resume' || cmd === '/history') {
         const sub = (parts[1] || '').toLowerCase();
         if (sub === 'del' || sub === 'delete' || sub === 'rm') {
-          await handleSessionDelete(config.banner || 'full');
+          await handleSessionDelete(config.banner || 'clean');
           continue;
         }
 
@@ -1801,7 +1727,7 @@ export async function main() {
           sessionCost.restore(loaded.totalCost || 0, loaded.costEstimated === true);
           // /usage starts from the same total as the frame, and not from the chat that was open before.
           UsageTracker.getInstance().restoreCost(loaded.totalCost || 0, loaded.costEstimated === true);
-          drawLogo(config.banner || 'full');
+          drawLogo(config.banner || 'clean');
 
           const nonSysMessages = loaded.messages.filter(m => m.role !== 'system');
           const totalMsgs = nonSysMessages.length;
@@ -2293,16 +2219,14 @@ export async function main() {
     let pendingRedraw = false;
     let gapBeforeTool = false;
 
-    const cleanUi = config.ui?.layout !== 'classic';
-    const s = (cleanUi ? new UiSpinner() : p.spinner()) as any;
-    const uiSpinner = cleanUi ? (s as UiSpinner) : null;
+    const s = new UiSpinner();
+    const uiSpinner = s;
     const assistantGutter = new GutterWriter(palette.accent('●') + ' ', '  ');
     const thoughtGutter = new GutterWriter(palette.faint('  │ '), palette.faint('  │ '));
     const streamer = new MarkdownStreamer();
-    if (cleanUi) streamer.setSink((text) => assistantGutter.write(text));
+    streamer.setSink((text) => assistantGutter.write(text));
     const thoughtStreamer = new SmoothStreamer((chunk) => {
-      if (cleanUi) thoughtGutter.write(palette.muted(chunk));
-      else process.stdout.write(pc.dim(chunk));
+      thoughtGutter.write(palette.muted(chunk));
     });
     let turnOutputTokens = 0;
     // Live token counter of this turn: exact numbers of finished requests plus an estimate for
@@ -2383,7 +2307,7 @@ export async function main() {
       runPendingRedraw();
     };
 
-    const finishThinking = (extraNewline = true) => {
+    const finishThinking = () => {
       if (!thinkingActive && !thinkingStreaming) return;
       if (thinkingActive) {
         thoughtStreamer.flush();
@@ -2391,25 +2315,18 @@ export async function main() {
       }
       const elapsedSec = thinkingStartTime > 0 ? ((Date.now() - thinkingStartTime) / 1000).toFixed(1) : '0.0';
       const teleStats = LiveTelemetryTracker.thoughtStats(thoughtTokens, thoughtLastAt - thoughtFirstAt);
-      if (cleanUi && !thinkingActive) {
+      if (!thinkingActive) {
         // Folded: one quiet line instead of the whole reasoning.
         if (spacerBeforeText) process.stdout.write('\n');
         process.stdout.write(collapsedThoughtLine(`${t('status.thoughtFor', { sec: elapsedSec })}${teleStats}`, !!thoughtBuffer.trim(), process.stdout.columns || 80) + '\n');
         spacerBeforeText = true;
-      } else if (cleanUi) {
+      } else {
         process.stdout.write('\n' + palette.faint(`  ╰ ${t('status.thoughtFor', { sec: elapsedSec })}${teleStats}`) + '\n');
         thoughtGutter.reset();
         spacerBeforeText = true;
-      } else {
-        const width = Math.min(process.stdout.columns || 40, 52);
-        const label = `─── Thought for ${elapsedSec}s${teleStats} `;
-        const fillLen = Math.max(2, width - label.length);
-        process.stdout.write('\n\n' + pc.dim(label + '─'.repeat(fillLen)) + (extraNewline ? '\n\n' : '\n'));
       }
-      if (cleanUi) {
-        transcript.push({ kind: 'thought', text: thoughtBuffer, sec: elapsedSec, stats: teleStats });
-        gapBeforeTool = true;
-      }
+      transcript.push({ kind: 'thought', text: thoughtBuffer, sec: elapsedSec, stats: teleStats });
+      gapBeforeTool = true;
       if (thoughtBuffer.trim()) pendingReasoning = { text: thoughtBuffer.trim(), sec: elapsedSec, stats: teleStats };
       thoughtBuffer = '';
       thoughtPrinted = 0;
@@ -2425,8 +2342,8 @@ export async function main() {
     /** Prints the header of the reasoning block (once) and what has not been written of it yet. */
     const showThought = () => {
       if (!thinkingActive) {
-        process.stdout.write((cleanUi ? (spacerBeforeText ? '\n' : '') : '\n') + (cleanUi ? palette.muted(`  ∴ ${t('status.thinkingLine')}`) : pc.bold(pc.white('› Thought:'))) + '\n');
-        if (cleanUi) spacerBeforeText = false;
+        process.stdout.write((spacerBeforeText ? '\n' : '') + palette.muted(`  ∴ ${t('status.thinkingLine')}`) + '\n');
+        spacerBeforeText = false;
         thinkingActive = true;
       }
       if (thoughtBuffer.length > thoughtPrinted) {
@@ -2442,7 +2359,7 @@ export async function main() {
      * every chunk the model sends.
      */
     const liveThought = (): string => {
-      if (!cleanUi || !thinkingStreaming || thinkingActive) return '';
+      if (!thinkingStreaming || thinkingActive) return '';
       const text = thoughtBuffer.replace(/\s+/g, ' ').trimStart();
       const now = Date.now();
       const lag = text.length - liveShown;
@@ -2463,7 +2380,6 @@ export async function main() {
 
     /** ctrl+p / ctrl+o: fold or unfold the reasoning / the tool output of the whole chat, also what is already above. */
     const toggleView = (kind: 'thinking' | 'output') => {
-      if (!cleanUi) return;
       if (kind === 'thinking') thinkingExpanded = !thinkingExpanded;
       else outputExpanded = !outputExpanded;
       composer.refresh();
@@ -2486,19 +2402,15 @@ export async function main() {
       }
       telemetry.reset();
       thoughtStreamer.reset();
-      finishThinking(true);
+      finishThinking();
       streamer.finish();
       endText();
       if (reason) {
         console.log(renderNotice('warn', reason));
         console.log();
-      } else if (cleanUi) {
+      } else {
         console.log(renderNotice('warn', isConnecting ? t('stop.connection') : t('stop.stopped')));
         console.log();
-      } else if (isConnecting) {
-        console.log(pc.yellow('\n' + t('stop.classicConnection')));
-      } else {
-        console.log(pc.yellow('\n' + t('stop.classicStopped')));
       }
     };
 
@@ -2633,7 +2545,7 @@ export async function main() {
         process.stdin.resume();
         process.stdin.setRawMode(true);
         process.stdin.on('data', onRawData);
-        if (cleanUi && config.ui?.typeAhead !== false && composer.start()) {
+        if (config.ui?.typeAhead !== false && composer.start()) {
           process.stdout.on('resize', onResize);
           uiSpinner?.mute(true);
           process.stdout.write('\x1b[?1004h');   // the terminal tells when it loses or gets the focus
@@ -2642,7 +2554,7 @@ export async function main() {
       } catch {}
     }
 
-    s.start(cleanUi ? t('status.waiting') : 'Connecting...');
+    s.start(t('status.waiting'));
     spinnerActive = true;
 
     const turnStartTime = Date.now();
@@ -2692,7 +2604,7 @@ export async function main() {
           thoughtBuffer += event.delta;
           thoughtTokens += telemetry.estimateTokensFromText(event.delta);
           thoughtLastAt = Date.now();
-          if (!cleanUi || thinkingExpanded) showThought();
+          if (thinkingExpanded) showThought();
         } else if (event.type === 'text_delta') {
           isConnecting = false;
           telemetry.setPhase('generating');
@@ -2703,14 +2615,12 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          finishThinking(true);
+          finishThinking();
           if (!textActive) {
             textActive = true;
-            if (cleanUi) {
-              if (spacerBeforeText) process.stdout.write('\n');
-              spacerBeforeText = false;
-              assistantGutter.reset();
-            }
+            if (spacerBeforeText) process.stdout.write('\n');
+            spacerBeforeText = false;
+            assistantGutter.reset();
           }
           assistantBuf += event.delta;
           gapBeforeTool = false;
@@ -2721,29 +2631,20 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          finishThinking(true);
+          finishThinking();
           if (!textActive) {
-            if (cleanUi) {
-              if (spacerBeforeText) console.log();
-              spacerBeforeText = false;
-              assistantGutter.reset();
-              assistantGutter.write(renderMarkdown(event.content) + '\n');
-              console.log();
-              transcript.push({ kind: 'assistant', text: event.content });
-            } else {
-              console.log('\n' + renderMarkdown(event.content) + '\n');
-            }
+            if (spacerBeforeText) console.log();
+            spacerBeforeText = false;
+            assistantGutter.reset();
+            assistantGutter.write(renderMarkdown(event.content) + '\n');
+            console.log();
+            transcript.push({ kind: 'assistant', text: event.content });
           }
         } else if (event.type === 'tool_generating') {
           isConnecting = false;
           telemetry.setPhase('tool');
-          const theme = getCurrentTheme();
           const label = formatToolGeneratingLabel(event.name, event.targetHint);
           statusLabel = label;
-          const teleStats = telemetry.getTotalTokens() > 0
-            ? ` · ${LiveTelemetryTracker.formatTokenCount(telemetry.getTotalTokens())} tok · ${telemetry.getTokensPerSecond()} tok/s`
-            : '';
-          const telemetrySuffix = config.ui?.liveTelemetry ? ` ${pc.dim(`(${telemetry.getElapsedSeconds()}s${teleStats})`)}` : '';
           // The model has started on a tool call: its text is complete. (A long write can take minutes, and
           // ctrl+p / ctrl+o must work meanwhile: they wait only for a text that is still being written.)
           if (textActive) {
@@ -2752,11 +2653,11 @@ export async function main() {
           }
           if (!spinnerActive) {
             streamer.finish();
-            finishThinking(false);
-            s.start(cleanUi ? label : theme.boldFn(label) + telemetrySuffix);
+            finishThinking();
+            s.start(label);
             spinnerActive = true;
           } else {
-            s.message(cleanUi ? label : theme.boldFn(label) + telemetrySuffix);
+            s.message(label);
           }
           // The arguments written so far (about 3 bytes per token), on top of the text before them.
           toolArgsEstimate = Math.max(toolArgsEstimate, Math.round(event.bytes / 3));
@@ -2766,7 +2667,7 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          finishThinking(true);
+          finishThinking();
           streamer.finish();
           endText();
           statusLabel = t('status.waiting');
@@ -2775,7 +2676,7 @@ export async function main() {
           console.log();
           console.log(renderUserEcho(typed, process.stdout.columns || 80).join('\n'));
           console.log();
-          s.start(cleanUi ? t('status.waiting') : 'Connecting...');
+          s.start(t('status.waiting'));
           spinnerActive = true;
         } else if (event.type === 'tool_start') {
           attachReasoning();
@@ -2789,19 +2690,15 @@ export async function main() {
             spinnerActive = false;
           }
           streamer.finish();
-          finishThinking(false);
+          finishThinking();
           endText();
-          if (cleanUi) {
-            if (gapBeforeTool) console.log();
-            gapBeforeTool = false;
-            transcript.push({ kind: 'tool', name: event.name, desc: event.actionDesc || event.name });
-            console.log(renderToolLine(event.actionDesc, process.stdout.columns || 80, outputExpanded));
-            assistantGutter.reset();
-          } else {
-            console.log('\n' + pc.bold(pc.white(event.actionDesc)));
-          }
+          if (gapBeforeTool) console.log();
+          gapBeforeTool = false;
+          transcript.push({ kind: 'tool', name: event.name, desc: event.actionDesc || event.name });
+          console.log(renderToolLine(event.actionDesc, process.stdout.columns || 80, outputExpanded));
+          assistantGutter.reset();
           if (event.name !== 'ask_questions' && event.name !== 'todo_list') {
-            s.start(cleanUi ? t('status.running') : 'Executing...');
+            s.start(t('status.running'));
             spinnerActive = true;
           }
         } else if (event.type === 'tool_end') {
@@ -2818,32 +2715,8 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          if (cleanUi) {
-            if (event.result) renderCleanToolResult(event.name, event.result);
-            spacerBeforeText = true;
-          } else if (event.result) {
-            try {
-              const parsed = JSON.parse(event.result);
-              if (parsed.type === 'todo_list' && parsed.displayCard) {
-                process.stdout.write(parsed.displayCard);
-              } else if (parsed.action === 'edit' && parsed.diffLines) {
-                const cols = Math.min(process.stdout.columns || 80, 80);
-                console.log(formatDiffBox(parsed.path, parsed.diffLines, cols, parsed.summary, !!config.ui?.diffColors));
-              } else if (parsed.summary) {
-                console.log(pc.green(`  └─ ${parsed.summary}`));
-              } else {
-                const firstLine = event.result.trim().split('\n')[0];
-                if (firstLine.includes('+') || firstLine.includes('lines') || firstLine.includes('Successfully')) {
-                  console.log(pc.green(`  └─ ${firstLine}`));
-                }
-              }
-            } catch {
-              const firstLine = event.result.trim().split('\n')[0];
-              if (firstLine.includes('+') || firstLine.includes('lines') || firstLine.includes('Successfully')) {
-                console.log(pc.green(`  └─ ${firstLine}`));
-              }
-            }
-          }
+          if (event.result) renderCleanToolResult(event.name, event.result);
+          spacerBeforeText = true;
         } else if (event.type === 'usage') {
           attachReasoning();
           sessionCost.add(event.usage);
@@ -2876,21 +2749,17 @@ export async function main() {
             spinnerActive = false;
           }
           if (thinkingActive || thinkingStreaming) {
-            finishThinking(false);
+            finishThinking();
           }
           endText();
           streamer.reset();
 
-          if (cleanUi) {
-            console.log(renderNotice('warn', t('conn.unstable', { reason: event.reason })));
-            s.start(t('conn.reconnecting', { attempt: event.attempt, max: event.maxAttempts, delay: (event.delayMs / 1000).toFixed(1) }));
-          } else {
-            console.log();
-            console.log(pc.bold(pc.yellow(t('conn.classicUnstable', { reason: event.reason }))));
-            console.log(pc.cyan(t('conn.classicRetry', { attempt: event.attempt, max: event.maxAttempts, delay: (event.delayMs / 1000).toFixed(1) })));
-            
-            s.start(pc.cyan(t('conn.classicWaiting', { attempt: event.attempt, max: event.maxAttempts })));
-          }
+          console.log(renderNotice('warn', t('conn.unstable', { reason: event.reason })));
+          s.start(t('conn.reconnecting', {
+            attempt: event.attempt,
+            max: event.maxAttempts,
+            delay: (event.delayMs / 1000).toFixed(1),
+          }));
           spinnerActive = true;
         } else if (event.type === 'reconnected') {
           statusLabel = t('status.waiting');
@@ -2898,38 +2767,31 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          if (cleanUi) {
-            console.log(renderNotice('ok', t('conn.restored')));
-          } else {
-            console.log(pc.bold(pc.green(t('conn.classicRestored'))));
-            console.log();
-          }
-          s.start(cleanUi ? t('status.waiting') : 'Connecting...');
+          console.log(renderNotice('ok', t('conn.restored')));
+          s.start(t('status.waiting'));
           spinnerActive = true;
         } else if (event.type === 'error') {
           if (spinnerActive) { s.stop(); spinnerActive = false; }
-          finishThinking(true);
+          finishThinking();
           streamer.finish();
-          if (cleanUi) console.log(renderNotice('error', event.message));
-          else log.error(pc.bold(pc.red(`${event.message}`)));
+          console.log(renderNotice('error', event.message));
         } else if (event.type === 'system') {
           if (spinnerActive) { s.stop(); spinnerActive = false; }
-          if (cleanUi) console.log(renderNotice('info', event.message));
-          else log.info(event.message);
+          console.log(renderNotice('info', event.message));
         } else if (event.type === 'background_note') {
           // A background task ended or printed what the agent asked to hear about.
           if (spinnerActive) { s.stop(); spinnerActive = false; }
-          finishThinking(true);
+          finishThinking();
           streamer.finish();
           endText();
           const rows = noteRows(event.content);
           transcript.push({ kind: 'raw', rows: rows.map((r) => renderNotice('info', r)) });
-          for (const row of rows) console.log(cleanUi ? renderNotice('info', row) : pc.dim(row));
-          s.start(cleanUi ? t('status.waiting') : 'Connecting...');
+          for (const row of rows) console.log(renderNotice('info', row));
+          s.start(t('status.waiting'));
           spinnerActive = true;
         }
       }
-      finishThinking(true);
+      finishThinking();
       streamer.finish();
       if (spinnerActive) {
         s.stop();
@@ -2954,7 +2816,7 @@ export async function main() {
       attachReasoning();
       const turnElapsedMs = Date.now() - turnStartTime;
       link.onStop = null;
-      if (cleanUi && !aborted) {
+      if (!aborted) {
         const summaryRow = renderTurnSummary({
           ms: turnElapsedMs,
           tools: toolsExecutedCount,
@@ -3053,15 +2915,14 @@ export async function main() {
         }
       }
     } catch (err: any) {
-      finishThinking(true);
+      finishThinking();
       streamer.finish();
       if (spinnerActive) {
         s.stop();
         spinnerActive = false;
       }
       if (!aborted && err.name !== 'AbortError' && !err.message?.includes('aborted')) {
-        if (cleanUi) console.log(renderNotice('error', err.message));
-        else log.error(pc.bold(pc.red(`${err.message}`)));
+        console.log(renderNotice('error', err.message));
       }
     } finally {
       bg.off('change', onBgChange);

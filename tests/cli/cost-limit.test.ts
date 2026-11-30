@@ -5,7 +5,7 @@ import { setLanguage, LANGUAGE_IDS } from '../../src/core/i18n.js';
 import { displayWidth, stripAnsi } from '../../src/cli/width.js';
 import { formatCost } from '../../src/cli/ui.js';
 
-const base: SettingsState = { themeId: 'dracula', layout: 'clean', pureBlack: true, autoApprove: false, maxIterations: 30, memory: true, updates: false, costLimit: 0, language: 'en' };
+const base: SettingsState = { themeId: 'dracula', pureBlack: true, autoApprove: false, maxIterations: 30, memory: true, updates: false, costLimit: 0, language: 'en' };
 
 describe('the cost limit in the settings', () => {
   it('is a row of the Agent section that goes through the steps and wraps around', () => {
