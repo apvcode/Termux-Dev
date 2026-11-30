@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: lets a test script add a provider without clicking through the settings. -->
+        <activity android:name="com.apvcode.devx.ShopPreviewActivity" android:exported="true" />
+        <receiver android:name="com.apvcode.devx.DebugSeed" android:exported="true">
+            <intent-filter>
+                <action android:name="com.apvcode.devx.DEBUG_PROVIDER" />
+                <action android:name="com.apvcode.devx.DEBUG_SOURCE" />
+                <action android:name="com.apvcode.devx.DEBUG_SITE" />
+                <action android:name="com.apvcode.devx.DEBUG_SHOP" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
