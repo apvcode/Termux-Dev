@@ -3,7 +3,19 @@ import fsSync from 'fs';
 import path from 'path';
 import os from 'os';
 import { Message } from './types.js';
-import { ensureSecureDir, writeSecureFile } from './secure-file.js';
+import { ensureSecureDir } from './secure-file.js';
+import { backupPathFor, writeFileAtomic } from './atomic-file.js';
+import {
+  JournalMeta,
+  appendJournalMessage,
+  appendJournalMeta,
+  deleteJournal,
+  journalPathFor,
+  mergeJournal,
+  readJournal,
+  resetJournal,
+  syncJournal,
+} from './session-journal.js';
 import { MediaIndex, externalizeImages, imagesDirFor, internalizeImages, pruneImages } from './session-media.js';
 
 export interface ChatSession {
@@ -21,6 +33,12 @@ export interface ChatSession {
   costEstimated?: boolean;
   /** The title was made by the model (not just the start of the first message). */
   titleGenerated?: boolean;
+  /**
+   * The generation of the journal (`<id>.jsonl`) that continues this snapshot. A journal of
+   * another generation is ignored: a crash between writing the snapshot and cutting the journal
+   * cannot count the same messages twice.
+   */
+  journalGen?: number;
 }
 
 // Read when it is needed (not when the file is loaded), so that tests can point it at a temporary folder.
@@ -38,6 +56,17 @@ export class SessionManager {
   private currentSession: ChatSession;
   /** The files of the pictures already seen (see session-media.ts). */
   private media: MediaIndex = new Map();
+  /** How many messages are in the snapshot and in the journal: capture() appends only what is after them. */
+  private captured = 0;
+  /** The generation the appends carry (see session-journal.ts). */
+  private gen = 0;
+  /** The last fields written to the journal, so an unchanged cost does not write a line on every event. */
+  private lastMeta = '';
+  /**
+   * The writes go one after another: a snapshot and the journal that follows it must not interleave,
+   * or the journal would land in the generation the snapshot just cut.
+   */
+  private chain: Promise<void> = Promise.resolve();
 
   constructor(model: string, planMode: boolean) {
     this.currentSession = this.createEmptySession(model, planMode);
@@ -78,40 +107,180 @@ export class SessionManager {
     this.currentSession = this.createEmptySession(model, planMode);
     SessionManager.activeId = this.currentSession.id;
     this.media = new Map();
+    this.captured = 0;
+    this.gen = 0;
+    this.lastMeta = '';
     return this.currentSession;
   }
 
-  public async save(messages: Message[], totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean): Promise<void> {
-    // Transcripts contain file contents and pasted images: keep them private to the user.
-    await ensureSecureDir(path.dirname(sessionsRoot()));
-    await ensureSecureDir(sessionsRoot());
+  // ───────────────────────────── the journal ─────────────────────────────
 
-    this.currentSession.messages = messages;
+  private get journalFile(): string {
+    return journalPathFor(sessionsRoot(), this.currentSession.id);
+  }
+
+  private journalMeta(): JournalMeta {
+    const s = this.currentSession;
+    return {
+      title: s.title,
+      model: s.model,
+      planMode: s.planMode,
+      totalCost: s.totalCost,
+      costEstimated: s.costEstimated,
+      updatedAt: s.updatedAt,
+      createdAt: s.createdAt,
+      cwd: s.cwd,
+    };
+  }
+
+  /** Copies what the caller knows into the session (the same fields a save writes). */
+  private touch(totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean): void {
     this.currentSession.totalCost = totalCost;
     if (costEstimated !== undefined) this.currentSession.costEstimated = costEstimated;
     this.currentSession.updatedAt = Date.now();
     if (model) this.currentSession.model = model;
     if (planMode !== undefined) this.currentSession.planMode = planMode;
+  }
 
-    if (this.currentSession.title === 'New Session') {
-      const firstUserMsg = messages.find(m => m.role === 'user');
-      if (firstUserMsg && firstUserMsg.content) {
-        let title = firstUserMsg.content.trim().split('\n')[0];
-        if (title.length > 50) {
-          title = title.substring(0, 47) + '...';
-        }
-        this.currentSession.title = title || 'Session';
+  private titleFromFirstMessage(messages: Message[]): void {
+    if (this.currentSession.title !== 'New Session') return;
+    const firstUserMsg = messages.find(m => m.role === 'user');
+    if (firstUserMsg && firstUserMsg.content) {
+      let title = firstUserMsg.content.trim().split('\n')[0];
+      if (title.length > 50) {
+        title = title.substring(0, 47) + '...';
       }
+      this.currentSession.title = title || 'Session';
     }
+  }
+
+  /**
+   * Saves what happened since the last snapshot, without writing the chat again: the new messages
+   * go to the journal, one line each. A power cut now costs the message that was being written,
+   * not the turn. Called while the agent works (after a tool result, after the model answers).
+   *
+   * When the history got shorter (the context was compacted, a message was rewound) the journal
+   * cannot describe it with appends: a full snapshot is written instead, and a new generation
+   * starts.
+   */
+  public capture(messages: Message[], totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean): Promise<void> {
+    // The chat this belongs to. A capture still waiting in the queue when the user starts or resumes
+    // another one must not put its messages into the new chat's journal.
+    const id = this.currentSession.id;
+    const run = this.chain.then(async () => {
+      if (this.currentSession.id !== id) return;
+      this.touch(totalCost, model, planMode, costEstimated);
+      this.titleFromFirstMessage(messages);
+
+      // Nothing snapshotted yet, or the messages are not a continuation of what is on disk.
+      if (this.gen === 0 || messages.length < this.captured) {
+        await this.writeSnapshot(messages);
+        return;
+      }
+      if (messages.length === this.captured) {
+        await this.writeMeta();
+        return;
+      }
+
+      await ensureSecureDir(sessionsRoot()).catch(() => undefined);
+      // Pictures go to their files as they would in the snapshot: the journal keeps their names,
+      // not a copy of the bytes.
+      const tail = await externalizeImages(messages.slice(this.captured), imagesDirFor(sessionsRoot(), this.currentSession.id), this.media);
+      let appended = false;
+      for (const message of tail.messages) {
+        await appendJournalMessage(this.journalFile, this.gen, message);
+        appended = true;
+      }
+      this.captured = messages.length;
+      await this.writeMeta();
+      // The message that just arrived is worth the few milliseconds of a sync: a power cut after
+      // this returns does not take it away.
+      if (appended) await syncJournal(this.journalFile);
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** What makes a line about the fields around the messages worth writing. */
+  private metaKey(): string {
+    const m = this.journalMeta();
+    return JSON.stringify([m.title, m.model, m.planMode, m.totalCost, m.costEstimated]);
+  }
+
+  /**
+   * Writes the fields around the messages (cost, title, model) when they changed. `updatedAt`
+   * alone is not a change: it moves with every event, and a line per event would be a file that
+   * grows while nothing happens.
+   */
+  private async writeMeta(): Promise<void> {
+    if (this.gen === 0) return;
+    const key = this.metaKey();
+    if (key === this.lastMeta) return;
+    this.lastMeta = key;
+    await appendJournalMeta(this.journalFile, this.gen, this.journalMeta());
+  }
+
+  /** Makes sure the journal is on the disk (called at the end of a turn and when the window closes). */
+  public async flush(): Promise<void> {
+    await this.chain.catch(() => undefined);
+    if (this.gen > 0) await syncJournal(this.journalFile);
+  }
+
+  // ───────────────────────────── the snapshot ─────────────────────────────
+
+  public save(messages: Message[], totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean): Promise<void> {
+    const id = this.currentSession.id;
+    const run = this.chain.then(() => {
+      // The chat this was called for is not the open one any more: its own save went first.
+      if (this.currentSession.id !== id) return undefined;
+      return this.writeSnapshot(messages, totalCost, model, planMode, costEstimated);
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Writes the whole chat and cuts the journal. The snapshot names the generation that follows it,
+   * so a crash between the two writes leaves a journal the loader ignores (see session-journal.ts).
+   */
+  private async writeSnapshot(messages: Message[], totalCost?: number, model?: string, planMode?: boolean, costEstimated?: boolean): Promise<void> {
+    // Transcripts contain file contents and pasted images: keep them private to the user.
+    await ensureSecureDir(path.dirname(sessionsRoot()));
+    await ensureSecureDir(sessionsRoot());
+
+    this.touch(totalCost ?? this.currentSession.totalCost, model, planMode, costEstimated);
+
+    this.currentSession.messages = messages;
+    this.titleFromFirstMessage(messages);
 
     // Pictures go into their own files; the chat file keeps only their names.
     const imagesDir = imagesDirFor(sessionsRoot(), this.currentSession.id);
     const stored = await externalizeImages(messages, imagesDir, this.media);
 
+    const nextGen = (this.gen || this.currentSession.journalGen || 0) + 1;
+    const previous = this.currentSession.journalGen;
+    this.currentSession.journalGen = nextGen;
+
     const filePath = path.join(sessionsRoot(), `${this.currentSession.id}.json`);
-    await writeSecureFile(filePath, JSON.stringify({ ...this.currentSession, messages: stored.messages }, null, 2));
+    try {
+      // Durable: a snapshot that only reached the cache of the system is not a snapshot after a
+      // power cut. (The settings file does not need it: its `.bak` is the way back.)
+      await writeFileAtomic(filePath, JSON.stringify({ ...this.currentSession, messages: stored.messages }, null, 2), { durable: true });
+    } catch (err) {
+      // The snapshot did not go to disk: the journal of the old generation still describes the chat.
+      this.currentSession.journalGen = previous;
+      throw err;
+    }
+
+    this.gen = nextGen;
+    await resetJournal(this.journalFile, nextGen, stored.messages.length, this.journalMeta()).catch(() => undefined);
+    this.lastMeta = this.metaKey();
+    this.captured = stored.messages.length;
+
     await pruneImages(imagesDir, stored.used);
   }
+
+  // ───────────────────────────── reading ─────────────────────────────
 
   public static async listSessions(): Promise<ChatSession[]> {
     if (!fsSync.existsSync(sessionsRoot())) {
@@ -126,10 +295,13 @@ export class SessionManager {
       for (const file of jsonFiles) {
         try {
           const content = await fs.readFile(path.join(sessionsRoot(), file), 'utf8');
-          const sess = JSON.parse(content);
-          if (sess.id && sess.messages) {
-            sessions.push(sess);
-          }
+          const sess = JSON.parse(content) as ChatSession;
+          if (!sess.id || !sess.messages) continue;
+          // The messages of the turn that is running are in the journal, not in the snapshot.
+          const journal = await readJournal(journalPathFor(sessionsRoot(), sess.id));
+          sess.messages = mergeJournal(sess, journal);
+          applyJournalMeta(sess, journal.meta);
+          sessions.push(sess);
         } catch {}
       }
 
@@ -147,16 +319,34 @@ export class SessionManager {
 
   public static async loadSession(sessionId: string): Promise<ChatSession | null> {
     const filePath = SessionManager.sessionFile(sessionId);
-    if (!filePath || !fsSync.existsSync(filePath)) return null;
+    if (!filePath) return null;
+    const journalFile = journalPathFor(sessionsRoot(), sessionId);
+    const journal = await readJournal(journalFile);
 
-    try {
-      const content = await fs.readFile(filePath, 'utf8');
-      const session = JSON.parse(content) as ChatSession;
-      session.messages = await internalizeImages(session.messages ?? [], imagesDirFor(sessionsRoot(), sessionId));
-      return session;
-    } catch {
-      return null;
+    // The snapshot, or the copy before it when the snapshot itself is unreadable (a disk that failed
+    // during the write): the chat is worth more than the turn that was in it.
+    let session: ChatSession | null = null;
+    for (const candidate of [filePath, backupPathFor(filePath)]) {
+      if (!fsSync.existsSync(candidate)) continue;
+      try {
+        session = JSON.parse(await fs.readFile(candidate, 'utf8')) as ChatSession;
+        break;
+      } catch {
+        session = null;
+      }
     }
+    if (session) {
+      session.messages = mergeJournal(session, journal);
+      applyJournalMeta(session, journal.meta);
+    } else {
+      // No snapshot, or one that cannot be read: the journal still says what the chat was.
+      session = sessionFromJournal(sessionId, journal);
+      if (!session) return null;
+    }
+
+    // The pictures were on disk all along (the journal names them like the snapshot does).
+    session.messages = await internalizeImages(session.messages ?? [], imagesDirFor(sessionsRoot(), sessionId));
+    return session;
   }
 
   public static async deleteSession(sessionId: string): Promise<boolean> {
@@ -164,6 +354,8 @@ export class SessionManager {
     if (!filePath) return false;
     try {
       await fs.rm(imagesDirFor(sessionsRoot(), sessionId), { recursive: true, force: true }).catch(() => {});
+      await deleteJournal(journalPathFor(sessionsRoot(), sessionId));
+      await fs.rm(backupPathFor(filePath), { force: true }).catch(() => {});
       if (fsSync.existsSync(filePath)) {
         await fs.unlink(filePath);
         return true;
@@ -186,6 +378,14 @@ export class SessionManager {
           count++;
         } catch {}
       }
+      // The journals of the chats, and those whose chat file is already gone.
+      for (const name of files.filter(f => f.endsWith('.jsonl'))) {
+        await fs.rm(path.join(sessionsRoot(), name), { force: true }).catch(() => {});
+      }
+      // The copy the atomic writer keeps of each chat.
+      for (const name of files.filter(f => f.endsWith('.json.bak'))) {
+        await fs.rm(path.join(sessionsRoot(), name), { force: true }).catch(() => {});
+      }
       // The pictures of the chats, and those of chats whose file is already gone.
       for (const name of files.filter(f => f.endsWith('.images'))) {
         await fs.rm(path.join(sessionsRoot(), name), { recursive: true, force: true }).catch(() => {});
@@ -199,5 +399,43 @@ export class SessionManager {
   public setLoadedSession(session: ChatSession) {
     this.currentSession = session;
     SessionManager.activeId = session.id;
+    this.captured = session.messages.length;
+    this.gen = session.journalGen ?? 0;
+    this.lastMeta = '';
   }
+}
+
+/**
+ * The fields a journal knows are newer than the snapshot it continues (they were written after
+ * it was cut): the title the model made, the cost of the turn that was interrupted.
+ */
+function applyJournalMeta(session: ChatSession, meta: JournalMeta): void {
+  if (meta.title && (meta.updatedAt ?? 0) >= (session.updatedAt ?? 0)) session.title = meta.title;
+  if (meta.model) session.model = meta.model;
+  if (meta.planMode !== undefined) session.planMode = meta.planMode;
+  if (meta.totalCost !== undefined) session.totalCost = meta.totalCost;
+  if (meta.costEstimated !== undefined) session.costEstimated = meta.costEstimated;
+  if (meta.updatedAt) session.updatedAt = Math.max(session.updatedAt ?? 0, meta.updatedAt);
+  if (!session.createdAt && meta.createdAt) session.createdAt = meta.createdAt;
+  if (!session.cwd && meta.cwd) session.cwd = meta.cwd;
+}
+
+/** A chat whose snapshot is gone, rebuilt from the journal alone (the part since the last snapshot). */
+function sessionFromJournal(sessionId: string, journal: { exists: boolean; gen: number; meta: JournalMeta; messages: Message[] }): ChatSession | null {
+  if (!journal.exists || journal.gen === 0 || journal.messages.length === 0) return null;
+  const now = Date.now();
+  const meta = journal.meta;
+  return {
+    id: sessionId,
+    title: meta.title || 'Recovered session',
+    createdAt: meta.createdAt || now,
+    updatedAt: meta.updatedAt || now,
+    model: meta.model || '',
+    planMode: meta.planMode === true,
+    messages: journal.messages,
+    cwd: meta.cwd,
+    totalCost: meta.totalCost || 0,
+    costEstimated: meta.costEstimated,
+    journalGen: journal.gen,
+  };
 }

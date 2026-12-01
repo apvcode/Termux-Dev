@@ -128,6 +128,8 @@ export interface Step {
   send?: string;
   /** Seconds to let the program react after the keys. */
   after?: number;
+  /** End it here with this signal (SIGKILL: the power going out, nothing is saved any more). */
+  kill?: string;
 }
 
 export interface PtyResult {

@@ -466,6 +466,7 @@ O `devx` executa comandos e edita arquivos na sua máquina em nome de um modelo 
 - **Segredos em repouso.** `~/.devxrc.json`, `~/.devx/` e as sessões salvas são criados legíveis só por você (`0600` / `0700`). Os arquivos de sessão contêm a conversa inteira, inclusive o conteúdo dos arquivos que o agente leu.
 - **Conexões silenciosas.** Uma solicitação que não recebe resposta nem dados novos por 300 s é abandonada e enviada de novo (um celular pode perder a conexão sem que o app perceba). `"requestTimeoutSeconds": 600` em `~/.devxrc.json` muda o tempo, `0` desliga. Um modelo que pensa por minutos sem enviar um byte precisa de um valor maior.
 - **As imagens dos chats salvos** ficam em arquivos ao lado do chat (`~/.devx/sessions/<id>.images/`), não dentro do JSON dele, então salvar um chat continua rápido e o `/resume` abre depressa. Elas são removidas junto com o chat.
+- **Um chat sobrevive a um apagão.** Enquanto o agente trabalha, cada mensagem nova é acrescentada a um diário ao lado do chat (`~/.devx/sessions/<id>.jsonl`) e gravada no disco; o chat inteiro é escrito uma vez por turno, ao lado e renomeado, e a versão anterior fica como `.bak`. Um corte de energia custa o passo que estava a correr, não a conversa, e o `/resume` devolve o chat.
 - **Limites.** O `bash` interrompe comandos após 120 s por padrão (o modelo pode passar `timeout_seconds`, máximo 1800) e fecha o stdin. Saídas longas mantêm o começo e o fim. O `read_file` devolve no máximo ~60 000 caracteres por chamada e suporta `startLine` / `endLine`.
 
 ---

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { ensureSecureDir, writeSecureFile } from '../../src/core/secure-file.js';
+import { appendSecureFile, ensureSecureDir, writeSecureFile } from '../../src/core/secure-file.js';
 import { checkForUpdates } from '../../src/cli/updater.js';
 import { vi } from 'vitest';
 
@@ -33,6 +33,17 @@ describe.skipIf(!posix)('secure file helpers', () => {
     await fs.chmod(file, 0o644);
     await writeSecureFile(file, 'new');
     expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it('appends to a transcript without ever making it readable by others', async () => {
+    const file = path.join(await tmp(), 'sess.jsonl');
+    await appendSecureFile(file, '{"a":1}\n');
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    // A file that was left loose by an older devx is tightened by the next line.
+    await fs.chmod(file, 0o644);
+    await appendSecureFile(file, '{"b":2}\n');
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    expect(await fs.readFile(file, 'utf8')).toBe('{"a":1}\n{"b":2}\n');
   });
 
   it('creates private directories and tightens existing ones', async () => {

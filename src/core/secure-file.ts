@@ -13,6 +13,17 @@ export async function writeSecureFile(filePath: string, data: string): Promise<v
   } catch {}
 }
 
+/**
+ * Appends to a file that may contain secrets (the chat journal). The file is created with mode
+ * 0600 and an existing one is tightened, so a transcript is never readable by other local users.
+ */
+export async function appendSecureFile(filePath: string, data: string): Promise<void> {
+  await fs.appendFile(filePath, data, { encoding: 'utf8', mode: 0o600 });
+  try {
+    await fs.chmod(filePath, 0o600);
+  } catch {}
+}
+
 /** Creates a private (0700) directory, tightening it if it already exists. */
 export async function ensureSecureDir(dirPath: string): Promise<void> {
   await fs.mkdir(dirPath, { recursive: true, mode: 0o700 });

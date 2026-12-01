@@ -466,6 +466,7 @@ Colours are exact on terminals with truecolor support (`COLORTERM=truecolor`); o
 - **Secrets at rest.** `~/.devxrc.json`, `~/.devx/` and saved sessions are created readable by you only (`0600` / `0700`). Session files contain the full conversation, including file contents the agent read.
 - **Silent connections.** A request that gets no answer and no new data for 300 s is given up on and sent again (a phone can lose the connection without the app noticing). `"requestTimeoutSeconds": 600` in `~/.devxrc.json` changes the time, `0` turns it off. A model that thinks for minutes without sending a byte needs a larger value.
 - **Pictures in saved chats** are kept in files next to the chat (`~/.devx/sessions/<id>.images/`), not inside its JSON, so saving a chat stays fast and `/resume` opens quickly. They are removed with the chat.
+- **A chat survives a crash.** While the agent works, every new message is appended to a journal next to the chat (`~/.devx/sessions/<id>.jsonl`) and flushed to the disk; the whole chat is written once per turn, aside and renamed, with the version before kept as `.bak`. A power cut costs the step that was running, not the conversation, and `/resume` brings the chat back.
 - **Limits.** `bash` stops commands after 120 s by default (the model can pass `timeout_seconds`, max 1800) and closes stdin. Long output keeps its beginning and its end. `read_file` returns at most ~60 000 characters per call and supports `startLine` / `endLine`.
 
 ---

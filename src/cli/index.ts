@@ -203,6 +203,8 @@ async function saveConfig(config: any) {
  */
 let liveConfigNow: (() => any) | null = null;
 let liveSessionSave: (() => Promise<void>) | null = null;
+/** The chat as far as the running turn got (see session-journal.ts): called between the steps. */
+let captureSessionStep: (() => void) | null = null;
 let exiting = false;
 
 /** Gives the terminal back: plain keys, visible cursor, autowrap on, the title before devx. */
@@ -1139,7 +1141,16 @@ export async function main() {
   const sessionManager = new SessionManager(config.model, planMode);
   // A closed window keeps the chat: this is what the last-moment save runs.
   liveSessionSave = () =>
-    sessionManager.save(history.getMessages(), sessionCost.total, config.model, planMode, sessionCost.estimated).catch(() => undefined);
+    sessionManager
+      .save(history.getMessages(), sessionCost.total, config.model, planMode, sessionCost.estimated)
+      .then(() => sessionManager.flush())
+      .catch(() => undefined);
+  // While the agent works: what happened so far goes to the journal of the chat, one message at
+  // a time, so a power cut costs the step that was running and not the whole turn.
+  captureSessionStep = () =>
+    void sessionManager
+      .capture(history.getMessages(), sessionCost.total, config.model, planMode, sessionCost.estimated)
+      .catch(() => undefined);
   // What was typed in earlier chats comes back with the up arrow: read it before the first prompt.
   void trimPromptHistoryFile();
   await loadPromptHistory().catch(() => null);
@@ -1235,6 +1246,8 @@ export async function main() {
   // /clear and /new: leave the current conversation (it stays saved and can be resumed)
   // and start from a clean slate: history, cost, usage counters, undo stack, screen.
   const startFreshSession = async () => {
+    // What the turn has written so far is on the disk before the chat is left.
+    await sessionManager.flush().catch(() => undefined);
     sessionManager.startNewSession(config.model, planMode);
     // The tasks belonged to the conversation that is being left.
     await bg.stopAll().catch(() => 0);
@@ -1824,6 +1837,8 @@ export async function main() {
 
         const loaded = await SessionManager.loadSession(chosenSessionId);
         if (loaded) {
+          // The chat that is being left keeps what the turn has written so far.
+          await sessionManager.flush().catch(() => undefined);
           sessionManager.setLoadedSession(loaded);
           history = new History();
           for (const m of loaded.messages) {
@@ -2280,6 +2295,8 @@ export async function main() {
       at: Date.now(),
       checkpoint: turnCheckpoint?.sha,
     });
+    // On the disk before the model is even asked: a power cut while it thinks keeps the question.
+    captureSessionStep?.();
 
     // The format of the gateway is learned once (cached); the first request waits for it.
     await refreshFormats(config).catch(() => null);
@@ -2745,6 +2762,10 @@ export async function main() {
         while (liveCommand) await liveCommand.catch(() => undefined);
         lastActivityAt = Date.now();
         link.agentEvent(event);
+        // A step of the turn is over: what the chat has now goes to disk, without writing it again.
+        if (event.type === 'user_message' || event.type === 'tool_end' || event.type === 'usage' || event.type === 'system') {
+          captureSessionStep?.();
+        }
         if (aborted) {
           // The request that was cancelled is still billed by the provider: its estimate counts.
           if (event.type === 'usage') {

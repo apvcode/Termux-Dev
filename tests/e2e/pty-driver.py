@@ -42,6 +42,12 @@ for step in cfg['steps']:
         mark=len(buf)
         os.write(fd,step['send'].encode())
         pump(step.get('after',0.3))
+    if step.get('kill'):
+        # The power going out: the program gets no chance to save anything more.
+        name=step['kill'] if step['kill'].startswith('SIG') else 'SIG'+step['kill']
+        try: os.kill(pid,getattr(signal,name))
+        except Exception as e: D('kill failed',e)
+        break
 # let it finish / exit
 exited=False; code=None
 end=time.time()+cfg.get('exitWait',5)
