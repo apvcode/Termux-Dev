@@ -35,6 +35,25 @@ import {
 
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const TICK_MS = 80;
+/** The shortest time the "checking" line stays: an answer in 40 ms used to be one frame, i.e. nothing. */
+const MIN_VISIBLE_MS = 500;
+
+/**
+ * How long ago the check answered, in the words of the chosen language: `12 min. ago`,
+ * `12 мин. назад`, `12分钟前`. `Intl` knows the units, so none is written out per language; a
+ * runtime without the data says it in English, which is readable either way.
+ */
+export function agoText(ms: number, opts: { language?: string } = {}): string {
+  const minutes = Math.max(1, Math.round(ms / 60000));
+  const [value, unit]: [number, Intl.RelativeTimeFormatUnit] = minutes >= 60
+    ? [Math.round(minutes / 60), 'hour']
+    : [minutes, 'minute'];
+  try {
+    return new Intl.RelativeTimeFormat(opts.language || getLanguage(), { numeric: 'always', style: 'short' }).format(-value, unit);
+  } catch {
+    return unit === 'hour' ? `${value} h ago` : `${value} min ago`;
+  }
+}
 
 // ───────────────────────── animation pieces ─────────────────────────
 
@@ -433,9 +452,14 @@ export async function presentUpdate(
 
 // ───────────────────────── the check ─────────────────────────
 
-/** Runs `work` while the "checking" line plays, and takes the line away when it is done. */
-async function withCheckingLine<T>(out: ScreenOutput, current: string, work: () => Promise<T>, tickMs = TICK_MS): Promise<T> {
+/**
+ * Runs `work` while the "checking" line plays, and takes the line away when it is done. The line
+ * is held for `minVisibleMs` at least: the check usually answers in a few hundred milliseconds and
+ * a line that is drawn once and erased in the next frame reads as a flicker, not as a check.
+ */
+async function withCheckingLine<T>(out: ScreenOutput, current: string, work: () => Promise<T>, tickMs = TICK_MS, minVisibleMs = MIN_VISIBLE_MS): Promise<T> {
   if (!out.isTTY) return work();
+  const startedAt = Date.now();
   const block = new LiveBlock(out);
   let tick = 0;
   const draw = () => block.draw([renderChecking(columnsOf(out), tick++, current)]);
@@ -446,6 +470,8 @@ async function withCheckingLine<T>(out: ScreenOutput, current: string, work: () 
     return await work();
   } finally {
     clearInterval(timer);
+    const left = minVisibleMs - (Date.now() - startedAt);
+    if (left > 0) await sleep(left);
     block.erase();
   }
 }
@@ -454,7 +480,15 @@ export interface CheckDeps extends UpdateFlowDeps {
   /** Writes the config (the version that was skipped is kept in it). */
   save?: (config: any) => Promise<unknown>;
   check?: (timeoutMs: number) => Promise<UpdateCheckResult>;
+  /** The shortest time the "checking" line stays (default 500 ms; the tests keep it short). */
+  minVisibleMs?: number;
 }
+
+/**
+ * How long the "checking" line is held at least. A test that set its own frame time measured the
+ * line already and does not want to wait half a second for it.
+ */
+const minVisibleFor = (deps: CheckDeps): number => deps.minVisibleMs ?? (deps.tickMs !== undefined ? 0 : MIN_VISIBLE_MS);
 
 /** At start-up: look for a new version; say so only when there is one (and it was not skipped). */
 export async function runStartupUpdateCheck(config: any, deps: CheckDeps = {}): Promise<UpdateResult | undefined> {
@@ -462,9 +496,17 @@ export async function runStartupUpdateCheck(config: any, deps: CheckDeps = {}): 
   const out = deps.output ?? process.stdout;
   if (!out.isTTY) return;
   const current = await getCurrentVersion();
-  // A recent answer is used as it is: no network, no "checking" line, no wait before the prompt.
+  // A recent answer is used as it is: no network and no "checking" line before the prompt.
   const cached = deps.check ? undefined : await readCachedCheck();
-  const result = cached ?? await withCheckingLine(out, current, () => (deps.check ?? checkForUpdatesRemembered)(6000));
+  const result = cached
+    ?? await withCheckingLine(
+      out,
+      current,
+      () => (deps.check ?? checkForUpdatesRemembered)(6000),
+      deps.tickMs ?? TICK_MS,
+      // A check that really ran is worth being seen.
+      minVisibleFor(deps)
+    );
 
   if (result.updateAvailable) {
     if (config.skippedUpdate === result.latestVersion) return;
@@ -481,9 +523,12 @@ export async function runStartupUpdateCheck(config: any, deps: CheckDeps = {}): 
     );
   }
   if (result.error) return;   // offline at start-up is not worth a word
-  if (cached) return;         // up to date, as the last check said: nothing to show
-  // Up to date: a short line that goes away by itself.
-  out.write(`  ${palette.ok('✓')} ${palette.muted(t('update.upToDate', { version: result.currentVersion }))}\n`);
+  // Up to date: a short line that goes away by itself. An answer taken from the file says how old
+  // it is, so a start-up that did not touch the network is not taken for one that did.
+  const ago = result.cachedAt
+    ? ` · ${t('update.checkedAgo', { ago: agoText(Date.now() - result.cachedAt) })}`
+    : '';
+  out.write(`  ${palette.ok('✓')} ${palette.muted(t('update.upToDate', { version: result.currentVersion }))}${palette.faint(ago)}\n`);
   await sleep(deps.tickMs !== undefined ? 0 : 450);
   out.write('\x1b[1A\x1b[2K');
 }
@@ -492,7 +537,7 @@ export async function runStartupUpdateCheck(config: any, deps: CheckDeps = {}): 
 export async function runManualUpdate(deps: CheckDeps = {}): Promise<UpdateResult | undefined> {
   const out = deps.output ?? process.stdout;
   const current = await getCurrentVersion();
-  const result = await withCheckingLine(out, current, () => (deps.check ?? checkForUpdates)(10000));
+  const result = await withCheckingLine(out, current, () => (deps.check ?? checkForUpdates)(10000), deps.tickMs ?? TICK_MS, minVisibleFor(deps));
   const cols = columnsOf(out);
   if (result.updateAvailable) {
     return presentUpdate(result, { offerSkip: false }, deps);

@@ -258,6 +258,7 @@ export const en = {
   'update.titleFailed': 'update failed',
   'update.checking': 'Checking for updates',
   'update.upToDate': 'devx is up to date ({version})',
+  'update.checkedAgo': 'checked {ago}',
   'update.offline': 'Could not check for updates ({reason})',
   'update.available': 'devx {version} is out',
   'update.have': 'You have {version}',

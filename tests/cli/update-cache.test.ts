@@ -89,7 +89,7 @@ describe('the remembered update check', () => {
     expect(await checkForUpdates(5000)).toMatchObject({ updateAvailable: true, latestVersion: '99.0.0' });
   });
 
-  it('at start-up a fresh answer means no request, no line on the screen and no wait', async () => {
+  it('at start-up a fresh answer means no request, one short line that says how old it is, and no wait', async () => {
     const updater = await load();
     const { runStartupUpdateCheck } = await import('../../src/cli/update-screen.js');
     await updater.rememberCheck({ updateAvailable: false, currentVersion: '1', latestVersion: await updater.getCurrentVersion() });
@@ -98,9 +98,12 @@ describe('the remembered update check', () => {
     let written = '';
     const out: any = { isTTY: true, columns: 80, write: (s: string) => { written += s; return true; } };
     const t0 = Date.now();
-    await runStartupUpdateCheck({}, { output: out });
+    await runStartupUpdateCheck({}, { output: out, tickMs: 5 });
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(written).toBe('');
+    // No spinner (nothing was asked), but not silence either: the line says the answer is from before.
+    expect(written).not.toContain('Checking for updates');
+    expect(written).toContain('up to date');
+    expect(written).toContain('checked 1 min');
     expect(Date.now() - t0).toBeLessThan(300);
   });
 });

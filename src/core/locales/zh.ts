@@ -249,6 +249,7 @@ export const zh: Messages = {
   'update.titleFailed': '更新失败',
   'update.checking': '正在检查更新',
   'update.upToDate': 'devx 已是最新版本（{version}）',
+  'update.checkedAgo': '上次检查 {ago}',
   'update.offline': '无法检查更新（{reason}）',
   'update.available': 'devx {version} 已发布',
   'update.have': '你当前是 {version}',

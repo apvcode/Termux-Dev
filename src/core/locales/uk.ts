@@ -249,6 +249,7 @@ export const uk: Messages = {
   'update.titleFailed': 'оновлення не вдалося',
   'update.checking': 'Перевіряю оновлення',
   'update.upToDate': 'devx останньої версії ({version})',
+  'update.checkedAgo': 'перевірено {ago}',
   'update.offline': 'Не вдалося перевірити оновлення ({reason})',
   'update.available': 'Вийшов devx {version}',
   'update.have': 'У вас {version}',

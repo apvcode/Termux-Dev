@@ -249,6 +249,7 @@ export const pt: Messages = {
   'update.titleFailed': 'a atualização falhou',
   'update.checking': 'Procurando atualizações',
   'update.upToDate': 'o devx está atualizado ({version})',
+  'update.checkedAgo': 'verificado {ago}',
   'update.offline': 'Não foi possível procurar atualizações ({reason})',
   'update.available': 'O devx {version} saiu',
   'update.have': 'Você tem {version}',

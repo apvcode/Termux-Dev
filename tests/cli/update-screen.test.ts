@@ -3,8 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // Colours on, so that the animation (which is made of colours) can be seen in the output.
 vi.hoisted(() => { process.env.FORCE_COLOR = '1'; });
 
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
+
 import {
-  SPINNER_FRAMES, estimateProgress, extractHighlights, manualCommand, presentUpdate, renderBar, renderChecking,
+  SPINNER_FRAMES, agoText, estimateProgress, extractHighlights, manualCommand, presentUpdate, renderBar, renderChecking,
   renderFailureCard, renderProgressCard, renderUpdateCard, runManualUpdate, runStartupUpdateCheck, shimmer,
 } from '../../src/cli/update-screen.js';
 import { LiveBlock } from '../../src/cli/liveblock.js';
@@ -14,7 +18,11 @@ import { LANGUAGE_IDS, setLanguage } from '../../src/core/i18n.js';
 import { displayWidth, stripAnsi } from '../../src/cli/width.js';
 
 setActiveTheme('cyan');
-afterEach(() => setLanguage('en'));
+afterEach(() => {
+  setLanguage('en');
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 const NOTES = `<div align="center">
 
@@ -370,6 +378,19 @@ describe('presentUpdate', () => {
   });
 });
 
+describe('the age of an answer', () => {
+  it('says how long ago a check answered, in the language that is on', () => {
+    setLanguage('en');
+    expect(agoText(30_000)).toBe('1 min. ago');
+    expect(agoText(12 * 60_000)).toBe('12 min. ago');
+    expect(agoText(2 * 3_600_000)).toBe('2 hr. ago');
+    setLanguage('ru');
+    expect(agoText(12 * 60_000)).toBe('12 мин. назад');
+    setLanguage('ja');
+    expect(agoText(2 * 3_600_000)).toBe('2 時間前');
+  });
+});
+
 describe('the check', () => {
   const noUpdate: UpdateCheckResult = { updateAvailable: false, currentVersion: '1.9.0', latestVersion: '1.9.0' };
 
@@ -385,6 +406,40 @@ describe('the check', () => {
     await runStartupUpdateCheck({}, { output: s.out, check: async () => { await new Promise((r) => setTimeout(r, 60)); return noUpdate; }, tickMs: 5 });
     expect(s.text()).toContain('Checking for updates');
     expect(s.text()).toContain('devx is up to date (1.9.0)');
+  });
+
+  it('holds the checking line when the answer comes at once, so a fast check is not one frame', async () => {
+    const chunks: string[] = [];
+    const out: any = { isTTY: true, columns: 80, write: (c: string) => { chunks.push(c); return true; } };
+    const t0 = Date.now();
+    await runStartupUpdateCheck({}, { output: out, check: async () => noUpdate, tickMs: 5, minVisibleMs: 120 });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(110);
+    const all = chunks.join('');
+    expect(stripAnsi(all)).toContain('Checking for updates');
+    // The spinner line is erased (its erase sequence is the last thing before the up-to-date line goes).
+    expect(all).toMatch(/\x1b\[J\x1b\[\?25h[\s\S]*up to date/);
+    expect(all).toMatch(/\x1b\[1A\x1b\[2K$/);
+  });
+
+  it('a fresh answer from the file draws the up-to-date line without a spinner, and asks nobody', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'devx-screen-cache-'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    const updater = await import('../../src/cli/updater.js');
+    await updater.rememberCheck({ updateAvailable: false, currentVersion: '1', latestVersion: await updater.getCurrentVersion() });
+
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const s = screen();
+    setLanguage('en');
+    await runStartupUpdateCheck({}, { output: s.out, tickMs: 5 });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(s.text()).not.toContain('Checking for updates');
+    expect(s.text()).toContain('devx is up to date');
+    // It says the answer is from before, instead of pretending devx just asked.
+    expect(s.text()).toContain('checked 1 min');
+    await fs.rm(home, { recursive: true, force: true });
   });
 
   it('at start-up an offline machine is not worth a word, and a skipped version is not asked about again', async () => {

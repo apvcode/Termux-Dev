@@ -17,6 +17,11 @@ export interface UpdateCheckResult {
   /** When the release was published (ISO date), if GitHub said so. */
   publishedAt?: string;
   error?: string;
+  /**
+   * When the answer was given. Set on an answer taken from the file kept by `rememberCheck`, not
+   * on a fresh one: the screen says how old it is instead of pretending it just asked.
+   */
+  cachedAt?: number;
 }
 
 // Compare semantic versions (e.g. 1.1.0 > 1.0.0)
@@ -146,8 +151,11 @@ export async function readCachedCheck(now: number = Date.now()): Promise<UpdateC
     // A clock that went backwards makes the age negative: such an answer is not trusted.
     if (!Number.isFinite(age) || age < 0) return undefined;
     const currentVersion = await getCurrentVersion();
+    // The moment of the answer goes with it: the start-up screen says how long ago it was, so an
+    // answer from the file does not pass for a fresh one.
+    const cachedAt = Number(saved.checkedAt);
     if (saved.error) {
-      return age < CHECK_FAILED_MS ? { updateAvailable: false, currentVersion, latestVersion: currentVersion, error: saved.error } : undefined;
+      return age < CHECK_FAILED_MS ? { updateAvailable: false, currentVersion, latestVersion: currentVersion, error: saved.error, cachedAt } : undefined;
     }
     if (age >= CHECK_FRESH_MS || !saved.latestVersion) return undefined;
     // Judged against the version that runs now: after an update the old answer no longer says "update".
@@ -157,6 +165,7 @@ export async function readCachedCheck(now: number = Date.now()): Promise<UpdateC
       latestVersion: saved.latestVersion,
       releaseNotes: saved.releaseNotes || undefined,
       publishedAt: saved.publishedAt || undefined,
+      cachedAt,
     };
   } catch {
     return undefined;

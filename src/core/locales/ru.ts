@@ -249,6 +249,7 @@ export const ru: Messages = {
   'update.titleFailed': 'обновление не удалось',
   'update.checking': 'Проверяю обновления',
   'update.upToDate': 'devx последней версии ({version})',
+  'update.checkedAgo': 'проверено {ago}',
   'update.offline': 'Не удалось проверить обновления ({reason})',
   'update.available': 'Вышел devx {version}',
   'update.have': 'У вас {version}',

@@ -249,6 +249,7 @@ export const de: Messages = {
   'update.titleFailed': 'Update fehlgeschlagen',
   'update.checking': 'Suche nach Updates',
   'update.upToDate': 'devx ist aktuell ({version})',
+  'update.checkedAgo': 'geprüft {ago}',
   'update.offline': 'Update-Prüfung nicht möglich ({reason})',
   'update.available': 'devx {version} ist da',
   'update.have': 'Du hast {version}',

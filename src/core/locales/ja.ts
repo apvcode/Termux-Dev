@@ -249,6 +249,7 @@ export const ja: Messages = {
   'update.titleFailed': '更新に失敗しました',
   'update.checking': 'アップデートを確認しています',
   'update.upToDate': 'devx は最新です（{version}）',
+  'update.checkedAgo': '確認済み {ago}',
   'update.offline': 'アップデートを確認できませんでした（{reason}）',
   'update.available': 'devx {version} が公開されました',
   'update.have': '現在のバージョンは {version} です',
