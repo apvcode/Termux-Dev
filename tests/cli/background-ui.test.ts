@@ -1,3 +1,4 @@
+import { nodeCommand } from '../helpers/node-command.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import os from 'os';
 import { BackgroundManager } from '../../src/core/background.js';
@@ -9,7 +10,7 @@ const managers: BackgroundManager[] = [];
 const make = () => { const m = new BackgroundManager(); managers.push(m); return m; };
 afterEach(async () => { await Promise.all(managers.splice(0).map((m) => m.stopAll())); });
 
-const node = (script: string) => `"${process.execPath}" -e "eval(Buffer.from('${Buffer.from(script).toString('base64')}','base64').toString())"`;
+const node = nodeCommand;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, ms = 4000) {
   const end = Date.now() + ms;

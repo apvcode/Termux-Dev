@@ -131,7 +131,7 @@ interface Upload {
 const clean = (s: unknown, max = 200): string => plainLine(s, max);
 
 /** A path the prompt of a terminal takes as an attachment: `@/a/b.txt`, or `@"/a/b c.txt"` for a path with odd characters. */
-const atMention = (file: string): string => (/^[A-Za-z0-9_\-./\u0400-\u04FF]+$/.test(file) ? `@${file}` : `@"${file}"`);
+export const atMention = (file: string): string => (/^[A-Za-z0-9_\-./\u0400-\u04FF]+$/.test(file) ? `@${file}` : `@"${file}"`);
 
 const MAX_UPLOAD = 25 * 1024 * 1024;
 const IDLE_WORKER_MS = 10 * 60_000;

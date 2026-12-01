@@ -16,7 +16,7 @@ import { dialDirect } from '../../src/remote/links.js';
 import { dialRelay } from '../../src/remote/relay.js';
 import { newIdentity } from '../../src/remote/crypto.js';
 import { localBroker, tempStore } from '../helpers/remote-env.js';
-import { serveControl } from '../../src/remote/control.js';
+import { controlPath, serveControl } from '../../src/remote/control.js';
 
 const usage = { promptTokens: 10, completionTokens: 5, totalTokens: 15, cost: 0 };
 
@@ -35,7 +35,7 @@ const until = async (check: () => boolean, ms = 3000) => { for (let i = 0; i < m
 async function terminalAt(host: RemoteHost, store: any, answer: boolean | null | ((q: any) => boolean) = true) {
   const control = serveControl(host, () => {}, store.dir);
   closers.push(() => control.close());
-  const socket = net.connect(path.join(store.dir, 'control.sock'));
+  const socket = net.connect(controlPath(store.dir));
   await new Promise<void>((r) => socket.once('connect', r));
   socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
   const seen: any[] = [];
@@ -287,7 +287,7 @@ describe('host', () => {
     const { client, host, store } = await setup();
     const control = serveControl(host, () => {}, store.dir);
     closers.push(() => control.close());
-    const socket = net.connect(path.join(store.dir, 'control.sock'));
+    const socket = net.connect(controlPath(store.dir));
     await new Promise<void>((r) => socket.once('connect', r));
     socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
     socket.on('data', (d) => {
@@ -323,7 +323,7 @@ describe('host', () => {
     const control = serveControl(host, () => {}, store.dir);
     closers.push(() => control.close());
     // A terminal that works in a chat: the host shows the question to it, and it answers.
-    const socket = net.connect(path.join(store.dir, 'control.sock'));
+    const socket = net.connect(controlPath(store.dir));
     await new Promise<void>((r) => socket.once('connect', r));
     socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
     const seen: any[] = [];
@@ -378,7 +378,7 @@ describe('host', () => {
     const { client, host, store } = await setup();
     const control = serveControl(host, () => {}, store.dir);
     closers.push(() => control.close());
-    const socket = net.connect(path.join(store.dir, 'control.sock'));
+    const socket = net.connect(controlPath(store.dir));
     await new Promise<void>((r) => socket.once('connect', r));
     socket.write(JSON.stringify({ t: 'hello', id: 'sess_x', cwd: work, title: 'T' }) + '\n');
     let buf = '';

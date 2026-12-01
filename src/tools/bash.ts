@@ -233,19 +233,14 @@ export function runShell(command: string, options: ShellOptions = {}): Promise<S
   });
 }
 
-const isWindows = process.platform === 'win32';
-
 export const bashTool: Tool = {
   name: 'bash',
   definition: {
     name: 'bash',
+    // The system prompt spells out what PowerShell means on Windows (see prompts/builder.ts); the description names
+    // the shell and nothing more, because the prompt goes with every request and has little room left.
     description:
       `Execute a ${shellName()} command. stdin is closed (no interactive input). ` +
-      (isWindows
-        ? `This is PowerShell, not bash: use PowerShell syntax (Get-ChildItem, $env:NAME, Select-String) ` +
-          `and separate commands with ';' (PowerShell 5.1 has no &&). Bash-only things such as 2>/dev/null, ` +
-          `heredocs or $(...) do not work here. `
-        : '') +
       `Commands are stopped after ${DEFAULT_TIMEOUT_SECONDS}s by default; ` +
       `for long builds/installs pass "timeout_seconds" (max ${MAX_TIMEOUT_SECONDS}). ` +
       `Very long output is shortened in the middle, the end is always kept.`,

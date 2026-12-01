@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { nodeCommand } from '../helpers/node-command.js';
 import { backgroundTool, describeTask } from '../../src/tools/background.js';
 import { getBackgroundManager, resetBackgroundManager } from '../../src/core/background.js';
 import { getActionDescription } from '../../src/core/loop.js';
 import { CLIConsoleGuard, buildPermissionRequest, rememberKeyFor } from '../../src/permissions/guard.js';
 import { getTools } from '../../src/tools/index.js';
 
-function node(script: string): string {
-  const encoded = Buffer.from(script).toString('base64');
-  return `"${process.execPath}" -e "eval(Buffer.from('${encoded}','base64').toString())"`;
-}
+const node = nodeCommand;
 const run = (args: any, signal?: AbortSignal) => backgroundTool.execute(args, {}, { signal });
 
 afterEach(async () => {

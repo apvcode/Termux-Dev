@@ -9,8 +9,8 @@ process.env.DEVX_SESSIONS_DIR = path.join(work, 'sessions');
 process.env.DEVX_CONFIG_PATH = path.join(work, 'config.json');
 fs.writeFileSync(process.env.DEVX_CONFIG_PATH, JSON.stringify({ provider: 'fake', model: 'm1', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'k', maxContextTokens: 50000 }));
 
-import { RemoteHost, inProcessWorkerFactory } from '../../src/remote/host.js';
-import { serveControl } from '../../src/remote/control.js';
+import { atMention, RemoteHost, inProcessWorkerFactory } from '../../src/remote/host.js';
+import { controlPath, serveControl } from '../../src/remote/control.js';
 import { RemoteClient } from '../../src/remote/client.js';
 import { dialDirect } from '../../src/remote/links.js';
 import { newIdentity } from '../../src/remote/crypto.js';
@@ -126,7 +126,8 @@ describe('a chat that runs in a terminal', () => {
     // prompt turns it into an attachment of the message.
     const saved = path.join(work, '.devx', 'uploads', 'report.txt');
     await until(() => terminal.hasPending());
-    expect(terminal.takeFirst()).toBe(`look at this\n@${saved}`);
+    // A path with a backslash or a space goes in quotes, so the prompt reads it as one name and not as two.
+    expect(terminal.takeFirst()).toBe(`look at this\n${atMention(saved)}`);
     expect(fs.readFileSync(saved, 'utf8')).toBe('the numbers');
   });
 

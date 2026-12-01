@@ -8,7 +8,8 @@ let dir: string;
 let cwd: string;
 beforeEach(() => {
   cwd = process.cwd();
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-files-'));
+  // The real path: on macOS os.tmpdir() is a link (/var -> /private/var) and a resolved path is the other one.
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'devx-files-')));
   process.chdir(dir);
 });
 afterEach(() => {

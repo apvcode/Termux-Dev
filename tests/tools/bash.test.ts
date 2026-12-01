@@ -3,6 +3,7 @@ import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { nodeCommand } from '../helpers/node-command.js';
 import { bashTool, DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, normalizeTimeout, shellInvocation, shellName } from '../../src/tools/bash.js';
 
 const controllers: AbortController[] = [];
@@ -12,11 +13,6 @@ afterEach(async () => {
   for (const controller of controllers.splice(0)) controller.abort();
   await Promise.all(directories.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })));
 });
-
-function nodeCommand(script: string): string {
-  const encoded = Buffer.from(script).toString('base64');
-  return `"${process.execPath}" -e "eval(Buffer.from('${encoded}','base64').toString())"`;
-}
 
 async function waitForFile(file: string) {
   const deadline = Date.now() + 4000;
@@ -153,7 +149,8 @@ describe('the shell the model\'s commands run in', () => {
     fsSync.writeFileSync(pwsh, '');
     try {
       const inv = shellInvocation('dir', 'win32', { PATH: dir } as NodeJS.ProcessEnv);
-      expect(inv.file).toBe(pwsh);
+      // Windows hands the name back with the extension of PATHEXT, in its own case.
+      expect(inv.file.toLowerCase()).toBe(pwsh.toLowerCase());
     } finally {
       fsSync.rmSync(dir, { recursive: true, force: true });
     }
