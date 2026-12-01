@@ -1844,6 +1844,8 @@ export async function main() {
           for (const m of loaded.messages) {
             history.addMessage(m);
           }
+          // A chat that was saved in the middle of a tool comes back with a call nobody answered.
+          history.repairToolCalls();
           MCPManager.getInstance().resetLoaded();
           MCPManager.getInstance().restoreLoaded(loaded.messages);
           if (loaded.model) {

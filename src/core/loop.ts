@@ -194,6 +194,10 @@ export class Agent {
         Math.floor(this.config.maxContextTokens * CONTEXT_USAGE_RATIO) - schemaTokens
       );
 
+      // A chat that was cut off in the middle of a tool has a call without its answer, and the
+      // provider refuses the whole request for it: the gap is filled before anything is sent.
+      this.history.repairToolCalls();
+
       const wasCompacted = this.history.pruneToLimit(promptBudget);
       if (wasCompacted) {
         yield { type: 'system', message: 'Context compacted to fit model context window.' };

@@ -115,3 +115,64 @@ describe('compaction bookkeeping (for /usage)', () => {
     expect(h.droppedMessages).toBe(0);
   });
 });
+
+describe('History.repairToolCalls', () => {
+  it('answers a call the chat was cut off in the middle of', () => {
+    const h = new History();
+    h.addMessage({ role: 'user', content: 'release it' });
+    h.addMessage({
+      role: 'assistant',
+      content: 'Waiting for CI.',
+      tool_calls: [{ id: 'call_1', name: 'bash', arguments: { command: 'gh run watch 1' } }],
+    });
+    h.addMessage({ role: 'user', content: 'продолжай' });
+
+    expect(h.repairToolCalls()).toBe(true);
+    const msgs = h.getMessages();
+    expect(msgs.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+    expect(msgs[2].tool_call_id).toBe('call_1');
+    expect(msgs[2].name).toBe('bash');
+    expect(msgs[2].content).toContain('interrupted');
+    expect(msgs[3].content).toBe('продолжай');
+  });
+
+  it('answers only the calls of a parallel pair that have no result', () => {
+    const h = new History();
+    h.addMessage({
+      role: 'assistant',
+      content: '',
+      tool_calls: [
+        { id: 'a', name: 'bash', arguments: {} },
+        { id: 'b', name: 'read_file', arguments: { path: 'x' } },
+      ],
+    });
+    h.addMessage({ role: 'tool', content: 'ok', tool_call_id: 'a', name: 'bash' });
+    h.addMessage({ role: 'user', content: 'next' });
+
+    expect(h.repairToolCalls()).toBe(true);
+    const msgs = h.getMessages();
+    expect(msgs.map((m) => m.role)).toEqual(['assistant', 'tool', 'tool', 'user']);
+    expect(msgs[1].content).toBe('ok');
+    expect(msgs[2].tool_call_id).toBe('b');
+  });
+
+  it('drops a tool message that answers no call', () => {
+    const h = new History();
+    h.addMessage({ role: 'user', content: 'hi' });
+    h.addMessage({ role: 'tool', content: 'orphan', tool_call_id: 'gone', name: 'bash' });
+
+    expect(h.repairToolCalls()).toBe(true);
+    expect(h.getMessages().map((m) => m.role)).toEqual(['user']);
+  });
+
+  it('leaves a whole chat alone and says nothing had to change', () => {
+    const h = new History();
+    h.addMessage({ role: 'user', content: 'hi' });
+    h.addMessage({ role: 'assistant', content: '', tool_calls: [{ id: 'a', name: 'bash', arguments: {} }] });
+    h.addMessage({ role: 'tool', content: 'ok', tool_call_id: 'a', name: 'bash' });
+    h.addMessage({ role: 'assistant', content: 'done' });
+
+    expect(h.repairToolCalls()).toBe(false);
+    expect(h.getMessages()).toHaveLength(4);
+  });
+});

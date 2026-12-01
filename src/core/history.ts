@@ -6,6 +6,8 @@ const IMAGE_TOKEN_ESTIMATE = 1500;
 // Last-resort size for tool output that is still too large once everything
 // that can be dropped has been dropped.
 const EMERGENCY_TOOL_CHARS = 4000;
+/** What a tool message says when the chat was cut off before the tool answered. */
+export const INTERRUPTED_TOOL_RESULT = '[No result: the chat was interrupted while this tool was running.]';
 
 function shortenMiddle(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
@@ -59,6 +61,64 @@ export class History {
     this.messages = [];
     this.compactions = 0;
     this.droppedMessages = 0;
+  }
+
+  /**
+   * Every tool call the model made must be answered by a tool message with its `tool_call_id`:
+   * the providers refuse a history where it is not (400: "tool_calls must be followed by tool
+   * messages"). A chat that was cut off in the middle of a tool (a killed terminal, a crash, a
+   * phone that lost the computer) is saved with the call and without the result, so the gap is
+   * filled here with a note instead of letting the next request fail. Tool messages that answer
+   * nothing are dropped.
+   *
+   * Returns true when the history had to change.
+   */
+  repairToolCalls(): boolean {
+    const out: Message[] = [];
+    let changed = false;
+    let i = 0;
+    while (i < this.messages.length) {
+      const msg = this.messages[i];
+      if (msg.role === 'tool') {
+        // An answer with no call before it: nothing can be asked of the model with it.
+        changed = true;
+        i++;
+        continue;
+      }
+      if (msg.role !== 'assistant' || !msg.tool_calls || msg.tool_calls.length === 0) {
+        out.push(msg);
+        i++;
+        continue;
+      }
+
+      out.push(msg);
+      const names = new Map(msg.tool_calls.map((c) => [c.id, c.name]));
+      const waiting = new Set(names.keys());
+      i++;
+      // The answers follow the call of the model, in any order, as one run.
+      while (i < this.messages.length && this.messages[i].role === 'tool') {
+        const answer = this.messages[i];
+        if (!answer.tool_call_id || !waiting.has(answer.tool_call_id)) {
+          changed = true;
+        } else {
+          waiting.delete(answer.tool_call_id);
+          out.push(answer);
+        }
+        i++;
+      }
+      for (const [id, name] of names) {
+        if (!waiting.has(id)) continue;
+        changed = true;
+        out.push({
+          role: 'tool',
+          content: INTERRUPTED_TOOL_RESULT,
+          tool_call_id: id,
+          name,
+        });
+      }
+    }
+    if (changed) this.messages = out;
+    return changed;
   }
 
   public getTotalTokens(): number {

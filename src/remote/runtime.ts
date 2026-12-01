@@ -181,6 +181,8 @@ export class SessionRuntime {
     this.sessions.setLoadedSession(saved);
     this.history = new History();
     for (const m of saved.messages) this.history.addMessage(m);
+    // A chat that was saved in the middle of a tool comes back with a call nobody answered.
+    this.history.repairToolCalls();
     if (!this.opts.providerFactory) {
       MCPManager.getInstance().resetLoaded();
       MCPManager.getInstance().restoreLoaded(saved.messages);
