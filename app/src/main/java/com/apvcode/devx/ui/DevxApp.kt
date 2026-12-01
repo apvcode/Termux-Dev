@@ -35,6 +35,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.apvcode.devx.data.Attachment
+import com.apvcode.devx.data.LibraryEntry
 import com.apvcode.devx.data.realMime
 import com.apvcode.devx.data.Msg
 import com.apvcode.devx.data.Prefs
@@ -115,7 +116,7 @@ import com.apvcode.devx.ui.screens.TrashScreen
 import com.apvcode.devx.ui.screens.UndoBar
 import com.apvcode.devx.ui.screens.VideoViewer
 
-enum class Screen { Chat, Tasks, Computers, AddConnection, Computer, RemoteChat, Mcp, Settings, Providers, ProviderEdit, Notifications, About, Memory, MemorySummary, MemoryNotes, Project, ProjectEdit, ProjectKnowledge, ProjectSummary, NotebookNew, Sources, NotebookSettings, Library, Skills, SkillEdit, Assistant, VoiceAssistant, TaskEdit, Reminders, AppLock, Persona, Cards, Trash, Appearance, Themes, Data, Graph }
+enum class Screen { Chat, Tasks, Computers, AddConnection, Computer, RemoteChat, Mcp, Settings, Providers, ProviderEdit, Notifications, About, Memory, MemorySummary, MemoryNotes, Project, ProjectEdit, ProjectKnowledge, ProjectSummary, NotebookNew, Sources, NotebookSettings, Library, LibraryPick, Skills, SkillEdit, Assistant, VoiceAssistant, TaskEdit, Reminders, AppLock, Persona, Cards, Trash, Appearance, Themes, Data, Graph }
 
 private fun parentOf(screen: Screen): Screen = when (screen) {
     Screen.AddConnection, Screen.Computer -> Screen.Computers
@@ -394,6 +395,11 @@ private fun MainApp(vm: ChatViewModel, requestedChat: String?, onChatHandled: ()
             }
         }
     }
+    // A file of the library, opened from its page: the drawer's library and the "+" of the message field share it.
+    val openLibraryEntry: (LibraryEntry) -> Unit = { e ->
+        val f = e.attachment?.let { vm.attachmentFile(it) } ?: e.artifact?.let { vm.artifactFile(it) }
+        if (f != null) overlay = Overlay.Viewer(f, e.name, e.realMime(), e.url)
+    }
     CompositionLocalProvider(LocalUriHandler provides citeHandler) {
     Box(Modifier.fillMaxSize().background(DevxColors.Bg)) {
         ModalNavigationDrawer(
@@ -467,6 +473,7 @@ private fun MainApp(vm: ChatViewModel, requestedChat: String?, onChatHandled: ()
                         onOpenFile = { overlay = Overlay.File(it) },
                         onShowSteps = { overlay = Overlay.Steps(it) },
                         onOpenProject = { name -> projectName = name; screen = Screen.Project },
+                        onOpenLibrary = { screen = Screen.LibraryPick },
                     )
                     Screen.Tasks -> TasksScreen(vm, onBack = { screen = Screen.Chat }, onEdit = { id -> editingTask = id; screen = Screen.TaskEdit }, onReminders = { screen = Screen.Reminders })
                     Screen.Reminders -> RemindersScreen(onBack = { screen = Screen.Tasks })
@@ -565,12 +572,18 @@ private fun MainApp(vm: ChatViewModel, requestedChat: String?, onChatHandled: ()
                     Screen.NotebookSettings -> NotebookSettingsScreen(vm, projectName.orEmpty(), onBack = { screen = Screen.Project }, onSources = { screen = Screen.Sources })
                     Screen.Library -> LibraryScreen(
                         vm, onBack = { screen = Screen.Chat },
-                        onOpen = { e ->
-                            val f = e.attachment?.let { vm.attachmentFile(it) } ?: e.artifact?.let { vm.artifactFile(it) }
-                            if (f != null) overlay = Overlay.Viewer(f, e.name, e.realMime(), e.url)
-                        },
+                        onOpen = openLibraryEntry,
                         onOpenUse = { u -> vm.openChatAt(u.chatId, u.messageId); screen = Screen.Chat },
                         onAttached = { vm.newChat(); screen = Screen.Chat },
+                    )
+                    // The same library, opened from the "+" of the message field: a tap takes the file into the draft.
+                    Screen.LibraryPick -> LibraryScreen(
+                        vm, onBack = { screen = Screen.Chat },
+                        onOpen = openLibraryEntry,
+                        onOpenUse = { u -> vm.openChatAt(u.chatId, u.messageId); screen = Screen.Chat },
+                        onAttached = { screen = Screen.Chat },
+                        pick = true,
+                        onPicked = { screen = Screen.Chat },
                     )
                     Screen.ProjectEdit -> ProjectEditScreen(
                         vm,

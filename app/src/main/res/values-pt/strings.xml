@@ -1214,6 +1214,7 @@
     <string name="library_select_none">Limpar seleção</string>
     <string name="library_selected">%1$d selecionados</string>
     <string name="library_delete_selected">Excluir selecionados</string>
+    <string name="library_attach_selected">Anexar (%1$d)</string>
     <string name="library_delete_many_text">Os %1$d arquivos selecionados serão removidos da biblioteca, das conversas e dos cadernos. Não é possível desfazer.</string>
     <string name="library_open_chat">Abrir a conversa em que foi usado</string>
     <string name="library_where">Onde foi usado</string>

@@ -1246,6 +1246,7 @@
     <string name="library_select_none">Deselect all</string>
     <string name="library_selected">%1$d selected</string>
     <string name="library_delete_selected">Delete selected</string>
+    <string name="library_attach_selected">Attach (%1$d)</string>
     <string name="library_delete_many_text">The %1$d selected files will be removed from the library, from the chats and from the notebooks. This cannot be undone.</string>
     <string name="library_open_chat">Open the chat where it was used</string>
     <string name="library_where">Where it was used</string>

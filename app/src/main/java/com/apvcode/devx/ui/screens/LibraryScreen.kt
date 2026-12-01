@@ -76,6 +76,7 @@ import com.apvcode.devx.data.LibKind
 import com.apvcode.devx.data.LibOrigin
 import com.apvcode.devx.data.LibraryEntry
 import com.apvcode.devx.data.LibraryUse
+import com.apvcode.devx.data.attachable
 import com.apvcode.devx.data.realMime
 import com.apvcode.devx.ui.chat.ChatViewModel
 import com.apvcode.devx.ui.chat.saveToDownloads
@@ -120,6 +121,9 @@ fun LibraryScreen(
     onOpen: (LibraryEntry) -> Unit,
     onOpenUse: (LibraryUse) -> Unit,
     onAttached: () -> Unit,
+    /** The library was opened from the "+" of the message field: a file goes into the message being written, not into a viewer. */
+    pick: Boolean = false,
+    onPicked: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
@@ -134,8 +138,11 @@ fun LibraryScreen(
     val all by remember { derivedStateOf { vm.library } }
     val shown = remember(all, query, filter) { Library.search(all.filter { filter.accepts(it) }, query) }
     // Only what is on the screen counts: a file hidden by the search or the filter is never deleted by accident.
-    val chosen = remember(shown, selected) { shown.filter { it.id in selected } }
+    val chosen = remember(shown, selected, pick) { shown.filter { it.id in selected && (!pick || it.attachable()) } }
+    // What can be taken into a message: a site and a file the assistant made have nothing to attach, so they are left out here.
+    val pickable = remember(shown, pick) { if (pick) shown.filter { it.attachable() } else shown }
     fun stopSelecting() { selecting = false; selected = emptySet() }
+    fun take(e: LibraryEntry) { if (vm.attachFromLibrary(e)) onPicked() }
     BackHandler(enabled = selecting) { stopSelecting() }
 
     Column(Modifier.fillMaxSize().background(DevxColors.Bg).statusBarsPadding()) {
@@ -194,12 +201,15 @@ fun LibraryScreen(
             ) {
                 item(span = { GridItemSpan(2) }) { Text(stringResource(R.string.library_count, shown.size), style = DevxType.Caption, color = DevxColors.TextDisabled, modifier = Modifier.padding(start = 4.dp)) }
                 items(shown, key = { it.id }) { e ->
+                    // A site, or a file the assistant made and nobody sent: shown, dimmed, and nothing happens on a touch.
+                    val dimmed = pick && !e.attachable()
                     LibraryCard(
                         e, vm, Modifier.animateItem(),
                         selecting = selecting, selected = e.id in selected,
-                        onToggle = { selected = if (e.id in selected) selected - e.id else selected + e.id },
-                        onSelect = { selecting = true; selected = selected + e.id },
-                        onOpen = { onOpen(e) },
+                        dimmed = dimmed, pick = pick,
+                        onToggle = { if (!dimmed) selected = if (e.id in selected) selected - e.id else selected + e.id },
+                        onSelect = { if (!dimmed) { selecting = true; selected = selected + e.id } },
+                        onOpen = { if (pick) take(e) else onOpen(e) },
                         onDownload = { fileOf(vm, e)?.let { f -> saveToDownloads(context, f, Artifact(e.id, e.name, e.realMime(), f.length())) } },
                         onWhere = { if (e.uses.size == 1) onOpenUse(e.uses.first()) else uses = e },
                         onAttach = { if (vm.attachFromLibrary(e)) { Toast.makeText(context, R.string.library_attached, Toast.LENGTH_SHORT).show(); onAttached() } },
@@ -214,14 +224,29 @@ fun LibraryScreen(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(stringResource(R.string.library_selected, chosen.size), style = DevxType.BodyStrong, color = DevxColors.TextPrimary, modifier = Modifier.weight(1f))
-            val everything = shown.isNotEmpty() && chosen.size == shown.size
+            // "All" means every file that can be taken: in the pick mode a site or a file of the assistant is never marked.
+            val everything = pickable.isNotEmpty() && pickable.all { it.id in selected }
             Text(
                 stringResource(if (everything) R.string.library_select_none else R.string.library_select_all), style = DevxType.Caption.copy(fontWeight = FontWeight.Medium), color = DevxColors.TextPrimary,
-                modifier = Modifier.pressable(scaleTo = 0.95f, haptic = false) { selected = if (everything) selected - shown.map { it.id }.toSet() else selected + shown.map { it.id } }.clip(CircleShape).background(DevxColors.CardInner).padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.pressable(scaleTo = 0.95f, haptic = false) {
+                    val ids = pickable.map { it.id }.toSet()
+                    selected = if (everything) selected - ids else selected + ids
+                }.clip(CircleShape).background(DevxColors.CardInner).padding(horizontal = 16.dp, vertical = 10.dp),
             )
+            val ready = chosen.isNotEmpty()
             Text(
-                stringResource(R.string.library_delete_selected), style = DevxType.Caption.copy(fontWeight = FontWeight.Medium), color = if (chosen.isEmpty()) DevxColors.TextDisabled else Color.White,
-                modifier = Modifier.pressable(scaleTo = 0.95f, haptic = false) { if (chosen.isNotEmpty()) deletingMany = true }.clip(CircleShape).background(if (chosen.isEmpty()) DevxColors.CardInner else DevxColors.Danger).padding(horizontal = 16.dp, vertical = 10.dp),
+                if (pick) stringResource(R.string.library_attach_selected, chosen.size) else stringResource(R.string.library_delete_selected),
+                style = DevxType.Caption.copy(fontWeight = FontWeight.Medium), color = if (ready) if (pick) DevxColors.OnAccent else Color.White else DevxColors.TextDisabled,
+                modifier = Modifier.pressable(scaleTo = 0.95f, haptic = false) {
+                    if (!ready) return@pressable
+                    if (pick) {
+                        chosen.forEach { vm.attachFromLibrary(it) }
+                        stopSelecting()
+                        onPicked()
+                    } else {
+                        deletingMany = true
+                    }
+                }.clip(CircleShape).background(if (!ready) DevxColors.CardInner else if (pick) DevxColors.Accent else DevxColors.Danger).padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
     }
@@ -296,6 +321,10 @@ private fun LibraryCard(
     e: LibraryEntry, vm: ChatViewModel, modifier: Modifier,
     selecting: Boolean, selected: Boolean, onToggle: () -> Unit, onSelect: () -> Unit,
     onOpen: () -> Unit, onDownload: () -> Unit, onWhere: () -> Unit, onAttach: () -> Unit, onAbout: () -> Unit, onDelete: () -> Unit,
+    /** Faded out and out of reach: nothing about it can go into a message. */
+    dimmed: Boolean = false,
+    /** The library is open to take files into a message: a long press marks, it never opens the menu (which deletes). */
+    pick: Boolean = false,
 ) {
     var menu by remember { mutableStateOf(false) }
     val press = remember { PressState() }
@@ -304,7 +333,16 @@ private fun LibraryCard(
     AnimatedVisibility(visibleState = shown, enter = fadeIn(tween(240)) + scaleIn(spring(dampingRatio = 0.8f, stiffness = 420f), initialScale = 0.92f), modifier = modifier) {
         Box(Modifier.pressAnchor(press)) {
             Column(
-                Modifier.fillMaxWidth().pressable(scaleTo = 0.97f, haptic = false, onLongClick = { if (selecting) onToggle() else menu = true }, onClick = { if (selecting) onToggle() else onOpen() }).clip(shape).background(DevxColors.Card)
+                Modifier.fillMaxWidth()
+                    .then(
+                        if (dimmed) Modifier.graphicsLayer { alpha = 0.45f }
+                        else Modifier.pressable(
+                            scaleTo = 0.97f, haptic = false,
+                            onLongClick = { if (selecting) onToggle() else if (pick) onSelect() else menu = true },
+                            onClick = { if (selecting) onToggle() else onOpen() },
+                        ),
+                    )
+                    .clip(shape).background(DevxColors.Card)
                     .then(if (selected) Modifier.border(2.dp, DevxColors.Accent, shape) else Modifier),
             ) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1.25f).background(DevxColors.CardInner), contentAlignment = Alignment.Center) {

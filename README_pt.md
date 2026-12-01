@@ -52,7 +52,7 @@ A chave de API fica criptografada no celular (Android Keystore) e vai apenas par
 ### Conversa
 
 - Vários provedores e modelos, esforço de raciocínio por modelo, ramos ao editar uma mensagem, conversas temporárias, conversas trancadas com o bloqueio de tela ou um código, projetos (trabalho contínuo com instruções e conhecimento próprios) e cadernos (abaixo).
-- Fotos, vídeo, arquivos e câmera numa mensagem; visualizador de PDF e de texto; exportação para Markdown ou PDF.
+- Fotos, vídeo, arquivos e câmera numa mensagem, e com **+** um arquivo da biblioteca; visualizador de PDF e de texto; exportação para Markdown ou PDF.
 - Memória: o assistente guarda notas úteis e um resumo sobre você, só no celular. Você pode lê-las, editá-las e apagá-las. O resumo se renova sozinho em segundo plano e mostra o que há de novo; uma nota que logo deixará de ser verdade (uma prova na sexta) pode expirar; quando há muitas notas, as que tocam sua pergunta são enviadas primeiro.
 - Habilidades (guias escritos que o assistente lê quando uma tarefa combina): embutidas, importadas (`.skill` ou `SKILL.md`) ou escritas por você.
 - Servidores MCP por https (GitHub, documentação e outros) com aprovações e uma chave de somente leitura.

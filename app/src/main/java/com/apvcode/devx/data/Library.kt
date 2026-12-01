@@ -39,6 +39,12 @@ class LibraryEntry(
 /** The real type of the file: an office document is kept as given, although the attachment says "text" (that is what the model reads). */
 fun LibraryEntry.realMime(): String = if (attachment?.original?.isNotEmpty() == true) ArtifactStore.mimeOf(name) else mime
 
+/**
+ * Whether the file can go into a message again. Only a file that was attached somewhere has an [attachment]; a file the assistant made
+ * and a site (a link) have nothing to send, so they are shown in the library but cannot be picked.
+ */
+fun LibraryEntry.attachable(): Boolean = attachment != null
+
 fun libKindOf(name: String, mime: String, kind: AttachmentKind?, url: String = ""): LibKind {
     val ext = name.substringAfterLast('.', "").lowercase()
     return when {

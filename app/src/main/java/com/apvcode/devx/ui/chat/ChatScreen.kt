@@ -209,6 +209,7 @@ fun ChatScreen(
     onShowSteps: (Msg) -> Unit,
     modifier: Modifier = Modifier,
     onOpenProject: (String) -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     // The first time in the app the bars arrive after the iris has begun to open, one after the other.
@@ -863,6 +864,13 @@ fun ChatScreen(
                 onFiles = {
                     attachOpen = false
                     filePicker.launch(arrayOf("*/*"))
+                },
+                onLibrary = {
+                    // The library comes over the chat as a page; the keyboard goes down first, so it is not left behind.
+                    attachOpen = false
+                    keyboard?.hide()
+                    focus.clearFocus()
+                    onOpenLibrary()
                 },
                 bottomPadding = composerHeight + 4.dp,
                 modifier = Modifier.fillMaxSize(),

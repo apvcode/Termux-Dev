@@ -52,7 +52,7 @@ Der API-Schlüssel wird verschlüsselt auf dem Handy gespeichert (Android Keysto
 ### Chat
 
 - Mehrere Anbieter und Modelle, Denkaufwand pro Modell, Verzweigungen beim Bearbeiten einer Nachricht, temporäre Chats, Chats mit Bildschirmsperre oder Code gesperrt, Projekte (laufende Arbeit mit eigenen Anweisungen und eigenem Wissen) und Notizbücher (unten).
-- Fotos, Video, Dateien und Kamera in einer Nachricht; PDF- und Text-Viewer; Export als Markdown oder PDF.
+- Fotos, Video, Dateien und Kamera in einer Nachricht, und mit **+** eine Datei aus der Bibliothek; PDF- und Text-Viewer; Export als Markdown oder PDF.
 - Gedächtnis: Der Assistent behält nützliche Notizen und eine Zusammenfassung über dich, nur auf dem Handy. Du kannst sie lesen, bearbeiten und löschen. Die Zusammenfassung erneuert sich im Hintergrund selbst und zeigt, was neu darin ist; eine Notiz, die bald nicht mehr stimmt (Prüfung am Freitag), kann ablaufen; bei vielen Notizen werden zuerst die gesendet, die deine Frage betreffen.
 - Skills (geschriebene Anleitungen, die der Assistent liest, wenn eine Aufgabe passt): eingebaut, importiert (`.skill` oder `SKILL.md`) oder von dir geschrieben.
 - MCP-Server über https (GitHub, Dokumentation und andere) mit Freigaben und einem Nur-Lesen-Schalter.

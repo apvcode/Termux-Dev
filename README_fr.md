@@ -52,7 +52,7 @@ La clé d'API est conservée chiffrée sur le téléphone (Android Keystore) et 
 ### Discussion
 
 - Plusieurs fournisseurs et modèles, effort de raisonnement par modèle, branches lorsque vous modifiez un message, discussions temporaires, discussions verrouillées par le verrouillage d'écran ou un code, projets (travail continu avec leurs propres instructions et connaissances) et carnets (ci-dessous).
-- Photos, vidéo, fichiers et appareil photo dans un message ; visionneuse PDF et texte ; export en Markdown ou PDF.
+- Photos, vidéo, fichiers et appareil photo dans un message, et avec **+** un fichier de la bibliothèque ; visionneuse PDF et texte ; export en Markdown ou PDF.
 - Mémoire : l'assistant garde des notes utiles et un résumé sur vous, uniquement sur le téléphone. Vous pouvez les lire, les modifier et les supprimer. Le résumé se renouvelle seul en arrière-plan et montre ce qui y est nouveau ; une note qui cessera bientôt d'être vraie (un examen vendredi) peut expirer ; quand il y a beaucoup de notes, celles qui touchent votre question sont envoyées en premier.
 - Compétences (guides écrits que l'assistant lit quand une tâche correspond) : intégrées, importées (`.skill` ou `SKILL.md`) ou écrites par vous.
 - Serveurs MCP en https (GitHub, documentation et autres) avec approbations et un interrupteur lecture seule.

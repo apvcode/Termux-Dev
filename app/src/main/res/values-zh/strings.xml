@@ -1214,6 +1214,7 @@
     <string name="library_select_none">取消全选</string>
     <string name="library_selected">已选择 %1$d 个</string>
     <string name="library_delete_selected">删除所选</string>
+    <string name="library_attach_selected">附加 (%1$d)</string>
     <string name="library_delete_many_text">所选的 %1$d 个文件将从资料库、聊天和笔记本中删除，且无法撤销。</string>
     <string name="library_open_chat">打开使用过它的聊天</string>
     <string name="library_where">使用位置</string>

@@ -1214,6 +1214,7 @@
     <string name="library_select_none">Auswahl aufheben</string>
     <string name="library_selected">%1$d ausgewählt</string>
     <string name="library_delete_selected">Auswahl löschen</string>
+    <string name="library_attach_selected">Anhängen (%1$d)</string>
     <string name="library_delete_many_text">Die %1$d ausgewählten Dateien werden aus Bibliothek, Chats und Notizbüchern entfernt. Das kann nicht rückgängig gemacht werden.</string>
     <string name="library_open_chat">Chat öffnen, in dem es verwendet wurde</string>
     <string name="library_where">Wo es verwendet wurde</string>

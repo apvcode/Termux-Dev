@@ -1232,6 +1232,7 @@
     <string name="library_select_none">Снять выбор</string>
     <string name="library_selected">Выбрано: %1$d</string>
     <string name="library_delete_selected">Удалить выбранные</string>
+    <string name="library_attach_selected">Прикрепить (%1$d)</string>
     <string name="library_delete_many_text">Выбранные файлы (%1$d) будут удалены из библиотеки, из чатов и из блокнотов. Это нельзя отменить.</string>
     <string name="library_open_chat">Открыть чат, где использовался</string>
     <string name="library_where">Где использовался</string>

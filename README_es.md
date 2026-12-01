@@ -52,7 +52,7 @@ La clave de API se guarda cifrada en el teléfono (Android Keystore) y va solo a
 ### Chat
 
 - Varios proveedores y modelos, esfuerzo de razonamiento por modelo, ramas al editar un mensaje, chats temporales, chats bloqueados con el bloqueo de pantalla o un código, proyectos (trabajo continuo con sus propias instrucciones y conocimiento) y cuadernos (abajo).
-- Fotos, vídeo, archivos y cámara en un mensaje; visor de PDF y de texto; exportación a Markdown o PDF.
+- Fotos, vídeo, archivos y cámara en un mensaje, y con **+** un archivo de la biblioteca; visor de PDF y de texto; exportación a Markdown o PDF.
 - Memoria: el asistente guarda notas útiles y un resumen sobre ti, solo en el teléfono. Puedes leerlas, editarlas y borrarlas. El resumen se renueva solo en segundo plano y muestra lo nuevo; una nota que pronto dejará de ser cierta (un examen el viernes) puede caducar; cuando hay muchas notas, se envían primero las que tocan tu pregunta.
 - Habilidades (guías escritas que el asistente lee cuando una tarea encaja): integradas, importadas (`.skill` o `SKILL.md`) o escritas por ti.
 - Servidores MCP por https (GitHub, documentación y otros) con aprobaciones y un interruptor de solo lectura.

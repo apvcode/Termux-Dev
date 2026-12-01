@@ -52,7 +52,7 @@ The API key is kept encrypted on the phone (Android Keystore) and goes only to t
 ### Chat
 
 - Several providers and models, reasoning effort per model, branches when you edit a message, temporary chats, chats locked with the screen lock or a code, projects (ongoing work with their own instructions and knowledge) and notebooks (below).
-- Photos, video, files and camera in a message; PDF and text viewer; export to Markdown or PDF.
+- Photos, video, files and camera in a message, and a file already in the library with **+**; PDF and text viewer; export to Markdown or PDF.
 - Memory: the assistant keeps useful notes and a summary about you, on the phone only. You can read, edit and delete them. The summary renews itself in the background and shows what is new in it; a note that stops being true soon (an exam on Friday) can expire; when there are many notes, those that touch your question are sent first.
 - Skills (written guides the assistant reads when a task matches): built in, imported (`.skill` or `SKILL.md`) or written by you.
 - MCP servers over https (GitHub, documentation and others) with approvals and a read-only switch.

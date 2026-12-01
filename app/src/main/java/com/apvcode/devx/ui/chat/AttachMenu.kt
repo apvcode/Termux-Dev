@@ -106,6 +106,8 @@ fun AttachMenu(
     onFiles: () -> Unit,
     bottomPadding: Dp,
     modifier: Modifier = Modifier,
+    /** A file already kept in the library; null keeps the menu at three rows (the remote chat has no library of its own). */
+    onLibrary: (() -> Unit)? = null,
 ) {
     if (open) BackHandler(onBack = onDismiss)
     Box(modifier) {
@@ -133,6 +135,7 @@ fun AttachMenu(
                 MenuItem(0, DevxIcons.Camera, stringResource(R.string.attach_camera), onCamera)
                 MenuItem(1, DevxIcons.Photo, stringResource(R.string.attach_photo), onPhotos)
                 MenuItem(2, DevxIcons.FilePlus, stringResource(R.string.attach_file), onFiles)
+                onLibrary?.let { MenuItem(3, DevxIcons.Paperclip, stringResource(R.string.library_title), it) }
             }
         }
     }

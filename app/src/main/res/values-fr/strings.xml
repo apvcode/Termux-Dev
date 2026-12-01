@@ -1214,6 +1214,7 @@
     <string name="library_select_none">Tout désélectionner</string>
     <string name="library_selected">%1$d sélectionnés</string>
     <string name="library_delete_selected">Supprimer la sélection</string>
+    <string name="library_attach_selected">Joindre (%1$d)</string>
     <string name="library_delete_many_text">Les %1$d fichiers sélectionnés seront supprimés de la bibliothèque, des discussions et des carnets. Action irréversible.</string>
     <string name="library_open_chat">Ouvrir la discussion où il a servi</string>
     <string name="library_where">Où il a servi</string>
