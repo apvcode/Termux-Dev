@@ -36,7 +36,7 @@
 ## 概览
 
 <table>
-<tr><td valign="top" width="33%"><b>先计划，再行动</b><br/>PLAN 与 AGENT 模式，一键批准，计划大小随任务而定</td><td valign="top" width="33%"><b>默认安全</b><br/>风险操作先询问，输出中隐藏密钥，可通过 git 撤销，可选的费用上限</td><td valign="top" width="33%"><b>任意模型</b><br/>OpenRouter、Gemini、DeepSeek、Groq、Mistral、OpenAI、Anthropic、Ollama 等</td></tr><tr><td valign="top" width="33%"><b>内置 MCP</b><br/>控制面板、基于 HTTP 的远程服务器，智能体还能自己配置服务器</td><td valign="top" width="33%"><b>为终端而生</b><br/>适合手机的布局、18 套主题、可折叠的思考和输出</td><td valign="top" width="33%"><b>费用一目了然</b><br/>实时显示会话费用、按模型设置推理强度、需要时可设上限</td></tr>
+<tr><td valign="top" width="33%"><b>先计划，再行动</b><br/>PLAN 与 AGENT 模式，一键批准，计划大小随任务而定</td><td valign="top" width="33%"><b>默认安全</b><br/>风险操作先询问，输出中隐藏密钥，可通过 git 撤销，可选的费用上限</td><td valign="top" width="33%"><b>任意模型</b><br/>OpenRouter、Google、DeepSeek、Groq、Mistral、OpenAI、Ollama 等 170+ 家</td></tr><tr><td valign="top" width="33%"><b>内置 MCP</b><br/>控制面板、基于 HTTP 的远程服务器，智能体还能自己配置服务器</td><td valign="top" width="33%"><b>为终端而生</b><br/>适合手机的布局、18 套主题、可折叠的思考和输出</td><td valign="top" width="33%"><b>费用一目了然</b><br/>实时显示会话费用、按模型设置推理强度、需要时可设上限</td></tr>
 </table>
 
 ## 快速开始
@@ -87,7 +87,7 @@ devx
 - **9 种语言的界面：**  
   English（默认）、Русский、Українська、Deutsch、Español、Français、Português、中文和日本語。在 `/settings` → `Language` 中选择，立即生效并会被记住。消息、提示和设置界面会被翻译；代码、工具名称和模型自身的回答不会。
 - **通用的 AI 提供商支持：**  
-  **OpenRouter**、**Google Gemini**、**DeepSeek**、**Groq**、**Mistral**、**OpenAI**、**Anthropic**、**Alibaba**，以及本地模型（**Ollama**、**LM Studio**）。
+  **OpenRouter**、**Google**（Gemini）、**DeepSeek**、**Groq**、**Mistral**、**OpenAI**、**Alibaba**、**MiniMax**、**Z.AI**、本地模型（**Ollama**、**LM Studio**），共计约 170 家已知提供商。Anthropic 自家的 API 不在其中：把它作为自己的提供商添加，地址填 `https://api.anthropic.com/v1`（devx 使用 Anthropic 原生格式），或者通过 OpenRouter 或任何兼容 Anthropic 的网关使用 Claude。
 - **本地 Ollama：**  
   Ollama 默认的上下文窗口（4096 个 token）比 devx 自身的提示词还小，因此 Ollama 会悄悄丢掉之前的消息，模型就会“忘记”对话。请用 `OLLAMA_CONTEXT_LENGTH=16384 ollama serve` 启动（内存紧张时用 8192）。`/doctor` 会检查窗口并给出警告。
 - **自定义提供商：**  
@@ -257,11 +257,11 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 | **`/session`** | 查看当前会话 ID、统计和元数据 |
 | **`/resume`** | 浏览并恢复已保存的聊天会话 |
 | **`/session del`** | 有选择地或批量删除已保存的会话 |
-| **`/settings`** | 配置主题、YOLO 自动批准、项目记忆、更新检查和界面语言 |
+| **`/settings`** | 配置主题、YOLO 自动批准、步数上限、项目记忆、更新检查、费用上限、devx Remote 自动启动和界面语言 |
 | **`/update`** | 检查新版本：先显示新内容卡片，然后选择 **立即更新**、**稍后** 或（启动时）**跳过此版本**。安装会在实时画面上分步进行，确认 npm 确实有该版本，然后重启 devx。失败时会显示原因和手动执行的命令 |
 | **`/model`** | 在当前提供商内实时搜索并切换模型 |
 | **`/effort [level]`** | 设置推理强度。只提供当前模型支持的级别（参见[推理强度](#推理强度)） |
-| **`/provider`** | 切换提供商（OpenRouter、Gemini、Groq、DeepSeek、Local） |
+| **`/provider`** | 切换提供商：已知的、自己添加的，或新增一个 |
 | **`/compact`** | 压缩并总结聊天上下文的令牌（压缩后的聊天会立即保存，所以 `/resume` 得到的是简短的那个） |
 | **`/new [请求]`** | 开始一个上下文为空的新聊天（旧的仍会保存）；带上请求时 devx 会立即从它开始 |
 | **`/clear`** | 清空上下文并开始新会话（旧会话仍保留，参见 `/resume`） |
@@ -310,7 +310,7 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 
 1. **你自己的配置**，位于 `~/.devxrc.json`（`reasoningProfiles`，见下文）。
 2. **端点本身。** OpenRouter 为每个模型列出推理元数据（接受哪些强度、能否关闭）；Ollama 会报告“thinking”能力；LiteLLM 和许多网关会在模型列表中加入标志。**自定义或第三方提供商只会被询问一次**：用你配置的密钥向*它自己的* base URL 发出几个小请求（`GET /models`，本机上还有 `POST /api/show`，LiteLLM 则是 `GET /model/info`）。答案在 `~/.devx/capabilities.json` 中缓存一天。大厂商（OpenAI、Anthropic、Google 等）不会被询问，它们的列表不包含推理信息。可在 `~/.devxrc.json` 中用 `"probeEndpoints": false` 关闭。
-3. **[models.dev](https://models.dev) 目录**：约 1300 个模型、297 家提供商的推理选项（强度、开关、token 预算）。devx 自带一份快照，因此默认不下载任何东西。`/effort refresh` 会把最新版本下载到 `~/.devx/` 并再次询问端点；这是 devx 唯一一次联系 models.dev，而且只是因为你运行了该命令。同一次下载也会刷新费用显示所用的价格（参见费用）。
+3. **[models.dev](https://models.dev) 目录**：约 6900 个模型、297 家提供商的推理选项（强度、开关、token 预算）。devx 自带一份快照，因此默认不下载任何东西。`/effort refresh` 会把最新版本下载到 `~/.devx/` 并再次询问端点；这是 devx 唯一一次联系 models.dev，而且只是因为你运行了该命令。同一次下载也会刷新费用显示所用的价格（参见费用）。
 4. **按模型名称的规则**，对来源未描述的一切的后备方案（见下表）。
 
 级别如何写入请求仍取决于你的 base URL 所用的 API，因此这一部分内置在 devx 中。
@@ -385,7 +385,7 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 | `$0.0123+` | 至少这么多：部分请求没有已知价格，未计入 |
 | `n/a` | 该模型没有已知价格 |
 
-价格按以下顺序查找，第一个了解该模型的来源胜出：服务商写入响应的费用（OpenRouter 的 `usage.cost`、LiteLLM）→ 你在 `~/.devxrc.json` 中自己的 `prices` → 端点自身的价格表（OpenRouter、LiteLLM）→ models.dev 目录（约 2100 个模型；devx 附带一份快照，`/effort refresh` 下载最新版）。缓存的输入令牌、缓存写入和长上下文档位，与各厂商一样分别计价。已发出但没有收到回答的请求（用 Ctrl+C 取消、连接丢失、慢速模型的网关超时），服务商通常仍会计费，而重试会再次发送整个对话：这样的请求也会被计入，作为估算值（`~`）。小的辅助任务（聊天标题、`/commit` 消息、`/compact` 摘要）使用模型提供的最轻推理级别运行，其费用也计入总额。找不到的模型绝不会显示为免费：只有 `:free` 模型和本地服务器才不收费。`/usage` 还会列出缓存的输入，以及有多少请求无法计价。
+价格按以下顺序查找，第一个了解该模型的来源胜出：服务商写入响应的费用（OpenRouter 的 `usage.cost`、LiteLLM）→ 你在 `~/.devxrc.json` 中自己的 `prices` → 端点自身的价格表（OpenRouter、LiteLLM）→ models.dev 目录（约 9700 个模型；devx 附带一份快照，`/effort refresh` 下载最新版）。缓存的输入令牌、缓存写入和长上下文档位，与各厂商一样分别计价。已发出但没有收到回答的请求（用 Ctrl+C 取消、连接丢失、慢速模型的网关超时），服务商通常仍会计费，而重试会再次发送整个对话：这样的请求也会被计入，作为估算值（`~`）。小的辅助任务（聊天标题、`/commit` 消息、`/compact` 摘要）使用模型提供的最轻推理级别运行，其费用也计入总额。找不到的模型绝不会显示为免费：只有 `:free` 模型和本地服务器才不收费。`/usage` 还会列出缓存的输入，以及有多少请求无法计价。
 
 ```json
 {
@@ -401,7 +401,7 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 
 ## 主题
 
-`/theme` 打开一个可通过键入来筛选的列表；高亮的主题会在列表下方以它自己的颜色预览。`/theme nord`（或别名如 `tokyo`、`mocha`、`gh`，或 1 到 18 的数字）直接切换，选择会被保存。
+`/theme` 打开一个可通过键入来筛选的列表；高亮的主题会在列表下方以它自己的颜色预览。`/theme nord`（或别名如 `tokyo`、`mocha`、`gh`）直接切换，选择会被保存。
 
 主题是一套完整的调色板：强调色、plan 模式的第二种颜色、成功 / 警告 / 错误颜色、YOLO 模式的颜色、用于文本、次要文本、提示和边框的四级灰色，以及你的消息回显的背景。每个主题都在测试中检查了在深色背景上的可读对比度。
 

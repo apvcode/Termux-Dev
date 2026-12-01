@@ -36,7 +36,7 @@ Built specifically for **Android Termux**, **Windows**, **macOS**, and **Linux**
 ## At a glance
 
 <table>
-<tr><td valign="top" width="33%"><b>Plan, then act</b><br/>PLAN and AGENT modes, one-click approval, a plan sized to the task</td><td valign="top" width="33%"><b>Safe by default</b><br/>asks before risky actions, hides secrets in output, undo through git, an optional cost limit</td><td valign="top" width="33%"><b>Any model</b><br/>OpenRouter, Gemini, DeepSeek, Groq, Mistral, OpenAI, Anthropic, Ollama and more</td></tr><tr><td valign="top" width="33%"><b>MCP built in</b><br/>a panel, remote servers over HTTP, and the agent can set servers up itself</td><td valign="top" width="33%"><b>Made for the terminal</b><br/>phone-friendly layouts, 18 themes, reasoning and output you can fold</td><td valign="top" width="33%"><b>Costs you can see</b><br/>live cost per session, reasoning effort per model, a limit when you want one</td></tr>
+<tr><td valign="top" width="33%"><b>Plan, then act</b><br/>PLAN and AGENT modes, one-click approval, a plan sized to the task</td><td valign="top" width="33%"><b>Safe by default</b><br/>asks before risky actions, hides secrets in output, undo through git, an optional cost limit</td><td valign="top" width="33%"><b>Any model</b><br/>OpenRouter, Google, DeepSeek, Groq, Mistral, OpenAI, Ollama and 170+ more</td></tr><tr><td valign="top" width="33%"><b>MCP built in</b><br/>a panel, remote servers over HTTP, and the agent can set servers up itself</td><td valign="top" width="33%"><b>Made for the terminal</b><br/>phone-friendly layouts, 18 themes, reasoning and output you can fold</td><td valign="top" width="33%"><b>Costs you can see</b><br/>live cost per session, reasoning effort per model, a limit when you want one</td></tr>
 </table>
 
 ## Quick start
@@ -87,7 +87,7 @@ The terminal interface is built around a framed prompt that carries the status i
 - **Interface in 9 Languages:**  
   English (default), Русский, Українська, Deutsch, Español, Français, Português, 中文 and 日本語. Pick one in `/settings` → `Language`; it applies at once and is remembered. Messages, hints and the settings screen are translated; code, tool names and the model's own answers are not.
 - **Universal AI Provider Support:**  
-  **OpenRouter**, **Google Gemini**, **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Anthropic**, **Alibaba**, and local models (**Ollama**, **LM Studio**).
+  **OpenRouter**, **Google** (Gemini), **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Alibaba**, **MiniMax**, **Z.AI**, local models (**Ollama**, **LM Studio**), and about 170 known providers in all. Anthropic's own API is not on that list: add it as your own provider with `https://api.anthropic.com/v1` (devx speaks the native Anthropic format), or reach Claude through OpenRouter or any Anthropic-compatible gateway.
 - **Local Ollama:**  
   Ollama's default context window (4096 tokens) is smaller than devx's own prompt, so Ollama silently drops the earlier messages and the model "forgets" the conversation. Start it with `OLLAMA_CONTEXT_LENGTH=16384 ollama serve` (8192 if memory is tight). `/doctor` checks the window and warns you.
 - **Your own providers:**  
@@ -257,11 +257,11 @@ Type `/` in the prompt to open the autocomplete command palette:
 | **`/session`** | View active session ID, stats, and metadata |
 | **`/resume`** | Browse and resume saved chat sessions |
 | **`/session del`** | Selectively or bulk delete saved sessions |
-| **`/settings`** | Configure theme, YOLO auto-approve, project memory, update checks and the interface language |
+| **`/settings`** | Configure theme, YOLO auto-approve, the iteration limit, project memory, update checks, the cost limit, devx Remote autostart and the interface language |
 | **`/update`** | Check for a new version: a card with what is new, then **Update now**, **Later** or (at start-up) **Skip this version**. The install runs on a live screen step by step, checks that npm really has the version, and restarts devx. If it fails you get the reason and the command to run by hand |
 | **`/model`** | Switch model for the active provider with live search |
 | **`/effort [level]`** | Set the reasoning effort. Only the levels the current model supports are offered (see [Reasoning effort](#reasoning-effort)) |
-| **`/provider`** | Switch provider (OpenRouter, Gemini, Groq, DeepSeek, Local) |
+| **`/provider`** | Switch provider: the known ones, the ones you added, or add a new one |
 | **`/compact`** | Compact and summarize chat context tokens (the compacted chat is saved at once, so `/resume` gives the short one) |
 | **`/new [prompt]`** | Start a new chat with an empty context (the old one stays saved); with a prompt devx starts on it at once |
 | **`/clear`** | Clear the context and start a new session (the old one stays saved, see `/resume`) |
@@ -310,7 +310,7 @@ Type `/` in the prompt to open the autocomplete command palette:
 
 1. **Your own profile** in `~/.devxrc.json` (`reasoningProfiles`, below).
 2. **The endpoint itself.** OpenRouter lists reasoning metadata for every model (which efforts it accepts, whether it can be switched off); Ollama reports a "thinking" capability; LiteLLM and many gateways add flags to their model list. A **custom or third-party provider is asked once**: a few small requests to *its own* base URL, with the key you configured (`GET /models`, on a local machine also `POST /api/show`, for LiteLLM `GET /model/info`). The answer is cached for a day in `~/.devx/capabilities.json`. The big vendors (OpenAI, Anthropic, Google...) are not asked, their lists say nothing about reasoning. Turn it off with `"probeEndpoints": false` in `~/.devxrc.json`.
-3. **The [models.dev](https://models.dev) catalogue**: reasoning options of about 1300 models across 297 providers (efforts, toggle, token budgets). A snapshot ships with devx, so nothing is downloaded by default. `/effort refresh` fetches the current one into `~/.devx/` and asks the endpoint again; it is the only time devx contacts models.dev, and only because you ran that command. The same download refreshes the prices used for the cost display (see Cost).
+3. **The [models.dev](https://models.dev) catalogue**: reasoning options of about 6900 models across 297 providers (efforts, toggle, token budgets). A snapshot ships with devx, so nothing is downloaded by default. `/effort refresh` fetches the current one into `~/.devx/` and asks the endpoint again; it is the only time devx contacts models.dev, and only because you ran that command. The same download refreshes the prices used for the cost display (see Cost).
 4. **Rules by model name**, the fallback for everything the sources do not describe (table below).
 
 How a level is written into the request still depends on the API in your base URL, so that part is built into devx.
@@ -385,7 +385,7 @@ The number next to the context meter is the money spent in this session. It says
 | `$0.0123+` | at least this much: some requests have no known price and are not counted |
 | `n/a` | no price is known for the model |
 
-Prices are looked up in this order, the first that knows the model wins: the cost the provider put into its response (OpenRouter `usage.cost`, LiteLLM) - your own `prices` in `~/.devxrc.json` - the endpoint's own price list (OpenRouter, LiteLLM) - the models.dev catalogue (about 2100 models; a snapshot ships with devx, `/effort refresh` downloads the current one). Cached input tokens, cache writes and long-context tiers are priced separately, as the vendors do. A request that went out but got no answer (cancelled with Ctrl+C, connection lost, a gateway timeout of a slow model) is usually billed by the provider all the same, and a retry sends the whole conversation again: such requests are counted too, as an estimate (`~`). The small side jobs (chat title, `/commit` message, `/compact` summary) run with the lightest reasoning level the model offers and their cost is part of the total. A model that is not found is never shown as free: only `:free` models and local servers cost nothing. `/usage` also lists the cached input and how many requests could not be priced.
+Prices are looked up in this order, the first that knows the model wins: the cost the provider put into its response (OpenRouter `usage.cost`, LiteLLM) - your own `prices` in `~/.devxrc.json` - the endpoint's own price list (OpenRouter, LiteLLM) - the models.dev catalogue (about 9700 models; a snapshot ships with devx, `/effort refresh` downloads the current one). Cached input tokens, cache writes and long-context tiers are priced separately, as the vendors do. A request that went out but got no answer (cancelled with Ctrl+C, connection lost, a gateway timeout of a slow model) is usually billed by the provider all the same, and a retry sends the whole conversation again: such requests are counted too, as an estimate (`~`). The small side jobs (chat title, `/commit` message, `/compact` summary) run with the lightest reasoning level the model offers and their cost is part of the total. A model that is not found is never shown as free: only `:free` models and local servers cost nothing. `/usage` also lists the cached input and how many requests could not be priced.
 
 ```json
 {
@@ -401,7 +401,7 @@ Values are USD per one million tokens.
 
 ## Themes
 
-`/theme` opens a list you can filter by typing; the highlighted theme is previewed in its own colours below the list. `/theme nord` (or an alias such as `tokyo`, `mocha`, `gh`, or a number from 1 to 18) switches directly, and the choice is saved.
+`/theme` opens a list you can filter by typing; the highlighted theme is previewed in its own colours below the list. `/theme nord` (or an alias such as `tokyo`, `mocha`, `gh`) switches directly, and the choice is saved.
 
 A theme is a complete palette: accent, a second colour for plan mode, success / warning / error colours, a colour for YOLO mode, four steps of grey for text, secondary text, hints and borders, and the background of your echoed message. Every theme is checked in the tests for readable contrast on the dark background.
 

@@ -36,7 +36,7 @@ Speziell entwickelt für **Android Termux**, **Windows**, **macOS** und **Linux*
 ## Auf einen Blick
 
 <table>
-<tr><td valign="top" width="33%"><b>Erst planen, dann handeln</b><br/>PLAN- und AGENT-Modus, Freigabe mit einem Klick, ein Plan in der Größe der Aufgabe</td><td valign="top" width="33%"><b>Standardmäßig sicher</b><br/>fragt vor Riskantem, versteckt Geheimnisse in Ausgaben, Rückgängig über git, optionales Kostenlimit</td><td valign="top" width="33%"><b>Jedes Modell</b><br/>OpenRouter, Gemini, DeepSeek, Groq, Mistral, OpenAI, Anthropic, Ollama und mehr</td></tr><tr><td valign="top" width="33%"><b>MCP eingebaut</b><br/>ein Panel, entfernte Server über HTTP, und der Agent richtet Server selbst ein</td><td valign="top" width="33%"><b>Fürs Terminal gemacht</b><br/>handytaugliche Layouts, 18 Farbschemata, Denken und Ausgabe lassen sich einklappen</td><td valign="top" width="33%"><b>Kosten im Blick</b><br/>laufende Kosten pro Sitzung, Denkaufwand je Modell, ein Limit, wenn du eins willst</td></tr>
+<tr><td valign="top" width="33%"><b>Erst planen, dann handeln</b><br/>PLAN- und AGENT-Modus, Freigabe mit einem Klick, ein Plan in der Größe der Aufgabe</td><td valign="top" width="33%"><b>Standardmäßig sicher</b><br/>fragt vor Riskantem, versteckt Geheimnisse in Ausgaben, Rückgängig über git, optionales Kostenlimit</td><td valign="top" width="33%"><b>Jedes Modell</b><br/>OpenRouter, Google, DeepSeek, Groq, Mistral, OpenAI, Ollama und 170+ mehr</td></tr><tr><td valign="top" width="33%"><b>MCP eingebaut</b><br/>ein Panel, entfernte Server über HTTP, und der Agent richtet Server selbst ein</td><td valign="top" width="33%"><b>Fürs Terminal gemacht</b><br/>handytaugliche Layouts, 18 Farbschemata, Denken und Ausgabe lassen sich einklappen</td><td valign="top" width="33%"><b>Kosten im Blick</b><br/>laufende Kosten pro Sitzung, Denkaufwand je Modell, ein Limit, wenn du eins willst</td></tr>
 </table>
 
 ## Schnellstart
@@ -87,7 +87,7 @@ Die Terminaloberfläche besteht aus einem umrahmten Prompt, der den Status in se
 - **Oberfläche in 9 Sprachen:**  
   English (Standard), Русский, Українська, Deutsch, Español, Français, Português, 中文 und 日本語. Wähle in `/settings` → `Language`; die Auswahl gilt sofort und wird gespeichert. Meldungen, Hinweise und die Einstellungen sind übersetzt; Code, Werkzeugnamen und die Antworten des Modells nicht.
 - **Universelle Unterstützung für KI-Anbieter:**  
-  **OpenRouter**, **Google Gemini**, **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Anthropic**, **Alibaba** und lokale Modelle (**Ollama**, **LM Studio**).
+  **OpenRouter**, **Google** (Gemini), **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Alibaba**, **MiniMax**, **Z.AI**, lokale Modelle (**Ollama**, **LM Studio**) – insgesamt rund 170 bekannte Anbieter. Die eigene API von Anthropic steht nicht auf dieser Liste: trage sie als eigenen Anbieter mit `https://api.anthropic.com/v1` ein (devx spricht das native Anthropic-Format) oder erreiche Claude über OpenRouter oder ein Anthropic-kompatibles Gateway.
 - **Lokales Ollama:**  
   Das Standard-Kontextfenster von Ollama (4096 Token) ist kleiner als der eigene Prompt von devx, daher verwirft Ollama frühere Nachrichten stillschweigend und das Modell „vergisst“ das Gespräch. Starte es mit `OLLAMA_CONTEXT_LENGTH=16384 ollama serve` (8192, falls der Speicher knapp ist). `/doctor` prüft das Fenster und warnt.
 - **Eigene Anbieter:**  
@@ -257,11 +257,11 @@ Tippe `/` im Prompt, um die Befehlspalette mit Autovervollständigung zu öffnen
 | **`/session`** | Aktive Sitzungs-ID, Statistik und Metadaten anzeigen |
 | **`/resume`** | Gespeicherte Chat-Sitzungen durchsuchen und fortsetzen |
 | **`/session del`** | Gespeicherte Sitzungen gezielt oder gesammelt löschen |
-| **`/settings`** | Farbschema, YOLO-Auto-Freigabe, Projektgedächtnis, Updateprüfung und Sprache der Oberfläche einstellen |
+| **`/settings`** | Farbschema, YOLO-Auto-Freigabe, Schrittegrenze, Projektgedächtnis, Updateprüfung, Kostenlimit, Autostart von devx Remote und Sprache der Oberfläche einstellen |
 | **`/update`** | Nach einer neuen Version suchen: eine Karte mit den Neuerungen, dann **Jetzt aktualisieren**, **Später** oder (beim Start) **Diese Version überspringen**. Die Installation läuft Schritt für Schritt auf einem Live-Bildschirm, prüft, dass npm die Version wirklich hat, und startet devx neu. Bei einem Fehler siehst du den Grund und den Befehl für die Handarbeit |
 | **`/model`** | Das Modell des aktiven Anbieters mit Live-Suche wechseln |
 | **`/effort [level]`** | Den Denkaufwand setzen. Angeboten werden nur Stufen, die das aktuelle Modell unterstützt (siehe [Denkaufwand](#denkaufwand)) |
-| **`/provider`** | Den Anbieter wechseln (OpenRouter, Gemini, Groq, DeepSeek, Local) |
+| **`/provider`** | Den Anbieter wechseln: bekannte, eigene, oder einen neuen hinzufügen |
 | **`/compact`** | Chat-Kontext-Tokens verdichten und zusammenfassen (der verdichtete Chat wird sofort gespeichert, `/resume` liefert also den kurzen) |
 | **`/new [Auftrag]`** | Einen neuen Chat mit leerem Kontext beginnen (der alte bleibt gespeichert); mit einem Auftrag legt devx sofort damit los |
 | **`/clear`** | Den Kontext leeren und eine neue Sitzung beginnen (die alte bleibt gespeichert, siehe `/resume`) |
@@ -310,7 +310,7 @@ Tippe `/` im Prompt, um die Befehlspalette mit Autovervollständigung zu öffnen
 
 1. **Dein eigenes Profil** in `~/.devxrc.json` (`reasoningProfiles`, unten).
 2. **Der Endpunkt selbst.** OpenRouter listet Reasoning-Metadaten für jedes Modell (welche Stufen es akzeptiert, ob es abschaltbar ist); Ollama meldet eine „thinking“-Fähigkeit; LiteLLM und viele Gateways ergänzen Flags in ihrer Modellliste. Ein **eigener oder fremder Anbieter wird einmal gefragt**: einige kleine Anfragen an *seine eigene* Base-URL mit dem konfigurierten Schlüssel (`GET /models`, auf einem lokalen Rechner auch `POST /api/show`, bei LiteLLM `GET /model/info`). Die Antwort wird einen Tag in `~/.devx/capabilities.json` zwischengespeichert. Die großen Hersteller (OpenAI, Anthropic, Google ...) werden nicht gefragt, ihre Listen sagen nichts über Reasoning. Abschalten mit `"probeEndpoints": false` in `~/.devxrc.json`.
-3. **Der [models.dev](https://models.dev)-Katalog**: Reasoning-Optionen von etwa 1300 Modellen bei 297 Anbietern (Stufen, Schalter, Token-Budgets). Ein Snapshot wird mit devx ausgeliefert, daher wird standardmäßig nichts heruntergeladen. `/effort refresh` lädt den aktuellen nach `~/.devx/` und fragt den Endpunkt erneut; nur dann kontaktiert devx models.dev, und nur weil du den Befehl ausgeführt hast. Derselbe Download aktualisiert die Preise für die Kostenanzeige (siehe Kosten).
+3. **Der [models.dev](https://models.dev)-Katalog**: Reasoning-Optionen von etwa 6900 Modellen bei 297 Anbietern (Stufen, Schalter, Token-Budgets). Ein Snapshot wird mit devx ausgeliefert, daher wird standardmäßig nichts heruntergeladen. `/effort refresh` lädt den aktuellen nach `~/.devx/` und fragt den Endpunkt erneut; nur dann kontaktiert devx models.dev, und nur weil du den Befehl ausgeführt hast. Derselbe Download aktualisiert die Preise für die Kostenanzeige (siehe Kosten).
 4. **Regeln nach Modellnamen**, der Rückfall für alles, was die Quellen nicht beschreiben (Tabelle unten).
 
 Wie eine Stufe in die Anfrage geschrieben wird, hängt weiterhin von der API deiner Base-URL ab; dieser Teil ist in devx eingebaut.
@@ -385,7 +385,7 @@ Die Zahl neben der Kontextanzeige sind die in dieser Sitzung ausgegebenen Kosten
 | `$0.0123+` | mindestens so viel: für manche Anfragen ist kein Preis bekannt, sie sind nicht eingerechnet |
 | `n/a` | für das Modell ist kein Preis bekannt |
 
-Preise werden in dieser Reihenfolge nachgeschlagen, die erste Quelle, die das Modell kennt, gewinnt: die Kosten, die der Anbieter in seine Antwort schrieb (OpenRouter `usage.cost`, LiteLLM) – deine eigenen `prices` in `~/.devxrc.json` – die eigene Preisliste des Endpunkts (OpenRouter, LiteLLM) – der models.dev-Katalog (etwa 2100 Modelle; ein Snapshot wird mit devx ausgeliefert, `/effort refresh` lädt den aktuellen). Zwischengespeicherte Eingabe-Tokens, Cache-Schreibvorgänge und Long-Context-Stufen werden getrennt berechnet, wie es die Hersteller tun. Eine Anfrage, die rausging, aber keine Antwort bekam (mit Ctrl+C abgebrochen, Verbindung verloren, ein Gateway-Timeout bei einem langsamen Modell), wird vom Anbieter meist trotzdem berechnet, und ein Neuversuch sendet die ganze Unterhaltung erneut: Auch solche Anfragen werden gezählt, als Schätzung (`~`). Die kleinen Nebenaufgaben (Chat-Titel, `/commit`-Nachricht, `/compact`-Zusammenfassung) laufen mit der leichtesten Denkstufe, die das Modell bietet, und ihre Kosten sind Teil der Summe. Ein Modell, das nicht gefunden wird, erscheint nie als kostenlos: Nur `:free`-Modelle und lokale Server kosten nichts. `/usage` listet außerdem die zwischengespeicherte Eingabe auf und wie viele Anfragen nicht bepreist werden konnten.
+Preise werden in dieser Reihenfolge nachgeschlagen, die erste Quelle, die das Modell kennt, gewinnt: die Kosten, die der Anbieter in seine Antwort schrieb (OpenRouter `usage.cost`, LiteLLM) – deine eigenen `prices` in `~/.devxrc.json` – die eigene Preisliste des Endpunkts (OpenRouter, LiteLLM) – der models.dev-Katalog (etwa 9700 Modelle; ein Snapshot wird mit devx ausgeliefert, `/effort refresh` lädt den aktuellen). Zwischengespeicherte Eingabe-Tokens, Cache-Schreibvorgänge und Long-Context-Stufen werden getrennt berechnet, wie es die Hersteller tun. Eine Anfrage, die rausging, aber keine Antwort bekam (mit Ctrl+C abgebrochen, Verbindung verloren, ein Gateway-Timeout bei einem langsamen Modell), wird vom Anbieter meist trotzdem berechnet, und ein Neuversuch sendet die ganze Unterhaltung erneut: Auch solche Anfragen werden gezählt, als Schätzung (`~`). Die kleinen Nebenaufgaben (Chat-Titel, `/commit`-Nachricht, `/compact`-Zusammenfassung) laufen mit der leichtesten Denkstufe, die das Modell bietet, und ihre Kosten sind Teil der Summe. Ein Modell, das nicht gefunden wird, erscheint nie als kostenlos: Nur `:free`-Modelle und lokale Server kosten nichts. `/usage` listet außerdem die zwischengespeicherte Eingabe auf und wie viele Anfragen nicht bepreist werden konnten.
 
 ```json
 {
@@ -401,7 +401,7 @@ Die Werte sind USD pro eine Million Tokens.
 
 ## Farbschemata
 
-`/theme` öffnet eine Liste, die du durch Tippen filtern kannst; das markierte Schema wird unter der Liste in seinen eigenen Farben gezeigt. `/theme nord` (oder ein Alias wie `tokyo`, `mocha`, `gh`, oder eine Zahl von 1 bis 18) wechselt direkt, und die Wahl wird gespeichert.
+`/theme` öffnet eine Liste, die du durch Tippen filtern kannst; das markierte Schema wird unter der Liste in seinen eigenen Farben gezeigt. `/theme nord` (oder ein Alias wie `tokyo`, `mocha`, `gh`) wechselt direkt, und die Wahl wird gespeichert.
 
 Ein Schema ist eine vollständige Palette: Akzent, eine zweite Farbe für den Plan-Modus, Erfolgs-/Warn-/Fehlerfarben, eine Farbe für den YOLO-Modus, vier Graustufen für Text, Nebentext, Hinweise und Rahmen sowie der Hintergrund des Echos deiner Nachricht. Jedes Schema wird in den Tests auf lesbaren Kontrast auf dunklem Hintergrund geprüft.
 
