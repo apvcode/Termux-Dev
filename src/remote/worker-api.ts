@@ -11,7 +11,12 @@ export function createWorkerApi(io: {
 
   async function call(m: string, p: any): Promise<any> {
     if (m === 'init') {
-      runtime = new SessionRuntime({ cwd: p.cwd, sessionId: p.sessionId, planMode: p.planMode, emit: io.emit, rpc: io.rpc, providerFactory: io.providerFactory });
+      runtime = new SessionRuntime({
+        cwd: p.cwd, sessionId: p.sessionId, planMode: p.planMode, emit: io.emit, rpc: io.rpc, providerFactory: io.providerFactory,
+        // A person trying the countdown on a phone should not have to wait a whole minute for every card:
+        // DEVX_PERM_TIMEOUT_MS=8000 makes the computer give up after eight seconds. Unset, the usual minute.
+        permissionTimeoutMs: permissionTimeoutFromEnv(),
+      });
       await runtime.init();
       return { id: runtime.sessionId() };
     }
@@ -48,4 +53,15 @@ export function createWorkerApi(io: {
     }
   }
   return { call };
+}
+
+/**
+ * `DEVX_PERM_TIMEOUT_MS` shortens (or with 0, removes) the wait of an approval card on the computer, so the
+ * countdown on a phone can be watched in seconds. Anything that is not a number leaves the usual minute in place.
+ */
+function permissionTimeoutFromEnv(): number | undefined {
+  const raw = process.env.DEVX_PERM_TIMEOUT_MS;
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const ms = Number(raw);
+  return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
 }
