@@ -537,6 +537,8 @@
     <string name="remote_paste_code">Saisissez le code</string>
     <string name="remote_paste_hint">Collez le texte qui commence par devx1: (devx remote pair l\'affiche sous le code).</string>
     <string name="remote_perm_title">Autoriser : %1$s</string>
+    <string name="remote_perm_auto_deny">Refus dans %1$s</string>
+    <string name="remote_perm_expired">Le temps est écoulé : l\'action a été refusée.</string>
     <string name="remote_photos">%1$d photo(s)</string>
     <string name="remote_draft_command">Le chat est encore en cours d\'ouverture sur l\'ordinateur, un instant.</string>
     <string name="remote_draft_hint">Écrivez le premier message pour commencer</string>

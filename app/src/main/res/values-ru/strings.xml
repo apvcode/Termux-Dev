@@ -548,6 +548,8 @@
     <string name="remote_paste_code">Ввести код</string>
     <string name="remote_paste_hint">Вставьте текст, который начинается с devx1: (devx remote pair печатает его под кодом).</string>
     <string name="remote_perm_title">Разрешить: %1$s</string>
+    <string name="remote_perm_auto_deny">Отказ через %1$s</string>
+    <string name="remote_perm_expired">Время вышло — действие отклонено.</string>
     <string name="remote_photos">Фото: %1$d</string>
     <string name="remote_draft_command">Чат ещё открывается на компьютере, секунду.</string>
     <string name="remote_draft_hint">Напишите первое сообщение, чтобы начать</string>

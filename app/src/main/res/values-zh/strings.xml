@@ -537,6 +537,8 @@
     <string name="remote_paste_code">输入代码</string>
     <string name="remote_paste_hint">粘贴以 devx1: 开头的文本（devx remote pair 会在代码下方输出）。</string>
     <string name="remote_perm_title">允许：%1$s</string>
+    <string name="remote_perm_auto_deny">自动拒绝 %1$s</string>
+    <string name="remote_perm_expired">时间到：操作已被拒绝。</string>
     <string name="remote_photos">%1$d 张照片</string>
     <string name="remote_draft_command">聊天仍在电脑上打开中，请稍等一秒。</string>
     <string name="remote_draft_hint">写下第一条消息即可开始</string>

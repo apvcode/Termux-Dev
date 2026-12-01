@@ -166,6 +166,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.content.Context
+import android.os.SystemClock
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -180,8 +181,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.Dp
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.runtime.produceState
 import com.apvcode.devx.remote.MAX_TRIES
 import com.apvcode.devx.remote.RemoteConnection
+import com.apvcode.devx.remote.PermissionCountdown
 
 @Composable
 fun RemoteChatScreen(hostId: String, sessionId: String, draftCwd: String? = null, onBack: () -> Unit, onNewChat: () -> Unit = onBack) {
@@ -325,7 +329,7 @@ fun RemoteChatScreen(hostId: String, sessionId: String, draftCwd: String? = null
                 exit = fadeOut(tween(160)),
             ) { NewChatHero(session.draftCwd.orEmpty(), conn.computer.name) { stage(it.first, it.second) } }
             Column(Modifier.align(Alignment.BottomCenter).graphicsLayer { val v = stage(0f, 0.55f); alpha = v; translationY = (1f - v) * 72.dp.toPx() }.onSizeChanged { bottomHeight = with(density) { it.height.toDp() } }) {
-                Rising(session.perm) { p -> PermissionCard(p) { answer -> scope.launch { runCatching { session.answerPermission(p.id, answer) }.logged("remotechat") } } }
+                Rising(session.perm) { p -> PermissionCard(p) { answer -> scope.launch { session.answerPermission(p.id, answer) } } }
                 Rising(session.ask) { a -> AskCardView(a) { answers -> scope.launch { runCatching { session.answerQuestions(a.id, answers) }.logged("remotechat") } } }
                 Rising(session.plan) { p -> PlanCardView(p) { choice -> scope.launch { runCatching { session.decidePlan(p.id, choice) }.logged("remotechat") } } }
                 if (state?.trusted == false) TrustBar {
@@ -557,6 +561,13 @@ private fun ChatList(session: RemoteSession, pin: PinState, topPad: Dp, bottomPa
                     is RItem.Tool -> ToolItem(item)
                     is RItem.Media -> MediaItem(session, item, animate)
                     is RItem.Compact -> CompactItem(item)
+                    is RItem.Expired -> Row(
+                        Modifier.fillMaxWidth().enterPop(animate).clip(RoundedCornerShape(18.dp)).background(DevxColors.Card).padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(DevxIcons.Clock, null, tint = DevxColors.Warning, modifier = Modifier.size(18.dp))
+                        Text(stringResource(R.string.remote_perm_expired), style = DevxType.Caption.copy(fontSize = 14.sp), color = DevxColors.TextSecondary)
+                    }
                     is RItem.Notice -> if (item.text.contains('\n')) {
                         // An answer of several lines (the MCP servers) sits in a card, set from the left.
                         SelectionContainer { Text(item.text, style = DevxType.Caption.copy(fontSize = 14.sp, lineHeight = 21.sp), color = if (item.error) DevxColors.Danger else DevxColors.TextPrimary, modifier = Modifier.fillMaxWidth().enterPop(animate).clip(RoundedCornerShape(20.dp)).background(DevxColors.Card).padding(horizontal = 16.dp, vertical = 12.dp)) }
@@ -773,6 +784,20 @@ private fun PermissionCard(p: Permission, onAnswer: (String) -> Unit) {
     // The badge lands with a little overshoot.
     val badge = remember { Animatable(0.4f) }
     LaunchedEffect(Unit) { badge.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 320f)) }
+    // One tap is the answer: the second one (a finger still on the button, a card that is already going) is dropped.
+    var sent by remember(p.id) { mutableStateOf(false) }
+    fun answer(a: String) { if (!sent) { sent = true; onAnswer(a) } }
+    // The machine stops waiting after a minute: the number counts from the moment this card arrived, not from the
+    // computer's deadline, because the two clocks are not the same.
+    val start = remember(p.id) { SystemClock.elapsedRealtime() }
+    val left by produceState(PermissionCountdown.secondsLeft(p.timeoutMs, 0L), p.id, p.timeoutMs) {
+        if (!PermissionCountdown.counts(p.timeoutMs)) return@produceState
+        while (true) {
+            value = PermissionCountdown.secondsLeft(p.timeoutMs, SystemClock.elapsedRealtime() - start)
+            if (value == 0L) break
+            delay(500)
+        }
+    }
     CardFrame(danger = p.danger, borderColor = edge) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
@@ -781,6 +806,22 @@ private fun PermissionCard(p: Permission, onAnswer: (String) -> Unit) {
                 contentAlignment = Alignment.Center,
             ) { Icon(DevxIcons.ShieldLock, null, tint = if (p.danger) DevxColors.Danger else DevxColors.TextPrimary, modifier = Modifier.size(22.dp)) }
             Text(stringResource(R.string.remote_perm_title, p.title), style = DevxType.BodyStrong, color = DevxColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (PermissionCountdown.counts(p.timeoutMs)) {
+                // Grey, then amber, then red: the only thing on the card that moves while it waits.
+                val toneColor by animateColorAsState(
+                    when (PermissionCountdown.tone(left)) {
+                        PermissionCountdown.Tone.Danger -> DevxColors.Danger
+                        PermissionCountdown.Tone.Warn -> DevxColors.Warning
+                        PermissionCountdown.Tone.Run -> DevxColors.TextSecondary
+                    },
+                    label = "permTone",
+                )
+                Text(
+                    stringResource(R.string.remote_perm_auto_deny, PermissionCountdown.format(left)),
+                    style = DevxType.Mono.copy(fontSize = 12.sp), color = toneColor, maxLines = 1,
+                    modifier = Modifier.clip(CircleShape).background(DevxColors.CardInner).padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
         }
         Rise(90) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -790,14 +831,14 @@ private fun PermissionCard(p: Permission, onAnswer: (String) -> Unit) {
         }
         Rise(190) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillButton(stringResource(R.string.remote_deny), onClick = { onAnswer("deny") }, filled = false, modifier = Modifier.weight(1f))
-                PillButton(stringResource(R.string.remote_allow), onClick = { onAnswer("allow") }, modifier = Modifier.weight(1f))
+                PillButton(stringResource(R.string.remote_deny), onClick = { answer("deny") }, filled = false, modifier = Modifier.weight(1f))
+                PillButton(stringResource(R.string.remote_allow), onClick = { answer("allow") }, modifier = Modifier.weight(1f))
             }
         }
         if (p.canSession || p.canAlways) Rise(280) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (p.canSession) Text(stringResource(R.string.remote_allow_session), style = DevxType.Caption, color = DevxColors.TextSecondary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).clip(CircleShape).border(1.dp, DevxColors.Outline, CircleShape).pressable(scaleTo = 0.97f) { onAnswer("session") }.padding(vertical = 10.dp))
-                if (p.canAlways) Text(stringResource(R.string.remote_allow_always), style = DevxType.Caption, color = DevxColors.TextSecondary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).clip(CircleShape).border(1.dp, DevxColors.Outline, CircleShape).pressable(scaleTo = 0.97f) { onAnswer("always") }.padding(vertical = 10.dp))
+                if (p.canSession) Text(stringResource(R.string.remote_allow_session), style = DevxType.Caption, color = DevxColors.TextSecondary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).clip(CircleShape).border(1.dp, DevxColors.Outline, CircleShape).pressable(scaleTo = 0.97f) { answer("session") }.padding(vertical = 10.dp))
+                if (p.canAlways) Text(stringResource(R.string.remote_allow_always), style = DevxType.Caption, color = DevxColors.TextSecondary, textAlign = TextAlign.Center, modifier = Modifier.weight(1f).clip(CircleShape).border(1.dp, DevxColors.Outline, CircleShape).pressable(scaleTo = 0.97f) { answer("always") }.padding(vertical = 10.dp))
             }
         }
     }

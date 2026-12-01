@@ -40,6 +40,8 @@ sealed class RItem {
     class Media(override val key: Long, val id: String, val name: String, val mime: String, val size: Long, val sent: Boolean) : RItem()
     class Compact(override val key: Long, val text: String) : RItem()
     class Notice(override val key: Long, val text: String, val error: Boolean = false) : RItem()
+    /** The approval card denied itself: nobody answered it in time. Said in the chat, so it does not just vanish. */
+    class Expired(override val key: Long) : RItem()
     class Summary(override val key: Long, val ms: Long, val tools: Int, val cost: Double, val failed: Boolean) : RItem()
 }
 
@@ -70,7 +72,25 @@ class SessionState(
     }
 }
 
-class Permission(val id: String, val title: String, val lines: List<String>, val notes: List<String>, val danger: Boolean, val canSession: Boolean, val canAlways: Boolean)
+/**
+ * An approval card of the computer. [timeoutMs] is how long it waits before it denies the action itself, counted
+ * from the moment the card arrived here; 0 means it waits as long as it takes. An older computer sends no such
+ * field, and its cards wait forever.
+ */
+class Permission(val id: String, val title: String, val lines: List<String>, val notes: List<String>, val danger: Boolean, val canSession: Boolean, val canAlways: Boolean, val timeoutMs: Long = 0L) {
+    companion object {
+        /** The card of the computer, [o] being the event `perm` or the `live.perm` of a snapshot. */
+        internal fun from(o: JSONObject): Permission {
+            val offer = o.optJSONObject("offer")
+            return Permission(
+                o.optString("id"), o.optString("title"), o.optJSONArray("lines").strings(), o.optJSONArray("notes").strings(),
+                o.optBoolean("danger"), offer?.optBoolean("session") ?: false, offer?.optBoolean("always") ?: false,
+                // An older computer sends no timeout: the card then waits as long as it is on the screen.
+                o.optLong("timeoutMs", 0L).coerceAtLeast(0L),
+            )
+        }
+    }
+}
 class Question(val question: String, val options: List<String>, val allowCustom: Boolean)
 class Ask(val id: String, val questions: List<Question>)
 class PlanCard(val id: String, val summary: String, val files: List<String>, val steps: List<String>)
@@ -162,7 +182,7 @@ class RemoteSession(val conn: RemoteConnection, initialId: String, private val s
             live.optString("text").takeIf { it.isNotEmpty() }?.let { list += RItem.Assistant(key(), it) }
             val tools = live.optJSONArray("tools")
             if (tools != null) for (i in 0 until tools.length()) tools.getJSONObject(i).let { t -> list += RItem.Tool(key(), t.optString("id"), t.optString("name"), t.optString("desc"), t.optString("args"), null) }
-            perm = live.optJSONObject("perm")?.let { toPerm(it) }
+            perm = live.optJSONObject("perm")?.let { Permission.from(it) }
             ask = live.optJSONObject("ask")?.let { toAsk(it) }
             plan = live.optJSONObject("plan")?.let { toPlan(it) }
             turnStartedAt = live.optLong("startedAt")
@@ -190,11 +210,6 @@ class RemoteSession(val conn: RemoteConnection, initialId: String, private val s
         "media" -> RItem.Media(key(), o.optString("id"), o.optString("name"), o.optString("mime"), o.optLong("size"), o.optString("by") == "send")
         "compact" -> RItem.Compact(key(), o.optString("text"))
         else -> null
-    }
-
-    private fun toPerm(o: JSONObject): Permission {
-        val offer = o.optJSONObject("offer")
-        return Permission(o.optString("id"), o.optString("title"), o.optJSONArray("lines").strings(), o.optJSONArray("notes").strings(), o.optBoolean("danger"), offer?.optBoolean("session") ?: false, offer?.optBoolean("always") ?: false)
     }
 
     private fun toAsk(o: JSONObject): Ask {
@@ -243,8 +258,12 @@ class RemoteSession(val conn: RemoteConnection, initialId: String, private val s
             }
             "queued" -> queued = queued + e.optString("text")
             "queued_taken" -> { queued = queued.drop(1); liveText = false; items += live(RItem.User(key(), e.optString("text"), emptyList(), 0)) }
-            "perm" -> perm = toPerm(e)
-            "perm_done" -> if (perm?.id == e.optString("id")) perm = null
+            "perm" -> perm = Permission.from(e)
+            "perm_done" -> if (perm?.id == e.optString("id")) {
+                perm = null
+                // The card denied itself: the phone learned from the computer, and says so instead of leaving a hole.
+                if (e.optString("why") == "timeout") items += RItem.Expired(key())
+            }
             "ask" -> ask = toAsk(e)
             "ask_done" -> if (ask?.id == e.optString("id")) ask = null
             "plan" -> plan = toPlan(e)
@@ -314,7 +333,22 @@ class RemoteSession(val conn: RemoteConnection, initialId: String, private val s
         draft = false
     }
     suspend fun stopTurn() { conn.call("session.stop", obj()) }
-    suspend fun answerPermission(permId: String, answer: String) { conn.call("perm.answer", obj("id" to permId, "answer" to answer)) }
+    /**
+     * Sends the answer of the person. The card goes at once, without waiting for the round trip: a tap is the
+     * decision, and a card that stays after it invites a second tap. Returns false when the card was already gone
+     * (it timed out while the finger was on the button) or the computer could not be reached.
+     */
+    suspend fun answerPermission(permId: String, answer: String): Boolean {
+        if (perm?.id != permId) return false
+        perm = null
+        return try {
+            conn.call("perm.answer", obj("id" to permId, "answer" to answer))
+            true
+        } catch (e: Exception) {
+            notice(e.message ?: "", true)
+            false
+        }
+    }
     suspend fun answerQuestions(askId: String, answers: List<String?>) { conn.call("ask.answer", obj("id" to askId, "answers" to JSONArray().also { a -> answers.forEach { a.put(it ?: JSONObject.NULL) } })) }
     suspend fun decidePlan(planId: String, choice: String) { conn.call("plan.decide", obj("id" to planId, "choice" to choice)) }
     /** `extra` is only ever turned off from here: the computer refuses to switch it on from a phone. */

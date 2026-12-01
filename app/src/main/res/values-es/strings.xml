@@ -537,6 +537,8 @@
     <string name="remote_paste_code">Introduce el código</string>
     <string name="remote_paste_hint">Pega el texto que empieza por devx1: (devx remote pair lo muestra bajo el código).</string>
     <string name="remote_perm_title">Permitir: %1$s</string>
+    <string name="remote_perm_auto_deny">Se deniega en %1$s</string>
+    <string name="remote_perm_expired">Se acabó el tiempo: la acción fue denegada.</string>
     <string name="remote_photos">%1$d foto(s)</string>
     <string name="remote_draft_command">El chat aún se está abriendo en el ordenador, un segundo.</string>
     <string name="remote_draft_hint">Escribe el primer mensaje para empezar</string>

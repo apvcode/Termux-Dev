@@ -537,6 +537,8 @@
     <string name="remote_paste_code">コードを入力</string>
     <string name="remote_paste_hint">devx1: で始まるテキストを貼り付けてください(devx remote pair がコードの下に表示します)。</string>
     <string name="remote_perm_title">許可: %1$s</string>
+    <string name="remote_perm_auto_deny">自動拒否 %1$s</string>
+    <string name="remote_perm_expired">時間切れ: 操作は拒否されました。</string>
     <string name="remote_photos">写真%1$d枚</string>
     <string name="remote_draft_command">チャットはコンピューター上でまだ開いている途中です。少しお待ちください。</string>
     <string name="remote_draft_hint">最初のメッセージを書いて始めましょう</string>
