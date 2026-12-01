@@ -434,6 +434,7 @@ devx remote service   # コンピューターと同時に起動（systemd / laun
 
 - **コスト上限。** `/settings` → `Cost limit`（または `~/.devxrc.json` の `"maxCostPerSession": 5`、USD）。80% で devx が警告し、上限に達するとタスクを止め、次のメッセージの前にさらに使うかを尋ねます（続行すると、そのセッションの上限だけが引き上げられます）。
 - **確認なしで許可。** 承認カードで `Session` を選ぶと、devx を閉じるまでコマンド（`npm test` のようにプログラムとサブコマンド単位）または MCP ツールが許可されます。`Always` は `~/.devxrc.json`（`bashAllowlist`、`allowedTools`）に保存します。危険なコマンド、秘密情報の読み取り、連結（`&&`、`;`、`|`）、リダイレクトは決して記憶されません。`/permissions` で一覧、`/permissions clear` で削除します。
+- **答えのないカードは「いいえ」。** 承認カードは 1 分をカウントダウンします（枠に `auto-deny 0:58`）。誰も答えなければカードは消え、操作は拒否され（許可されることはありません）、チャットには `no answer in 60s: the action was denied` が残ります。スマートフォンのカードも同じ 1 分待ちます。
 - **フック。** エージェントのツールの前後に実行されるコマンドで、`~/.devxrc.json` に設定します：
 
   ```json

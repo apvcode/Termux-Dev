@@ -434,6 +434,7 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 
 - **费用限额。** `/settings` → `Cost limit`（或 `~/.devxrc.json` 中的 `"maxCostPerSession": 5`，美元）。到 80% 时 devx 会发出警告；达到限额时它会停止任务，并在下一条消息前询问是否继续花费（继续只会提高该会话的限额）。
 - **无需询问即可允许。** 在批准卡片上，`Session` 会在你关闭 devx 之前允许某条命令（按程序和子命令，如 `npm test`）或某个 MCP 工具；`Always` 将其保存在 `~/.devxrc.json`（`bashAllowlist`、`allowedTools`）。危险命令、读取机密、链式命令（`&&`、`;`、`|`）和重定向永远不会被记住。`/permissions` 列出它们，`/permissions clear` 清除。
+- **没人回答的卡片说“不”。** 批准卡片会倒计时一分钟（边框里显示 `auto-deny 0:58`）；到时间没人回答，卡片就会被擦掉，操作被拒绝（绝不会被允许），聊天里留下 `no answer in 60s: the action was denied`。手机上的卡片同样等一分钟。
 - **钩子。** 围绕智能体工具运行的命令，在 `~/.devxrc.json` 中设置：
 
   ```json

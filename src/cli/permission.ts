@@ -6,9 +6,11 @@ import {
   PermissionRequest,
   exclusiveUi,
   pauseSpinners,
+  renderNotice,
   renderPermissionCard,
   renderPermissionChoice,
 } from './ui.js';
+import { PERMISSION_TIMEOUT_MS } from '../permissions/timeout.js';
 
 export interface PermissionInput {
   isRaw?: boolean;
@@ -28,11 +30,21 @@ function choices(offer: PermissionOffer): PermissionAnswer[] {
   return ['allow', ...(offer.session ? ['session' as const] : []), ...(offer.always ? ['always' as const] : []), 'deny'];
 }
 
+/** How long the card waits. */
+export interface PermissionWaits {
+  /**
+   * Milliseconds before an unanswered card denies itself. `0` (or less) waits as long as it takes;
+   * the default is [PERMISSION_TIMEOUT_MS], one minute, the same as on the phone.
+   */
+  timeoutMs?: number;
+}
+
 /**
  * Shows the approval card and waits for a decision:
  *   y / Enter on Allow  → allow once     n / Esc / Ctrl+C → deny
  *   s → allow for this session           a → allow always (only when the card offers them)
  *   ← → Tab h l ↑ ↓     → move the selection
+ * The card counts down in its frame; when nobody answers in time it is denied, never allowed.
  * The card is erased once the answer is given (the tool line above stays), and any
  * running spinner is silenced meanwhile so the two never draw over each other.
  *
@@ -42,24 +54,30 @@ export function askPermissionDecision(
   request: PermissionRequest,
   defaultAnswer: PermissionAnswer = 'allow',
   io: { input: PermissionInput; output: PermissionOutput } = { input: process.stdin, output: process.stdout },
-  offer: PermissionOffer = {}
+  offer: PermissionOffer = {},
+  waits: PermissionWaits = {}
 ): Promise<PermissionAnswer> {
   // A panel the user has open on the real terminal (a command typed while the agent works) is finished first.
-  if (io.input !== process.stdin) return showPermissionCard(request, defaultAnswer, io, offer);
-  return exclusiveUi(() => showPermissionCard(request, defaultAnswer, io, offer));
+  if (io.input !== process.stdin) return showPermissionCard(request, defaultAnswer, io, offer, waits);
+  return exclusiveUi(() => showPermissionCard(request, defaultAnswer, io, offer, waits));
 }
 
 function showPermissionCard(
   request: PermissionRequest,
   defaultAnswer: PermissionAnswer,
   io: { input: PermissionInput; output: PermissionOutput },
-  offer: PermissionOffer
+  offer: PermissionOffer,
+  waits: PermissionWaits
 ): Promise<PermissionAnswer> {
   return new Promise((resolve) => {
     const { input, output } = io;
     const resumeSpinner = pauseSpinners();
     const cols = columnsOf(output.columns);
-    const card = clipLines(renderPermissionCard(request, cols), cols);
+    const timeoutMs = Math.max(0, waits.timeoutMs ?? PERMISSION_TIMEOUT_MS);
+    const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
+    // From the deadline, not from a tick count: a busy event loop must not make the card live longer.
+    const secondsLeft = () => (deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : 0);
+    const card = clipLines(renderPermissionCard(request, cols, deadline ? { secondsLeft: secondsLeft() } : undefined), cols);
     const order = choices(offer);
     let selected: PermissionAnswer = order.includes(defaultAnswer) ? defaultAnswer : 'deny';
 
@@ -73,10 +91,13 @@ function showPermissionCard(
 
     const redraw = () => output.write(noWrap('\r\x1b[2K' + renderPermissionChoice(selected, cols, offer)));
 
-    const finish = (answer: PermissionAnswer) => {
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const finish = (answer: PermissionAnswer, note?: string) => {
+      if (timer) { clearInterval(timer); timer = null; }
       input.off('data', onData);
       // Back to the first row of the card and wipe everything below it.
       output.write(`\r\x1b[2K${card.length > 0 ? `\x1b[${card.length}A` : ''}\r\x1b[J\x1b[?25h`);
+      if (note) output.write(note + '\n');
       if (!wasRaw) input.setRawMode?.(false);
       resumeSpinner();
       resolve(answer);
@@ -109,6 +130,29 @@ function showPermissionCard(
     };
 
     input.on('data', onData);
+
+    if (deadline) {
+      let shown = secondsLeft();
+      // A tick rewrites the first row of the card only: the frame does not blink, the choice line under
+      // the cursor is not touched, and the card is not drawn again a whole block at a time.
+      const showTimer = (left: number) => {
+        const row = clipLines(renderPermissionCard(request, cols, { secondsLeft: left }), cols)[0];
+        output.write(noWrap(`\x1b[${card.length}A\r\x1b[2K${row}\x1b[${card.length}B\r`));
+      };
+      timer = setInterval(() => {
+        const left = secondsLeft();
+        if (left <= 0) {
+          finish('deny', renderNotice('warn', `no answer in ${Math.round(timeoutMs / 1000)}s: the action was denied`, cols));
+          return;
+        }
+        if (left !== shown) {
+          shown = left;
+          showTimer(left);
+        }
+      }, 1000);
+      // The countdown must never be the reason the process stays alive.
+      timer.unref?.();
+    }
   });
 }
 

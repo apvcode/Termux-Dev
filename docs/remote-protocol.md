@@ -83,6 +83,10 @@ Session events (`e.e`): `turn_start turn_end user text reasoning tool_gen tool_s
 perm perm_done ask ask_done plan plan_done compact undone reset note system error reconnecting reconnected gone media`.
 `text`/`reasoning` carry deltas `d`. `n` rises by one per event; a gap means a lost packet: ask for `session.snapshot` again.
 
+A `perm` card is denied by the host itself when nobody answers: it carries `timeoutMs` (the whole wait, a minute by default; `0` = no
+limit) and `deadline` (the same moment on the host's clock). The phone should count from `timeoutMs` so its own clock does not matter;
+`perm_done` then says `{"answer":"deny","why":"timeout"}`, and a `session.snapshot` taken later no longer has `live.perm`.
+
 ## Pictures and files from the computer
 When the agent looks at a picture (`read_file` on an image) or hands over a file (`send_file`, which exists only in a chat that is open on a phone),
 the host emits `{"e":"media","id","name","mime","size","by":"look"|"send"}` and the chat items carry `{"k":"media",...}` right after the tool

@@ -12,6 +12,7 @@ import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { getToolSource, lastPlanReady, resetPlanReady, getTools } from '../tools/index.js';
 import { CLIConsoleGuard, buildPermissionRequest, isCredentialStore, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
+import { PERMISSION_TIMEOUT_MS } from '../permissions/timeout.js';
 import { CostLedger } from '../core/cost.js';
 import { UsageTracker } from '../core/usage.js';
 import { contextBreakdown } from '../core/context-stats.js';
@@ -62,6 +63,11 @@ export interface RuntimeOptions {
   rpc: (method: string, params: any) => Promise<any>;
   /** For tests: a fake model. */
   providerFactory?: (config: any, light?: boolean) => LLMProvider;
+  /**
+   * How long an approval card waits for the phone before it denies itself, in ms; 0 waits as long as
+   * it takes. The same minute as on the terminal, so a phone left in a pocket blocks nothing.
+   */
+  permissionTimeoutMs?: number;
 }
 
 const TOOL_RESULT_CAP = 6000;
@@ -615,17 +621,28 @@ export class SessionRuntime {
   }
 
   private askPermission(request: ReturnType<typeof buildPermissionRequest>, offer: { session?: boolean; always?: boolean }, danger: boolean, signal: AbortSignal): Promise<'allow' | 'session' | 'always' | 'deny'> {
+    const timeoutMs = Math.max(0, this.opts.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS);
     return new Promise((resolve) => {
       const id = crypto.randomBytes(4).toString('hex');
-      const ev: RtEvent = { e: 'perm', id, title: request.title, lines: request.lines.slice(0, 40), notes: request.notes ?? [], danger, offer };
+      // A phone left alone answers nothing: the card denies itself. `deadline` is on the host's clock,
+      // `timeoutMs` lets the phone count from the moment it got the card, whatever its own clock says.
+      const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : null;
+      const ev: RtEvent = { e: 'perm', id, title: request.title, lines: request.lines.slice(0, 40), notes: request.notes ?? [], danger, offer, timeoutMs, deadline };
       this.live.perm = ev;
-      const done = (answer: string) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const done = (answer: string, why?: string) => {
+        if (timer) { clearTimeout(timer); timer = null; }
         this.permWaiters.delete(id);
         this.live.perm = null;
-        this.emit({ e: 'perm_done', id, answer });
+        this.emit(why ? { e: 'perm_done', id, answer, why } : { e: 'perm_done', id, answer });
         resolve(answer === 'allow' || answer === 'session' || answer === 'always' ? (answer as any) : 'deny');
       };
       this.permWaiters.set(id, done);
+      if (deadline !== null) {
+        timer = setTimeout(() => { if (this.permWaiters.has(id)) done('deny', 'timeout'); }, timeoutMs);
+        // Waiting for a person must never be the reason the chat's process stays alive.
+        timer.unref?.();
+      }
       signal.addEventListener('abort', () => { if (this.permWaiters.has(id)) done('deny'); }, { once: true });
       this.emit(ev);
     });

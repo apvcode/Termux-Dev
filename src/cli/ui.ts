@@ -1129,11 +1129,35 @@ export interface PermissionRequest {
 
 const MAX_CARD_LINES = 10;
 
+/** How long an unanswered approval card has left, shown on the card itself. */
+export interface PermissionTimer {
+  /** Whole seconds left: the card draws `auto-deny m:ss`. */
+  secondsLeft: number;
+}
+
+/** `1:00`, `0:59`, `0:00`: four cells for the whole minute, so the frame does not shift while it counts. */
+export function formatPermissionTimer(secondsLeft: number): string {
+  if (!Number.isFinite(secondsLeft)) return '0:00';
+  const total = Math.max(0, Math.ceil(secondsLeft));
+  const minutes = Math.floor(total / 60);
+  return `${minutes}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/** Quiet while there is time, amber when it gets close, red for the last ten seconds. */
+export function permissionTimerStyle(secondsLeft: number): (s: string) => string {
+  if (secondsLeft <= 10) return palette.err;
+  if (secondsLeft <= 20) return palette.warn;
+  return palette.accent;
+}
+
 /** The approval card: what will run, in a frame coloured by how risky it is. */
-export function renderPermissionCard(req: PermissionRequest, cols: number): string[] {
+export function renderPermissionCard(req: PermissionRequest, cols: number, timer?: PermissionTimer): string[] {
   const color = req.danger ? palette.err : palette.warn;
   const label = req.danger ? '✖ dangerous' : '▲ permission';
   const W = frameWidth(cols);
+  // `auto-deny 0:58`: the only thing on the card that moves while it waits.
+  const timerText = timer ? `auto-deny ${formatPermissionTimer(timer.secondsLeft)}` : '';
+  const timerColor = timer ? permissionTimerStyle(timer.secondsLeft) : palette.accent;
 
   const all = req.lines.flatMap((l) => l.replace(/\r/g, '').replace(/\t/g, '  ').split('\n'));
   while (all.length && all[all.length - 1].trim() === '') all.pop();
@@ -1143,7 +1167,19 @@ export function renderPermissionCard(req: PermissionRequest, cols: number): stri
   const notes = (req.notes ?? []).map((n) => `  ${palette.warn('!')} ${palette.warn(truncateWidth(n, Math.max(8, W - 5)))}`);
 
   if (isCompact(cols)) {
-    const rows = [` ${color(palette.bold(label))} ${palette.faint('·')} ${palette.text(truncateWidth(req.title, Math.max(6, W - displayWidth(label) - 5)))}`];
+    // The title row carries the countdown at its right edge. A screen too narrow for both keeps
+    // the title: the card is still denied on time, only the number is not drawn.
+    const lead = ` ${color(palette.bold(label))} ${palette.faint('·')}`;
+    const base = W - displayWidth(lead) - 1;
+    const room = base - (timerText ? displayWidth(timerText) + 1 : 0);
+    const withTimer = !!timerText && room >= 4;
+    const titleRoom = Math.max(0, withTimer ? room : base);
+    let head = lead + (titleRoom > 0 ? ` ${palette.text(truncateWidth(req.title, titleRoom))}` : '');
+    if (withTimer) {
+      const gap = Math.max(1, W - displayWidth(head) - displayWidth(timerText));
+      head += ' '.repeat(gap) + timerColor(timerText);
+    }
+    const rows = [head];
     for (const l of shown) rows.push('  ' + palette.text(truncateWidth(l, W - 3)));
     if (hidden > 0) rows.push('  ' + palette.faint(`… +${hidden} more line${hidden === 1 ? '' : 's'}`));
     return [...rows, ...notes];
@@ -1151,8 +1187,13 @@ export function renderPermissionCard(req: PermissionRequest, cols: number): stri
 
   const inner = W - 4;
   const border = frameBorder();
-  const titleSeg = ` ${color(palette.bold(label))} ${palette.faint('·')} ${palette.text(truncateWidth(req.title, Math.max(6, inner - displayWidth(label) - 6)))} `;
-  const top = color(border.tl + border.h) + titleSeg + color(ruleCells(border.h, Math.max(0, W - 4 - displayWidth(titleSeg)))) + color(border.h + border.tr);
+  // The countdown sits between the rule and the top-right corner: `── auto-deny 0:58 ─╮`.
+  const timerCells = timerText ? displayWidth(timerText) + 2 : 0;
+  const titleSeg = ` ${color(palette.bold(label))} ${palette.faint('·')} ${palette.text(truncateWidth(req.title, Math.max(6, inner - displayWidth(label) - 6 - timerCells)))} `;
+  const timerSeg = timerText ? ` ${timerColor(timerText)} ` : '';
+  const top = color(border.tl + border.h) + titleSeg
+    + color(ruleCells(border.h, Math.max(0, W - 4 - displayWidth(titleSeg) - timerCells)))
+    + timerSeg + color(border.h + border.tr);
   const row = (content: string) => color(border.v) + ' ' + padEndWidth(content, inner) + ' ' + color(border.v);
   const rows = shown.map((l) => row(palette.text(truncateWidth(l, inner))));
   if (hidden > 0) rows.push(row(palette.faint(`… +${hidden} more line${hidden === 1 ? '' : 's'}`)));

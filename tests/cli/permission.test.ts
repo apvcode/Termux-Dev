@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import os from 'os';
 import path from 'path';
-import { askPermission } from '../../src/cli/permission.js';
+import { askPermission, askPermissionDecision } from '../../src/cli/permission.js';
 import { buildPermissionRequest } from '../../src/permissions/guard.js';
 import {
   UiSpinner,
+  formatPermissionTimer,
+  palette,
   pauseSpinners,
+  permissionTimerStyle,
   renderPermissionCard,
   renderPermissionChoice,
 } from '../../src/cli/ui.js';
@@ -69,6 +72,71 @@ describe('permission card', () => {
     expect(plain(renderPermissionChoice('deny', 80))).toBe(' ❯ ○ Allow   ● Deny   y/n · ←→ · enter');
     expect(plain(renderPermissionChoice('allow', 40))).toBe(' ❯ ● Allow   ○ Deny');
   });
+
+  it('draws no countdown unless it is given one', () => {
+    expect(plain(renderPermissionCard(bash, 80)).join('\n')).not.toContain('auto-deny');
+    expect(plain(renderPermissionCard(bash, 40)).join('\n')).not.toContain('auto-deny');
+  });
+});
+
+describe('the countdown on the card', () => {
+  const card = (cols: number, secondsLeft?: number, request = { title: 'bash', lines: ['npm test'] }) =>
+    plain(renderPermissionCard(request, cols, secondsLeft === undefined ? undefined : { secondsLeft }));
+
+  it('counts in m:ss, four cells for the whole minute, so the frame never shifts', () => {
+    expect(formatPermissionTimer(60)).toBe('1:00');
+    expect(formatPermissionTimer(59)).toBe('0:59');
+    expect(formatPermissionTimer(9)).toBe('0:09');
+    expect(formatPermissionTimer(0)).toBe('0:00');
+    expect(formatPermissionTimer(-4)).toBe('0:00');
+    expect(formatPermissionTimer(1.2)).toBe('0:02');   // a moment left is still more than nothing
+    expect(formatPermissionTimer(Number.NaN)).toBe('0:00');
+    for (const s of [60, 59, 9, 0]) expect(displayWidth(formatPermissionTimer(s))).toBe(4);
+  });
+
+  it('goes quiet, then amber, then red as the time runs out', () => {
+    expect(permissionTimerStyle(60)).toBe(palette.accent);
+    expect(permissionTimerStyle(21)).toBe(palette.accent);
+    expect(permissionTimerStyle(20)).toBe(palette.warn);
+    expect(permissionTimerStyle(11)).toBe(palette.warn);
+    expect(permissionTimerStyle(10)).toBe(palette.err);
+    expect(permissionTimerStyle(0)).toBe(palette.err);
+  });
+
+  it('sits in the top-right corner of the frame', () => {
+    const lines = card(80, 60);
+    expect(lines[0]).toMatch(/── auto-deny 1:00 ─╮$/);
+    expect(lines[0].startsWith('╭─ ▲ permission · bash ')).toBe(true);
+    expect(displayWidth(lines[0])).toBe(79);
+  });
+
+  it('keeps every row the same width at any size and any second', () => {
+    const framed = { title: 'bash', lines: ['npm install && npm test'] };
+    const withNote = { ...framed, notes: ['outside the project folder'] };
+    for (const cols of [26, 30, 34, 40, 59, 60, 61, 80, 200]) {
+      for (const secondsLeft of [60, 20, 9, 0]) {
+        for (const row of card(cols, secondsLeft, withNote)) {
+          expect(displayWidth(row), `cols=${cols} ${secondsLeft}s`).toBeLessThanOrEqual(cols - 1);
+        }
+        // The frame is a rectangle; the warnings under it are shorter and stay as they are.
+        if (cols >= 60) expect(new Set(card(cols, secondsLeft, framed).map((r) => displayWidth(r))).size, `cols=${cols}`).toBe(1);
+      }
+    }
+  });
+
+  it('cuts a long title instead of pushing the countdown out of the frame', () => {
+    const lines = card(60, 42, { title: 'mcp__a_very_long_server_name__and_its_tool', lines: ['x'] });
+    expect(lines[0]).toContain('auto-deny 0:42');
+    expect(lines[0]).toContain('…');
+    expect(displayWidth(lines[0])).toBe(59);
+  });
+
+  it('right-aligns the countdown on the title row of a phone card, and drops it when there is no room', () => {
+    const phone = card(40, 60);
+    expect(phone[0]).toBe(' ▲ permission · bash     auto-deny 1:00');
+    expect(displayWidth(phone[0])).toBe(39);
+    expect(card(30, 60)[0]).toBe(' ▲ permission · bash');   // the title stays, only the number goes
+  });
 });
 
 describe('buildPermissionRequest', () => {
@@ -119,8 +187,8 @@ describe('askPermission', () => {
 
   beforeEach(() => { input = new FakeInput(); written = []; });
 
-  it('draws the card and the choice, hiding the cursor', () => {
-    void ask();
+  it('draws the card and the choice, hiding the cursor', async () => {
+    const answer = ask();
     const screen = written.join('');
     // The card is drawn with autowrap off: a row a cell too wide is cut instead of taking two rows.
     expect(screen.startsWith('\x1b[?7l\x1b[?25l')).toBe(true);
@@ -128,6 +196,9 @@ describe('askPermission', () => {
     expect(stripAnsi(screen)).toContain('● Allow');
     expect(input.listenerCount('data')).toBe(1);
     expect(input.modes).toEqual([true]);
+    // The card counts down now: a card left open would keep a timer writing into the next test's screen.
+    press('n');
+    await answer;
   });
 
   it.each([
@@ -159,13 +230,15 @@ describe('askPermission', () => {
     expect(await twice).toBe(true);
   });
 
-  it('redraws only the choice line when the selection changes', () => {
-    void ask();
+  it('redraws only the choice line when the selection changes', async () => {
+    const answer = ask();
     const before = written.length;
     press('\x1b[C');
     expect(written.length).toBe(before + 1);
     expect(written[before].startsWith('\x1b[?7l\r\x1b[2K')).toBe(true);
     expect(stripAnsi(written[before])).toContain('● Deny');
+    press('n');
+    await answer;
   });
 
   it('takes the first decisive key when several arrive together', async () => {
@@ -179,12 +252,14 @@ describe('askPermission', () => {
     expect(input.listenerCount('data')).toBe(0);
   });
 
-  it('ignores other keys', () => {
-    void ask();
+  it('ignores other keys', async () => {
+    const answer = ask();
     const before = written.length;
     press('x'); press('5'); press('\x1b[3~');
     expect(written.length).toBe(before);
     expect(input.listenerCount('data')).toBe(1);
+    press('n');
+    await answer;
   });
 
   it('erases the card when done, shows the cursor and detaches', async () => {
@@ -208,6 +283,92 @@ describe('askPermission', () => {
     press('n');
     await second;
     expect(input.isRaw).toBe(true);
+  });
+});
+
+describe('the countdown of an unanswered card', () => {
+  class FakeInput extends EventEmitter {
+    isRaw = false;
+    setRawMode(mode: boolean) { this.isRaw = mode; }
+    resume() {}
+  }
+  let input: FakeInput;
+  let written: string[];
+  const output = { columns: 80, write: (c: string) => { written.push(c); return true; } };
+  const request = { title: 'bash', lines: ['echo hi'] };
+  const ask = (timeoutMs?: number) => askPermissionDecision(
+    request,
+    'allow',
+    { input: input as any, output },
+    {},
+    timeoutMs === undefined ? {} : { timeoutMs }
+  );
+  const screen = () => stripAnsi(written.join(''));
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    input = new FakeInput();
+    written = [];
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('waits a minute by default and ticks once a second on the title row only', async () => {
+    const answer = ask();
+    expect(screen()).toContain('auto-deny 1:00');
+    const rows = renderPermissionCard(request, 80, { secondsLeft: 60 }).length;
+
+    vi.advanceTimersByTime(1000);
+    const tick = written[written.length - 1];
+    // Up to the first row and back down to the choice, and the line erased is the title row, not the choice:
+    // erasing where the cursor stands would wipe "Allow / Deny" and never draw it again.
+    expect(tick.startsWith(`\x1b[?7l\x1b[${rows}A\r\x1b[2K`)).toBe(true);
+    expect(tick.endsWith(`\x1b[${rows}B\r\x1b[?7h`)).toBe(true);
+    expect(tick).not.toMatch(/\r\x1b\[2K\x1b\[\d+A/);
+    expect(stripAnsi(tick)).toContain('auto-deny 0:59');
+    expect(input.listenerCount('data')).toBe(1);                    // keys still work while it counts
+
+    let settled: string | null = null;
+    void answer.then((v) => (settled = v));
+    vi.advanceTimersByTime(58_000);                                 // 59 s: still waiting
+    await Promise.resolve();
+    expect(settled).toBeNull();
+
+    vi.advanceTimersByTime(1000);
+    expect(await answer).toBe('deny');
+  });
+
+  it('denies when the time is up: the card goes, a line stays, the keys are let go', async () => {
+    const answer = ask(3000);
+    vi.advanceTimersByTime(3000);
+    expect(await answer).toBe('deny');
+    expect(stripAnsi(written[written.length - 1])).toBe('  ! no answer in 3s: the action was denied\n');
+    expect(input.listenerCount('data')).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);                             // nothing is left running
+    const after = written.length;
+    vi.advanceTimersByTime(60_000);
+    expect(written.length).toBe(after);                             // drawn once, erased, and then silence
+  });
+
+  it('a key on the fifth second stops the clock', async () => {
+    const answer = ask();
+    vi.advanceTimersByTime(5000);
+    input.emit('data', Buffer.from('y'));
+    expect(await answer).toBe('allow');
+    expect(vi.getTimerCount()).toBe(0);
+    const after = written.length;
+    vi.advanceTimersByTime(120_000);
+    expect(written.length).toBe(after);
+    expect(screen()).not.toContain('no answer in');
+  });
+
+  it('timeoutMs: 0 waits as long as it takes, as before', async () => {
+    const answer = ask(0);
+    expect(screen()).not.toContain('auto-deny');
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(10 * 60_000);
+    input.emit('data', Buffer.from('n'));
+    expect(await answer).toBe('deny');
+    expect(screen()).not.toContain('no answer in');
   });
 });
 

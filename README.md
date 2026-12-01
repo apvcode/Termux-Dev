@@ -434,6 +434,7 @@ Colours are exact on terminals with truecolor support (`COLORTERM=truecolor`); o
 
 - **Cost limit.** `/settings` → `Cost limit` (or `"maxCostPerSession": 5` in `~/.devxrc.json`, USD). At 80% devx warns you; at the limit it stops the task, and before the next message it asks whether to spend more (continuing raises the limit of that session only).
 - **Allowed without asking.** On an approval card, `Session` allows a command (by program and subcommand, like `npm test`) or an MCP tool until you close devx; `Always` keeps it in `~/.devxrc.json` (`bashAllowlist`, `allowedTools`). Dangerous commands, reads of secrets, chains (`&&`, `;`, `|`) and redirections are never remembered. `/permissions` lists it, `/permissions clear` removes it.
+- **A card left alone says no.** An approval card counts down a minute (`auto-deny 0:58` in its frame); when nobody answers, the card is erased and the action is denied, never allowed, and the chat keeps `no answer in 60s: the action was denied`. The card on the phone waits the same minute.
 - **Hooks.** Commands run around the tools of the agent, set in `~/.devxrc.json`:
 
   ```json

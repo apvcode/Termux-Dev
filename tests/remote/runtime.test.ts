@@ -96,6 +96,43 @@ describe('session runtime', () => {
     expect(events.find((e) => e.e === 'tool_end').result).toContain('denied');
   });
 
+  it('denies a card the phone never answered when its minute is cut short in a test', async () => {
+    const call = { id: 'c1', name: 'bash', arguments: { command: 'echo too-late' } };
+    const { rt, events, waitFor } = await make(scripted([
+      () => ({ content: '', toolCalls: [call], usage }),
+      (req) => ({ content: 'saw: ' + req.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('|'), usage }),
+    ]), { permissionTimeoutMs: 40 });
+    await rt.send('x');
+    const perm = await waitFor((e) => e.e === 'perm');
+    // The phone counts from timeoutMs (its clock is not the host's) and gets the host's deadline as well.
+    expect(perm.timeoutMs).toBe(40);
+    expect(perm.deadline).toBeGreaterThan(Date.now() - 1000);
+    const done = await waitFor((e) => e.e === 'perm_done');
+    expect(done).toMatchObject({ id: perm.id, answer: 'deny', why: 'timeout' });
+    expect((rt.snapshot() as any).live?.perm ?? null).toBeNull();   // a phone that opens the chat now sees no card
+    await waitFor((e) => e.e === 'turn_end');
+    expect(events.find((e) => e.e === 'tool_end').result).toContain('denied');
+    // A phone that wakes up and answers now changes nothing.
+    expect(rt.answerPermission(perm.id, 'allow')).toBe(false);
+  });
+
+  it('an answer before the deadline stops the clock', async () => {
+    const call = { id: 'c1', name: 'bash', arguments: { command: 'echo in-time' } };
+    const { rt, events, waitFor } = await make(scripted([
+      () => ({ content: '', toolCalls: [call], usage }),
+      () => ({ content: 'done', usage }),
+    ]), { permissionTimeoutMs: 150 });
+    await rt.send('x');
+    const perm = await waitFor((e) => e.e === 'perm');
+    expect(rt.answerPermission(perm.id, 'allow')).toBe(true);
+    await waitFor((e) => e.e === 'turn_end');
+    await new Promise((r) => setTimeout(r, 250));
+    const done = events.filter((e) => e.e === 'perm_done');
+    expect(done).toHaveLength(1);
+    expect(done[0].why).toBeUndefined();
+    expect(done[0].answer).toBe('allow');
+  });
+
   it('stops a turn that waits for an answer', async () => {
     const call = { id: 'c1', name: 'bash', arguments: { command: 'echo never' } };
     const { rt, events, waitFor } = await make(scripted([() => ({ content: '', toolCalls: [call], usage })]));

@@ -434,6 +434,7 @@ Farben sind auf Terminals mit Truecolor-Unterstützung exakt (`COLORTERM=truecol
 
 - **Kostenlimit.** `/settings` → `Cost limit` (oder `"maxCostPerSession": 5` in `~/.devxrc.json`, USD). Bei 80 % warnt devx; am Limit stoppt es die Aufgabe, und vor der nächsten Nachricht fragt es, ob mehr ausgegeben werden soll (Weitermachen erhöht nur das Limit dieser Sitzung).
 - **Ohne Rückfrage erlaubt.** Auf einer Freigabekarte erlaubt `Session` einen Befehl (nach Programm und Unterbefehl, etwa `npm test`) oder ein MCP-Werkzeug, bis du devx schließt; `Always` behält es in `~/.devxrc.json` (`bashAllowlist`, `allowedTools`). Gefährliche Befehle, das Lesen von Geheimnissen, Ketten (`&&`, `;`, `|`) und Umleitungen werden nie gemerkt. `/permissions` listet es auf, `/permissions clear` entfernt es.
+- **Eine Karte ohne Antwort sagt Nein.** Eine Freigabekarte zählt eine Minute herunter (`auto-deny 0:58` im Rahmen); antwortet niemand, wird die Karte gelöscht, die Aktion abgelehnt (erlaubt wird sie nie) und im Chat bleibt `no answer in 60s: the action was denied` stehen. Die Karte in der App wartet dieselbe Minute.
 - **Hooks.** Befehle, die um die Werkzeuge des Agenten herum laufen, gesetzt in `~/.devxrc.json`:
 
   ```json
