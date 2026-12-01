@@ -102,6 +102,12 @@ export function windowsPowerShell(env: NodeJS.ProcessEnv = process.env): string 
  */
 const PS_FLAGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'];
 const PS_UTF8 = '[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Console]::OutputEncoding;';
+/**
+ * PowerShell ends a `-Command` run with 1 whenever the last command failed, whatever that command returned: a script
+ * that exited with 7 is reported as 1, and the model is told the wrong thing. The last exit code of a native command
+ * is passed on as it is; when no native command ran (`$LASTEXITCODE` is empty), PowerShell's own code stays.
+ */
+const PS_EXIT = '; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }';
 
 /** How a command written by the model is started on this platform. */
 export function shellInvocation(
@@ -110,7 +116,7 @@ export function shellInvocation(
   env: NodeJS.ProcessEnv = process.env
 ): ShellInvocation {
   if (platform === 'win32') {
-    return { file: windowsPowerShell(env), args: [...PS_FLAGS, PS_UTF8 + command], windowsHide: true };
+    return { file: windowsPowerShell(env), args: [...PS_FLAGS, PS_UTF8 + command + PS_EXIT], windowsHide: true };
   }
   return { file: command, args: [], shell: true };
 }
@@ -237,10 +243,10 @@ export const bashTool: Tool = {
   name: 'bash',
   definition: {
     name: 'bash',
-    // The system prompt spells out what PowerShell means on Windows (see prompts/builder.ts); the description names
-    // the shell and nothing more, because the prompt goes with every request and has little room left.
+    // A tool description is not part of the system prompt, so this line may say what the prompt has no room for.
     description:
       `Execute a ${shellName()} command. stdin is closed (no interactive input). ` +
+      (process.platform === 'win32' ? `This is PowerShell, not bash: 2>/dev/null, heredocs and $(...) do not work. ` : '') +
       `Commands are stopped after ${DEFAULT_TIMEOUT_SECONDS}s by default; ` +
       `for long builds/installs pass "timeout_seconds" (max ${MAX_TIMEOUT_SECONDS}). ` +
       `Very long output is shortened in the middle, the end is always kept.`,
