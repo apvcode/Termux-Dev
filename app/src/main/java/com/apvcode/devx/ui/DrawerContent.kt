@@ -404,7 +404,7 @@ private fun LibraryButton(count: Int, onClick: () -> Unit, modifier: Modifier = 
         modifier.fillMaxWidth().pressable(scaleTo = 0.97f, onClick = onClick).glass(CircleShape).padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(DevxIcons.Paperclip, null, tint = DevxColors.TextSecondary, modifier = Modifier.size(22.dp))
+        Icon(DevxIcons.Library, null, tint = DevxColors.TextSecondary, modifier = Modifier.size(22.dp))
         Text(stringResource(R.string.library_title), style = DevxType.Body, color = DevxColors.TextSecondary, modifier = Modifier.weight(1f))
         if (count > 0) Text("$count", style = DevxType.Caption, color = DevxColors.TextDisabled)
     }

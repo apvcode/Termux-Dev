@@ -190,7 +190,7 @@ fun LibraryScreen(
         }
         if (shown.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth().padding(40.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(64.dp).clip(CircleShape).background(DevxColors.Card), contentAlignment = Alignment.Center) { Icon(DevxIcons.Paperclip, null, tint = DevxColors.TextPrimary, modifier = Modifier.size(28.dp)) }
+                Box(Modifier.size(64.dp).clip(CircleShape).background(DevxColors.Card), contentAlignment = Alignment.Center) { Icon(DevxIcons.Library, null, tint = DevxColors.TextPrimary, modifier = Modifier.size(28.dp)) }
                 Text(stringResource(if (all.isEmpty()) R.string.library_empty else R.string.library_nothing), style = DevxType.Body, color = DevxColors.TextSecondary, textAlign = TextAlign.Center)
             }
         } else {

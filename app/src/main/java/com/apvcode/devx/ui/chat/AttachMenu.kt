@@ -135,7 +135,7 @@ fun AttachMenu(
                 MenuItem(0, DevxIcons.Camera, stringResource(R.string.attach_camera), onCamera)
                 MenuItem(1, DevxIcons.Photo, stringResource(R.string.attach_photo), onPhotos)
                 MenuItem(2, DevxIcons.FilePlus, stringResource(R.string.attach_file), onFiles)
-                onLibrary?.let { MenuItem(3, DevxIcons.Paperclip, stringResource(R.string.library_title), it) }
+                onLibrary?.let { MenuItem(3, DevxIcons.Library, stringResource(R.string.library_title), it) }
             }
         }
     }

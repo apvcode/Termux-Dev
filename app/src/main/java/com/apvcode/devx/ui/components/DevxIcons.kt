@@ -124,6 +124,8 @@ object DevxIcons {
 
     val BrandGithub: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ic_brand_github)
     val Book: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ic_book)
+    /** The library: every file ever attached, and the files the assistant made. */
+    val Library: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ic_library)
     val Sitemap: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ic_sitemap)
     val Fingerprint: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ic_fingerprint)
     val Backspace: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ic_backspace)
