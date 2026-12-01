@@ -179,7 +179,15 @@ export class SessionManager {
         return;
       }
       if (messages.length === this.captured) {
-        await this.writeMeta();
+        // Only the fields around the messages moved (the cost of the last request). A line that
+        // failed halfway would take the next message with it, so the whole chat is written next.
+        try {
+          await this.writeMeta();
+        } catch {
+          this.gen = 0;
+          this.captured = 0;
+          this.lastMeta = '';
+        }
         return;
       }
 
@@ -192,20 +200,30 @@ export class SessionManager {
         return;
       }
 
-      await ensureSecureDir(sessionsRoot()).catch(() => undefined);
-      // Pictures go to their files as they would in the snapshot: the journal keeps their names,
-      // not a copy of the bytes.
-      const tail = await externalizeImages(messages.slice(this.captured), imagesDirFor(sessionsRoot(), this.currentSession.id), this.media);
-      let appended = false;
-      for (const message of tail.messages) {
-        await appendJournalMessage(this.journalFile, this.gen, message);
-        appended = true;
+      try {
+        await ensureSecureDir(sessionsRoot()).catch(() => undefined);
+        // Pictures go to their files as they would in the snapshot: the journal keeps their names,
+        // not a copy of the bytes.
+        const tail = await externalizeImages(messages.slice(this.captured), imagesDirFor(sessionsRoot(), this.currentSession.id), this.media);
+        for (const message of tail.messages) {
+          await appendJournalMessage(this.journalFile, this.gen, message);
+          // After each line: a write that failed halfway must not be retried from before it, or
+          // the chat comes back with the messages the journal already has twice.
+          this.captured++;
+        }
+        await this.writeMeta();
+        // The message that just arrived is worth the few milliseconds of a sync: a power cut after
+        // this returns does not take it away.
+        if (tail.messages.length > 0) await syncJournal(this.journalFile);
+      } catch (err) {
+        // A line that stopped halfway has no newline: the line appended after it would be read as
+        // part of it and both would be lost. The whole chat goes to disk on the next capture,
+        // which cuts the journal and starts a generation that says what the snapshot has.
+        this.gen = 0;
+        this.captured = 0;
+        this.lastMeta = '';
+        throw err;
       }
-      this.captured = messages.length;
-      await this.writeMeta();
-      // The message that just arrived is worth the few milliseconds of a sync: a power cut after
-      // this returns does not take it away.
-      if (appended) await syncJournal(this.journalFile);
     });
     this.chain = run.catch(() => undefined);
     return run;
@@ -335,7 +353,7 @@ export class SessionManager {
           // The messages of the turn that is running are in the journal, not in the snapshot.
           const journal = await readJournal(journalPathFor(sessionsRoot(), sess.id));
           sess.messages = mergeJournal(sess, journal);
-          applyJournalMeta(sess, journal.meta);
+          if (journalContinues(sess, journal)) applyJournalMeta(sess, journal.meta);
           seen.add(sess.id);
           sessions.push(sess);
         } catch {}
@@ -373,7 +391,7 @@ export class SessionManager {
     let session = await SessionManager.readSnapshot(filePath);
     if (session) {
       session.messages = mergeJournal(session, journal);
-      applyJournalMeta(session, journal.meta);
+      if (journalContinues(session, journal)) applyJournalMeta(session, journal.meta);
     } else {
       // No snapshot, or one that cannot be read: the journal still says what the chat was.
       session = sessionFromJournal(sessionId, journal);
@@ -391,15 +409,19 @@ export class SessionManager {
     try {
       // A chat whose snapshot is gone lives on in its journal (listSessions offers it), so the
       // journal counts as the chat: deleting it is a deletion that worked.
-      const hadJournal = fsSync.existsSync(journalPathFor(sessionsRoot(), sessionId));
-      await fs.rm(imagesDirFor(sessionsRoot(), sessionId), { recursive: true, force: true }).catch(() => {});
-      await deleteJournal(journalPathFor(sessionsRoot(), sessionId));
-      await fs.rm(backupPathFor(filePath), { force: true }).catch(() => {});
+      const journalFile = journalPathFor(sessionsRoot(), sessionId);
+      const hadJournal = fsSync.existsSync(journalFile);
+      // The chat itself first. A snapshot that cannot be removed (another program holds it) must
+      // not leave a chat that lost its pictures and the turn that was running in it.
+      let deleted = false;
       if (fsSync.existsSync(filePath)) {
         await fs.unlink(filePath);
-        return true;
+        deleted = true;
       }
-      return hadJournal;
+      await fs.rm(backupPathFor(filePath), { force: true }).catch(() => {});
+      await deleteJournal(journalFile);
+      await fs.rm(imagesDirFor(sessionsRoot(), sessionId), { recursive: true, force: true }).catch(() => {});
+      return deleted || hadJournal;
     } catch {
       return false;
     }
@@ -442,6 +464,16 @@ export class SessionManager {
     this.gen = session.journalGen ?? 0;
     this.lastMeta = '';
   }
+}
+
+/**
+ * True when the journal belongs to this snapshot: the snapshot names its generation. A journal of
+ * another generation is the one from before the snapshot (a crash between the snapshot and the cut
+ * of the journal left it): it holds messages the snapshot already has and fields that are older,
+ * so it must not be laid over it.
+ */
+function journalContinues(session: { journalGen?: number }, journal: { gen: number }): boolean {
+  return journal.gen !== 0 && session.journalGen === journal.gen;
 }
 
 /**

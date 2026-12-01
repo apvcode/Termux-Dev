@@ -241,6 +241,22 @@ describe('the journal of a chat', () => {
     expect((await SessionManager.listSessions()).map((s) => s.id)).not.toContain(id);
   });
 
+  it('does not lay the fields of an older journal over the snapshot that replaced it', async () => {
+    const m = new SessionManager('model', false);
+    const id = m.getSession().id;
+    await m.save([user('a')], 0.1, 'model', false, false);
+
+    // A crash between the snapshot and the cut of the journal: the snapshot names generation 2,
+    // the journal on the disk is still the one of generation 1, with the cost of that turn.
+    const snapshot = await snapshotOf(id);
+    snapshot.journalGen = 2;
+    snapshot.totalCost = 0.5;
+    await fs.writeFile(path.join(sessionsDir(), `${id}.json`), JSON.stringify(snapshot));
+
+    expect((await SessionManager.loadSession(id))?.totalCost).toBe(0.5);
+    expect((await SessionManager.listSessions())[0].totalCost).toBe(0.5);
+  });
+
   it('does not grow when nothing changed', async () => {
     const m = new SessionManager('model', false);
     const id = m.getSession().id;
