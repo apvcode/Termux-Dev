@@ -146,10 +146,32 @@ export async function appendJournalMeta(file: string, gen: number, meta: Journal
 export async function syncJournal(file: string): Promise<void> {
   let handle: FileHandle | null = null;
   try {
-    handle = await fs.open(file, 'a');
+    // 'r+': write access is what fsync needs on Windows, and a journal that is not there is not
+    // worth creating just to sync it.
+    handle = await fs.open(file, 'r+');
     await handle.sync();
   } catch {
     // No journal (nothing was appended yet) or a file system that cannot sync it: nothing to do.
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+/**
+ * The generation of the first line of a journal, or null when it has none. Read on its own so that a
+ * chat can ask "does the journal on the disk belong to this snapshot?" without reading it all.
+ */
+export async function journalHeaderGen(file: string): Promise<number | null> {
+  let handle: FileHandle | null = null;
+  try {
+    handle = await fs.open(file, 'r');
+    const buffer = Buffer.alloc(2048);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const first = buffer.subarray(0, bytesRead).toString('utf8').split('\n')[0];
+    const entry = JSON.parse(first);
+    return entry?.k === 'h' && typeof entry.g === 'number' ? entry.g : null;
+  } catch {
+    return null;
   } finally {
     await handle?.close().catch(() => undefined);
   }

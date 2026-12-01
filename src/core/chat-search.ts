@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import type { ChatSession } from './session.js';
 import { SessionManager, sessionsDir } from './session.js';
+import { journalPathFor, mergeJournal, readJournal } from './session-journal.js';
 
 /**
  * Search in the chats devx saved (`~/.devx/sessions`). Only what people said is indexed: the messages
@@ -124,9 +125,13 @@ export function indexSession(session: ChatSession): ChatIndexEntry {
   };
 }
 
-const cache = new Map<string, { mtimeMs: number; size: number; entry: ChatIndexEntry | null }>();
+const cache = new Map<string, { stamp: string; entry: ChatIndexEntry | null }>();
 
-/** All saved chats, the newest first. A chat that did not change since the last search is not read again. */
+/**
+ * All saved chats, the newest first. A chat that did not change since the last search is not read
+ * again; the journal next to it counts as a change (the running turn is in there, not in the
+ * snapshot), so a chat that is being written is found as well.
+ */
 export async function loadChatIndex(): Promise<ChatIndexEntry[]> {
   const dir = sessionsDir();
   let files: string[];
@@ -141,11 +146,18 @@ export async function loadChatIndex(): Promise<ChatIndexEntry[]> {
     const full = path.join(dir, file);
     seen.add(full);
     try {
-      const st = await fs.stat(full);
+      const journalFile = journalPathFor(dir, file.slice(0, -'.json'.length));
+      const [st, journalStat] = await Promise.all([fs.stat(full), fs.stat(journalFile).catch(() => null)]);
+      const stamp = `${st.mtimeMs}:${st.size}:${journalStat?.mtimeMs ?? 0}:${journalStat?.size ?? 0}`;
       let hit = cache.get(full);
-      if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) {
+      if (!hit || hit.stamp !== stamp) {
         const parsed = JSON.parse(await fs.readFile(full, 'utf8')) as ChatSession;
-        hit = { mtimeMs: st.mtimeMs, size: st.size, entry: parsed && parsed.id && Array.isArray(parsed.messages) ? indexSession(parsed) : null };
+        if (!parsed || !parsed.id || !Array.isArray(parsed.messages)) {
+          hit = { stamp, entry: null };
+        } else {
+          parsed.messages = mergeJournal(parsed, await readJournal(journalFile));
+          hit = { stamp, entry: indexSession(parsed) };
+        }
         cache.set(full, hit);
       }
       if (hit.entry && hit.entry.messageCount > 0) entries.push(hit.entry);

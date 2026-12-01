@@ -10,6 +10,7 @@ import {
   appendJournalMessage,
   appendJournalMeta,
   deleteJournal,
+  journalHeaderGen,
   journalPathFor,
   mergeJournal,
   readJournal,
@@ -182,6 +183,15 @@ export class SessionManager {
         return;
       }
 
+      // A journal whose header is another generation (or gone: deleted by hand, restored from a
+      // backup) would take the lines we are about to append and drop them on reading, because they
+      // carry a generation it does not know. The whole chat goes to disk instead. Two kilobytes are
+      // read for this, against the whole chat being written when it is wrong.
+      if ((await journalHeaderGen(this.journalFile)) !== this.gen) {
+        await this.writeSnapshot(messages);
+        return;
+      }
+
       await ensureSecureDir(sessionsRoot()).catch(() => undefined);
       // Pictures go to their files as they would in the snapshot: the journal keeps their names,
       // not a copy of the bytes.
@@ -216,8 +226,9 @@ export class SessionManager {
     if (this.gen === 0) return;
     const key = this.metaKey();
     if (key === this.lastMeta) return;
-    this.lastMeta = key;
     await appendJournalMeta(this.journalFile, this.gen, this.journalMeta());
+    // After the line is in the file: a write that failed must be tried again by the next capture.
+    this.lastMeta = key;
   }
 
   /** Makes sure the journal is on the disk (called at the end of a turn and when the window closes). */
@@ -273,14 +284,38 @@ export class SessionManager {
     }
 
     this.gen = nextGen;
-    await resetJournal(this.journalFile, nextGen, stored.messages.length, this.journalMeta()).catch(() => undefined);
-    this.lastMeta = this.metaKey();
     this.captured = stored.messages.length;
+    try {
+      await resetJournal(this.journalFile, nextGen, stored.messages.length, this.journalMeta());
+      this.lastMeta = this.metaKey();
+    } catch {
+      // The journal could not be cut (a full disk, a locked file): the snapshot on disk is complete,
+      // and the next capture writes the whole chat again instead of appending lines into a journal
+      // whose header still belongs to the generation before.
+      this.gen = 0;
+      this.captured = 0;
+      this.lastMeta = '';
+    }
 
     await pruneImages(imagesDir, stored.used);
   }
 
   // ───────────────────────────── reading ─────────────────────────────
+
+  /**
+   * The snapshot of a chat, or the copy before it when the snapshot itself is unreadable (a disk that
+   * failed during the write): the chat is worth more than the turn that was in it.
+   */
+  private static async readSnapshot(filePath: string): Promise<ChatSession | null> {
+    for (const candidate of [filePath, backupPathFor(filePath)]) {
+      if (!fsSync.existsSync(candidate)) continue;
+      try {
+        const parsed = JSON.parse(await fs.readFile(candidate, 'utf8')) as ChatSession;
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch {}
+    }
+    return null;
+  }
 
   public static async listSessions(): Promise<ChatSession[]> {
     if (!fsSync.existsSync(sessionsRoot())) {
@@ -291,17 +326,29 @@ export class SessionManager {
       const files = await fs.readdir(sessionsRoot());
       const jsonFiles = files.filter(f => f.endsWith('.json'));
       const sessions: ChatSession[] = [];
+      const seen = new Set<string>();
 
       for (const file of jsonFiles) {
         try {
-          const content = await fs.readFile(path.join(sessionsRoot(), file), 'utf8');
-          const sess = JSON.parse(content) as ChatSession;
-          if (!sess.id || !sess.messages) continue;
+          const sess = await SessionManager.readSnapshot(path.join(sessionsRoot(), file));
+          if (!sess?.id || !Array.isArray(sess.messages)) continue;
           // The messages of the turn that is running are in the journal, not in the snapshot.
           const journal = await readJournal(journalPathFor(sessionsRoot(), sess.id));
           sess.messages = mergeJournal(sess, journal);
           applyJournalMeta(sess, journal.meta);
+          seen.add(sess.id);
           sessions.push(sess);
+        } catch {}
+      }
+
+      // A chat whose snapshot is gone or torn but whose journal is still there: it can be opened
+      // (loadSession rebuilds it from the journal), so it has to be offered here as well.
+      for (const file of files.filter(f => f.endsWith('.jsonl'))) {
+        const id = file.slice(0, -'.jsonl'.length);
+        if (seen.has(id) || !/^[A-Za-z0-9_-]+$/.test(id)) continue;
+        try {
+          const recovered = sessionFromJournal(id, await readJournal(path.join(sessionsRoot(), file)));
+          if (recovered) sessions.push(recovered);
         } catch {}
       }
 
@@ -323,18 +370,7 @@ export class SessionManager {
     const journalFile = journalPathFor(sessionsRoot(), sessionId);
     const journal = await readJournal(journalFile);
 
-    // The snapshot, or the copy before it when the snapshot itself is unreadable (a disk that failed
-    // during the write): the chat is worth more than the turn that was in it.
-    let session: ChatSession | null = null;
-    for (const candidate of [filePath, backupPathFor(filePath)]) {
-      if (!fsSync.existsSync(candidate)) continue;
-      try {
-        session = JSON.parse(await fs.readFile(candidate, 'utf8')) as ChatSession;
-        break;
-      } catch {
-        session = null;
-      }
-    }
+    let session = await SessionManager.readSnapshot(filePath);
     if (session) {
       session.messages = mergeJournal(session, journal);
       applyJournalMeta(session, journal.meta);
@@ -353,6 +389,9 @@ export class SessionManager {
     const filePath = SessionManager.sessionFile(sessionId);
     if (!filePath) return false;
     try {
+      // A chat whose snapshot is gone lives on in its journal (listSessions offers it), so the
+      // journal counts as the chat: deleting it is a deletion that worked.
+      const hadJournal = fsSync.existsSync(journalPathFor(sessionsRoot(), sessionId));
       await fs.rm(imagesDirFor(sessionsRoot(), sessionId), { recursive: true, force: true }).catch(() => {});
       await deleteJournal(journalPathFor(sessionsRoot(), sessionId));
       await fs.rm(backupPathFor(filePath), { force: true }).catch(() => {});
@@ -360,7 +399,7 @@ export class SessionManager {
         await fs.unlink(filePath);
         return true;
       }
-      return false;
+      return hadJournal;
     } catch {
       return false;
     }

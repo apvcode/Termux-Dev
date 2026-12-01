@@ -4,6 +4,7 @@ import path from 'path';
 import { Tool } from '../core/types.js';
 import type { ChatSession } from '../core/session.js';
 import { sessionsDir } from '../core/session.js';
+import { journalPathFor, mergeJournal, readJournal } from '../core/session-journal.js';
 import { ChatIndexEntry, activeChatId, findEntry, loadChatIndex, searchEntries } from '../core/chat-search.js';
 
 const DEFAULT_COUNT = 10;
@@ -25,6 +26,9 @@ async function readChat(entry: ChatIndexEntry, from: number, count: number): Pro
   } catch {
     return `Could not read chat #${entry.short}.`;
   }
+  // The turn that was running is in the journal next to the snapshot (see core/session-journal.ts):
+  // the numbers below have to be the same as the ones a search of this chat showed.
+  session.messages = mergeJournal(session, await readJournal(journalPathFor(sessionsDir(), entry.id)));
   const lines: string[] = [];
   let used = 0;
   let shown = 0;

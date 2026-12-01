@@ -190,6 +190,57 @@ describe('the journal of a chat', () => {
     expect((await fs.stat(journalPathFor(sessionsDir(), id))).mode & 0o777).toBe(0o600);
   });
 
+  it('writes the chat again when the journal it would append to is gone', async () => {
+    const m = new SessionManager('model', false);
+    const id = m.getSession().id;
+    await m.save([user('a')], 0);
+
+    // The journal was deleted (a cleanup by hand, a restored folder): its header names a generation
+    // no one will see again, so appending lines into a file without one would lose them.
+    await fs.rm(journalPathFor(sessionsDir(), id));
+
+    await m.capture([user('a'), assistant('b')], 0);
+    const loaded = await SessionManager.loadSession(id);
+    expect(loaded?.messages.map((x) => x.content)).toEqual(['a', 'b']);
+    expect((await snapshotOf(id)).messages.map((x: Message) => x.content)).toEqual(['a', 'b']);
+  });
+
+  it('offers a chat whose snapshot is gone in the list too', async () => {
+    const m = new SessionManager('model', false);
+    const id = m.getSession().id;
+    await m.save([user('before')], 0);
+    await m.capture([user('before'), assistant('after')], 0.07);
+    await fs.rm(path.join(sessionsDir(), `${id}.json`));
+
+    const list = await SessionManager.listSessions();
+    expect(list.map((s) => s.id)).toContain(id);
+    expect(list.find((s) => s.id === id)?.messages.map((x) => x.content)).toEqual(['after']);
+  });
+
+  it('lists a chat through the copy before a snapshot that cannot be read', async () => {
+    const m = new SessionManager('model', false);
+    const id = m.getSession().id;
+    await m.save([user('first')], 0);
+    await m.save([user('first'), assistant('second')], 0);
+    await fs.writeFile(path.join(sessionsDir(), `${id}.json`), '{"id":"' + id + '","messages":[{"role"');
+
+    const list = await SessionManager.listSessions();
+    expect(list.find((s) => s.id === id)?.messages.map((x) => x.content)).toEqual(['first']);
+  });
+
+  it('deletes a chat that is only a journal, and says it worked', async () => {
+    const m = new SessionManager('model', false);
+    const id = m.getSession().id;
+    await m.save([user('before')], 0);
+    await m.capture([user('before'), assistant('after')], 0);
+    await fs.rm(path.join(sessionsDir(), `${id}.json`));
+    expect((await SessionManager.listSessions()).map((s) => s.id)).toContain(id);
+
+    expect(await SessionManager.deleteSession(id)).toBe(true);
+    expect(await SessionManager.loadSession(id)).toBeNull();
+    expect((await SessionManager.listSessions()).map((s) => s.id)).not.toContain(id);
+  });
+
   it('does not grow when nothing changed', async () => {
     const m = new SessionManager('model', false);
     const id = m.getSession().id;

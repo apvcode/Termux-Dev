@@ -92,7 +92,13 @@ async function keepBackup(file: string): Promise<boolean> {
 async function syncPath(target: string): Promise<void> {
   let handle: FileHandle | null = null;
   try {
-    handle = await fs.open(target, 'r');
+    // 'r+': flushing needs write access on Windows, and a folder (the second sync, after the
+    // rename) cannot be opened that way, so it is tried read-only after that.
+    try {
+      handle = await fs.open(target, 'r+');
+    } catch {
+      handle = await fs.open(target, 'r');
+    }
     await handle.sync();
   } catch {
     // Windows cannot open a folder like this, and a file system that cannot sync is not fatal.

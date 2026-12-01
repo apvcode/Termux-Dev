@@ -551,6 +551,11 @@ export class SessionRuntime {
             this.emit({ e: 'error', text: event.message, fatal: event.isFatal });
             break;
         }
+        // A step of the turn is over: what the chat has now goes to the disk, without writing it
+        // again. The rest of the turn is in memory only until it happens.
+        if (event.type === 'tool_end' || event.type === 'usage' || event.type === 'system' || event.type === 'user_message') {
+          this.capture();
+        }
       }
     } catch (err: any) {
       if (!abort.signal.aborted) {
@@ -699,6 +704,16 @@ export class SessionRuntime {
     } catch (err: any) {
       this.emit({ e: 'system', text: `Could not save the chat: ${err?.message ?? err}` });
     }
+  }
+
+  /**
+   * The chat as far as the turn got, on the disk between the steps: the computer may lose power
+   * while the phone is driving it, exactly like a terminal (see core/session-journal.ts).
+   */
+  private capture(): void {
+    void this.sessions
+      .capture(this.history.getMessages(), this.cost.total, this.config.model, this.planMode, this.cost.estimated)
+      .catch(() => undefined);
   }
 
   private async nameChat(): Promise<void> {

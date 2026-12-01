@@ -152,6 +152,25 @@ describe('search_chats', () => {
     expect(await tool.execute({ query: 'terraform' })).toContain('#aaaaa');
   });
 
+  it('finds the turn that is still running, which is in the journal and not in the snapshot', async () => {
+    await chat('sess_1_aaaaa', 'Running', [['user', 'first question about kubernetes']], { journalGen: 2 });
+    // A shot of the chat as core/session-journal.ts writes it: the snapshot has one message, the
+    // journal the one the model answered during the turn that is still open.
+    await fs.writeFile(
+      path.join(dir, 'sess_1_aaaaa.jsonl'),
+      ['{"g":2,"k":"h","b":2,"s":{"title":"Running"}}', '{"g":2,"k":"m","v":{"role":"assistant","content":"the answer mentions postgres pooling"}}'].join('\n') + '\n',
+    );
+    const { tool } = await load();
+    expect(await tool.execute({ query: 'postgres pooling' })).toContain('#aaaaa');
+    const read = await tool.execute({ id: 'aaaaa' });
+    expect(read).toContain('postgres pooling');
+    expect(read).toContain('of 3.');
+
+    // The journal changed, the snapshot did not: the next search has to see it.
+    await fs.appendFile(path.join(dir, 'sess_1_aaaaa.jsonl'), '{"g":2,"k":"m","v":{"role":"user","content":"and now about sqlite"}}\n');
+    expect(await tool.execute({ query: 'sqlite' })).toContain('#aaaaa');
+  });
+
   it('ignores files that are not chats', async () => {
     await fs.writeFile(path.join(dir, 'broken.json'), '{not json');
     await fs.writeFile(path.join(dir, 'other.json'), JSON.stringify({ hello: 1 }));
