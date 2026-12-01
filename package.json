@@ -1,6 +1,6 @@
 {
   "name": "termux-dev",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Ultra-fast, terminal-native AI coding assistant and agent built for Android Termux, Windows, macOS, and Linux.",
   "main": "dist/cli/index.js",
   "type": "module",
@@ -61,7 +61,7 @@
     "mqtt": "^5.16.1",
     "picocolors": "^1.1.1",
     "qrcode-terminal": "^0.12.0",
-    "ws": "^8.22.2"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/marked-terminal": "^6.1.1",
