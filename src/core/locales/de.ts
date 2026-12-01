@@ -347,4 +347,5 @@ export const de: Messages = {
   'stop.bgStopped': 'Hintergrundaufgaben dieses Durchlaufs gestoppt: {n}',
   'stop.bgRemain': '{list} laufen weiter (/tasks)',
   'frame.small': 'Das Fenster ist zu klein für den Eingaberahmen: im Terminal tippen und Enter drücken, die Zeile geht an das Modell (Esc und Ctrl+C stoppen weiterhin).',
+  'composer.queuedLine': 'für das Modell vorgemerkt: {text}',
 };

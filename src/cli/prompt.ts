@@ -449,10 +449,22 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       if (disposed || checking) return;
       checking = true;
       eraseFrame();
-      const result = await probeFrameWidth({ input: process.stdin, output: process.stdout });
-      checking = false;
+      let result: Awaited<ReturnType<typeof probeFrameWidth>> | null = null;
+      try {
+        result = await probeFrameWidth({ input: process.stdin, output: process.stdout });
+      } catch {
+        // A terminal that cannot be asked is no reason to leave the frame off the screen.
+      } finally {
+        checking = false;
+      }
       if (disposed) return;
-      if (result.mode !== 'narrow' && announce && !announcedMode) {
+      if (!result) {
+        render();
+        return;
+      }
+      // A frame that changed its borders is said once, whichever way it changed (start-up, or a
+      // resize that brought a different font).
+      if (result.mode !== 'narrow' && !announcedMode && (announce || result.changed)) {
         announcedMode = true;
         say(t('frame.ascii'));
         return;

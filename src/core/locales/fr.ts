@@ -347,4 +347,5 @@ export const fr: Messages = {
   'stop.bgStopped': 'tâches de fond de ce tour arrêtées : {n}',
   'stop.bgRemain': '{list} tournent encore (/tasks)',
   'frame.small': 'La fenêtre est trop petite pour le cadre de saisie : tapez dans le terminal et appuyez sur Entrée, la ligne part vers le modèle (Échap et Ctrl+C arrêtent toujours).',
+  'composer.queuedLine': 'en attente pour le modèle : {text}',
 };

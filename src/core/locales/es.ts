@@ -347,4 +347,5 @@ export const es: Messages = {
   'stop.bgStopped': 'tareas en segundo plano de este turno detenidas: {n}',
   'stop.bgRemain': '{list} siguen en marcha (/tasks)',
   'frame.small': 'La ventana es demasiado pequeña para el marco de entrada: escribe en la terminal y pulsa Enter, la línea se pone en cola para el modelo (Esc y Ctrl+C siguen deteniendo).',
+  'composer.queuedLine': 'en cola para el modelo: {text}',
 };

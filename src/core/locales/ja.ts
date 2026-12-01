@@ -347,4 +347,5 @@ export const ja: Messages = {
   'stop.bgStopped': 'このターンで開始したバックグラウンドタスクを停止しました: {n}',
   'stop.bgRemain': '{list} はまだ実行中です（/tasks）',
   'frame.small': 'ウインドウが入力枠には小さすぎます: 端末に直接入力して Enter を押すと、その行がモデルへの待ち行列に入ります（Esc と Ctrl+C はそのまま停止します）。',
+  'composer.queuedLine': 'モデル宛てに待ち行列へ: {text}',
 };

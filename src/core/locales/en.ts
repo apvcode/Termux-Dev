@@ -356,6 +356,7 @@ export const en = {
   'stop.bgStopped': 'background tasks from this turn stopped: {n}',
   'stop.bgRemain': '{list} still running (/tasks)',
   'frame.small': 'The window is too small for the prompt frame: type in the terminal and press Enter, the line is queued for the model (Esc or Ctrl+C still stops).',
+  'composer.queuedLine': 'queued for the model: {text}',
 };
 
 export type Messages = typeof en;

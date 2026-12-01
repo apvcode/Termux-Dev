@@ -2554,8 +2554,10 @@ export async function main() {
     // The last time the model or a tool said anything. A minute of silence is not a freeze any more:
     // the working line says so, and the request is given up by the watchdog at five.
     let lastActivityAt = Date.now();
+    // Only silence while the model owes an answer: a long command that prints nothing is not a freeze.
+    const silentNow = () => Date.now() - lastActivityAt > 60_000 && statusLabel === t('status.waiting');
     const statusLine = () => renderStatusLine({
-      label: Date.now() - lastActivityAt > 60_000 ? t('status.silent') : statusLabel,
+      label: silentNow() ? t('status.silent') : statusLabel,
       elapsedMs: Date.now() - statusStartedAt,
       meta: liveTokens(),
       frame: statusFrame++,
@@ -2685,7 +2687,11 @@ export async function main() {
       }
       const split = splitTypedLines(lineBuffer + text);
       lineBuffer = split.rest;
-      for (const line of split.lines) composer.enqueue(line);
+      for (const line of split.lines) {
+        composer.enqueue(line);
+        // The frame that would show the queue is not there: the confirmation is a line of its own.
+        console.log(renderNotice('info', t('composer.queuedLine', { text: line })));
+      }
     };
 
     activeAbortHandler = stopGeneration;

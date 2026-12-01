@@ -347,4 +347,5 @@ export const uk: Messages = {
   'stop.bgStopped': 'зупинено фонових задач цього ходу: {n}',
   'stop.bgRemain': '{list} продовжують працювати (/tasks)',
   'frame.small': 'Вікно замале для рамки вводу: друкуй у терміналі й натискай Enter, рядок потрапить у чергу до моделі (Esc і Ctrl+C так само зупиняють).',
+  'composer.queuedLine': 'у черзі до моделі: {text}',
 };
