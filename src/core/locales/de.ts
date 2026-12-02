@@ -383,4 +383,17 @@ export const de: Messages = {
   'stop.bgRemain': '{list} laufen weiter (/tasks)',
   'frame.small': 'Das Fenster ist zu klein für den Eingaberahmen: im Terminal tippen und Enter drücken, die Zeile geht an das Modell (Esc und Ctrl+C stoppen weiterhin).',
   'composer.queuedLine': 'für das Modell vorgemerkt: {text}',
+
+  // ── /btw: die Seitenfrage
+  'btw.title': 'Seitenfrage',
+  'btw.readOnly': 'nur Lesen',
+  'btw.paused': 'Hauptagent wartet',
+  'btw.placeholder': 'frag etwas zu diesem Chat…',
+  'btw.empty': 'Frag alles zum Gespräch oder Projekt. Das Panel liest Dateien und ändert nichts.',
+  'btw.send': 'senden',
+  'btw.stop': 'stoppen',
+  'btw.close': 'schließen',
+  'btw.scroll': 'scrollen',
+  'btw.stopped': 'gestoppt',
+  'btw.noAnswer': 'das Modell gab keine Antwort',
 };

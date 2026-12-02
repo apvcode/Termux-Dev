@@ -44,7 +44,7 @@ export const KNOWN_COMMANDS = [
   '/theme', '/themes', '/usage', '/export', '/mcp',
   '/settings', '/update', '/model', '/provider', '/providers',
   '/plan', '/agent', '/image', '/serve', '/memory', '/permissions', '/copy', '/rename', '/title', '/rewind', '/undo',
-  '/diff', '/commit', '/status', '/compact', '/init', '/doctor',
+  '/diff', '/commit', '/status', '/compact', '/init', '/doctor', '/btw',
   '/config', '/clear', '/exit', '/quit', '/help', '/effort', '/tasks', '/bg', '/jobs', '/phones',
 ];
 
@@ -55,5 +55,5 @@ export const KNOWN_COMMANDS = [
  */
 export const LIVE_COMMANDS = new Set([
   '/settings', '/help', '/theme', '/themes', '/tasks', '/bg', '/jobs', '/doctor', '/status',
-  '/permissions', '/usage', '/mcp', '/config', '/model', '/effort', '/provider', '/providers', '/phones',
+  '/permissions', '/usage', '/mcp', '/config', '/model', '/effort', '/provider', '/providers', '/phones', '/btw',
 ]);

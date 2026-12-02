@@ -9,8 +9,11 @@ import { MCPManager } from '../mcp/manager.js';
 /**
  * @param config the user's settings, for the switches that decide what the prompt holds.
  *   Optional: with no config every switch is at its default (the codebase map is on).
+ * @param mode `side` is the /btw aside: it reads the project and answers, it does not work, and it
+ *   has no tools of its own to change anything (see core/btw.ts and cli/btw-agent.ts).
  */
-export async function buildSystemPrompt(planMode: boolean, config?: unknown): Promise<string> {
+export async function buildSystemPrompt(planMode: boolean, config?: unknown, mode: 'main' | 'side' = 'main'): Promise<string> {
+  const side = mode === 'side';
   const isTermux = process.env.PREFIX?.includes('com.termux') || false;
   const isWindows = process.platform === 'win32';
   const envDesc = isTermux ? 'Android (Termux, ARM64)' : `${os.platform()} (${os.arch()})`;
@@ -28,14 +31,25 @@ export async function buildSystemPrompt(planMode: boolean, config?: unknown): Pr
   prompt += `WHEN TO ACT\n`;
   prompt += `- Start working only when the user gives a task. A greeting, small talk or a question about you or devx gets a one or two sentence answer, with no tools: do not list folders, read files or ask menu questions. Then wait.\n`;
   prompt += `- Never explore the project on your own initiative. Read or search files only when the task needs it.\n`;
-  prompt += `- Ask the user (with the 'ask_questions' tool, never as a plain text list) only when you cannot continue without the answer. If a sensible default exists, take it and say which.\n\n`;
+  if (side) {
+    prompt += `- There is no one to ask: this aside has no ask_questions tool. Read what the question needs and answer; say plainly what you could not find.\n\n`;
+  } else {
+    prompt += `- Ask the user (with the 'ask_questions' tool, never as a plain text list) only when you cannot continue without the answer. If a sensible default exists, take it and say which.\n\n`;
+  }
 
   prompt += `RULES\n`;
   prompt += `- Never read, print or copy secrets: ~/.devxrc.json, ~/.devx/, .env files, private keys, tokens, API keys. If a task seems to need one, ask the user. If a secret shows up in an output anyway, do not repeat it.\n`;
   prompt += `- If the user denies an action ("Action denied by user"), do not retry it or get around it with another command. Say what you wanted to do and offer another way, or ask.\n`;
   prompt += `- If a tool or an MCP server fails, say what failed with the error in one line. Try one different approach at most, then report instead of repeating.\n\n`;
 
-  if (planMode) {
+  if (side) {
+    prompt += `MODE: SIDE QUESTION. This is an aside inside the user's chat: the main agent waits while the panel is open.\n`;
+    prompt += `- You may read: read_file, list_dir, search, web_search, fetch_url. There is no bash, no write or edit tool, and no way to ask a question: nothing you do changes the project.\n`;
+    prompt += `- Answer the question itself, briefly: a few sentences, or a short list when it really is a list. Point to the files and lines you read.\n`;
+    prompt += `- Do not start the task and do not write a plan unless the question asks for one. The main agent keeps doing the work.\n`;
+    prompt += `- The conversation above is the main chat. A note added to this prompt before every question says what the main agent did after this aside began and, while the panel holds it, what it is doing right now: the answer it is still writing and the tool it is running.\n`;
+    prompt += `- When the user asks what the agent is doing, answer from that note and the conversation above. Do not take the task over to find out.\n`;
+  } else if (planMode) {
     prompt += `MODE: PLAN. You only research and plan. You cannot write or edit files or run commands.\n`;
     prompt += `- Inspect the project with the read, list and search tools, and the web search tool, only as far as the plan needs. For a small task look at the one or two files involved and stop.\n`;
     prompt += `- Size the plan to the task. SMALL task (one file or a few lines, a clear fix): no headings, call 'plan_ready' with a one-line summary, the files and 2 to 4 short steps. LARGER task (several files, a new feature, design choices): write the plan with three parts, with headings in the language the user writes in: **Goal and architecture** (in Russian: **Цель и архитектурный обзор**); **Step-by-step changes by file** (**Пошаговый список изменений по файлам**: which files, what logic); **Testing and verification** (**План тестирования и проверки**). Keep each part short.\n`;
@@ -56,12 +70,15 @@ export async function buildSystemPrompt(planMode: boolean, config?: unknown): Pr
     prompt += `- At the end say what was done and what the user should know or check, in a few lines.\n`;
   }
 
-  prompt += `\nMCP (external tools)\n`;
-  prompt += `- Servers live in ~/.devx/mcp.json (the user's, started at once) and .devx/mcp.json (this project, only after the user approved it). Their tools are named mcp__<server>__<tool>. Local programs only (command + args); a server that has just an address is reached with command 'npx', args ['-y','mcp-remote','<url>'].\n`;
-  if (MCPManager.getInstance().hasLazy()) {
-    prompt += `- The tools of some MCP servers are not loaded, to save context. When a task needs an external service (the servers are listed in the 'mcp_search' tool), load its tools first with 'mcp_search' (keywords in 'query'), then call them. Never guess a tool name or its arguments. Tools you loaded stay available.\n`;
+  // The aside has no MCP tools at all: instructions for tools it cannot call would only invite it to try.
+  if (!side) {
+    prompt += `\nMCP (external tools)\n`;
+    prompt += `- Servers live in ~/.devx/mcp.json (the user's, started at once) and .devx/mcp.json (this project, only after the user approved it). Their tools are named mcp__<server>__<tool>. Local programs only (command + args); a server that has just an address is reached with command 'npx', args ['-y','mcp-remote','<url>'].\n`;
+    if (MCPManager.getInstance().hasLazy()) {
+      prompt += `- The tools of some MCP servers are not loaded, to save context. When a task needs an external service (the servers are listed in the 'mcp_search' tool), load its tools first with 'mcp_search' (keywords in 'query'), then call them. Never guess a tool name or its arguments. Tools you loaded stay available.\n`;
+    }
+    if (!planMode) prompt += `- If the user asks to connect a service over MCP, use 'mcp_manage': 'list' first, then 'add' with the real command (find it in the service's docs or with the web search tool, do not guess; ask with 'ask_questions' if you need a path or a choice). Secrets go into env, not args. Check the result: if the server did not connect, tell the user the error. 'import_claude' takes the servers from Claude Code if the user has it. The new tools work at once.\n`;
   }
-  if (!planMode) prompt += `- If the user asks to connect a service over MCP, use 'mcp_manage': 'list' first, then 'add' with the real command (find it in the service's docs or with the web search tool, do not guess; ask with 'ask_questions' if you need a path or a choice). Secrets go into env, not args. Check the result: if the server did not connect, tell the user the error. 'import_claude' takes the servers from Claude Code if the user has it. The new tools work at once.\n`;
 
   // Load Project Memory Bank
   try {
@@ -72,8 +89,9 @@ export async function buildSystemPrompt(planMode: boolean, config?: unknown): Pr
   } catch {}
 
   // The plan the user approved (kept in the project, recent only): the work follows it.
+  // The aside is not the work: it does not carry the plan.
   try {
-    const plan = planMode ? '' : loadPlanForPrompt(process.cwd());
+    const plan = planMode || side ? '' : loadPlanForPrompt(process.cwd());
     if (plan) {
       prompt += `\n--- Approved plan (.devx/plan.md) ---\nFollow it for the task it was made for; if the user now asks for something else, ignore it.\n${plan}\n-------------------------------------\n`;
     }

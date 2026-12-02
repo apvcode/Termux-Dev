@@ -34,6 +34,7 @@ export const SLASH_COMMANDS = [
   { cmd: '/theme', desc: 'Switch UI theme (18 palettes: Nord, Dracula, Tokyo Night...)' },
   { cmd: '/doctor', desc: 'Run system & environment health diagnostics' },
   { cmd: '/settings', desc: 'Configure permissions & auto-approval' },
+  { cmd: '/btw', desc: 'Ask a side question about this chat: reads the project, changes no files' },
   { cmd: '/update', desc: 'Check and install updates from GitHub' },
   { cmd: '/model', desc: 'Switch model for current provider' },
   { cmd: '/effort', desc: 'Set the reasoning effort for the current model' },

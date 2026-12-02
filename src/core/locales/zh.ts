@@ -383,4 +383,17 @@ export const zh: Messages = {
   'stop.bgRemain': '{list} 仍在运行（/tasks）',
   'frame.small': '窗口太小，放不下输入框：直接在终端里输入并按 Enter，这一行会排队发给模型（Esc 和 Ctrl+C 仍然可以停止）。',
   'composer.queuedLine': '已排队发给模型：{text}',
+
+  // ── /btw: 旁问
+  'btw.title': '旁问',
+  'btw.readOnly': '只读',
+  'btw.paused': '主代理在等待',
+  'btw.placeholder': '问一个关于这段对话的问题…',
+  'btw.empty': '可以问关于对话或项目的任何问题。面板只读文件，不做任何修改。',
+  'btw.send': '发送',
+  'btw.stop': '停止',
+  'btw.close': '关闭',
+  'btw.scroll': '滚动',
+  'btw.stopped': '已停止',
+  'btw.noAnswer': '模型没有给出回答',
 };

@@ -383,4 +383,17 @@ export const ja: Messages = {
   'stop.bgRemain': '{list} はまだ実行中です（/tasks）',
   'frame.small': 'ウインドウが入力枠には小さすぎます: 端末に直接入力して Enter を押すと、その行がモデルへの待ち行列に入ります（Esc と Ctrl+C はそのまま停止します）。',
   'composer.queuedLine': 'モデル宛てに待ち行列へ: {text}',
+
+  // ── /btw: サイド質問
+  'btw.title': 'サイド質問',
+  'btw.readOnly': '読み取り専用',
+  'btw.paused': 'メインエージェント待機中',
+  'btw.placeholder': 'この会話について質問する…',
+  'btw.empty': '会話やプロジェクトについて何でも聞いてください。パネルはファイルを読むだけで、何も変更しません。',
+  'btw.send': '送信',
+  'btw.stop': '停止',
+  'btw.close': '閉じる',
+  'btw.scroll': 'スクロール',
+  'btw.stopped': '停止しました',
+  'btw.noAnswer': 'モデルから回答がありません',
 };

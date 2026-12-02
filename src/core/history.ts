@@ -73,7 +73,7 @@ export class History {
    *
    * Returns true when the history had to change.
    */
-  repairToolCalls(): boolean {
+  repairToolCalls(interruptedNote = INTERRUPTED_TOOL_RESULT): boolean {
     const out: Message[] = [];
     let changed = false;
     let i = 0;
@@ -111,7 +111,7 @@ export class History {
         changed = true;
         out.push({
           role: 'tool',
-          content: INTERRUPTED_TOOL_RESULT,
+          content: interruptedNote,
           tool_call_id: id,
           name,
         });

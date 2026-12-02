@@ -180,6 +180,7 @@ export const TIPS = [
   '/memory add <rule> teaches devx the conventions of your project',
   'Use devx -p "task" for one-shot runs in scripts and CI',
   '/model switches the model, /theme changes the colours',
+  '/btw asks a side question about the chat without changing anything',
 ];
 
 export function pickTip(now: number = Date.now()): string {

@@ -383,4 +383,17 @@ export const fr: Messages = {
   'stop.bgRemain': '{list} tournent encore (/tasks)',
   'frame.small': 'La fenêtre est trop petite pour le cadre de saisie : tapez dans le terminal et appuyez sur Entrée, la ligne part vers le modèle (Échap et Ctrl+C arrêtent toujours).',
   'composer.queuedLine': 'en attente pour le modèle : {text}',
+
+  // ── /btw : la question à part
+  'btw.title': 'question à part',
+  'btw.readOnly': 'lecture seule',
+  'btw.paused': 'l’agent principal attend',
+  'btw.placeholder': 'pose une question sur cette conversation…',
+  'btw.empty': 'Pose n’importe quelle question sur la conversation ou le projet. Le panneau lit les fichiers et ne change rien.',
+  'btw.send': 'envoyer',
+  'btw.stop': 'arrêter',
+  'btw.close': 'fermer',
+  'btw.scroll': 'défiler',
+  'btw.stopped': 'arrêté',
+  'btw.noAnswer': 'le modèle n’a pas répondu',
 };

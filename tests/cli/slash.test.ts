@@ -53,6 +53,14 @@ describe('the places that look for a command', () => {
   });
 });
 
+describe('/btw is a command of the chat and a live one', () => {
+  it('is known, offered and works while the agent is at work', () => {
+    expect(KNOWN_COMMANDS).toContain('/btw');
+    expect(LIVE_COMMANDS.has('/btw')).toBe(true);
+    expect(SLASH_COMMANDS.some((c) => c.cmd === '/btw')).toBe(true);
+  });
+});
+
 describe('what is a command and what is words for the agent', () => {
   it('a line typed at the computer with a slash in front is a command', () => {
     expect(isCommandLine('/model glm')).toBe(true);

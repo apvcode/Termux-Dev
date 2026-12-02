@@ -39,6 +39,45 @@ describe('system prompt', () => {
   });
 });
 
+describe('the side question prompt (/btw)', () => {
+  it('replaces the agent and plan modes with the read-only rules', async () => {
+    const prompt = await buildSystemPrompt(false, undefined, 'side');
+    const base = prompt.split('--- ')[0];
+    expect(base).toContain('MODE: SIDE QUESTION');
+    expect(base).not.toContain('MODE: AGENT');
+    expect(base).not.toContain('MODE: PLAN');
+    expect(base).toContain('read_file, list_dir, search, web_search, fetch_url');
+    expect(base).toContain('nothing you do changes the project');
+    expect(base).toContain('The main agent keeps doing the work');
+  });
+
+  it('has no instructions for tools the aside cannot call', async () => {
+    const prompt = await buildSystemPrompt(false, undefined, 'side');
+    const base = prompt.split('--- ')[0];
+    expect(base).not.toContain('MCP (external tools)');
+    expect(base).not.toContain('plan_ready');
+    expect(base).not.toContain('todo_list');
+    expect(base).not.toContain("'install_package'");
+    expect(base).not.toContain("'ask_questions'");
+  });
+
+  it('still carries the project memory and the instructions of the project', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-btw-prompt-'));
+    fs.mkdirSync(path.join(dir, '.devx'));
+    fs.writeFileSync(path.join(dir, '.devx', 'memory.md'), '# Project Memory Bank\n• Use pnpm\n');
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), 'Project rule: tests first.\n');
+    const original = process.cwd();
+    process.chdir(dir);
+    try {
+      const prompt = await buildSystemPrompt(false, undefined, 'side');
+      expect(prompt).toContain('Use pnpm');
+      expect(prompt).toContain('Project rule: tests first.');
+    } finally {
+      process.chdir(original);
+    }
+  });
+});
+
 describe('project memory in the prompt', () => {
   const original = process.cwd();
   afterEach(() => {

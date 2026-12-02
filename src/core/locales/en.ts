@@ -392,6 +392,19 @@ export const en = {
   'stop.bgRemain': '{list} still running (/tasks)',
   'frame.small': 'The window is too small for the prompt frame: type in the terminal and press Enter, the line is queued for the model (Esc or Ctrl+C still stops).',
   'composer.queuedLine': 'queued for the model: {text}',
+
+  // ── /btw: the side question
+  'btw.title': 'side question',
+  'btw.readOnly': 'read only',
+  'btw.paused': 'main agent waits',
+  'btw.placeholder': 'ask a question about this chat…',
+  'btw.empty': 'Ask anything about the conversation or the project. The panel reads files, it never changes them.',
+  'btw.send': 'send',
+  'btw.stop': 'stop',
+  'btw.close': 'close',
+  'btw.scroll': 'scroll',
+  'btw.stopped': 'stopped',
+  'btw.noAnswer': 'the model returned no answer',
 };
 
 export type Messages = typeof en;

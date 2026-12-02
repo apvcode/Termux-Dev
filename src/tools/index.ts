@@ -31,6 +31,14 @@ export function getTools(planMode: boolean): Tool[] {
   return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...mcpTools];
 }
 
+/**
+ * The tools of a /btw side chat: reading only. No bash, no writes, no todo/plan/memory, no MCP and
+ * no ask_questions: the panel never changes the project and never takes the keyboard for a card.
+ */
+export function getBtwTools(): Tool[] {
+  return [readFileTool, listDirTool, searchTool, webSearchTool, fetchUrlTool];
+}
+
 /** The tools for an agent run: asked again before every request, so what the agent loads is there at its next step. */
 export function getToolSource(planMode: boolean): ToolSource {
   return {

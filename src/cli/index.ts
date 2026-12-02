@@ -7,6 +7,7 @@ import fsSync from 'fs';
 import { execSync, execFileSync } from 'child_process';
 import { AgentConfig, DEVX_VERSION, LLMProvider, Message } from '../core/types.js';
 import { History } from '../core/history.js';
+import { ActivityFeed } from '../core/btw.js';
 import { Agent } from '../core/loop.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
@@ -80,6 +81,8 @@ import {
   summarizeToolResult,
 } from './ui.js';
 import { SettingsState, runSettings, webSearchCard } from './settings.js';
+import { BtwView, createBtwView, runBtwPanel } from './btw.js';
+import { BtwChat } from './btw-agent.js';
 import { autostartOn, disableAutostart, enableAutostart } from '../remote/autostart.js';
 import { runMcpPanel } from './mcp-panel.js';
 import { TerminalLink } from '../remote/terminal-link.js';
@@ -1182,6 +1185,26 @@ export async function main() {
   void refreshEndpoint(config).catch(() => null);
 
   const sessionCost = new CostLedger();
+  // /btw: the side question. The feed records what the main agent does; the side chat forks the
+  // conversation at its first question and never writes back into it.
+  const btwFeed = new ActivityFeed();
+  let btwChat: BtwChat | null = null;
+  let btwView: BtwView | null = null;
+  let btwText = '';
+  // A panel holds the main turn: its tool calls have no result yet, and the answer is half-written.
+  let btwInTurn = false;
+  const flushBtwText = () => {
+    const text = btwText.trim();
+    btwText = '';
+    if (text) btwFeed.record('text', text);
+  };
+  const resetBtw = () => {
+    btwFeed.clear();
+    btwChat = null;
+    btwView = null;
+    btwText = '';
+    btwInTurn = false;
+  };
   // For the small side jobs (chat title, commit message, summary): the lightest reasoning the model
   // offers, and what they cost goes into the session total like everything else.
   const sideProvider = (): LLMProvider => {
@@ -1277,6 +1300,8 @@ export async function main() {
     history = new History();
     MCPManager.getInstance().resetLoaded();
     history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode, config) });
+    // The aside was forked from the conversation that is being left.
+    resetBtw();
     sessionCost.reset();
     costLimitRaised = null;
     costWarned = false;
@@ -1409,11 +1434,42 @@ export async function main() {
   };
 
   /**
+   * /btw: the side question. A fork of this chat, read-only, with as many follow-ups as the user
+   * wants while the panel is open. Opened during a turn, the main agent waits for it to close.
+   */
+  const handleBtw = async (question: string): Promise<void> => {
+    const paused = activeAbortHandler !== null;
+    btwInTurn = paused;
+    if (!btwView) btwView = createBtwView();
+    if (!btwChat) {
+      await refreshFormats(config).catch(() => null);
+      btwChat = new BtwChat({
+        provider: () => createProvider(config),
+        config,
+        maxContextTokens: () => config.maxContextTokens || getModelContextLimit(config.model),
+        mainMessages: () => history.getMessages(),
+        feed: btwFeed,
+        liveText: () => btwText,
+        inTurn: () => btwInTurn,
+        onUsage: (usage) => { sessionCost.add(usage); },
+      });
+    }
+    await runBtwPanel(btwView, { chat: btwChat, paused, question: question.trim() });
+    btwInTurn = false;
+    process.stdin.resume();
+  };
+
+  /**
    * The commands that only show or change a setting: they need nothing of the conversation that is
    * running, so they also work while the agent is at work (see `runDuringTurn`). Returns false when
    * `cmd` is not one of them.
    */
   const runInfoCommand = async (cmd: string, parts: string[], answer: string): Promise<boolean> => {
+    if (cmd === '/btw') {
+      // The rest of the line is the first question; a bare /btw reopens the last conversation.
+      await handleBtw(answer.replace(/^\/btw\b[ \t]*/i, '').trim());
+      return true;
+    }
     if (cmd === '/settings') {
       // The panel erases itself; the conversation above it stays where it is.
       config = await handleSettings(config);
@@ -1429,7 +1485,7 @@ export async function main() {
       return true;
     }
     if (cmd === '/help') {
-      note('/phones - Phones paired with devx Remote (remove one)\n/settings - Configure permissions (Auto-Approve / Ask every time)\n/resume - Resume previous chat session\n/session del - Select and delete saved sessions\n/new - Start a new chat session (or /new <prompt>)\n/model - Switch model for current provider\n/effort - Set the reasoning effort (only levels the model supports)\n/provider - Switch AI provider (with saved keys)\n/config - View configuration\n/plan - Switch to plan mode\n/agent - Switch to agent mode\n/clear - Clear context and start a new session\n/exit - Exit', 'Commands');
+      note('/phones - Phones paired with devx Remote (remove one)\n/settings - Configure permissions (Auto-Approve / Ask every time)\n/btw - Ask a side question about this chat (read-only, the main agent waits)\n/resume - Resume previous chat session\n/session del - Select and delete saved sessions\n/new - Start a new chat session (or /new <prompt>)\n/model - Switch model for current provider\n/effort - Set the reasoning effort (only levels the model supports)\n/provider - Switch AI provider (with saved keys)\n/config - View configuration\n/plan - Switch to plan mode\n/agent - Switch to agent mode\n/clear - Clear context and start a new session\n/exit - Exit', 'Commands');
       return true;
     }
     if (cmd === '/theme' || cmd === '/themes') {
@@ -1808,6 +1864,7 @@ export async function main() {
             { name: '/theme        - Switch UI color theme', value: '/theme' },
             { name: '/doctor       - Run system & environment health diagnostics', value: '/doctor' },
             { name: '/settings     - Configure permissions & auto-approval', value: '/settings' },
+            { name: '/btw          - Ask a side question about this chat (read-only)', value: '/btw' },
             { name: '/update       - Check and install updates from GitHub', value: '/update' },
             { name: '/model        - Switch model for current provider', value: '/model' },
             { name: '/effort       - Set the reasoning effort for the current model', value: '/effort' },
@@ -1947,6 +2004,8 @@ export async function main() {
 
           transcript.length = 0;
           titleAttempts = 0;
+          // The fork was made from the chat that is being left.
+          resetBtw();
           if (loaded.title && loaded.title !== 'New Session') setWindowTitle(loaded.title);
           transcript.push(...messagesToItems(recentMessages));
           console.log(renderResumedMessages(recentMessages, {
@@ -2171,6 +2230,8 @@ export async function main() {
 
         // The conversation after the message is burned: the model forgets it as well.
         history.rewindBefore(chosen);
+        // The conversation the aside was forked from is gone.
+        resetBtw();
         const kept = history.getMessages().filter((m) => m.role !== 'system');
         transcript.length = 0;
         transcript.push(...messagesToItems(kept));
@@ -2376,6 +2437,7 @@ export async function main() {
       at: Date.now(),
       checkpoint: turnCheckpoint?.sha,
     });
+    btwFeed.record('user', cleanAnswer);
     // On the disk before the model is even asked: a power cut while it thinks keeps the question.
     captureSessionStep?.();
 
@@ -2739,7 +2801,8 @@ export async function main() {
       }
       // Ctrl+C is 0x03, or `CSI 99;5u` while the extended keyboard modes are on.
       if (text.includes('\x03') || splitKeys(text).some((k) => normalizeKey(k) === '\x03')) {
-        stopGeneration();
+        // A panel (/settings, /btw) owns the keyboard while it is open: Ctrl+C there is the panel's.
+        if (!composer.isSuspended) stopGeneration();
         return;
       }
       // Esc stops the answer and whatever it started (a command that runs), like Ctrl+C. Not while a
@@ -2842,6 +2905,16 @@ export async function main() {
         // A panel the user opened (a command typed meanwhile) keeps the screen until it is closed.
         while (liveCommand) await liveCommand.catch(() => undefined);
         lastActivityAt = Date.now();
+        // The side panel (/btw) is told what the main agent did, so its answers stay right.
+        if (event.type === 'text_delta') {
+          btwText += event.delta;
+        } else {
+          flushBtwText();
+          if (event.type === 'tool_start') btwFeed.record('tool_start', `${event.name} ${event.actionDesc}`, event.id);
+          else if (event.type === 'tool_end') btwFeed.record('tool_end', `${event.name} ${event.result}`, event.id);
+          else if (event.type === 'user_message') btwFeed.record('user', event.content);
+          else if (event.type === 'error') btwFeed.record('error', event.message);
+        }
         link.agentEvent(event);
         // A step of the turn is over: what the chat has now goes to disk, without writing it again.
         if (event.type === 'user_message' || event.type === 'tool_end' || event.type === 'usage' || event.type === 'system') {
@@ -3199,6 +3272,8 @@ export async function main() {
         console.log(renderNotice('error', err.message));
       }
     } finally {
+      flushBtwText();
+      btwFeed.endTurn();
       bg.off('change', onBgChange);
       const unsent = composer.stop();
       if (process.stdout.isTTY) process.stdout.write('\x1b[?1004l');
