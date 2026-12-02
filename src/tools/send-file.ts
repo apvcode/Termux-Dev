@@ -18,7 +18,7 @@ export const sendFileTool: Tool = {
     name: 'send_file',
     description:
       "Send a file from this computer to the person's phone, where it shows in the chat as a card (a picture can be opened and zoomed, any file saved or shared). " +
-      'Use it when the person asks you to attach, send or show them a file, photo, screenshot, document or archive. Make the file first if needed (for example zip a folder with bash). Up to 25 MB.',
+      'Use it when the person asks you to attach, send or show them a file, photo, screenshot, document or archive. Make the file first if needed (for example zip a folder with bash). Up to 5 GB.',
     parameters: {
       type: 'object',
       properties: {
@@ -36,7 +36,7 @@ export const sendFileTool: Tool = {
     let st: fs.Stats;
     try { st = fs.statSync(abs); } catch { return `Error: no such file: ${abs}`; }
     if (!st.isFile()) return `Error: ${abs} is not a file. Pack a folder into an archive first (for example with zip or tar).`;
-    if (st.size > MAX_MEDIA_BYTES) return `Error: ${path.basename(abs)} is ${(st.size / 1048576).toFixed(1)} MB; the limit is ${MAX_MEDIA_BYTES / 1048576} MB.`;
+    if (st.size > MAX_MEDIA_BYTES) return `Error: ${path.basename(abs)} is ${(st.size / 1073741824).toFixed(2)} GB; the limit is ${MAX_MEDIA_BYTES / 1073741824} GB.`;
     if (st.size === 0) return `Error: ${path.basename(abs)} is empty.`;
     return `[File ${abs} (${mimeFor(abs)}, ${st.size} bytes) was sent to the phone as "${path.basename(abs)}"]`;
   },

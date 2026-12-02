@@ -37,7 +37,18 @@ export class TerminalWorker implements Worker {
       const id = ++this.next;
       const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error('The terminal does not answer.')); }, timeoutMs);
       this.waiting.set(id, { resolve, reject, timer });
-      this.send({ t: 'ask', id, what, ...params });
+      // The id goes last: a parameter of its own (the id of a file card) must not stand in for the id of the question.
+      this.send({ t: 'ask', what, ...params, id });
+    });
+  }
+
+  /** Asks the terminal to change something about the chat; the terminal says how it went. */
+  private control(what: string, value: object): Promise<any> {
+    return new Promise((resolve, reject) => {
+      const id = ++this.next;
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error('The terminal does not answer.')); }, 20_000);
+      this.waiting.set(id, { resolve, reject, timer });
+      this.send({ t: 'control', id, what, ...value });
     });
   }
 
@@ -49,6 +60,15 @@ export class TerminalWorker implements Worker {
         this.send({ t: 'send', text: String(p?.text ?? ''), queued });
         return { queued };
       }
+      // The mode, the model and the reasoning are the terminal's own: it is asked, and the answer says what it did.
+      case 'mode': return this.control('mode', { plan: p?.plan, yolo: p?.yolo, extra: p?.extra });
+      case 'model': return this.control('model', { provider: p?.provider, model: p?.model });
+      case 'effort': return this.control('effort', { level: p?.level ?? null });
+      case 'plan': this.send({ t: 'plan', id: String(p?.id ?? ''), choice: String(p?.choice ?? '') }); return { ok: true };
+      // The files of this chat: the terminal keeps them and hands out the pieces (the same way a session of its own does).
+      // `file`, not `id`: the id of the question is its own, and two `id`s would overwrite each other.
+      case 'file': return this.ask('file', { file: String(p?.id ?? ''), offset: Number(p?.offset ?? 0), len: Number(p?.len ?? 1024 * 1024) }, 120_000);
+      case 'mediaResolve': return this.ask('mediaResolve', { paths: Array.isArray(p?.paths) ? p.paths : [] }, 20_000);
       case 'stop': this.send({ t: 'stop' }); return {};
       case 'profile': return {};
       case 'busy': return { running: this.running, background: false };

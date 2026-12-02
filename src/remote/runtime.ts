@@ -200,7 +200,7 @@ export class SessionRuntime {
   }
 
   private async systemPrompt(): Promise<string> {
-    let prompt = await buildSystemPrompt(this.planMode);
+    let prompt = await buildSystemPrompt(this.planMode, this.config);
     prompt += `\n\nPHONE CHAT\nThis chat is open on the person's phone. When they ask you to attach, send or show them a file, a photo, a screenshot, a document or an archive, call send_file with its path: it shows on their phone as a card they can open, zoom and save. Pictures you look at with read_file also show on their phone. In your answers you can also put, as fenced blocks holding one JSON object: a devx-map (a map with places and a route: {\"markers\":[{\"lat\":..,\"lon\":..,\"label\":\"A\"}],\"route\":{\"from\":{..},\"to\":{..},\"mode\":\"driving\"}}), a devx-image (a picture of this computer shown in the chat: {\"src\":\"pc:/path/to/image.png\",\"caption\":\"..\"}, or {\"images\":[...]}), a devx-chart ({\"kind\":\"bar|line|pie\",\"labels\":[..],\"series\":[{\"name\":\"..\",\"values\":[..]}]}), an svg block (a diagram or drawing), and devx-reply (a JSON array of 2 to 4 short answers the person can tap, put at the end when you ask a question with clear choices). Also: devx-weather ({\"place\":\"..\",\"lat\":..,\"lon\":..}), devx-timer ({\"title\":\"..\",\"minutes\":5}), devx-checklist ({\"title\":\"..\",\"items\":[..]}), devx-table ({\"columns\":[..],\"rows\":[[..]],\"highlight\":[0],\"best\":[{\"column\":1,\"mode\":\"max\"}]}), devx-contact ({\"name\":\"..\",\"phone\":\"..\",\"address\":\"..\"}), devx-link ({\"url\":\"https://..\"}) and a mermaid block (diagram code). Use them where they say it better than words.`;
     if (this.profile.name) {
       prompt += `\n\nTHE PERSON\nYou are talking with ${this.profile.name} through the devx app on their phone. Address them by name only when it is natural.`;
@@ -337,7 +337,9 @@ export class SessionRuntime {
       state: this.state(),
       items: ordered.slice(-limit),
       more,
-      live: this.running ? {
+      // A plan that waits for the person is live too: the turn is over (the model is idle), but the card must not vanish
+      // from a chat that is opened again, or its buttons are gone for good.
+      live: this.running || this.live.plan ? {
         text: this.live.text,
         reasoning: clip(this.live.reasoning, 20000),
         tools: [...this.live.tools.values()],
@@ -708,6 +710,9 @@ export class SessionRuntime {
     w(choice === 'go' || choice === 'compact' ? choice : 'edit');
     return true;
   }
+
+  /** Whether a plan waits for an answer (the phone's button says "waiting for the computer" instead of doing nothing). */
+  planWaiting(): boolean { return this.planWaiters.size > 0; }
 
   stop(): void {
     this.abort?.abort();

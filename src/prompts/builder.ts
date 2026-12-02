@@ -3,9 +3,14 @@ import path from 'path';
 import fs from 'fs/promises';
 import { MemoryManager, memoryForPrompt } from '../core/memory.js';
 import { loadPlanForPrompt } from '../core/planfile.js';
+import { codebaseMapEnabled } from '../core/local-config.js';
 import { MCPManager } from '../mcp/manager.js';
 
-export async function buildSystemPrompt(planMode: boolean): Promise<string> {
+/**
+ * @param config the user's settings, for the switches that decide what the prompt holds.
+ *   Optional: with no config every switch is at its default (the codebase map is on).
+ */
+export async function buildSystemPrompt(planMode: boolean, config?: unknown): Promise<string> {
   const isTermux = process.env.PREFIX?.includes('com.termux') || false;
   const isWindows = process.platform === 'win32';
   const envDesc = isTermux ? 'Android (Termux, ARM64)' : `${os.platform()} (${os.arch()})`;
@@ -91,14 +96,17 @@ export async function buildSystemPrompt(planMode: boolean): Promise<string> {
   } catch (e) {
   }
 
-  // Load Compact Repo Map (AST structure & exported symbols)
-  try {
-    const { RepoMapGenerator } = await import('../core/repomap.js');
-    const repoMap = await RepoMapGenerator.generate(process.cwd(), 50);
-    if (repoMap.trim()) {
-      prompt += `\n--- Codebase Map & Exported Symbols ---\n${repoMap}\n----------------------------------------\n`;
-    }
-  } catch {}
+  // Load Compact Repo Map (AST structure & exported symbols). Switched off means the section is
+  // not there at all and the folder is not read: that is the point of switching it off.
+  if (codebaseMapEnabled(config)) {
+    try {
+      const { RepoMapGenerator } = await import('../core/repomap.js');
+      const repoMap = await RepoMapGenerator.generate(process.cwd());
+      if (repoMap.trim()) {
+        prompt += `\n--- Codebase Map & Exported Symbols ---\n${repoMap}\n----------------------------------------\n`;
+      }
+    } catch {}
+  }
 
   return prompt;
 }

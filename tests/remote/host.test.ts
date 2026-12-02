@@ -235,7 +235,8 @@ describe('host', () => {
     const snap = await client.request('session.snapshot', { s: a.s });
     seen = snap.items.find((i: any) => i.k === 'user').files.join(',');
     expect(seen).toBe('note.txt');
-    await expect(client.request('upload.begin', { name: 'big', mime: 'x', size: 999_999_999 })).rejects.toThrow(/up to/);
+    // Five gigabytes are what a phone may send now; more than that is turned down before anything is written.
+    await expect(client.request('upload.begin', { name: 'big', mime: 'x', size: 6 * 1024 * 1024 * 1024 })).rejects.toThrow(/up to/);
   });
 
   it('answers the agent from the phone memory, only when the phone allows it', async () => {
@@ -454,14 +455,21 @@ describe('host', () => {
     await expect(first).resolves.toMatchObject({ id: 'custom-waiting' });
   });
 
-  it('refuses the "Everything" mode from a phone', async () => {
+  it('switches the "Everything" mode on from a phone, and off again', async () => {
     const { client } = await setup();
     const folder = fs.mkdtempSync(path.join(work, 'proj-'));
     const a = await client.request('session.open', { cwd: folder });
-    await expect(client.request('session.mode', { s: a.s, extra: true })).rejects.toThrow(/Everything/);
-    // Turning it off, and the ordinary modes, still work.
+    // "Everything" is a decision of the person who holds the phone: the app asks twice, the computer does as it is told.
+    await client.request('session.mode', { s: a.s, extra: true });
+    let state = await client.request('session.snapshot', { s: a.s });
+    expect(state.state).toMatchObject({ extra: true, yolo: true });
+    // A step down takes it away, and the ordinary modes still work.
     await client.request('session.mode', { s: a.s, extra: false });
+    state = await client.request('session.snapshot', { s: a.s });
+    expect(state.state.extra).toBe(false);
     await client.request('session.mode', { s: a.s, yolo: true });
     await client.request('session.mode', { s: a.s, plan: true });
+    state = await client.request('session.snapshot', { s: a.s });
+    expect(state.state).toMatchObject({ plan: true, yolo: true });
   });
 });

@@ -72,11 +72,11 @@ Host to phone: session events `{"k":"ev","s":<session id>,"n":<seq>,"e":{"e":"ki
 questions to the phone `{"k":"rpc","id":..,"m":"memory","p":{action,query}}`, answered with `{"k":"rpc.res","id":..,"ok":true,"r":...}`.
 
 Methods: `hello {name, memory}`; `sessions.list {q?}`; `session.open {id? | cwd?, plan?}` (returns the snapshot and attaches);
-`session.detach`; `session.delete {id}`; `session.reset`; `session.send {s,text,files:[uid]}`; `session.stop`; `session.mode {plan,yolo,extra}` (`extra:true` is refused: see below);
+`session.detach`; `session.delete {id}`; `session.reset`; `session.send {s,text,files:[uid]}`; `session.stop`; `session.mode {plan,yolo,extra}` (`extra:true` — "Everything" — is allowed now, see below);
 `session.model {provider,model}`; `session.effort {level}`; `session.rename`; `session.compact`; `session.undo`; `session.info`; `session.tasks`;
 `session.stopTask`; `session.trust`; `session.snapshot`; `session.expand {line}`; `commands.list`; `perm.answer {s,id,answer}`;
 `ask.answer {s,id,answers}`; `plan.decide {s,id,choice}` (choice: `go`, `compact` = shorten the context first and then go, or `edit`); `dirs.list {path?}`; `providers.list`; `models.list {provider?}`;
-`provider.add`, `provider.key` and `provider.remove` (all three need a yes on the computer: see below); `upload.begin/chunk/end` (base64 chunks of up to 32 KB; 25 MB at most);
+`provider.add`, `provider.key` and `provider.remove` (all three need a yes on the computer: see below); `upload.begin/chunk/end` (base64 chunks of up to 1 MB; 5 GB at most, resumable);
 `file.get {s,id,offset,len}` (a piece of a picture or file of the chat, see below); `media.resolve {s,paths}`.
 
 Session events (`e.e`): `turn_start turn_end user text reasoning tool_gen tool_start tool_end usage state title queued queued_taken
@@ -91,8 +91,26 @@ limit) and `deadline` (the same moment on the host's clock). The phone should co
 When the agent looks at a picture (`read_file` on an image) or hands over a file (`send_file`, which exists only in a chat that is open on a phone),
 the host emits `{"e":"media","id","name","mime","size","by":"look"|"send"}` and the chat items carry `{"k":"media",...}` right after the tool
 (so a chat opened later shows them too). The path on the computer is never sent. The phone fetches the bytes with
-`file.get {s,id,offset,len}` (len at most 48 KB), answered `{id,name,mime,size,offset,data}` with `data` in base64, until `offset+length` reaches `size`.
-`media.resolve {s,paths:[...]}` answers `{items:[{path,id,name,mime,size}|{path,error}]}`: it makes pictures that the agent named by path in an answer (`devx-image` blocks with `pc:` sources) fetchable. Only ids that this chat's tools showed or sent, or that were resolved this way, are served; files are at most 25 MB.
+`file.get {s,id,offset,len}` (len at most 1 MB, which is about 1.4 MB as base64), answered `{id,name,mime,size,offset,data,done}` with `data`
+in base64, until `offset+length` reaches `size` (`done:true`). A file is read from the disk at that offset: nothing is loaded whole, so a
+5 GB film is fetched as cheaply as a small picture. The phone keeps a `.part` file while it fetches and goes on from that byte if the transfer
+breaks off.
+`media.resolve {s,paths:[...]}` answers `{items:[{path,id,name,mime,size}|{path,error}]}`: it makes pictures that the agent named by path in an answer (`devx-image` blocks with `pc:` sources) fetchable. Only ids that this chat's tools showed or sent, or that were resolved this way, are served; files are at most 5 GB.
+
+## A chat that lives in a terminal
+
+A chat open in a terminal on the computer (`devx` in a shell, with `devx remote start` running) is a session like any other, and the
+phone can also change it: `session.mode`, `session.model` and `session.effort` are passed to the terminal as `{t:"control",id,what,...}`,
+the terminal applies them on its own screen (`/plan`, the model, the reasoning level) and answers `{t:"reply",id,ok,r,err}` — a refusal
+is a sentence the phone shows, not a button that seems dead. Its state (`e:"state"`) carries the same `effort` object as a session of its
+own, so the phone draws the levels the model really has.
+
+`plan.decide` on such a chat is passed on as `{t:"plan",id,choice}`: the terminal switches off plan mode and puts `Go!` in its prompt.
+
+Files work the other way too: a `send_file` in a terminal chat emits `{e:"media",...}` after the `tool_end`, and `file.get` /
+`media.resolve` are answered by the terminal from its own map of the files it showed (`ask` with `what:"file"` and `what:"mediaResolve"`).
+While the terminal is connected to a host, `send_file` is in the model's tools (there is somebody to send to); it leaves the list when
+the link is lost.
 
 ## What the phone shares
 
@@ -135,8 +153,9 @@ Anything but a yes fails the phone's request, and the sentence it fails with say
 One question is shown at a time: the second wish is turned down (the phone is told why, not that the person said no) and the
 first one keeps waiting for its answer.
 
-`session.mode {extra:true}` ("Everything": no question at all) is refused outright: it is switched on only from the terminal. `extra:false`,
-`yolo` and `plan` go through as before.
+`session.mode {extra:true}` ("Everything": no question at all) can be switched on from the phone: the person who holds the phone is the one
+who owns the computer. The app asks once more before it is set (a second tap in a dialog), and it is switched off by any step down.
+`extra:false`, `yolo` and `plan` go through as before.
 
 An approval card on the phone offers "Allow" and "For this chat", never "Always": an allowance that outlives the chat writes the
 command into `~/.devxrc.json`, and that is a change to the computer like any other. A phone that answers `always` anyway gets the

@@ -49,6 +49,22 @@ describe('media for the phone', () => {
     expect(Buffer.concat(parts).equals(png)).toBe(true);
   });
 
+  it('cuts a piece at one megabyte and says when the last one came', async () => {
+    // A file of three megabytes: three pieces, the last one says it is the end, the pieces are read from the disk.
+    const big = path.join(dir, 'big.bin');
+    fs.writeFileSync(big, Buffer.alloc(3 * 1024 * 1024 + 5, 9));
+    const ref = mediaFromResult('send_file', `[File ${big} (application/octet-stream, ${fs.statSync(big).size} bytes) was sent to the phone as "big.bin"]`, dir)!;
+    const first = await readMediaChunk(ref, 0, 10 * 1024 * 1024);
+    expect(Buffer.from(first.data, 'base64').length).toBe(1024 * 1024);
+    expect(first.done).toBe(false);
+    const second = await readMediaChunk(ref, 1024 * 1024, 1024 * 1024);
+    expect(second.offset).toBe(1024 * 1024);
+    const last = await readMediaChunk(ref, 3 * 1024 * 1024, 1024 * 1024);
+    expect(Buffer.from(last.data, 'base64').length).toBe(5);
+    expect(last.done).toBe(true);
+    fs.rmSync(big);
+  });
+
   it('shows media in the chat items right after the tool, for chats opened later', () => {
     const seen: string[] = [];
     const items = snapshotItems([

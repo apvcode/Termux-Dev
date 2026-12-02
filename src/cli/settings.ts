@@ -35,9 +35,11 @@ export interface SettingsState {
   language: string;
   /** devx Remote starts together with the computer (so the phone can connect without a terminal). */
   remoteAutostart: boolean;
+  /** The codebase map (files and their symbols) goes into the system prompt. */
+  codebaseMap: boolean;
 }
 
-export type SettingKey = 'theme' | 'pureBlack' | 'autoApprove' | 'extra' | 'maxIterations' | 'memory' | 'updates' | 'costLimit' | 'language' | 'remoteAutostart' | 'about';
+export type SettingKey = 'theme' | 'pureBlack' | 'autoApprove' | 'extra' | 'maxIterations' | 'memory' | 'updates' | 'codebaseMap' | 'costLimit' | 'language' | 'remoteAutostart' | 'about';
 
 type SectionKey = 'appearance' | 'agent' | 'general' | 'about';
 
@@ -70,6 +72,7 @@ export const ROWS: RowDef[] = [
   row('maxIterations', 'agent', 'choice'),
   row('memory', 'agent', 'toggle'),
   row('updates', 'agent', 'toggle'),
+  row('codebaseMap', 'agent', 'toggle'),
   row('costLimit', 'agent', 'choice'),
   row('remoteAutostart', 'general', 'toggle'),
   row('language', 'general', 'choice'),
@@ -121,6 +124,8 @@ export function changeSetting(state: SettingsState, key: SettingKey, direction: 
       return { ...state, memory: !state.memory };
     case 'updates':
       return { ...state, updates: !state.updates };
+    case 'codebaseMap':
+      return { ...state, codebaseMap: !state.codebaseMap };
     case 'costLimit': {
       const current = COST_LIMIT_STEPS.reduce((best, step) => (Math.abs(step - state.costLimit) < Math.abs(best - state.costLimit) ? step : best), COST_LIMIT_STEPS[0]);
       return { ...state, costLimit: cycle(COST_LIMIT_STEPS, current, direction) };
@@ -178,6 +183,8 @@ function valueText(key: SettingKey, state: SettingsState, version: string, room:
       return onOff(state.memory);
     case 'updates':
       return onOff(state.updates);
+    case 'codebaseMap':
+      return onOff(state.codebaseMap);
     case 'costLimit':
       return state.costLimit > 0 ? palette.text(`$${state.costLimit}`) : palette.faint(`○ ${t('settings.value.off')}`);
     case 'remoteAutostart':

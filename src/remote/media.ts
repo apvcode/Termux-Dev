@@ -18,8 +18,11 @@ export interface MediaRef {
   by: 'look' | 'send';
 }
 
-/** The largest file that goes to the phone. */
-export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+/** The largest file that goes to the phone (or comes from it): five gigabytes, not a mail attachment. */
+export const MAX_MEDIA_BYTES = 5 * 1024 * 1024 * 1024;
+
+/** A piece of a file on the wire: a megabyte, which is about 1.4 MB as base64 — well inside the 4 MB a WebSocket message takes. */
+export const MEDIA_CHUNK_BYTES = 1024 * 1024;
 
 const MIMES: Record<string, string> = {
   '.pdf': 'application/pdf', '.zip': 'application/zip', '.gz': 'application/gzip', '.tgz': 'application/gzip', '.tar': 'application/x-tar',
@@ -80,13 +83,27 @@ export function publicMedia(m: MediaRef) {
   return { id: m.id, name: m.name, mime: m.mime, size: m.size, by: m.by };
 }
 
-/** A piece of a file as base64, for the phone. `len` is cut to 48 KB. */
-export async function readMediaChunk(m: MediaRef, offset: number, len: number): Promise<{ id: string; name: string; mime: string; size: number; offset: number; data: string }> {
+/**
+ * A piece of a file as base64, for the phone. `len` is cut to one megabyte, and the piece is read from the disk at that
+ * offset: nothing is loaded whole, so a five gigabyte file is as cheap as a small one. `done` says whether this was the end.
+ */
+export async function readMediaChunk(m: MediaRef, offset: number, len: number): Promise<{ id: string; name: string; mime: string; size: number; offset: number; data: string; done: boolean }> {
   const size = fs.statSync(m.path).size;
   const start = Math.max(0, Math.min(Math.floor(offset) || 0, size));
-  const n = Math.max(0, Math.min(Math.floor(len) || 32768, 48 * 1024, size - start));
+  const n = Math.max(0, Math.min(Math.floor(len) || MEDIA_CHUNK_BYTES, MEDIA_CHUNK_BYTES, size - start));
   const buf = Buffer.alloc(n);
-  const fd = await fs.promises.open(m.path, 'r');
-  try { await fd.read(buf, 0, n, start); } finally { await fd.close(); }
-  return { id: m.id, name: m.name, mime: m.mime, size, offset: start, data: buf.toString('base64') };
+  if (n > 0) {
+    const fd = await fs.promises.open(m.path, 'r');
+    try {
+      // A read may come back short (a network disk, a signal): ask again for the rest.
+      let got = 0;
+      while (got < n) {
+        const { bytesRead } = await fd.read(buf, got, n - got, start + got);
+        if (bytesRead <= 0) break;
+        got += bytesRead;
+      }
+      if (got < n) buf.fill(0, got);
+    } finally { await fd.close(); }
+  }
+  return { id: m.id, name: m.name, mime: m.mime, size, offset: start, data: buf.toString('base64'), done: start + n >= size };
 }

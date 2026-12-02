@@ -1,9 +1,21 @@
+import fs from 'fs';
 import net from 'net';
-import os from 'os';
 import path from 'path';
 import { controlPipe, remoteDir } from './store.js';
 import type { RtEvent } from './runtime.js';
 import { plainBlock } from '../core/plain-text.js';
+import { MediaRef, mediaForPath, mediaFromResult, publicMedia, readMediaChunk } from './media.js';
+import { setPhoneAttached } from '../tools/send-file.js';
+import { isCredentialStore, isSecretFile } from '../permissions/guard.js';
+
+/** True when [file] is [folder] itself or under it, with symlinks followed (a link out of the folder is not in it). */
+function insideFolder(folder: string, file: string): boolean {
+  try {
+    const root = fs.realpathSync(folder);
+    const real = fs.realpathSync(file);
+    return real === root || real.startsWith(root + path.sep);
+  } catch { return false; }
+}
 
 /** The same socket `devx remote` talks to the host over (see control.ts; this file avoids loading the host itself). */
 function controlPath(): string {
@@ -24,6 +36,8 @@ export interface TerminalChatState {
   plan: boolean;
   yolo: boolean;
   extra: boolean;
+  /** What the model of this chat can do with reasoning, and where it stands (see core/reasoning.ts). */
+  effort: { supported: boolean; levels: string[]; level: string | null; alwaysOn: boolean };
   cost: number;
   costEstimated: boolean;
   ctxUsed: number;
@@ -61,13 +75,19 @@ export class TerminalLink {
   private registered: { id: string; title: string } | null = null;
   private running = false;
   private live = { text: '', reasoning: '', tools: new Map<string, RtEvent>(), startedAt: 0 };
+  /** The pictures and files this chat handed to the phone (by id), so that it can fetch their bytes piece by piece. */
+  private media = new Map<string, MediaRef>();
 
   /** Called when the phone sends a message while the prompt waits (the prompt is closed so that the message is taken up). */
   onWake: (() => void) | null = null;
+  /** The phone answered the plan card: "go" (work starts), "compact" (the talk is shortened, then work starts) or "edit". */
+  onPlan: ((choice: string) => void) | null = null;
   /** The phone pressed stop. */
   onStop: (() => void) | null = null;
   /** A phone asked for something dangerous (an MCP server, an API key): the person here answers, see [takeConfirm]. */
   onConfirm: (() => void) | null = null;
+  /** The phone changes how this chat works (plan or agent mode, approvals, the model, the reasoning effort): done here, on this screen. */
+  onControl: ((what: string, value: any, reply: (ok: boolean, err?: string) => void) => void) | null = null;
   private confirms: ConfirmQuestion[] = [];
 
   constructor(private opts: TerminalLinkOptions) {}
@@ -76,6 +96,7 @@ export class TerminalLink {
 
   close(): void {
     this.closed = true;
+    setPhoneAttached(false);
     if (this.retry) clearTimeout(this.retry);
     this.socket?.destroy();
     this.socket = null;
@@ -88,6 +109,8 @@ export class TerminalLink {
     socket.setEncoding('utf8');
     socket.once('connect', () => {
       this.socket = socket;
+      // A phone can reach this chat: send_file is worth offering to the model (before this, there was nobody to send to).
+      setPhoneAttached(true);
       // A link to a host must never keep the terminal alive on its own.
       socket.unref();
       if (this.registered) this.hello(this.registered.id, this.registered.title);
@@ -102,7 +125,7 @@ export class TerminalLink {
       }
     });
     const lost = () => {
-      if (this.socket === socket) this.socket = null;
+      if (this.socket === socket) { this.socket = null; setPhoneAttached(false); }
       socket.destroy();
       if (!this.closed && !this.retry) this.retry = setTimeout(() => { this.retry = null; this.connect(); }, 8000);
       this.retry?.unref();
@@ -135,7 +158,7 @@ export class TerminalLink {
     const s = this.opts.state();
     this.event({
       e: 'state', id: s.id, title: s.title, cwd: s.cwd, running: this.running, plan: s.plan, yolo: s.yolo, extra: s.extra,
-      model: s.model, provider: s.provider ?? '', effort: { supported: false, levels: [], level: null, alwaysOn: false },
+      model: s.model, provider: s.provider ?? '', effort: s.effort ?? { supported: false, levels: [], level: null, alwaysOn: false },
       cost: s.cost, costEstimated: s.costEstimated, ctx: { used: s.ctxUsed, limit: s.ctxLimit }, trusted: true, mcpPending: 0, queued: this.inbox.length, terminal: true,
     });
   }
@@ -151,6 +174,18 @@ export class TerminalLink {
       this.onWake?.();
     } else if (msg.t === 'stop') {
       this.onStop?.();
+    } else if (msg.t === 'plan') {
+      // A plan waits for the person here; the phone's answer is the same answer as a word typed at the keyboard.
+      const choice = String(msg.choice ?? '');
+      if (choice === 'go' || choice === 'compact' || choice === 'edit') this.onPlan?.(choice);
+    } else if (msg.t === 'control') {
+      // The person on the phone set a mode, a model or an effort: the terminal applies it (the chat there shows the change).
+      const done = (ok: boolean, err?: string) => {
+        this.write({ t: 'reply', id: msg.id, ok, r: { ok }, err: ok ? undefined : err });
+        this.pushState();
+      };
+      if (!this.onControl) return done(false, 'This chat is open in a terminal: change that there.');
+      try { this.onControl(String(msg.what ?? ''), msg, done); } catch (err: any) { done(false, err?.message ?? 'failed'); }
     } else if (msg.ev === 'confirm-request') {
       // The host shows the question to every terminal in this chat; the first answer ends it for all.
       this.confirms.push({ id: Number(msg.id), kind: String(msg.kind ?? ''), title: String(msg.title ?? ''), lines: Array.isArray(msg.lines) ? msg.lines.map(String) : [], from: String(msg.from ?? '') });
@@ -170,21 +205,58 @@ export class TerminalLink {
           });
         } else if (msg.what === 'info') {
           reply(true, { state: this.stateEvent(), usage: {}, context: {} });
+        } else if (msg.what === 'file') {
+          this.filePiece(msg).then((chunk) => reply(true, chunk), (err: any) => reply(false, undefined, err?.message ?? 'failed'));
+        } else if (msg.what === 'mediaResolve') {
+          reply(true, { items: this.resolvePaths(Array.isArray(msg.paths) ? msg.paths : []) });
         } else reply(false, undefined, 'unknown');
       } catch (err: any) { reply(false, undefined, err?.message ?? 'failed'); }
     }
+  }
+
+  /** A piece of a file this chat made for the phone: the bytes come from the disk at that offset, never whole. */
+  private async filePiece(msg: any): Promise<any> {
+    const ref = this.media.get(String(msg.file ?? ''));
+    if (!ref) throw new Error('That file is not part of this chat.');
+    return readMediaChunk(ref, Number(msg.offset ?? 0), Number(msg.len ?? 1024 * 1024));
+  }
+
+  /**
+   * A picture or file the agent named by its path in an answer (a devx-image card): it is registered and the phone may fetch it.
+   * Only what this chat showed, or a file of its folder, and never a secret (a key, a .env): the phone is not a way out for those.
+   */
+  private resolvePaths(paths: string[]): any[] {
+    const cwd = this.opts.state().cwd;
+    return paths.slice(0, 12).map((p) => {
+      const ref = mediaForPath(String(p), cwd);
+      if (!ref) return { path: String(p), error: 'not a file that can be shown' };
+      const known = this.media.has(ref.id);
+      const real = (() => { try { return fs.realpathSync(ref.path); } catch { return ref.path; } })();
+      if (!known && (isCredentialStore(real) || isSecretFile(real))) return { path: String(p), error: 'a secret file is not shown to a phone' };
+      if (!known && !insideFolder(cwd, ref.path)) return { path: String(p), error: 'only a file of this chat\'s folder can be shown' };
+      this.media.set(ref.id, ref);
+      return { path: String(p), ...publicMedia(ref) };
+    });
   }
 
   private stateEvent(): any {
     const s = this.opts.state();
     return {
       e: 'state', id: s.id, title: s.title, cwd: s.cwd, running: this.running, plan: s.plan, yolo: s.yolo, extra: s.extra,
-      model: s.model, provider: s.provider ?? '', effort: { supported: false, levels: [], level: null, alwaysOn: false },
+      model: s.model, provider: s.provider ?? '', effort: s.effort ?? { supported: false, levels: [], level: null, alwaysOn: false },
       cost: s.cost, costEstimated: s.costEstimated, ctx: { used: s.ctxUsed, limit: s.ctxLimit }, trusted: true, mcpPending: 0, queued: this.inbox.length, terminal: true,
     };
   }
 
   // ───────────────────────── the phone's messages ─────────────────────────
+
+  /** Words for the prompt as if they were typed here (an answer the phone gave that the prompt must see). */
+  inject(text: string): void {
+    const words = plainBlock(text).trim();
+    if (!words) return;
+    this.inbox.push(words);
+    this.onWake?.();
+  }
 
   hasPending(): boolean { return this.inbox.length > 0; }
 
@@ -239,10 +311,14 @@ export class TerminalLink {
         if (event.name === 'ask_questions') this.event({ e: 'note', text: 'The assistant asks a question: it is answered in the terminal.' });
         break;
       }
-      case 'tool_end':
+      case 'tool_end': {
         this.live.tools.delete(event.id);
         this.event({ e: 'tool_end', id: event.id, name: event.name, result: clip(String(event.result ?? ''), TOOL_RESULT_CAP), size: String(event.result ?? '').length });
+        // A file the agent handed over (send_file) or a picture it looked at is offered to the phone as a card.
+        const ref = mediaFromResult(event.name, String(event.result ?? ''), this.opts.state().cwd);
+        if (ref) { this.media.set(ref.id, ref); this.event({ e: 'media', ...publicMedia(ref) }); }
         break;
+      }
       case 'user_message': {
         const text = String(event.content ?? '').split('\n\n--- Attached Files ---')[0].slice(0, 4000);
         const at = this.taken.indexOf(text);

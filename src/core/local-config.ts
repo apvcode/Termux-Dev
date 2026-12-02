@@ -22,6 +22,11 @@ export function applyLocalConfig(target: Record<string, any>, local: any, truste
   if (local.maxContextTokens) target.maxContextTokens = local.maxContextTokens;
   if (local.dataSaverLimitMB) target.dataSaverLimitMB = local.dataSaverLimitMB;
   if (local.pureBlackTheme !== undefined) target.pureBlackTheme = local.pureBlackTheme;
+  // Not dangerous, and being in this list means a project can switch the map off for itself.
+  if (local.codebaseMap !== undefined) target.codebaseMap = local.codebaseMap;
+  // The grouped form of issue #6 (`context: { codebaseMap: false }`) is just as valid: the value
+  // is lifted to the top level, so a project's `false` wins over the user's global setting.
+  if (typeof local.context?.codebaseMap === 'boolean') target.codebaseMap = local.context.codebaseMap;
 
   const elevated: Array<[string, boolean]> = [
     ['provider', !!local.provider],
@@ -41,6 +46,32 @@ export function applyLocalConfig(target: Record<string, any>, local: any, truste
     }
   }
   return ignored;
+}
+
+// ───────────────────────── the codebase map switch ─────────────────────────
+
+/**
+ * Whether the codebase map goes into the system prompt.
+ *
+ * On unless someone turned it off: the user's own setting (`codebaseMap: false`) or, for this
+ * project, `.devx.json`. Both the plain form and the grouped one from issue #6 are understood:
+ * `{ "codebaseMap": false }` and `{ "context": { "codebaseMap": false } }`. A project's own file
+ * wins over the global setting, the way the rest of the project config does.
+ */
+export function codebaseMapEnabled(config: unknown): boolean {
+  const read = (value: unknown): boolean | undefined => {
+    if (!value || typeof value !== 'object') return undefined;
+    const obj = value as Record<string, any>;
+    if (typeof obj.codebaseMap === 'boolean') return obj.codebaseMap;
+    if (typeof obj.enableCodebaseMap === 'boolean') return obj.enableCodebaseMap;
+    if (obj.context && typeof obj.context === 'object' && typeof obj.context.codebaseMap === 'boolean') {
+      return obj.context.codebaseMap;
+    }
+    return undefined;
+  };
+  // `.devx.json` is copied onto the merged config by `applyLocalConfig`, so a project-level `false`
+  // is already in `config.codebaseMap` by the time this is asked: the project wins.
+  return read(config) ?? true;
 }
 
 /**

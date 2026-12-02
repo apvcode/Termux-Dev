@@ -57,7 +57,7 @@ export async function runHeadlessMode(
   try {
     await MCPManager.getInstance().init(undefined, (config as any).projectMcpTrusted === true);
     // Written once the servers are up: it tells how to reach the tools that wait to be loaded.
-    history.updateSystemPrompt(await buildSystemPrompt(planMode));
+    history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
     await refreshFormats(config).catch(() => null);
     const provider = createProvider(config);
     const tools = getToolSource(planMode);

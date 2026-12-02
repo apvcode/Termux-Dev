@@ -31,7 +31,13 @@ export function createWorkerApi(io: {
       case 'stop': rt.stop(); return {};
       case 'perm': return { ok: rt.answerPermission(p.id, p.answer) };
       case 'ask': return { ok: rt.answerQuestions(p.id, p.answers) };
-      case 'plan': return { ok: rt.decidePlan(p.id, p.choice) };
+      case 'plan': {
+        // A plan that is no longer waiting (the person answered at the keyboard meanwhile) says so: a button that seems
+        // dead is worse than a sentence.
+        const ok = rt.decidePlan(String(p.id ?? ''), String(p.choice ?? ''));
+        if (!ok) throw new Error('This plan is no longer waiting for an answer.');
+        return { ok };
+      }
       case 'profile': rt.setProfile(p); return {};
       case 'mode': await rt.setMode(p); return {};
       case 'model': await rt.setModel(p.provider, p.model); return {};

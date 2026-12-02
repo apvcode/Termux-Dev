@@ -125,6 +125,8 @@ interface Upload {
   got: number;
   owner: string;
   at: number;
+  /** The same file sent again after a break comes to these bytes: the pieces already on the disk are kept. */
+  key: string;
 }
 
 /** Words a phone puts on the screen of the terminal: one line of plain text, no escape or control characters (see core/plain-text.ts). */
@@ -133,7 +135,12 @@ const clean = (s: unknown, max = 200): string => plainLine(s, max);
 /** A path the prompt of a terminal takes as an attachment: `@/a/b.txt`, or `@"/a/b c.txt"` for a path with odd characters. */
 export const atMention = (file: string): string => (/^[A-Za-z0-9_\-./\u0400-\u04FF]+$/.test(file) ? `@${file}` : `@"${file}"`);
 
-const MAX_UPLOAD = 25 * 1024 * 1024;
+// A phone sends what a person attached: a film, an archive of a project, a backup. Five gigabytes, piece by piece.
+const MAX_UPLOAD = 5 * 1024 * 1024 * 1024;
+/** Free space kept for the rest of the system when a file comes in: a full disk breaks everything else too. */
+const UPLOAD_RESERVE = 256 * 1024 * 1024;
+/** An upload that nobody continues for this long is dropped (and its bytes with it). */
+const UPLOAD_IDLE_MS = 30 * 60_000;
 const IDLE_WORKER_MS = 10 * 60_000;
 /**
  * What the phone gets when the person at this computer did not say yes. Three kinds of "no", told apart so the phone can say
@@ -463,10 +470,9 @@ export class RemoteHost {
       }
       case 'session.stop': return s.worker.call('stop');
       case 'session.mode': {
-        // "Everything" (no question at all, dangerous commands and secret files included) is a decision of the person at this
-        // computer: a phone may ask for it, but it is only switched on from a terminal.
-        if (p.extra === true) throw new Error('The "Everything" mode is switched on at the computer, not from a phone.');
-        return s.worker.call('mode', { plan: p.plan, yolo: p.yolo, extra: p.extra === false ? false : undefined });
+        // "Everything" (no question at all, dangerous commands and secret files included) can be switched on from the phone:
+        // the person who holds both the phone and the computer is the same one. The menu asks twice before it is set.
+        return s.worker.call('mode', { plan: p.plan, yolo: p.yolo, extra: typeof p.extra === 'boolean' ? p.extra : undefined });
       }
       case 'session.model': return s.worker.call('model', { provider: p.provider, model: String(p.model) });
       case 'session.effort': return s.worker.call('effort', { level: p.level ?? null });
@@ -507,13 +513,19 @@ export class RemoteHost {
       }
       case 'session.reset': { const r = await s.worker.call('reset'); return r; }
       case 'media.resolve': return s.worker.call('mediaResolve', { paths: Array.isArray(p.paths) ? p.paths : [] });
-      case 'file.get': return s.worker.call('file', { id: String(p.id ?? ''), offset: Number(p.offset ?? 0), len: Number(p.len ?? 32768) });
+      case 'file.get': return s.worker.call('file', { id: String(p.id ?? ''), offset: Number(p.offset ?? 0), len: Number(p.len ?? 1024 * 1024) }, 120_000);
       case 'session.snapshot': return { ...(await s.worker.call('snapshot', { limit: p.limit })), seq: s.seq };
       case 'commands.list': return s.worker.call('commands');
       case 'session.expand': return s.worker.call('expand', { line: String(p.line ?? '') });
       case 'perm.answer': return s.worker.call('perm', { id: p.id, answer: String(p.answer) });
       case 'ask.answer': return s.worker.call('ask', { id: p.id, answers: p.answers ?? [] });
-      case 'plan.decide': return s.worker.call('plan', { id: p.id, choice: p.choice });
+      // The plan's id is compared as a string: a phone may send it as text or as a number, and only these three answers mean
+      // anything ("go" starts the work, "compact" shortens the talk that made the plan first, "edit" asks for changes).
+      case 'plan.decide': {
+        const choice = String(p.choice ?? '');
+        if (choice !== 'go' && choice !== 'compact' && choice !== 'edit') throw new Error('Unknown answer to the plan.');
+        return s.worker.call('plan', { id: String(p.id ?? ''), choice });
+      }
       default: throw new Error(`Unknown request: ${m}`);
     }
   }
@@ -738,7 +750,7 @@ export class RemoteHost {
       this.sessions.delete(s);
     }
     for (const [k, t] of this.tokens) if (t < Date.now()) this.tokens.delete(k);
-    for (const u of this.uploads.values()) if (Date.now() - u.at > 3600_000) { this.uploads.delete(u.uid); void fs.rm(path.dirname(u.file), { recursive: true, force: true }); }
+    for (const u of this.uploads.values()) if (Date.now() - u.at > UPLOAD_IDLE_MS) { this.uploads.delete(u.uid); void fs.rm(path.dirname(u.file), { recursive: true, force: true }); }
   }
 
   // ───────────────────────── folders ─────────────────────────
@@ -828,24 +840,44 @@ export class RemoteHost {
 
   private async uploadBegin(ctx: PeerCtx, p: { name: string; mime: string; size: number }) {
     const size = Number(p.size);
-    if (!Number.isFinite(size) || size < 0 || size > MAX_UPLOAD) throw new Error(`Files up to ${MAX_UPLOAD / 1024 / 1024} MB can be sent.`);
-    const uid = crypto.randomBytes(8).toString('hex');
+    if (!Number.isFinite(size) || size < 0 || size > MAX_UPLOAD) throw new Error(`Files up to ${MAX_UPLOAD / 1073741824} GB can be sent.`);
     const name = safeName(String(p.name || 'file'));
+    // The disk has to have room for it before the first piece is written: finding out halfway through is too late.
+    const room = await fs.statfs(this.store.dir).then((st) => Number(st.bavail) * Number(st.bsize)).catch(() => Infinity);
+    if (room !== Infinity && size + UPLOAD_RESERVE > room) {
+      throw new Error(`Not enough room on this computer: ${(size / 1073741824).toFixed(2)} GB to save, ${(room / 1073741824).toFixed(2)} GB free.`);
+    }
+    // The same file sent again after a break continues where it stopped: a five gigabyte film is not sent twice.
+    const key = crypto.createHash('sha1').update(`${ctx.did}:${name}:${size}`).digest('hex').slice(0, 16);
+    const earlier = [...this.uploads.values()].find((u) => u.key === key && u.owner === ctx.did && Date.now() - u.at < UPLOAD_IDLE_MS);
+    if (earlier) {
+      earlier.at = Date.now();
+      earlier.mime = String(p.mime || earlier.mime);
+      return { uid: earlier.uid, got: earlier.got, resume: true };
+    }
+    const uid = crypto.randomBytes(8).toString('hex');
     const dir = path.join(this.store.dir, 'uploads', uid);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, name);
     await fs.writeFile(file, '');
-    this.uploads.set(uid, { uid, name, mime: String(p.mime || 'application/octet-stream'), size, file, got: 0, owner: ctx.did, at: Date.now() });
-    return { uid };
+    this.uploads.set(uid, { uid, name, mime: String(p.mime || 'application/octet-stream'), size, file, got: 0, owner: ctx.did, at: Date.now(), key });
+    return { uid, got: 0, resume: false };
   }
 
-  private async uploadChunk(ctx: PeerCtx, p: { uid: string; data: string }) {
+  private async uploadChunk(ctx: PeerCtx, p: { uid: string; data: string; offset?: number }) {
     const u = this.uploads.get(p.uid);
     if (!u || u.owner !== ctx.did) throw new Error('Unknown upload.');
     const buf = Buffer.from(String(p.data), 'base64');
-    if (u.got + buf.length > u.size) throw new Error('More data than announced.');
-    await fs.appendFile(u.file, buf);
-    u.got += buf.length;
+    // A piece that is already on the disk (the answer to it was lost on the way) is not written twice.
+    const offset = Number.isFinite(Number(p.offset)) ? Number(p.offset) : u.got;
+    if (offset > u.got) throw new Error(`A piece is missing: ${u.got} of ${u.size} bytes are here.`);
+    if (offset + buf.length <= u.got) { u.at = Date.now(); return { got: u.got }; }
+    const start = Math.max(0, u.got - offset);
+    const part = buf.subarray(start);
+    if (u.got + part.length > u.size) throw new Error('More data than announced.');
+    await fs.appendFile(u.file, part);
+    u.got += part.length;
+    u.at = Date.now();
     return { got: u.got };
   }
 

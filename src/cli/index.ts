@@ -44,7 +44,7 @@ import { UsageTracker } from '../core/usage.js';
 import { CostLedger, CostState } from '../core/cost.js';
 import { SessionExporter } from './export.js';
 import { MCPManager, discoverProjectMcpServers, hashProjectMcpServers, readClaudeServers, removeUserServer, saveUserServers } from '../mcp/manager.js';
-import { applyLocalConfig, noteConfigSave, persistedConfig, repairProviderSettings, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
+import { applyLocalConfig, codebaseMapEnabled, noteConfigSave, persistedConfig, repairProviderSettings, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
 import { backupPathFor, writeConfigAtomic, writeConfigAtomicSync } from './config-file.js';
 import { trace, traceStartup } from '../core/trace.js';
 import { cloneConfig, mergeConfigChanges } from '../core/config-merge.js';
@@ -909,6 +909,7 @@ async function handleSettings(config: any): Promise<any> {
     maxIterations: config.maxIterations || 100,
     memory: config.enableMemory !== false,
     updates: config.checkUpdates !== false,
+    codebaseMap: codebaseMapEnabled(config),
     costLimit: Number(config.maxCostPerSession) || 0,
     language: getLanguage(),
     remoteAutostart: autostartOn(),
@@ -938,6 +939,7 @@ async function handleSettings(config: any): Promise<any> {
   config.maxIterations = final.maxIterations;
   config.enableMemory = final.memory;
   config.checkUpdates = final.updates;
+  config.codebaseMap = final.codebaseMap;
   config.language = final.language;
   config.maxCostPerSession = final.costLimit;
   await saveConfig(config);
@@ -1157,13 +1159,13 @@ export async function main() {
 
   drawLogo(config.banner || 'clean');
   if ((await runStartupUpdateCheck(config, { save: saveConfig })) === 'updated') await waitForRestartedDevx();
-  history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode) });
+  history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode, config) });
   // The servers start while the prompt is already there (starting them takes seconds: `npx` and the
   // network). What needs them waits for `mcpReady`: the first request, and /mcp. When they are up the
   // prompt is written again, so that it says how the agent reaches the tools that wait to be loaded.
   const mcpReady = MCPManager.getInstance()
     .init(undefined, config.projectMcpTrusted === true)
-    .then(async () => { history.updateSystemPrompt(await buildSystemPrompt(planMode)); })
+    .then(async () => { history.updateSystemPrompt(await buildSystemPrompt(planMode, config)); })
     .catch(() => undefined);
   // Ask a custom endpoint what the current model can do (cached for a day; never blocks the prompt).
   void refreshEndpoint(config).catch(() => null);
@@ -1201,9 +1203,12 @@ export async function main() {
     state: () => {
       const sess = sessionManager.getSession();
       const ctx = currentContext();
+      // What the model offers for reasoning, as the /effort menu shows it: the phone draws the same levels.
+      const { caps, level } = effectiveReasoning({ ...config, effortOverride: undefined });
       return {
         id: sess.id, title: sess.title, cwd: process.cwd(), model: config.model, provider: config.provider || '',
         plan: planMode, yolo: !!config.autoApprove, extra: !!config.autoApprove && !!config.autoApproveAll,
+        effort: { supported: caps.supported, levels: caps.levels, level: level ?? null, alwaysOn: !!caps.alwaysOn },
         cost: sessionCost.total, costEstimated: !!sessionCost.estimated, ctxUsed: ctx.inUse, ctxLimit: config.maxContextTokens || getModelContextLimit(config.model),
       };
     },
@@ -1260,7 +1265,7 @@ export async function main() {
     if (process.stdout.isTTY) process.stdout.write(RESTORE_TERMINAL_TITLE + SAVE_TERMINAL_TITLE);
     history = new History();
     MCPManager.getInstance().resetLoaded();
-    history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode) });
+    history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode, config) });
     sessionCost.reset();
     costLimitRaised = null;
     costWarned = false;
@@ -1307,7 +1312,7 @@ export async function main() {
       s.stop();
       if (!res.content || !res.content.trim()) throw new Error('the model returned an empty summary');
 
-      const sysPrompt = await buildSystemPrompt(planMode);
+      const sysPrompt = await buildSystemPrompt(planMode, config);
       history.clear();
       history.addMessage({ role: 'system', content: sysPrompt });
       // A user message, not an assistant one: the Anthropic format cannot start with the assistant.
@@ -1330,6 +1335,69 @@ export async function main() {
   };
 
   /**
+   * What a phone changes about this chat: the mode (plan or agent, and how much is approved), the model, the reasoning
+   * effort, the plan. It is done here, on this screen, so that the person sees it happen; the phone is told the outcome,
+   * and a refusal is a sentence it can show instead of a button that seems dead.
+   */
+  link.onControl = (what, value, reply) => {
+    void (async () => {
+      try {
+        if (what === 'mode') {
+          if (typeof value.plan === 'boolean' && value.plan !== planMode) {
+            planMode = value.plan;
+            history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+            announce(planMode ? 'plan mode · designs and asks questions, does not touch files' : 'agent mode · edits files and runs commands');
+          }
+          // "Everything" lets every command run and every file be read: it is on the phone's word, from the person who owns both.
+          if (typeof value.extra === 'boolean') { config.autoApproveAll = value.extra; if (value.extra) config.autoApprove = true; }
+          if (typeof value.yolo === 'boolean') config.autoApprove = value.yolo;
+          await saveConfig(config);
+          reply(true);
+        } else if (what === 'model') {
+          const model = String(value.model ?? '').trim();
+          if (!model) return reply(false, 'No model was named.');
+          if (model !== config.model) {
+            config.model = model;
+            if (value.provider) config.provider = String(value.provider);
+            config.maxContextTokens = config.contextLimits?.[config.model] ?? resolveContextLimit({ ...config, maxContextTokens: 0 }).limit;
+            await saveConfig(config);
+            await refreshEndpoint(config).catch(() => null);
+            history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+            announce(`model ${config.model}`);
+          }
+          reply(true);
+        } else if (what === 'effort') {
+          const level = value.level === null || value.level === undefined || value.level === '' ? 'auto' : String(value.level);
+          const say = chooseEffort(config, level as any);
+          await saveConfig(config);
+          announce(say.text);
+          reply(true);
+        } else {
+          reply(false, 'The terminal does not know that setting.');
+        }
+      } catch (err: any) {
+        reply(false, err?.message ?? 'failed');
+      }
+    })();
+  };
+  // The plan card of the phone: Go (and Go with the talk shortened) starts the work here, exactly as a yes typed at the keyboard.
+  link.onPlan = (choice) => {
+    void (async () => {
+      if (choice === 'edit') {
+        link.inject('Change the plan, as the person on the phone asked.');
+        return;
+      }
+      if (choice === 'compact') await compactContext();
+      if (planMode) {
+        planMode = false;
+        history.updateSystemPrompt(await buildSystemPrompt(false, config));
+        announce('plan approved · agent mode, the work starts');
+      }
+      link.inject('Go!');
+    })();
+  };
+
+  /**
    * The commands that only show or change a setting: they need nothing of the conversation that is
    * running, so they also work while the agent is at work (see `runDuringTurn`). Returns false when
    * `cmd` is not one of them.
@@ -1341,7 +1409,7 @@ export async function main() {
       costLimitRaised = null;
       costWarned = false;
       // The project memory switch changes what the system prompt contains.
-      history.updateSystemPrompt(await buildSystemPrompt(planMode));
+      history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
       return true;
     }
     if (cmd === '/phones') {
@@ -1649,7 +1717,7 @@ export async function main() {
       if (inputStr.startsWith('__TOGGLE_MODE__:')) {
         currentDraft = inputStr.slice('__TOGGLE_MODE__:'.length);
         planMode = !planMode;
-        const newSys = await buildSystemPrompt(planMode);
+        const newSys = await buildSystemPrompt(planMode, config);
         history.updateSystemPrompt(newSys);
         // The prompt frame changes colour and label, no extra line needed.
         continue;
@@ -1885,14 +1953,14 @@ export async function main() {
       }
       if (cmd === '/plan') {
         planMode = true;
-        const newSys = await buildSystemPrompt(true);
+        const newSys = await buildSystemPrompt(true, config);
         history.updateSystemPrompt(newSys);
         announce('plan mode · designs and asks questions, does not touch files');
         continue;
       }
       if (cmd === '/agent') {
         planMode = false;
-        const newSys = await buildSystemPrompt(false);
+        const newSys = await buildSystemPrompt(false, config);
         history.updateSystemPrompt(newSys);
         announce('agent mode · edits files and runs commands');
         continue;
@@ -2143,7 +2211,7 @@ export async function main() {
         const sub = parts[1]?.toLowerCase();
         if (sub === 'clear') {
           await MemoryManager.clearMemory();
-          history.updateSystemPrompt(await buildSystemPrompt(planMode));
+          history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
           log.success('Cleared project memory bank (.devx/memory.md).');
         } else if (sub === 'remove' || sub === 'rm') {
           const name = parts[2];
@@ -2165,7 +2233,7 @@ export async function main() {
           } else {
             await MemoryManager.addFact(fact);
             // The model sees the new rule from the next message on, not only after a restart.
-            history.updateSystemPrompt(await buildSystemPrompt(planMode));
+            history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
             log.success(`Saved to memory: "${fact}"`);
           }
         } else {
@@ -2230,7 +2298,7 @@ export async function main() {
 
           if (isApproval) {
             planMode = false;
-            const newSys = await buildSystemPrompt(false);
+            const newSys = await buildSystemPrompt(false, config);
             history.updateSystemPrompt(newSys);
             log.success(pc.bold(pc.green('Plan approved! Auto-switched to AGENT mode. Starting execution...')));
           }
@@ -3091,7 +3159,7 @@ export async function main() {
             planMode = false;
             // The approved plan is kept in the project: it survives /clear and a restart.
             if (approvedPlan) await savePlanFile(process.cwd(), approvedPlan).catch(() => null);
-            const newSys = await buildSystemPrompt(false);
+            const newSys = await buildSystemPrompt(false, config);
             history.updateSystemPrompt(newSys);
             // "Go and compact": the talk that made the plan is shortened first, and the plan stays whole next to the summary.
             if (choice === 'compact') {

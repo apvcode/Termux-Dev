@@ -109,3 +109,66 @@ describe('rules in the prompt', () => {
     expect(await buildSystemPrompt(true)).not.toContain('Read a file before you edit it');
   });
 });
+
+describe('codebase map switch in the prompt', () => {
+  const original = process.cwd();
+  afterEach(() => {
+    process.chdir(original);
+    MemoryManager.enabled = true;
+  });
+
+  const projectWithCode = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-map-'));
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'src', 'engine.ts'), 'export function runEngine() {}\n');
+    return dir;
+  };
+
+  it('is there when nothing says otherwise', async () => {
+    process.chdir(projectWithCode());
+    const prompt = await buildSystemPrompt(false);
+    expect(prompt).toContain('Codebase Map & Exported Symbols');
+    expect(prompt).toContain('src/engine.ts');
+    expect(await buildSystemPrompt(false, {})).toContain('src/engine.ts');
+    expect(await buildSystemPrompt(false, { codebaseMap: true })).toContain('src/engine.ts');
+  });
+
+  it('is gone with codebaseMap: false', async () => {
+    process.chdir(projectWithCode());
+    const prompt = await buildSystemPrompt(false, { codebaseMap: false });
+    expect(prompt).not.toContain('Codebase Map & Exported Symbols');
+    expect(prompt).not.toContain('src/engine.ts');
+  });
+
+  it('understands the grouped form from the issue: context.codebaseMap', async () => {
+    process.chdir(projectWithCode());
+    expect(await buildSystemPrompt(false, { context: { codebaseMap: false } })).not.toContain('Codebase Map');
+    expect(await buildSystemPrompt(true, { context: { codebaseMap: false } })).not.toContain('Codebase Map');
+    expect(await buildSystemPrompt(false, { context: { codebaseMap: true } })).toContain('src/engine.ts');
+  });
+
+  it('the project file can switch it off, and a plain boolean is not a config', async () => {
+    process.chdir(projectWithCode());
+    const { applyLocalConfig, codebaseMapEnabled } = await import('../../src/core/local-config.js');
+    const config: any = {};
+    applyLocalConfig(config, { codebaseMap: false }, false);
+    expect(codebaseMapEnabled(config)).toBe(false);
+    // A boolean in .devx.json (`context: false`) means "no project context", not "map off".
+    expect(codebaseMapEnabled({ context: false })).toBe(true);
+    expect(codebaseMapEnabled(undefined)).toBe(true);
+  });
+
+  it('the grouped form in .devx.json also wins over a global "on"', async () => {
+    process.chdir(projectWithCode());
+    const { applyLocalConfig, codebaseMapEnabled } = await import('../../src/core/local-config.js');
+    // The user's own file says on, the repository says off in the form the issue asks for.
+    const config: any = { codebaseMap: true };
+    applyLocalConfig(config, { context: { codebaseMap: false } }, true);
+    expect(codebaseMapEnabled(config)).toBe(false);
+    expect(await buildSystemPrompt(false, config)).not.toContain('Codebase Map');
+    // An unrelated `context` block changes nothing.
+    const other: any = {};
+    applyLocalConfig(other, { context: { files: ['src'] } }, true);
+    expect(codebaseMapEnabled(other)).toBe(true);
+  });
+});

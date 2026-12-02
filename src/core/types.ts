@@ -1,6 +1,6 @@
 import type { CostParts, CostSource } from './cost.js';
 
-export const DEVX_VERSION = '2.1.1';
+export const DEVX_VERSION = '2.1.2';
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -181,6 +181,13 @@ export interface AgentConfig {
   prices?: Record<string, { input: number; output: number; cacheRead?: number; cacheWrite?: number }>;
   banner?: BannerMode;
   ui?: UIConfig;
+  /**
+   * The codebase map in the system prompt: the project's files with their exported symbols.
+   * On by default. Off keeps the prompt short and stops devx from reading the folder at all;
+   * a project can switch it off for itself in .devx.json (`codebaseMap: false`, or
+   * `context: { codebaseMap: false }`).
+   */
+  codebaseMap?: boolean;
 }
 
 export interface PermissionGuard {

@@ -40,7 +40,11 @@ async function setup() {
   const chat = { id: 'sess_terminal_1', title: 'From the terminal', items: [{ k: 'user', text: 'hello from the keyboard', files: [], images: 0 }, { k: 'assistant', text: 'hi there' }] };
   const terminal = new TerminalLink({
     items: () => chat.items,
-    state: () => ({ id: chat.id, title: chat.title, cwd: work, model: 'm1', plan: false, yolo: false, extra: false, cost: 0, costEstimated: false, ctxUsed: 10, ctxLimit: 1000 }),
+    state: () => ({
+      id: chat.id, title: chat.title, cwd: work, model: 'm1', plan: false, yolo: false, extra: false,
+      effort: { supported: true, levels: ['low', 'high'] as string[], level: null as string | null, alwaysOn: false },
+      cost: 0, costEstimated: false, ctxUsed: 10, ctxLimit: 1000,
+    }),
   });
   terminal.start();
   closers.push(() => terminal.close());
@@ -129,6 +133,83 @@ describe('a chat that runs in a terminal', () => {
     // A path with a backslash or a space goes in quotes, so the prompt reads it as one name and not as two.
     expect(terminal.takeFirst()).toBe(`look at this\n${atMention(saved)}`);
     expect(fs.readFileSync(saved, 'utf8')).toBe('the numbers');
+  });
+
+  it('changes the mode, the model and the reasoning where the chat lives, and says what the terminal answered', async () => {
+    const { host, client, terminal, chat } = await setup();
+    await until(() => terminal['socket'] !== null);
+    terminal.sync(chat.id, chat.title, true);
+    await until(() => host.openSessions().length === 1);
+
+    const seen: Array<{ what: string; value: any }> = [];
+    terminal.onControl = (what, value, reply) => {
+      seen.push({ what, value });
+      // A level the model does not have is turned down with a sentence the phone can show.
+      if (what === 'effort' && value.level === 'max') return reply(false, 'm1 offers: low, high.');
+      reply(true);
+    };
+
+    await client.request('session.mode', { s: chat.id, plan: true, yolo: false, extra: true });
+    await client.request('session.model', { s: chat.id, provider: 'p', model: 'm2' });
+    await client.request('session.effort', { s: chat.id, level: 'high' });
+    await until(() => seen.length === 3);
+    expect(seen[0]).toMatchObject({ what: 'mode' });
+    expect(seen[0].value).toMatchObject({ plan: true, yolo: false, extra: true });
+    expect(seen[1]).toMatchObject({ what: 'model' });
+    expect(seen[1].value).toMatchObject({ provider: 'p', model: 'm2' });
+    expect(seen[2]).toMatchObject({ what: 'effort' });
+    expect(seen[2].value).toMatchObject({ level: 'high' });
+
+    // The terminal's refusal is not swallowed: the phone gets the words.
+    await expect(client.request('session.effort', { s: chat.id, level: 'max' })).rejects.toThrow(/offers: low, high/);
+
+    // A terminal that cannot say (an old one, or nobody there) is not left hanging either.
+    terminal.onControl = null;
+    await expect(client.request('session.mode', { s: chat.id, plan: false })).rejects.toThrow(/open in a terminal/);
+  });
+
+  it('takes the plan answer from the phone to the prompt of the terminal', async () => {
+    const { host, client, terminal, chat } = await setup();
+    await until(() => terminal['socket'] !== null);
+    terminal.sync(chat.id, chat.title, true);
+    await until(() => host.openSessions().length === 1);
+    const choices: string[] = [];
+    terminal.onPlan = (choice) => choices.push(choice);
+    await client.request('plan.decide', { s: chat.id, id: 'abcd1234', choice: 'go' });
+    await until(() => choices.length === 1);
+    expect(choices).toEqual(['go']);
+    // Anything that is not one of the three answers means nothing and is turned down.
+    await expect(client.request('plan.decide', { s: chat.id, id: 'abcd1234', choice: 'whatever' })).rejects.toThrow(/Unknown answer/);
+  });
+
+  it('hands a file the terminal made to the phone, piece by piece', async () => {
+    const { host, client, terminal, chat } = await setup();
+    await until(() => terminal['socket'] !== null);
+    terminal.sync(chat.id, chat.title, true);
+    await until(() => host.openSessions().length === 1);
+    const file = path.join(work, 'from-the-terminal.txt');
+    fs.writeFileSync(file, 'a file made at the keyboard');
+
+    // The phone is looking at the chat: only then does it get the events of the terminal.
+    await client.request('session.open', { id: chat.id });
+    const events: any[] = [];
+    client.onEvent = (s, n, e) => events.push(e);
+    terminal.turnStart('make me a file');
+    // The model of the terminal sends it: the phone is told about the card right after the tool.
+    terminal.agentEvent({ type: 'tool_end', id: 't9', name: 'send_file', result: `[File ${file} (text/plain, 28 bytes) was sent to the phone as "from-the-terminal.txt"]` });
+    terminal.turnEnd({ ms: 10, tools: 1, cost: 0, aborted: false });
+    await until(() => events.some((e) => e.e === 'media'));
+    const media = events.find((e) => e.e === 'media');
+    expect(media).toMatchObject({ name: 'from-the-terminal.txt', by: 'send' });
+    expect(media.size).toBe(fs.statSync(file).size);
+
+    // The phone fetches the bytes from the terminal, in pieces, by the id of the card.
+    const chunk = await client.request('file.get', { s: chat.id, id: media.id, offset: 0, len: 1024 });
+    expect(Buffer.from(chunk.data, 'base64').toString()).toBe(fs.readFileSync(file, 'utf8'));
+    expect(chunk.done).toBe(true);
+
+    // A card whose id the terminal does not know is an error, not an empty file.
+    await expect(client.request('file.get', { s: chat.id, id: 'nope', offset: 0, len: 10 })).rejects.toThrow(/not part of this chat/);
   });
 
   it('is not kept when the terminal goes away, and a chat with no message stays private', async () => {
