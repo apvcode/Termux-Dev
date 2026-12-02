@@ -4,7 +4,7 @@ import { PermissionInput, PermissionOutput } from './permission.js';
 import { THEME_IDS, getTheme, renderSwatch, renderThemePreview } from './theme.js';
 import { palette } from './ui.js';
 import { displayWidth, padEndWidth, stripAnsi, truncateWidth, wrapText, wrapWords } from './width.js';
-import { runTextInput, type TextInputOptions } from './finder.js';
+import { runFinder, runTextInput, type FinderItem, type TextInputOptions } from './finder.js';
 import { LANGUAGE_IDS, languageName, t } from '../core/i18n.js';
 import {
   WEB_PROVIDERS,
@@ -209,7 +209,9 @@ function valueText(key: SettingKey, state: SettingsState, version: string, room:
       const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
       const info = WEB_PROVIDERS.find((p) => p.id === settings.provider) ?? WEB_PROVIDERS[0];
       const name = t(`settings.webSearch.provider.${info.id}` as const);
-      return palette.text(truncateWidth(name, Math.max(4, room - 2)));
+      // A service that is chosen but has no key yet is marked, so the row never looks ready when it is not.
+      const mark = info.id === 'auto' || webSearchReady(settings) ? '' : palette.warn(' !');
+      return palette.text(truncateWidth(name, Math.max(4, room - 3))) + mark;
     }
     case 'costLimit':
       return state.costLimit > 0 ? palette.text(`$${state.costLimit}`) : palette.faint(`○ ${t('settings.value.off')}`);
@@ -385,7 +387,39 @@ export interface SettingsOptions {
    * card was used, or undefined when the user cancelled. Without it, Enter on that row does nothing.
    */
   ask?: (provider: WebProviderId, settings: WebSearchSettings) => Promise<WebSearchSettings | undefined>;
+  /**
+   * Enter on the web search row: which service should answer. Here rather than in `ask` so that the
+   * services without a key are still reachable: only a key opens the rest to the arrows.
+   */
+  pick?: (settings: WebSearchSettings) => Promise<WebProviderId | undefined>;
   io?: { input: PermissionInput; output: PermissionOutput & { rows?: number } };
+}
+
+/**
+ * The list Enter opens on the web search row: every service, with the one that already has a key
+ * marked. The arrows of the row itself keep to the ready services; this is where a new one is chosen,
+ * and then its key is asked for.
+ */
+export async function webSearchPicker(settings: WebSearchSettings, io?: SettingsOptions['io']): Promise<WebProviderId | undefined> {
+  const items: FinderItem<WebProviderId>[] = WEB_PROVIDERS.map((p) => {
+    const ready = p.id === 'auto' || webSearchReady(withWebProvider(settings, p.id));
+    return {
+      value: p.id,
+      label: t(`settings.webSearch.provider.${p.id}` as const),
+      detail: ready ? t('settings.webSearch.pick.ready') : t('settings.webSearch.pick.needs'),
+    };
+  });
+  try {
+    return await runFinder<WebProviderId>({
+      title: t('settings.webSearch.pick.title'),
+      items,
+      current: settings.provider,
+      placeholder: t('finder.placeholder'),
+      notes: [t('settings.webSearch.pick.note')],
+    }, io as any);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -399,7 +433,8 @@ export function webSearchCard(provider: WebProviderId, settings: WebSearchSettin
     try { return await runTextInput(options, io as any); } catch { return undefined; }
   };
   return (async () => {
-    let next = settings;
+    // The service that is being set up is the one chosen now: it may not be the one in the row yet.
+    let next = withWebProvider(settings, provider);
     if (info.needsUrl) {
       const url = await read({
         title: t('settings.webSearch.url.title'),
@@ -445,7 +480,10 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
     const wasRaw = !!input.isRaw;
     input.setRawMode?.(true);
     input.resume();
-    const stopWatching = block.watchResize(draw);
+    // A nested card (the key) erases itself and leaves the rest of the screen alone: while it is open a
+    // resize must not make this panel draw over it.
+    let busy = false;
+    const stopWatching = block.watchResize(() => { if (!busy) draw(); });
 
     const rowsNow = () => visibleRows(state);
     const change = (direction: Direction) => {
@@ -468,8 +506,6 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
     };
 
     let closed = false;
-    // The key card and the picker take the keyboard for a while: the panel must not read the keys typed in it.
-    let busy = false;
     const handleKey = (key: string) => {
       const move = (delta: number) => {
         const next = moveFocus(focus, delta, rowsNow().length);
@@ -486,11 +522,11 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
       if (key === '\x1b[F' || key === '\x1b[4~' || key === '\x1b[8~' || key === '\x1bOF' || key === 'G') return move(rowsNow().length);
       const rowKey = rowsNow()[Math.min(focus, rowsNow().length - 1)].key;
       // Enter on the web search row opens its card instead of stepping through the services.
-      if ((key === '\r' || key === '\n') && rowKey === 'webSearch' && options.ask) {
+      if ((key === '\r' || key === '\n') && rowKey === 'webSearch' && options.ask && options.pick) {
         const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
         busy = true;
         input.off('data', onData);
-        void options.ask(settings.provider, settings).then((next) => {
+        void options.pick(settings).then((provider) => options.ask!(provider ?? settings.provider, settings)).then((next) => {
           if (closed) return;
           busy = false;
           input.on('data', onData);
@@ -498,8 +534,10 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
             state = { ...state, webSearch: next };
             options.onChange?.('webSearch', state);
           }
+          // The card erased itself over the panel: what the block counted as on screen is gone, so start afresh.
+          block.release();
           draw();
-        }, () => { busy = false; input.on('data', onData); draw(); });
+        }, () => { busy = false; input.on('data', onData); block.release(); draw(); });
         return;
       }
       if (key === '\x1b[C' || key === '\x1bOC' || key === 'l' || key === ' ' || key === '\r' || key === '\n') return change(1);

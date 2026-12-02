@@ -79,7 +79,7 @@ import {
   resolveMode,
   summarizeToolResult,
 } from './ui.js';
-import { SettingsState, runSettings, webSearchCard } from './settings.js';
+import { SettingsState, runSettings, webSearchCard, webSearchPicker } from './settings.js';
 import { autostartOn, disableAutostart, enableAutostart } from '../remote/autostart.js';
 import { runMcpPanel } from './mcp-panel.js';
 import { TerminalLink } from '../remote/terminal-link.js';
@@ -921,6 +921,7 @@ async function handleSettings(config: any): Promise<any> {
   const final = await runSettings(initial, {
     version: DEVX_VERSION,
     // Enter on the web search row asks for the key (or the address of the user's own service).
+    pick: (settings) => webSearchPicker(settings),
     ask: (provider, settings) => webSearchCard(provider, settings),
     onChange: (key, state) => {
       if (key === 'theme') setActiveTheme(state.themeId);

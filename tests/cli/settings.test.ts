@@ -14,7 +14,7 @@ import {
 } from '../../src/cli/settings.js';
 import { THEME_IDS, setActiveTheme } from '../../src/cli/theme.js';
 import { displayWidth, stripAnsi } from '../../src/cli/width.js';
-import { withWebSearchKey } from '../../src/core/web-search.js';
+import { withWebProvider, withWebSearchKey } from '../../src/core/web-search.js';
 
 const base: SettingsState = {
   themeId: 'dracula',
@@ -486,13 +486,14 @@ describe('the web search row', () => {
   const settle = () => new Promise((r) => setTimeout(r, 5));
   const DOWN = '\x1b[B';
   /** Opens the panel with the focus on the web search row; the promise resolves when it is closed. */
-  const openOnRow = (state: SettingsState, ask?: any): Promise<SettingsState> => {
+  const openOnRow = (state: SettingsState, ask?: any, pick?: any): Promise<SettingsState> => {
     keys = new FakeIn();
     seen = [];
     const done = runSettings(state, {
       version: '2.1.3',
       io: { input: keys as any, output: screen },
       ask,
+      pick: pick ?? ((settings: any) => Promise.resolve(settings.provider)),
       onChange: (key, s) => seen.push(`${key}:${(s.webSearch?.keys as any)?.brave ?? ''}`),
     });
     send('\x1b[H');
@@ -558,6 +559,33 @@ describe('the web search row', () => {
     const final = await done;
     expect(final.webSearch).toMatchObject({ provider: 'brave', keys: { brave: 'BSA-pasted' } });
     expect(seen).toContain('webSearch:BSA-pasted');
+  });
+
+  it('reaches a service that has no key through the list, and asks for the key of the chosen one', async () => {
+    const asked: Array<[string, string]> = [];
+    const done = openOnRow(
+      withSearch({ provider: 'auto', keys: {}, urls: {} }),
+      (provider: string, settings: any) => {
+        asked.push([provider, settings.provider]);
+        return Promise.resolve(withWebSearchKey(withWebProvider(settings, provider as any), provider, 'new-key'));
+      },
+      () => Promise.resolve('serper' as const),
+    );
+    send('\r');
+    await settle();
+    send('\x1b');
+    const final = await done;
+    // the row was still on the free way; the card was for Serper, and Serper is where the row ends up
+    expect(asked).toEqual([['serper', 'auto']]);
+    expect(final.webSearch).toMatchObject({ provider: 'serper', keys: { serper: 'new-key' } });
+  });
+
+  it('marks a service that is chosen but has no key yet', () => {
+    const missing = withSearch({ provider: 'exa', keys: {}, urls: {} });
+    const text = plain(renderSettings(missing, rowIndex(missing), 100, 40, '2.1.3')).join('\n');
+    expect(text).toMatch(/Web search\s+Exa !/);
+    const ready = withSearch({ provider: 'exa', keys: { exa: 'k' }, urls: {} });
+    expect(plain(renderSettings(ready, rowIndex(ready), 100, 40, '2.1.3')).join('\n')).toMatch(/Web search\s+Exa\s/);
   });
 
   it('keeps the state when the card is cancelled, and steps through the services when Enter is not pressed', async () => {
