@@ -4,12 +4,15 @@ import { PermissionInput, PermissionOutput } from './permission.js';
 import { THEME_IDS, getTheme, renderSwatch, renderThemePreview } from './theme.js';
 import { palette } from './ui.js';
 import { displayWidth, padEndWidth, stripAnsi, truncateWidth, wrapText, wrapWords } from './width.js';
-import { runTextInput, type TextInputOptions } from './finder.js';
+import { runFinder, runTextInput, type FinderItem, type TextInputOptions } from './finder.js';
 import { LANGUAGE_IDS, languageName, t } from '../core/i18n.js';
 import {
+  EMPTY_WEB_SEARCH,
   WEB_PROVIDERS,
   WebProviderId,
+  WebProviderInfo,
   WebSearchSettings,
+  providerInfo,
   webSearchReady,
   withWebProvider,
   withWebSearchKey,
@@ -139,12 +142,9 @@ export function changeSetting(state: SettingsState, key: SettingKey, direction: 
       return { ...state, updates: !state.updates };
     case 'codebaseMap':
       return { ...state, codebaseMap: !state.codebaseMap };
-    case 'webSearch': {
-      // Every service is in the list: the ones without a key ask for it at once rather than fall back silently.
-      const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
-      const ids = WEB_PROVIDERS.map((p) => p.id);
-      return { ...state, webSearch: withWebProvider(settings, cycle(ids, settings.provider, direction)) };
-    }
+    case 'webSearch':
+      // The arrows never change the service: a web search is chosen by pressing Enter and picking from the list.
+      return state;
     case 'costLimit': {
       const current = COST_LIMIT_STEPS.reduce((best, step) => (Math.abs(step - state.costLimit) < Math.abs(best - state.costLimit) ? step : best), COST_LIMIT_STEPS[0]);
       return { ...state, costLimit: cycle(COST_LIMIT_STEPS, current, direction) };
@@ -228,12 +228,13 @@ function valueText(key: SettingKey, state: SettingsState, version: string, room:
  * It says one thing in one sentence, because the hint above it is already cut on a phone.
  */
 function webSearchNote(state: SettingsState): string {
-  const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
+  const settings = state.webSearch ?? EMPTY_WEB_SEARCH;
   const info = WEB_PROVIDERS.find((p) => p.id === settings.provider) ?? WEB_PROVIDERS[0];
   if (info.id === 'auto') return t('settings.webSearch.note.auto');
-  return t(webSearchReady(settings) ? 'settings.webSearch.note.on' : 'settings.webSearch.note.missing', {
-    provider: t(`settings.webSearch.provider.${info.id}` as const),
-  });
+  const vars = { provider: t(`settings.webSearch.provider.${info.id}` as const) };
+  if (webSearchReady(settings)) return t('settings.webSearch.note.on', vars);
+  // A service of the user's own needs an address even when it has no key at all.
+  return t(info.needsUrl && !settings.urls[info.id] ? 'settings.webSearch.note.missingUrl' : 'settings.webSearch.note.missing', vars);
 }
 
 /** Help text under the list: what the focused setting does, plus a live preview for themes. */
@@ -267,11 +268,21 @@ function detailLines(state: SettingsState, key: SettingKey, width: number, maxLi
   return out;
 }
 
-/** The key hints, shortened step by step until they fit `width` cells. */
-function keyHints(width: number): string {
+/**
+ * The key hints, shortened step by step until they fit `width` cells. On the web search row Enter opens
+ * a list rather than turning a value over, so the hint says that instead.
+ */
+function keyHints(width: number, onWebSearch = false): string {
+  const move: [string, string] = ['↑↓', t('settings.keys.move')];
+  const change: [string, string] = ['←→', t('settings.keys.change')];
+  const esc: [string, string] = ['esc', t('settings.keys.close')];
+  const enter: [string, string] = ['enter', onWebSearch ? t('settings.keys.pick') : t('settings.keys.toggle')];
+  // On the web search row there is no left and right at all: the arrows there only look wrong.
   const variants: Array<Array<[string, string]>> = [
-    [['↑↓', t('settings.keys.move')], ['←→', t('settings.keys.change')], ['enter', t('settings.keys.toggle')], ['esc', t('settings.keys.close')]],
-    [['↑↓', t('settings.keys.move')], ['←→', t('settings.keys.change')], ['esc', t('settings.keys.close')]],
+    onWebSearch
+      ? [move, enter, esc]
+      : [move, change, enter, esc],
+    [move, change, esc],
     [['↑↓', ''], ['←→', ''], ['esc', '']],
     [['esc', '']],
   ];
@@ -312,7 +323,9 @@ function renderCard(state: SettingsState, focus: number, cols: number, density: 
     const focused = index === focus;
     const mark = focused ? palette.accent('❯') : ' ';
     const label = focused ? palette.bold(palette.text(row.label)) : palette.muted(row.label);
-    const control = row.kind === 'choice' ? (focused ? palette.accent('‹ ›') : palette.faint('‹ ›')) : '';
+    // The web search row has no arrows: its value changes only through the list Enter opens.
+    const control = row.key === 'webSearch' ? (focused ? palette.accent('↵') : palette.faint('↵'))
+      : row.kind === 'choice' ? (focused ? palette.accent('‹ ›') : palette.faint('‹ ›')) : '';
     const prefix = ` ${mark} ${padEndWidth(label, labelWidth)}`;
     const room = iw - displayWidth(prefix) - 4;
     const left = prefix + valueText(row.key, state, version, room, true);
@@ -326,7 +339,7 @@ function renderCard(state: SettingsState, focus: number, cols: number, density: 
   const detail = detailLines(state, shown[Math.min(focus, shown.length - 1)].key, iw - 2, maxDetail, version);
   for (let i = 0; i < maxDetail; i++) lines.push(box(detail[i] ? '  ' + detail[i] : ''));
   lines.push(rule('╰' + '─'.repeat(W - 2) + '╯'));
-  lines.push(' ' + keyHints(cols - 2));
+  lines.push(' ' + keyHints(cols - 2, shown[Math.min(focus, shown.length - 1)].key === 'webSearch'));
   return lines;
 }
 
@@ -356,7 +369,7 @@ function renderCompact(state: SettingsState, focus: number, cols: number, rows: 
   const detailCount = Math.max(0, Math.min(rows >= 16 ? 2 : 1, rows - 1 - (size + 2)));
   const detail = detailLines(state, shown[Math.min(focus, shown.length - 1)].key, width - 2, detailCount, version);
   for (let i = 0; i < detailCount; i++) lines.push(detail[i] ? ' ' + detail[i] : '');
-  lines.push(' ' + keyHints(width - 1));
+  lines.push(' ' + keyHints(width - 1, shown[Math.min(focus, shown.length - 1)].key === 'webSearch'));
   return lines;
 }
 
@@ -378,11 +391,48 @@ export interface SettingsOptions {
   /** Called after every change, before the redraw: apply the change to the running app here. */
   onChange?: (key: SettingKey, state: SettingsState) => void;
   /**
-   * Enter on a row that asks for something (the API key of the web search). Resolves with the settings after the
-   * card was used, or undefined when the user cancelled. Without it, Enter on that row does nothing.
+   * Enter on the web search row opens the list of services. This replaces the list (a test, another
+   * screen); without it the panel shows `webSearchList`.
+   */
+  choose?: (settings: WebSearchSettings) => Promise<WebProviderId | undefined>;
+  /**
+   * The field for the key (or the address of the user's own service) of a service that has none yet.
+   * Resolves with the settings after the card was used, or undefined when the user cancelled.
    */
   ask?: (provider: WebProviderId, settings: WebSearchSettings) => Promise<WebSearchSettings | undefined>;
   io?: { input: PermissionInput; output: PermissionOutput & { rows?: number } };
+}
+
+/**
+ * The list Enter opens on the web search row: every service, the one in use marked. The services the
+ * arrows used to pass through are here, so nothing is picked by accident on the way to another row.
+ */
+export function webSearchItems(settings: WebSearchSettings): Array<FinderItem<WebProviderId>> {
+  const detail = (info: WebProviderInfo): string => {
+    if (info.id === 'auto') return t('settings.webSearch.list.free');
+    if (!webSearchReady({ ...settings, provider: info.id })) return t(info.needsUrl ? 'settings.webSearch.list.missingUrl' : 'settings.webSearch.list.missing');
+    return t(info.id === 'custom' ? 'settings.webSearch.list.url' : 'settings.webSearch.list.ready');
+  };
+  return WEB_PROVIDERS.map((info) => ({
+    value: info.id,
+    label: t(`settings.webSearch.provider.${info.id}` as const),
+    detail: detail(info),
+    keywords: info.id,
+  }));
+}
+
+export function webSearchList(settings: WebSearchSettings, io?: SettingsOptions['io']): Promise<WebProviderId | undefined> {
+  const items = webSearchItems(settings);
+  return runFinder<WebProviderId>(
+    {
+      title: t('settings.webSearch.list.title'),
+      current: settings.provider,
+      items,
+      notes: [t('settings.webSearch.list.note')],
+      labelWidth: 26,
+    },
+    io as any
+  );
 }
 
 /**
@@ -452,26 +502,59 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
     const focusedKey = () => rowsNow()[Math.min(focus, rowsNow().length - 1)].key;
 
     /**
-     * The key card (or the address, or both) for a service. The panel steps aside while it is open and
-     * draws again on a clean line after it: the card erases itself where it was drawn.
+     * A screen of its own — the list of services, the field for a key — with the panel stepped aside.
+     * The panel is drawn again from a clean line once the screen is gone, whatever it did to the rows.
      */
-    const openCard = (provider: WebProviderId) => {
-      if (!options.ask) return;
-      const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
+    const aside = <T>(run: () => Promise<T>): Promise<T | undefined> => {
       busy = true;
       input.off('data', onData);
-      // The panel goes away while the card is on screen: a card drawn under a panel that is taller than
-      // the room left would make the terminal scroll, and the block could no longer step back to its rows.
+      // The panel goes away while the screen is on: a card drawn under a panel that is taller than the
+      // room left would make the terminal scroll, and the block could no longer step back to its rows.
       block.erase();
-      const resume = () => { busy = false; input.on('data', onData); draw(); };
-      void options.ask(provider, settings).then((next) => {
+      const resume = () => {
         if (closed) return;
-        if (next) {
-          state = { ...state, webSearch: next };
-          options.onChange?.('webSearch', state);
+        busy = false;
+        input.on('data', onData);
+        draw();
+      };
+      return run().then((value) => { resume(); return value; }, () => { resume(); return undefined; });
+    };
+
+    /**
+     * The key card (or the address, or both) for a service, awaited: it is part of the screen the panel
+     * steps aside for. Enter on the field without typing keeps the key that is saved.
+     */
+    const fillCard = async (provider: WebProviderId) => {
+      if (!options.ask) return;
+      // The service being filled in is the one to keep, if the card is cancelled half way.
+      const next = await options.ask(provider, state.webSearch ?? EMPTY_WEB_SEARCH);
+      if (next) {
+        state = { ...state, webSearch: next };
+        options.onChange?.('webSearch', state);
+      }
+    };
+
+    /**
+     * Enter on the web search row: the list of services, then the field of the one picked when it has no
+     * key yet. The arrows change nothing, so a service is never picked by passing over it.
+     */
+    const chooseService = () => {
+      const open = options.choose ?? ((current: WebSearchSettings, io?: SettingsOptions['io']) => webSearchList(current, io));
+      void aside(async () => {
+        const current = state.webSearch ?? EMPTY_WEB_SEARCH;
+        const picked = await open(current, options.io);
+        if (picked === undefined) return;
+        if (picked === current.provider) {
+          // The service in use: Enter on it fills its key again, to replace the one that is saved.
+          if (picked !== 'auto') await fillCard(picked);
+          return;
         }
-        resume();
-      }, resume);
+        const next = withWebProvider(current, picked);
+        state = { ...state, webSearch: next };
+        options.onChange?.('webSearch', state);
+        // A service without a key would answer nothing: its field opens as soon as it is picked.
+        if (picked !== 'auto' && !webSearchReady(next)) await fillCard(picked);
+      });
     };
 
     const change = (direction: Direction) => {
@@ -483,11 +566,6 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
       focus = Math.min(focus, rowsNow().length - 1);
       options.onChange?.(key, state);
       draw();
-      // A service without a key would answer nothing: the field for it opens as soon as it is chosen.
-      // The free way needs no key, so passing through it is quiet.
-      if (key === 'webSearch' && state.webSearch && state.webSearch.provider !== 'auto' && !webSearchReady(state.webSearch)) {
-        openCard(state.webSearch.provider);
-      }
     };
 
     const close = () => {
@@ -513,21 +591,19 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
       // Home / End are sent differently by different terminals.
       if (key === '\x1b[H' || key === '\x1b[1~' || key === '\x1b[7~' || key === '\x1bOH' || key === 'g') return move(-rowsNow().length);
       if (key === '\x1b[F' || key === '\x1b[4~' || key === '\x1b[8~' || key === '\x1bOF' || key === 'G') return move(rowsNow().length);
-      const rowKey = focusedKey();
-      // Enter on the web search row asks for the key of the service it shows (again, when one is saved).
-      if ((key === '\r' || key === '\n') && rowKey === 'webSearch' && options.ask) {
-        const provider = state.webSearch?.provider ?? 'auto';
-        if (provider === 'auto') return change(1);
-        return openCard(provider);
-      }
-      // Enter on every other row of the list behaves like the right arrow.
-      if ((key === '\r' || key === '\n') && rowKey !== 'about') return change(1);
-      if (key === '\x1b[C' || key === '\x1bOC' || key === 'l' || key === ' ' || key === '\r' || key === '\n') return change(1);
-      if (key === '\x1b[D' || key === '\x1bOD' || key === 'h') return change(-1);
       if (key === '\x1b' || key === 'q' || key === '\x03') {
         closed = true;
         return close();
       }
+      const rowKey = focusedKey();
+      // Enter on the web search row is the only way to the services: the list, then the key of the one picked.
+      if ((key === '\r' || key === '\n') && rowKey === 'webSearch') return chooseService();
+      // Enter on every other row of the list behaves like the right arrow.
+      if ((key === '\r' || key === '\n') && rowKey !== 'about') return change(1);
+      // The arrows (and the space) do nothing on the web search row: the service changes only from the list.
+      if (rowKey === 'webSearch') return;
+      if (key === '\x1b[C' || key === '\x1bOC' || key === 'l' || key === ' ' || key === '\r' || key === '\n') return change(1);
+      if (key === '\x1b[D' || key === '\x1bOD' || key === 'h') return change(-1);
     };
 
     // Several key presses can arrive in one chunk; handle them one by one.
