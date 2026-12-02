@@ -1,6 +1,6 @@
 import type { CostParts, CostSource } from './cost.js';
 
-export const DEVX_VERSION = '2.1.2';
+export const DEVX_VERSION = '2.1.3';
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool';
 
@@ -188,6 +188,17 @@ export interface AgentConfig {
    * `context: { codebaseMap: false }`).
    */
   codebaseMap?: boolean;
+  /**
+   * Which service the web_search tool asks (see core/web-search.ts). `auto` is the free way:
+   * DuckDuckGo's page, then its APIs. A key for another service puts it first.
+   */
+  webSearch?: {
+    provider?: 'auto' | 'brave' | 'tavily' | 'serper' | 'deepseek' | 'exa' | 'custom';
+    /** key per service id */
+    keys?: Record<string, string>;
+    /** address of the user's own service */
+    urls?: Record<string, string>;
+  };
 }
 
 export interface PermissionGuard {

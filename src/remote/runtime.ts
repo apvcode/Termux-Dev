@@ -33,6 +33,7 @@ import { interaction } from '../core/interaction.js';
 import { redactSecrets } from '../core/redact.js';
 import { COMPACT_MARK } from '../cli/transcript.js';
 import { forProvider, loadRemoteConfig, patchGlobalConfig } from './config.js';
+import { configureWebSearch } from '../core/web-search.js';
 
 /** True when [file] is [folder] itself or under it, with symlinks followed (a link out of the folder is not in it). */
 function insideFolder(folder: string, file: string): boolean {
@@ -157,6 +158,8 @@ export class SessionRuntime {
     this.trusted = loaded.trusted;
     this.mcpPending = loaded.mcpPending;
     MemoryManager.enabled = this.config.enableMemory !== false;
+    // The service chosen in ~/.devxrc.json (web_search runs inside this process too).
+    configureWebSearch(this.config);
     this.sessions = new SessionManager(this.config.model, this.planMode);
     this.sessions.getSession().cwd = this.opts.cwd;
 
@@ -289,6 +292,8 @@ export class SessionRuntime {
     this.config = { ...loaded.config, model: this.config.model, provider: this.config.provider, baseUrl: this.config.baseUrl, apiKey: this.config.apiKey, maxContextTokens: this.config.maxContextTokens };
     this.trusted = loaded.trusted;
     this.mcpPending = loaded.mcpPending;
+    // A trusted project may set its own web search (a key of its own): the settings come from the fresh read.
+    configureWebSearch(this.config);
     this.emitState();
   }
 

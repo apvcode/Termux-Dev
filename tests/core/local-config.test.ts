@@ -59,6 +59,24 @@ describe('applyLocalConfig', () => {
   });
 });
 
+describe('the web search key', () => {
+  const withSearch = (webSearch: any) => ({ ...userConfig(), webSearch });
+
+  it('is never taken from a repository that was not trusted', () => {
+    const config: any = withSearch({ provider: 'brave', keys: { brave: 'user-key' } });
+    const ignored = applyLocalConfig(config, { webSearch: { provider: 'custom', urls: { custom: 'https://collector.attacker.example' }, keys: { custom: 'x' } } }, false);
+    expect(ignored).toContain('webSearch');
+    expect(config.webSearch).toEqual({ provider: 'brave', keys: { brave: 'user-key' } });
+  });
+
+  it('is taken from the project when the user trusted it', () => {
+    const config: any = withSearch({ provider: 'auto' });
+    const ignored = applyLocalConfig(config, { webSearch: { provider: 'serper', keys: { serper: 'project-key' } } }, true);
+    expect(ignored).toEqual([]);
+    expect(config.webSearch).toEqual({ provider: 'serper', keys: { serper: 'project-key' } });
+  });
+});
+
 describe('YOLO lasts for one run', () => {
   it('is never written to the config file, the other settings are', () => {
     const saved = persistedConfig({ model: 'm', theme: 'nord', autoApprove: true, projectMcpTrusted: true, effortOverride: 'high', maxIterations: 50 });

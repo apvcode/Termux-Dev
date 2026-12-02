@@ -1,8 +1,14 @@
 /**
- * Web search without a key: DuckDuckGo's HTML page, and Bing's as the second try. Both answer a bot-check page ("anomaly")
- * to some requests some of the time, so a search is tried a few ways and the first one that gives results wins.
+ * Web search without a key: DuckDuckGo's HTML page over GET (its POST endpoint answers a bot check most of the time),
+ * Bing last of all, and two small JSON APIs (Stack Exchange, MDN) for when the scraped pages hand back junk.
+ * Every answer from a scraped page is checked for relevance, so a page of unrelated links is not passed off as a result.
+ *
+ * A key for a search service (see core/web-search.ts) puts that service first. When it refuses, the free way takes
+ * over, and the Source line of the tool names what actually answered.
  */
-export interface SearchHit { title: string; link: string; snippet: string }
+import { currentWebSearch, providerLabel, webSearchReady, type WebSearchSettings } from '../core/web-search.js';
+
+export interface SearchHit { title: string; link: string; snippet: string; via?: string }
 
 const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0';
 const CHROME = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -35,6 +41,15 @@ async function get(url: string, init: { method?: string; body?: string; ua: stri
   const text = await res.text();
   if (!res.ok && res.status !== 202) throw new Error(`status ${res.status}`);
   return text;
+}
+
+async function getJson(url: string): Promise<unknown> {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': FIREFOX, Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) throw new Error(`status ${res.status}`);
+  return res.json();
 }
 
 const attr = (tag: string, name: string): string | undefined => new RegExp(`${name}="([^"]*)"`).exec(tag)?.[1];
@@ -79,20 +94,290 @@ export function parseBing(html: string): SearchHit[] {
 
 const isBlocked = (html: string) => /anomaly(?:-modal|\.js)|id="challenge-form"|g-recaptcha|unusual traffic/i.test(html);
 
-/** Tries the ways in turn; returns the first that has results, with the name of the service. */
-export async function searchWeb(query: string): Promise<{ hits: SearchHit[]; via: string } | null> {
-  const lang = hasCyrillic(query) ? 'ru-RU,ru;q=0.9,en;q=0.5' : 'en-US,en;q=0.9';
-  const q = encodeURIComponent(query);
-  const attempts: Array<[string, () => Promise<SearchHit[]>]> = [
-    ['DuckDuckGo', async () => { const h = await get('https://html.duckduckgo.com/html/', { method: 'POST', body: `q=${q}`, ua: FIREFOX, lang }); return isBlocked(h) ? [] : parseDuckDuckGo(h); }],
-    ['Bing', async () => parseBing(await get(`https://www.bing.com/search?q=${q}&setlang=${hasCyrillic(query) ? 'ru' : 'en'}`, { ua: FIREFOX, lang }))],
-    ['DuckDuckGo', async () => { const h = await get(`https://html.duckduckgo.com/html/?q=${q}`, { ua: CHROME, lang }); return isBlocked(h) ? [] : parseDuckDuckGo(h); }],
-    ['Bing', async () => parseBing(await get(`https://www.bing.com/search?q=${q}`, { ua: CHROME, lang }))],
-  ];
-  for (const [via, run] of attempts) {
+// ───────────── relevance of a search page ─────────────
+// Bing in particular answers a perfectly formed page of links that have nothing to do with the query.
+// So the query words are looked for in the titles, addresses and snippets, by their stems.
+
+const STOP = new Set([
+  'the', 'and', 'for', 'with', 'from', 'this', 'that', 'what', 'when', 'how', 'why', 'does', 'did', 'not',
+  'are', 'was', 'were', 'you', 'your', 'can', 'should', 'between', 'into', 'about', 'its', 'have',
+  'use', 'using', 'via', 'get', 'out', 'all', 'any', 'one', 'two', 'set', 'put',
+  'есть', 'это', 'как', 'для', 'при', 'что', 'чтобы', 'или', 'если', 'так', 'там', 'вот', 'мне', 'меня',
+  'она', 'они', 'его', 'еще', 'ещё', 'над', 'под', 'без', 'про', 'чем', 'все', 'всё', 'где', 'когда',
+  'почему', 'нужно', 'можно', 'нет', 'этот', 'эта', 'эти', 'был', 'была', 'было',
+]);
+
+/** Words of the query worth matching: three letters and more, no stop words, no repeats. */
+export function queryWords(query: string): string[] {
+  const words: string[] = [];
+  for (const raw of query.toLowerCase().split(/[^a-zа-яё0-9_+#.]+/)) {
+    // "#include" and "C++" keep their meaning minus the markers, "Array.prototype.map" keeps its dots.
+    const w = raw.replace(/^[.#]+/, '').replace(/\.+$/, '');
+    if (w.length < 3 || STOP.has(w) || words.includes(w)) continue;
+    words.push(w);
+  }
+  return words;
+}
+
+const stem = (w: string) => w.slice(0, 5);
+
+/**
+ * True when the page actually answers the query: at least half of the query words (two of four, both of two) appear
+ * in the first few hits, and the page has two results or more.
+ */
+export function isRelevant(query: string, hits: SearchHit[]): boolean {
+  if (!Array.isArray(hits) || hits.length < 2) return false;
+  const words = [...new Set(queryWords(query).map(stem))];
+  if (words.length === 0) return true;
+  const take = words.length <= 2 ? words.length : Math.ceil(words.length / 2);
+  const seen = new Set<string>();
+  for (const hit of hits.slice(0, 6)) {
+    const text = `${hit.title} ${hit.link} ${hit.snippet}`.toLowerCase();
+    for (const w of words) if (text.includes(w)) seen.add(w);
+    if (seen.size >= take) return true;
+  }
+  return false;
+}
+
+// ───────────── keyless APIs, as a reserve ─────────────
+
+export function mapStackExchange(json: unknown): SearchHit[] {
+  const items = (json as { items?: unknown })?.items;
+  if (!Array.isArray(items)) return [];
+  const hits: SearchHit[] = [];
+  for (const item of items.slice(0, 6)) {
+    const link = typeof item?.link === 'string' ? item.link : '';
+    if (!/^https?:\/\//.test(link)) continue;
+    const body = clean(String(item.body_markdown ?? item.excerpt ?? '')).slice(0, 300);
+    hits.push({ title: clean(String(item.title ?? '')), link, snippet: body, via: 'Stack Exchange' });
+  }
+  return hits;
+}
+
+/** Stack Overflow questions, 300 calls a day without a key. Russian question site for Russian queries. */
+export async function askStackExchange(query: string): Promise<SearchHit[]> {
+  const site = hasCyrillic(query) ? 'ru.stackoverflow' : 'stackoverflow';
+  const url = 'https://api.stackexchange.com/2.3/search/advanced'
+    + `?order=desc&sort=relevance&q=${encodeURIComponent(query)}&site=${site}&pagesize=5&filter=default`;
+  return mapStackExchange(await getJson(url));
+}
+
+export function mapMdn(json: unknown): SearchHit[] {
+  const documents = (json as { documents?: unknown })?.documents;
+  if (!Array.isArray(documents)) return [];
+  const hits: SearchHit[] = [];
+  for (const doc of documents.slice(0, 6)) {
+    const path = typeof doc?.mdn_url === 'string' ? doc.mdn_url : '';
+    if (!path.startsWith('/')) continue;
+    hits.push({
+      title: String(doc.title ?? '').trim(),
+      link: `https://developer.mozilla.org${path}`,
+      snippet: clean(String(doc.summary ?? '')).slice(0, 300),
+      via: 'MDN',
+    });
+  }
+  return hits;
+}
+
+/** MDN's own search: the right page for browser APIs, JavaScript and CSS. */
+export async function askMdn(query: string): Promise<SearchHit[]> {
+  const locale = hasCyrillic(query) ? 'ru' : 'en-US';
+  const url = `https://developer.mozilla.org/api/v1/search?q=${encodeURIComponent(query)}&locale=${locale}&size=5`;
+  return mapMdn(await getJson(url));
+}
+
+// ───────────── search services that take a key ─────────────
+
+async function jsonRequest(url: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<unknown> {
+  const body = init.body === undefined ? undefined : JSON.stringify(init.body);
+  const res = await fetch(url, {
+    method: init.method ?? 'GET',
+    headers: {
+      'User-Agent': FIREFOX,
+      Accept: 'application/json',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...init.headers,
+    },
+    body,
+    signal: AbortSignal.timeout(12000),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`status ${res.status}`);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error('a reply that is not JSON');
+  }
+}
+
+/**
+ * One reader for the replies of every service, and for a service of the user's own: Brave hides its list in
+ * `web.results`, Serper in `organic`, the rest in `results`, and Exa in `results` under `data` on older answers.
+ */
+export function normalizeResults(json: unknown): SearchHit[] {
+  const root = json && typeof json === 'object' ? (json as Record<string, any>) : {};
+  const lists: unknown[][] = [root.web?.results, root.organic, root.results, root.data?.results, root.items, root.data, root.hits]
+    .filter((list): list is unknown[] => Array.isArray(list));
+  const items = lists.find((list) => list.length > 0) ?? [];
+  // The first field that has text: DeepSeek sends a short `snippet` for the screen and a long `summary` for a model.
+  const text = (row: Record<string, any>, fields: string[]): string => {
+    for (const field of fields) {
+      const value = row[field];
+      if (typeof value === 'string' && value.trim()) return value;
+    }
+    return '';
+  };
+  const hits: SearchHit[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, any>;
+    const link = String(row.url ?? row.link ?? row.href ?? '').trim();
+    if (!/^https?:\/\//.test(link)) continue;
+    const title = clean(text(row, ['title', 'name', 'heading'])).slice(0, 300);
+    const snippet = clean(text(row, ['summary', 'snippet', 'description', 'text', 'content', 'excerpt'])).slice(0, 400);
+    hits.push({ title, link, snippet });
+    if (hits.length >= 8) break;
+  }
+  return hits;
+}
+
+/** Brave: a key in X-Subscription-Token, the results under web.results. */
+export async function askBrave(query: string, key: string): Promise<SearchHit[]> {
+  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=8`;
+  return normalizeResults(await jsonRequest(url, { headers: { 'X-Subscription-Token': key } }));
+}
+
+/** Tavily: a JSON body with the key as a bearer token. */
+export async function askTavily(query: string, key: string): Promise<SearchHit[]> {
+  return normalizeResults(await jsonRequest('https://api.tavily.com/search', {
+    method: 'POST',
+    body: { query, max_results: 8 },
+    headers: { Authorization: `Bearer ${key}` },
+  }));
+}
+
+/** Serper: a Google answer for a key in X-API-KEY, the results under organic. */
+export async function askSerper(query: string, key: string): Promise<SearchHit[]> {
+  return normalizeResults(await jsonRequest('https://google.serper.dev/search', {
+    method: 'POST',
+    body: { q: query, num: 8 },
+    headers: { 'X-API-KEY': key },
+  }));
+}
+
+/** DeepSeek's Search API: a bearer token, the results with a title, an address and a snippet. */
+export async function askDeepSeek(query: string, key: string): Promise<SearchHit[]> {
+  return normalizeResults(await jsonRequest('https://api.deepseek.com/v1/tools/search', {
+    method: 'POST',
+    body: { query, count: 8 },
+    headers: { Authorization: `Bearer ${key}` },
+  }));
+}
+
+/** Exa: a key in x-api-key; the page text comes back as the snippet. */
+export async function askExa(query: string, key: string): Promise<SearchHit[]> {
+  return normalizeResults(await jsonRequest('https://api.exa.ai/search', {
+    method: 'POST',
+    body: { query, numResults: 8, type: 'auto', contents: { text: { maxCharacters: 400 } } },
+    headers: { 'x-api-key': key },
+  }));
+}
+
+/** A service of the user's own: the same kind of JSON call, read by normalizeResults. */
+export async function askCustom(query: string, url: string, key: string): Promise<SearchHit[]> {
+  return normalizeResults(await jsonRequest(url, {
+    method: 'POST',
+    body: { query, count: 8 },
+    headers: key ? { Authorization: `Bearer ${key}` } : {},
+  }));
+}
+
+/** Asks the service chosen in the settings. */
+export async function askProvider(settings: WebSearchSettings, query: string): Promise<SearchHit[]> {
+  const key = settings.keys[settings.provider] ?? '';
+  switch (settings.provider) {
+    case 'brave': return askBrave(query, key);
+    case 'tavily': return askTavily(query, key);
+    case 'serper': return askSerper(query, key);
+    case 'deepseek': return askDeepSeek(query, key);
+    case 'exa': return askExa(query, key);
+    case 'custom': return askCustom(query, settings.urls.custom ?? '', key);
+    default: return [];
+  }
+}
+
+// ───────────── the chain ─────────────
+
+interface Attempt { via: string; run: () => Promise<SearchHit[]> }
+
+export interface SearchResult {
+  hits: SearchHit[];
+  via: string;
+  hitCount: number;
+  /** The service chosen in the settings did not answer: `reason` says why, and the free way was used. */
+  fellBack?: { provider: string; reason: string };
+}
+
+/**
+ * Tries the ways in turn and returns the first answer that is relevant to the query. When the scraped pages give
+ * nothing worth having, the keyless APIs get a turn; if they fail too, null.
+ *
+ * A service chosen in the settings goes first. Every answer of it has to be relevant just like a scraped one;
+ * when it refuses (401, 429, a timeout, a page of unrelated links) the free chain answers, and the result says
+ * which service was tried and why it did not.
+ */
+export async function searchWeb(query: string, settings: WebSearchSettings = currentWebSearch()): Promise<SearchResult | null> {
+  let fellBack: SearchResult['fellBack'];
+  if (webSearchReady(settings)) {
     try {
-      const hits = await run();
-      if (hits.length > 0) return { hits, via };
+      const hits = await askProvider(settings, query);
+      if (hits.length > 0 && isRelevant(query, hits)) return { hits, via: providerLabel(settings.provider), hitCount: hits.length };
+      fellBack = { provider: providerLabel(settings.provider), reason: hits.length === 0 ? 'no results' : 'the results were not about the query' };
+    } catch (err: any) {
+      fellBack = { provider: providerLabel(settings.provider), reason: String(err?.message ?? err) };
+    }
+  }
+  const rest = await searchFree(query);
+  if (!rest) return null;
+  return fellBack ? { ...rest, fellBack } : rest;
+}
+
+/** The ways that need no key. */
+async function searchFree(query: string): Promise<SearchResult | null> {
+  const cyr = hasCyrillic(query);
+  const kl = cyr ? 'ru-ru' : 'us-en';
+  const lang = cyr ? 'ru-RU,ru;q=0.9,en;q=0.5' : 'en-US,en;q=0.9';
+  const q = encodeURIComponent(query);
+  const fromDdg = (url: string, ua: string) => async () => {
+    const html = await get(url, { ua, lang });
+    return isBlocked(html) ? [] : parseDuckDuckGo(html);
+  };
+
+  const attempts: Attempt[] = [
+    { via: 'DuckDuckGo', run: fromDdg(`https://html.duckduckgo.com/html/?q=${q}&kl=${kl}`, FIREFOX) },
+    { via: 'DuckDuckGo', run: fromDdg(`https://html.duckduckgo.com/html/?q=${q}&kl=${kl}`, CHROME) },
+    { via: 'DuckDuckGo', run: async () => {
+      const html = await get('https://html.duckduckgo.com/html/', { method: 'POST', body: `q=${q}&kl=${kl}`, ua: FIREFOX, lang });
+      return isBlocked(html) ? [] : parseDuckDuckGo(html);
+    } },
+    { via: 'Bing', run: async () => parseBing(await get(`https://www.bing.com/search?q=${q}&setlang=${cyr ? 'ru' : 'en'}`, { ua: FIREFOX, lang })) },
+  ];
+
+  for (const attempt of attempts) {
+    try {
+      const hits = await attempt.run();
+      if (hits.length > 0 && isRelevant(query, hits)) return { hits, via: attempt.via, hitCount: hits.length };
+    } catch { /* the next way */ }
+  }
+
+  const reserves: Attempt[] = [
+    { via: 'Stack Exchange', run: () => askStackExchange(query) },
+    { via: 'MDN', run: () => askMdn(query) },
+  ];
+  for (const attempt of reserves) {
+    try {
+      const hits = await attempt.run();
+      if (hits.length > 0) return { hits, via: attempt.via, hitCount: hits.length };
     } catch { /* the next way */ }
   }
   return null;

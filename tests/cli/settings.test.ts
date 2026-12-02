@@ -14,6 +14,7 @@ import {
 } from '../../src/cli/settings.js';
 import { THEME_IDS, setActiveTheme } from '../../src/cli/theme.js';
 import { displayWidth, stripAnsi } from '../../src/cli/width.js';
+import { withWebSearchKey } from '../../src/core/web-search.js';
 
 const base: SettingsState = {
   themeId: 'dracula',
@@ -161,8 +162,10 @@ describe('renderSettings', () => {
   });
 
   it('uses the roomy layout only when there is height for it', () => {
+    // The card needs a line per row plus its frame and help text: the heights follow the number of rows.
+    const rows = visibleRows(base).length;
     const roomy = renderSettings(base, 0, 100, 40, '1.7.0').length;
-    const tight = renderSettings(base, 0, 100, 24, '1.7.0').length;
+    const tight = renderSettings(base, 0, 100, rows + 14, '1.7.0').length;
     const compact = renderSettings(base, 0, 100, 18, '1.7.0').length;
     expect(roomy).toBeGreaterThan(tight);
     expect(tight).toBeGreaterThan(compact);
@@ -235,7 +238,7 @@ describe('help text under the list', () => {
   });
 
   it('fills the preview area of a theme in whatever room there is', () => {
-    const tight = plain(renderSettings(base, 0, 100, 24, '1.7.0')).join('\n');
+    const tight = plain(renderSettings(base, 0, 100, visibleRows(base).length + 14, '1.7.0')).join('\n');
     expect(tight).toContain('Dracula: Dark purple');
     expect(tight).toContain('● agent   ◆ plan   ▲ yolo');
     expect(tight).toContain('✓ done   ! careful   ✗ failed');
@@ -464,5 +467,117 @@ describe('Extra: YOLO without the safety net', () => {
     const final = await result;
     expect(changes).toEqual(['extra', 'autoApprove', 'maxIterations']);
     expect(final).toMatchObject({ autoApprove: false, extra: false });
+  });
+});
+
+describe('the web search row', () => {
+  const withSearch = (webSearch: any): SettingsState => ({ ...base, webSearch } as SettingsState);
+  const rowIndex = (state: SettingsState) => visibleRows(state).findIndex((r) => r.key === 'webSearch');
+
+  class FakeIn extends EventEmitter {
+    isRaw = false;
+    setRawMode() {}
+    resume() {}
+  }
+  let keys: FakeIn;
+  let seen: string[];
+  const screen = { columns: 100, rows: 40, write: () => true };
+  const send = (...list: string[]) => list.forEach((k) => keys.emit('data', Buffer.from(k)));
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  const DOWN = '\x1b[B';
+  /** Opens the panel with the focus on the web search row; the promise resolves when it is closed. */
+  const openOnRow = (state: SettingsState, ask?: any): Promise<SettingsState> => {
+    keys = new FakeIn();
+    seen = [];
+    const done = runSettings(state, {
+      version: '2.1.3',
+      io: { input: keys as any, output: screen },
+      ask,
+      onChange: (key, s) => seen.push(`${key}:${(s.webSearch?.keys as any)?.brave ?? ''}`),
+    });
+    send('\x1b[H');
+    for (let i = 0; i < rowIndex(state); i++) send(DOWN);
+    return done;
+  };
+
+  it('is a choice row of the Agent section, free of charge by default', () => {
+    const row = ROWS.find((r) => r.key === 'webSearch')!;
+    expect(row.sectionKey).toBe('agent');
+    expect(row.kind).toBe('choice');
+    const text = plain(renderSettings(base, rowIndex(base), 100, 40, '2.1.3')).join('\n');
+    expect(text).toMatch(/Web search\s+Free \(DuckDuckGo\)/);
+    expect(text).toContain('No key needed.');
+  });
+
+  it('offers only the services that have a key, and wraps around', () => {
+    const start = withSearch({ provider: 'auto', keys: {}, urls: {} });
+    let state = start;
+    const bare: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      state = changeSetting(state, 'webSearch', 1);
+      bare.push(state.webSearch!.provider);
+    }
+    expect(bare).toEqual(['auto', 'auto', 'auto']);            // without keys there is nothing else to pick
+
+    const ready = withSearch({ provider: 'auto', keys: { brave: 'k', exa: 'k' }, urls: { custom: 'https://own.example/s' } });
+    const order: string[] = [];
+    let only = ready;
+    for (let i = 0; i < 4; i++) {
+      only = changeSetting(only, 'webSearch', 1);
+      order.push(only.webSearch!.provider);
+    }
+    expect(order).toEqual(['brave', 'exa', 'custom', 'auto']);
+    expect(changeSetting(ready, 'webSearch', -1).webSearch!.provider).toBe('custom');
+    expect(changeSetting(ready, 'webSearch', 1).webSearch!.keys).toEqual({ brave: 'k', exa: 'k' });
+  });
+
+  it('says which service answers, and what is missing when it cannot be asked yet', () => {
+    const on = withSearch({ provider: 'brave', keys: { brave: 'k' }, urls: {} });
+    const onText = plain(renderSettings(on, rowIndex(on), 100, 40, '2.1.3')).join('\n');
+    expect(onText).toContain('Brave answers first.');
+    // on a phone the state keeps its own line, whatever the hint does
+    const phone = plain(renderSettings(on, rowIndex(on), 40, 28, '2.1.3')).join('\n');
+    expect(phone).toContain('Brave answers first.');
+    const missing = withSearch({ provider: 'tavily', keys: {}, urls: {} });
+    expect(plain(renderSettings(missing, rowIndex(missing), 100, 40, '2.1.3')).join('\n')).toContain('Tavily has no key yet: press enter to paste one.');
+    expect(plain(renderSettings(missing, rowIndex(missing), 40, 28, '2.1.3')).join('\n')).toContain('Tavily has no key yet');
+  });
+
+  it('opens the key card on Enter and keeps what it returned in the state', async () => {
+    const asked: string[] = [];
+    const done = openOnRow(withSearch({ provider: 'brave', keys: {}, urls: {} }), (provider: string, settings: any) => {
+      asked.push(provider);
+      expect(settings.provider).toBe('brave');
+      return Promise.resolve(withWebSearchKey(settings, 'brave', 'BSA-pasted'));
+    });
+    send('\r');
+    await settle();
+    expect(asked).toEqual(['brave']);
+    // the keys typed while the card is open do not move the panel
+    send('\x1b[A', '\x1b');
+    const final = await done;
+    expect(final.webSearch).toMatchObject({ provider: 'brave', keys: { brave: 'BSA-pasted' } });
+    expect(seen).toContain('webSearch:BSA-pasted');
+  });
+
+  it('keeps the state when the card is cancelled, and steps through the services when Enter is not pressed', async () => {
+    const asked: string[] = [];
+    const done = openOnRow(withSearch({ provider: 'tavily', keys: { tavily: 'old' }, urls: {} }), (provider: string) => {
+      asked.push(provider);
+      return new Promise((r) => setTimeout(() => r(undefined), 10));
+    });
+    send('\r');
+    await new Promise((r) => setTimeout(r, 40));
+    send('\x1b');
+    const cancelled = await done;
+    expect(asked).toEqual(['tavily']);
+    expect(cancelled.webSearch).toMatchObject({ provider: 'tavily', keys: { tavily: 'old' } });
+
+    const stepped = openOnRow(withSearch({ provider: 'auto', keys: { brave: 'k' }, urls: {} }), () => { asked.push('opened'); return Promise.resolve(undefined); });
+    send('\x1b[C');                   // right: the one service that has a key replaces the free way
+    send('\x1b');
+    const final = await stepped;
+    expect(asked).toEqual(['tavily']);  // Enter was not pressed on this row
+    expect(final.webSearch!.provider).toBe('brave');
   });
 });

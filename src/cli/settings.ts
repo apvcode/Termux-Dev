@@ -4,7 +4,17 @@ import { PermissionInput, PermissionOutput } from './permission.js';
 import { THEME_IDS, getTheme, renderSwatch, renderThemePreview } from './theme.js';
 import { palette } from './ui.js';
 import { displayWidth, padEndWidth, stripAnsi, truncateWidth, wrapText, wrapWords } from './width.js';
+import { runTextInput, type TextInputOptions } from './finder.js';
 import { LANGUAGE_IDS, languageName, t } from '../core/i18n.js';
+import {
+  WEB_PROVIDERS,
+  WebProviderId,
+  WebSearchSettings,
+  webSearchReady,
+  withWebProvider,
+  withWebSearchKey,
+  withWebSearchUrl,
+} from '../core/web-search.js';
 
 export { wrapWords };
 
@@ -37,9 +47,11 @@ export interface SettingsState {
   remoteAutostart: boolean;
   /** The codebase map (files and their symbols) goes into the system prompt. */
   codebaseMap: boolean;
+  /** The service web_search asks (see core/web-search.ts). */
+  webSearch?: WebSearchSettings;
 }
 
-export type SettingKey = 'theme' | 'pureBlack' | 'autoApprove' | 'extra' | 'maxIterations' | 'memory' | 'updates' | 'codebaseMap' | 'costLimit' | 'language' | 'remoteAutostart' | 'about';
+export type SettingKey = 'theme' | 'pureBlack' | 'autoApprove' | 'extra' | 'maxIterations' | 'memory' | 'updates' | 'codebaseMap' | 'webSearch' | 'costLimit' | 'language' | 'remoteAutostart' | 'about';
 
 type SectionKey = 'appearance' | 'agent' | 'general' | 'about';
 
@@ -73,6 +85,7 @@ export const ROWS: RowDef[] = [
   row('memory', 'agent', 'toggle'),
   row('updates', 'agent', 'toggle'),
   row('codebaseMap', 'agent', 'toggle'),
+  row('webSearch', 'agent', 'choice'),
   row('costLimit', 'agent', 'choice'),
   row('remoteAutostart', 'general', 'toggle'),
   row('language', 'general', 'choice'),
@@ -126,6 +139,13 @@ export function changeSetting(state: SettingsState, key: SettingKey, direction: 
       return { ...state, updates: !state.updates };
     case 'codebaseMap':
       return { ...state, codebaseMap: !state.codebaseMap };
+    case 'webSearch': {
+      // Only the services that are ready are offered: one without a key would just fall back every time.
+      const ready = WEB_PROVIDERS.filter((p) => p.id === 'auto' || webSearchReady(withWebProvider(state.webSearch ?? { provider: 'auto', keys: {}, urls: {} }, p.id)));
+      const current = ready.findIndex((p) => p.id === (state.webSearch?.provider ?? 'auto'));
+      const next = ready[(Math.max(0, current) + direction + ready.length) % ready.length];
+      return { ...state, webSearch: withWebProvider(state.webSearch ?? { provider: 'auto', keys: {}, urls: {} }, next.id) };
+    }
     case 'costLimit': {
       const current = COST_LIMIT_STEPS.reduce((best, step) => (Math.abs(step - state.costLimit) < Math.abs(best - state.costLimit) ? step : best), COST_LIMIT_STEPS[0]);
       return { ...state, costLimit: cycle(COST_LIMIT_STEPS, current, direction) };
@@ -185,6 +205,12 @@ function valueText(key: SettingKey, state: SettingsState, version: string, room:
       return onOff(state.updates);
     case 'codebaseMap':
       return onOff(state.codebaseMap);
+    case 'webSearch': {
+      const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
+      const info = WEB_PROVIDERS.find((p) => p.id === settings.provider) ?? WEB_PROVIDERS[0];
+      const name = t(`settings.webSearch.provider.${info.id}` as const);
+      return palette.text(truncateWidth(name, Math.max(4, room - 2)));
+    }
     case 'costLimit':
       return state.costLimit > 0 ? palette.text(`$${state.costLimit}`) : palette.faint(`○ ${t('settings.value.off')}`);
     case 'remoteAutostart':
@@ -194,6 +220,23 @@ function valueText(key: SettingKey, state: SettingsState, version: string, room:
     case 'about':
       return palette.muted(`v${version}`);
   }
+}
+
+/**
+ * The line under the web search row: which service is in use and whether it has what it needs.
+ * It says one thing in one sentence, because the hint above it is already cut on a phone.
+ */
+function webSearchNote(state: SettingsState): string {
+  const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
+  const info = WEB_PROVIDERS.find((p) => p.id === settings.provider) ?? WEB_PROVIDERS[0];
+  if (info.id === 'auto') {
+    // A key that is saved already would make Enter on this row worth a press.
+    const saved = Object.keys(settings.keys).length;
+    return t(saved > 0 ? 'settings.webSearch.note.keys' : 'settings.webSearch.note.auto', { n: saved });
+  }
+  return t(webSearchReady(settings) ? 'settings.webSearch.note.on' : 'settings.webSearch.note.missing', {
+    provider: t(`settings.webSearch.provider.${info.id}` as const),
+  });
 }
 
 /** Help text under the list: what the focused setting does, plus a live preview for themes. */
@@ -207,7 +250,9 @@ function detailLines(state: SettingsState, key: SettingKey, width: number, maxLi
     return [palette.muted(truncateWidth(`${theme.name}: ${theme.desc}`, width)), ...preview].slice(0, maxLines);
   }
 
-  const hint = key === 'about' ? `devx v${version}. ${hintFor('about')}` : hintFor(key);
+  const base = key === 'about' ? `devx v${version}. ${hintFor('about')}` : hintFor(key);
+  // The web search row says its state on a line of its own: the hint under it is cut on a phone.
+  const hint = base;
   // A warning is never the line that gets cut off: it keeps its row, the explanation gives way.
   const warning = key === 'autoApprove' && state.autoApprove ? t('settings.warnYolo')
     : key === 'extra' && state.extra ? t('settings.warnExtra') : '';
@@ -220,6 +265,8 @@ function detailLines(state: SettingsState, key: SettingKey, width: number, maxLi
   }
   const out = wrapped.map((line) => palette.muted(line));
   if (warning && out.length < maxLines) out.push((key === 'extra' ? palette.err : palette.yolo)(truncateWidth(warning, width)));
+  // The state of the web search is never the line that gets cut off.
+  if (key === 'webSearch') return [truncateWidth(webSearchNote(state), width), ...out].slice(0, maxLines).map((line, i) => (i === 0 ? palette.text(line) : line));
   return out;
 }
 
@@ -333,7 +380,53 @@ export interface SettingsOptions {
   version: string;
   /** Called after every change, before the redraw: apply the change to the running app here. */
   onChange?: (key: SettingKey, state: SettingsState) => void;
+  /**
+   * Enter on a row that asks for something (the API key of the web search). Resolves with the settings after the
+   * card was used, or undefined when the user cancelled. Without it, Enter on that row does nothing.
+   */
+  ask?: (provider: WebProviderId, settings: WebSearchSettings) => Promise<WebSearchSettings | undefined>;
   io?: { input: PermissionInput; output: PermissionOutput & { rows?: number } };
+}
+
+/**
+ * The card Enter opens on the web search row: the key of the chosen service, or the address of the
+ * user's own one. The key is typed as dots and never shown back, not even as its first characters.
+ */
+export function webSearchCard(provider: WebProviderId, settings: WebSearchSettings, io?: SettingsOptions['io']): Promise<WebSearchSettings | undefined> {
+  const info = WEB_PROVIDERS.find((p) => p.id === provider);
+  if (!info || !(info.needsKey || info.needsUrl)) return Promise.resolve(undefined);
+  const read = async (options: TextInputOptions): Promise<string | undefined> => {
+    try { return await runTextInput(options, io as any); } catch { return undefined; }
+  };
+  return (async () => {
+    let next = settings;
+    if (info.needsUrl) {
+      const url = await read({
+        title: t('settings.webSearch.url.title'),
+        label: t('settings.webSearch.url.label'),
+        initial: settings.urls[info.id] ?? '',
+        placeholder: 'https://example.com/search',
+        secret: false,
+        notes: [t('settings.webSearch.url.note')],
+      });
+      if (url === undefined) return undefined;
+      next = withWebSearchUrl(next, url);
+    }
+    if (info.needsKey) {
+      const key = await read({
+        title: t('settings.webSearch.key.title', { provider: t(`settings.webSearch.provider.${info.id}` as const) }),
+        label: t('settings.webSearch.key.label', { provider: t(`settings.webSearch.provider.${info.id}` as const) }),
+        initial: '',
+        placeholder: t('settings.webSearch.key.placeholder'),
+        secret: true,
+        notes: [next.keys[info.id] ? t('settings.webSearch.key.saved') : t('settings.webSearch.key.none'), t('settings.webSearch.key.note')],
+      });
+      if (key === undefined) return undefined;
+      // Enter on an empty field keeps the key that is saved (there is no way to show it again).
+      if (key.trim()) next = withWebSearchKey(next, info.id, key);
+    }
+    return next;
+  })();
 }
 
 /**
@@ -375,6 +468,8 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
     };
 
     let closed = false;
+    // The key card and the picker take the keyboard for a while: the panel must not read the keys typed in it.
+    let busy = false;
     const handleKey = (key: string) => {
       const move = (delta: number) => {
         const next = moveFocus(focus, delta, rowsNow().length);
@@ -389,6 +484,24 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
       // Home / End are sent differently by different terminals.
       if (key === '\x1b[H' || key === '\x1b[1~' || key === '\x1b[7~' || key === '\x1bOH' || key === 'g') return move(-rowsNow().length);
       if (key === '\x1b[F' || key === '\x1b[4~' || key === '\x1b[8~' || key === '\x1bOF' || key === 'G') return move(rowsNow().length);
+      const rowKey = rowsNow()[Math.min(focus, rowsNow().length - 1)].key;
+      // Enter on the web search row opens its card instead of stepping through the services.
+      if ((key === '\r' || key === '\n') && rowKey === 'webSearch' && options.ask) {
+        const settings = state.webSearch ?? { provider: 'auto' as WebProviderId, keys: {}, urls: {} };
+        busy = true;
+        input.off('data', onData);
+        void options.ask(settings.provider, settings).then((next) => {
+          if (closed) return;
+          busy = false;
+          input.on('data', onData);
+          if (next) {
+            state = { ...state, webSearch: next };
+            options.onChange?.('webSearch', state);
+          }
+          draw();
+        }, () => { busy = false; input.on('data', onData); draw(); });
+        return;
+      }
       if (key === '\x1b[C' || key === '\x1bOC' || key === 'l' || key === ' ' || key === '\r' || key === '\n') return change(1);
       if (key === '\x1b[D' || key === '\x1bOD' || key === 'h') return change(-1);
       if (key === '\x1b' || key === 'q' || key === '\x03') {
@@ -400,7 +513,7 @@ export function runSettings(initial: SettingsState, options: SettingsOptions): P
     // Several key presses can arrive in one chunk; handle them one by one.
     const onData = (chunk: Buffer | string) => {
       for (const key of splitKeys(chunk.toString())) {
-        if (closed) return;
+        if (closed || busy) return;
         handleKey(key);
       }
     };

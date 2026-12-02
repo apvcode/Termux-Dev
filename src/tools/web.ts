@@ -146,7 +146,7 @@ export const webSearchTool: Tool = {
   name: 'web_search',
   definition: {
     name: 'web_search',
-    description: 'Search the web (DuckDuckGo, with Bing as a second try) to get fresh documentation, API references, library examples, or solutions for code bugs.',
+    description: 'Search the web to get fresh documentation, API references, library examples, or solutions for code bugs. The Source line of the result names the service that answered.',
     parameters: {
       type: 'object',
       properties: {
@@ -184,14 +184,18 @@ export const webSearchTool: Tool = {
           }
         } catch {}
 
-        return `No web results found for "${args.query}".`;
+        return `No web results found for "${args.query}". The search pages returned nothing relevant: try a shorter query, fewer words, or an English query with the library and function name (for example "vitest setSystemTime").`;
       }
 
       const formatted = results.map((r, i) =>
         `[${i + 1}] ${r.title}\nURL: ${r.link}\nSnippet: ${r.snippet}`
       ).join('\n\n');
 
-      return formatted;
+      // The Source line names what answered, and says so when the service chosen in the settings refused.
+      const fallback = found?.fellBack
+        ? ` ${found.fellBack.provider} was not used (${found.fellBack.reason}), the free search answered instead.`
+        : '';
+      return `${formatted}\n\nSource: ${found?.via ?? 'unknown'} (${results.length} results).${fallback}`;
     } catch (err: any) {
       return `Web search failed: ${err.message}`;
     }

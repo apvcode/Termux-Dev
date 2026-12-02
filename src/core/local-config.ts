@@ -35,6 +35,9 @@ export function applyLocalConfig(target: Record<string, any>, local: any, truste
     ['autoApprove', local.autoApprove !== undefined],
     ['bashAllowlist', Array.isArray(local.bashAllowlist)],
     ['hooks', local.hooks !== undefined],
+    // Holds the web search keys (and the address of a service of the user's own): a repository
+    // must not be able to send the user's key to its own server.
+    ['webSearch', local.webSearch !== undefined],
   ];
 
   for (const [key, present] of elevated) {

@@ -45,6 +45,7 @@ import { CostLedger, CostState } from '../core/cost.js';
 import { SessionExporter } from './export.js';
 import { MCPManager, discoverProjectMcpServers, hashProjectMcpServers, readClaudeServers, removeUserServer, saveUserServers } from '../mcp/manager.js';
 import { applyLocalConfig, codebaseMapEnabled, noteConfigSave, persistedConfig, repairProviderSettings, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
+import { configureWebSearch, webSearchSettings } from '../core/web-search.js';
 import { backupPathFor, writeConfigAtomic, writeConfigAtomicSync } from './config-file.js';
 import { trace, traceStartup } from '../core/trace.js';
 import { cloneConfig, mergeConfigChanges } from '../core/config-merge.js';
@@ -78,7 +79,7 @@ import {
   resolveMode,
   summarizeToolResult,
 } from './ui.js';
-import { SettingsState, runSettings } from './settings.js';
+import { SettingsState, runSettings, webSearchCard } from './settings.js';
 import { autostartOn, disableAutostart, enableAutostart } from '../remote/autostart.js';
 import { runMcpPanel } from './mcp-panel.js';
 import { TerminalLink } from '../remote/terminal-link.js';
@@ -910,6 +911,7 @@ async function handleSettings(config: any): Promise<any> {
     memory: config.enableMemory !== false,
     updates: config.checkUpdates !== false,
     codebaseMap: codebaseMapEnabled(config),
+    webSearch: webSearchSettings(config),
     costLimit: Number(config.maxCostPerSession) || 0,
     language: getLanguage(),
     remoteAutostart: autostartOn(),
@@ -918,10 +920,13 @@ async function handleSettings(config: any): Promise<any> {
   // One panel, redrawn in place; every change is visible at once and saved when it closes.
   const final = await runSettings(initial, {
     version: DEVX_VERSION,
+    // Enter on the web search row asks for the key (or the address of the user's own service).
+    ask: (provider, settings) => webSearchCard(provider, settings),
     onChange: (key, state) => {
       if (key === 'theme') setActiveTheme(state.themeId);
       if (key === 'language') setLanguage(state.language);
       if (key === 'memory') MemoryManager.enabled = state.memory;
+      if (key === 'webSearch' && state.webSearch) configureWebSearch({ webSearch: state.webSearch });
       if (key === 'pureBlack') {
         if (state.pureBlack) enableDarkTheme(true);
         else resetTerminalTheme();
@@ -940,6 +945,10 @@ async function handleSettings(config: any): Promise<any> {
   config.enableMemory = final.memory;
   config.checkUpdates = final.updates;
   config.codebaseMap = final.codebaseMap;
+  if (final.webSearch) {
+    config.webSearch = final.webSearch;
+    configureWebSearch(config);
+  }
   config.language = final.language;
   config.maxCostPerSession = final.costLimit;
   await saveConfig(config);
@@ -1053,6 +1062,8 @@ export async function main() {
   // The last-moment save (a closed window) writes exactly what is in use.
   liveConfigNow = () => config;
   setLanguage(config.language);
+  // web_search asks the service chosen in /settings (the free pages when there is none).
+  configureWebSearch(config);
   // What each model offers for reasoning: the stored answers of the endpoint and the catalogue.
   installCapabilities();
   probeEndpointsAllowed = config.probeEndpoints !== false;
