@@ -1,6 +1,6 @@
 import type { CostParts, CostSource } from './cost.js';
 
-export const DEVX_VERSION = '2.1.3';
+export const DEVX_VERSION = '2.1.4';
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool';
 
