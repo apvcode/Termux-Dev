@@ -1,0 +1,41 @@
+name: publish
+
+# Publishes termux-dev to npm through Trusted Publishing (OIDC): no token, no 2FA.
+# Run it by hand from the Actions tab, or by pushing a tag like v2.1.4.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  # The npm CLI asks GitHub for a short-lived OIDC token with this scope.
+  id-token: write
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # Trusted publishing needs Node 22.14 or later.
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: newest npm
+        # Trusted publishing needs npm 11.5.1 or later.
+        run: npm i -g npm@latest
+      - run: npm ci
+      - name: guard against an already published version
+        run: |
+          here=$(node -p "require('./package.json').version")
+          there=$(npm view termux-dev version 2>/dev/null || echo 0.0.0)
+          echo "package.json: $here, npm: $there"
+          if [ "$here" = "$there" ]; then
+            echo "::error::$here is already published: raise the version first"
+            exit 1
+          fi
+      - name: publish
+        # prepublishOnly builds dist, so the tarball is the one the sources make.
+        run: npm publish --provenance --access public
