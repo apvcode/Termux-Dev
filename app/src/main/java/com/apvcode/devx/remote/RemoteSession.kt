@@ -350,13 +350,35 @@ class RemoteSession(val conn: RemoteConnection, initialId: String, private val s
         }
     }
     suspend fun answerQuestions(askId: String, answers: List<String?>) { conn.call("ask.answer", obj("id" to askId, "answers" to JSONArray().also { a -> answers.forEach { a.put(it ?: JSONObject.NULL) } })) }
-    suspend fun decidePlan(planId: String, choice: String) { conn.call("plan.decide", obj("id" to planId, "choice" to choice)) }
-    /** `extra` is only ever turned off from here: the computer refuses to switch it on from a phone. */
+    /**
+     * Answers the plan card: "go" starts the work, "compact" shortens the talk that made the plan first, "edit" asks for
+     * changes. The card goes at once (a tap is the decision), and a refusal of the computer — the plan is no longer
+     * waiting, the chat was closed there — is said in the conversation instead of leaving a button that seems dead.
+     */
+    suspend fun decidePlan(planId: String, choice: String) {
+        val card = plan ?: return
+        if (card.id != planId) return
+        plan = null
+        try {
+            ensureOpen()
+            conn.call("plan.decide", obj("id" to planId, "choice" to choice), 60_000)
+        } catch (e: Exception) {
+            notice(e.message ?: "The plan was not answered: the computer did not take it.", true)
+            // The plan still waits on the computer: the card comes back with the snapshot, so it can be answered again.
+            runCatching { resync() }
+        }
+    }
+    /** The approval level: plan or agent, asking every time or approving, and "Everything", which can now be set from here too. */
     suspend fun setMode(plan: Boolean? = null, yolo: Boolean? = null, extra: Boolean? = null) {
-        conn.call("session.mode", obj().also { o -> plan?.let { o.put("plan", it) }; yolo?.let { o.put("yolo", it) }; if (extra == false) o.put("extra", false) })
+        val r = conn.call("session.mode", obj().also { o -> plan?.let { o.put("plan", it) }; yolo?.let { o.put("yolo", it) }; extra?.let { o.put("extra", it) } })
+        if (r.optBoolean("ok", true).not()) notice(r.optString("err", "The computer did not change the mode."), true)
     }
     suspend fun setModel(provider: String?, model: String) { conn.call("session.model", obj("provider" to provider, "model" to model)) }
-    suspend fun setEffort(level: String?) { conn.call("session.effort", obj("level" to level)) }
+    /** A level the model does not offer is refused by the computer with a sentence: it is shown, not swallowed. */
+    suspend fun setEffort(level: String?) {
+        val r = conn.call("session.effort", obj("level" to level))
+        if (r.has("ok") && !r.optBoolean("ok")) notice(r.optString("why", "The model does not offer that reasoning level."), true)
+    }
     suspend fun rename(title: String) { conn.call("session.rename", obj("title" to title)) }
     suspend fun compact(): JSONObject = conn.call("session.compact", obj(), 180_000)
 

@@ -27,8 +27,8 @@ android {
         applicationId = "com.apvcode.devx"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "2.6.0"
+        versionCode = 14
+        versionName = "2.7.0"
         // Python (Chaquopy) comes for the two kinds of processor that matter: phones and the emulator.
         ndk { abiFilters += ((project.findProperty("abis") as String?) ?: "arm64-v8a,x86_64").split(",") }
     }
@@ -134,6 +134,8 @@ dependencies {
     implementation(libs.commonmark.strikethrough)
     implementation(libs.jlatexmath)
     implementation(libs.jlatexmath.greek)
+    // Cyrillic inside formulas (\text{сила}, \text{кг}): without it JLatexMath throws and the formula falls back to raw code.
+    implementation(libs.jlatexmath.cyrillic)
     implementation(libs.haze)
     implementation(libs.camera.core)
     implementation(libs.camera.camera2)

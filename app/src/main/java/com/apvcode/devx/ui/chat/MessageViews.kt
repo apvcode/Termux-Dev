@@ -562,5 +562,12 @@ private fun looksMarkdown(text: String): Boolean {
         val t = l.trimStart()
         t.startsWith("# ") || t.startsWith("## ") || t.startsWith("### ") || t.startsWith("> ") || t.startsWith("```") || t.startsWith("- [ ] ") || t.startsWith("- [x] ") ||
             (t.startsWith("|") && t.trimEnd().endsWith("|")) || Regex("^(?:[-*+]|\\d+\\.)\\s+\\S").containsMatchIn(t) || t.startsWith("$$")
-    } || text.contains("**")
+    } || text.contains("**") || Formula.contains(text)
+}
+
+/** A formula written as `$…$` or `$$…$$` makes a text worth drawing as Markdown (the formula becomes a picture). */
+private object Formula {
+    // "it costs $5 and $10" is money: a formula has something between the signs, and no digit right after it.
+    private val inline = Regex("(?<![\\\\${'$'}])${'$'}[^${'$'}\\n]{1,120}${'$'}(?![\\d${'$'}])")
+    fun contains(text: String): Boolean = '$' in text && inline.containsMatchIn(text)
 }

@@ -126,6 +126,15 @@ class SpaceBook(
 
     companion object {
         private val FILE_BLOCK = Regex("```devx-file\\n([^\\n`]+)\\n```")
+        private val FILE_CARD = Regex("```devx-file\\n[^\\n`]*\\n```\\s*")
+        private val FILE_CARD_OPEN = Regex("```devx-file\\n[^`]*$")
+
+        /**
+         * The text of a message without its file cards. A card is meant for the screen: sent to the model, it came back copied into
+         * an answer, and the assistant learned to put a file name where the id belongs.
+         */
+        fun withoutFileCards(text: String): String =
+            text.replace(FILE_CARD, "").replace(FILE_CARD_OPEN, "").trim()
 
         /** The ids of the files a chat leaves on disk besides itself (the attachments, and what the assistant made): kept while it is in the trash. */
         fun filesOf(chat: Chat): Set<String> =

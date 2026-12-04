@@ -18,8 +18,18 @@ import kotlinx.coroutines.CancellationException
 object RemoteMedia {
     private val running = ConcurrentHashMap<String, CompletableDeferred<File?>>()
 
-    private fun cacheFile(context: Context, m: RItem.Media): File =
-        File(File(context.cacheDir, "remote-media").apply { mkdirs() }, mediaFileName(m.id, m.name))
+    /** One piece at a time: a megabyte, as the computer cuts it (about 1.4 MB as base64). */
+    private const val CHUNK = 1024 * 1024
+    /** Below this a file lives in the cache; a bigger one goes to the app's own folder on the storage, where there is room. */
+    private const val CACHE_LIMIT = 64L * 1024 * 1024
+    /** Room left free on the phone: a phone with no space left breaks everything else too. */
+    private const val FREE_RESERVE = 64L * 1024 * 1024
+
+    private fun home(context: Context, size: Long): File =
+        if (size > CACHE_LIMIT) (context.getExternalFilesDir("remote-media") ?: File(context.filesDir, "remote-media")).apply { mkdirs() }
+        else File(context.cacheDir, "remote-media").apply { mkdirs() }
+
+    private fun cacheFile(context: Context, m: RItem.Media): File = File(home(context, m.size), mediaFileName(m.id, m.name))
 
     /** The file on the phone, if it is already fetched. */
     fun cached(context: Context, m: RItem.Media): File? = cacheFile(context, m).takeIf { it.exists() && it.length() == m.size }
@@ -55,22 +65,34 @@ object RemoteMedia {
         return fetch(context, session, media)
     }
 
+    /**
+     * Fetches the file piece by piece. A transfer that broke off leaves its `.part` next to the target and goes on from that
+     * byte next time (a 5 GB film is not fetched from the start again), and the phone is asked first whether there is room for
+     * it: filling the storage of the phone silently is worse than a card that says it could not be saved.
+     */
     private suspend fun download(context: Context, session: RemoteSession, m: RItem.Media, onProgress: (Float) -> Unit): File? {
         val target = cacheFile(context, m)
         val part = File(target.path + ".part")
-        part.delete()
-        var offset = 0L
-        part.outputStream().use { out ->
+        if (part.exists() && part.length() > m.size) part.delete()
+        val start = if (part.exists()) part.length() else 0L
+        val room = target.parentFile?.usableSpace ?: Long.MAX_VALUE
+        if (m.size - start + FREE_RESERVE > room) {
+            RLog.d("media ${m.id}: not enough room on the phone for ${m.size} bytes")
+            return null
+        }
+        var offset = start
+        java.io.FileOutputStream(part, true).use { out ->
             while (offset < m.size) {
-                val r: JSONObject = session.conn.call("file.get", JSONObject().put("s", session.id).put("id", m.id).put("offset", offset).put("len", 32768), 60_000)
+                val r: JSONObject = session.conn.call("file.get", JSONObject().put("s", session.id).put("id", m.id).put("offset", offset).put("len", CHUNK), 120_000)
                 val bytes = Base64.decode(r.optString("data"), Base64.DEFAULT)
                 if (bytes.isEmpty()) break
                 out.write(bytes)
                 offset += bytes.size
                 onProgress((offset.toFloat() / m.size).coerceIn(0f, 1f))
             }
+            out.flush()
         }
-        if (offset < m.size) { part.delete(); return null }
+        if (offset < m.size) return null
         if (!part.renameTo(target)) {
             // Without the rename the file is not where the rest of the app looks for it: say so instead of handing back a path to nothing.
             RLog.d("media ${m.id}: could not put the fetched file in place")

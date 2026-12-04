@@ -252,12 +252,27 @@ fun RemoteControls(session: RemoteSession, conn: RemoteConnection, onDismiss: ()
                     }
                     Stagger(1) {
                         Section(stringResource(R.string.remote_approvals)) {
-                            // Two steps only: "Everything" is switched on at the computer, never from a phone. A session that has it on keeps its warning line and shows neither step as chosen.
+                            // Three steps: a question every time, approval by itself, and "Everything" (nothing is asked at all).
+                            // The last one is asked about once more here: it is the one that can cost the whole computer.
+                            var confirming by remember { mutableStateOf(false) }
                             val extraOn = s.extra
-                            SlidingChoice(listOf(stringResource(R.string.remote_ask), stringResource(R.string.remote_auto)), if (extraOn) -1 else if (s.yolo) 1 else 0) {
-                                act { session.setMode(yolo = it == 1, extra = false) }
+                            val step = when { extraOn -> 2; s.yolo -> 1; else -> 0 }
+                            SlidingChoice(listOf(stringResource(R.string.remote_ask), stringResource(R.string.remote_auto), stringResource(R.string.remote_everything)), step) { i ->
+                                when (i) {
+                                    0 -> act { session.setMode(yolo = false, extra = false) }
+                                    1 -> act { session.setMode(yolo = true, extra = false) }
+                                    // Already on: nothing to do. Off: the question below, and only a yes switches it on.
+                                    else -> if (!extraOn) confirming = true
+                                }
                             }
                             Text(when { extraOn -> stringResource(R.string.remote_everything_hint); s.yolo -> stringResource(R.string.remote_auto_hint); else -> stringResource(R.string.remote_ask_hint) }, style = DevxType.Caption, color = if (extraOn) DevxColors.Danger else DevxColors.TextSecondary, modifier = Modifier.padding(horizontal = 6.dp).animateContentSize())
+                            if (confirming) RemoteDialog(stringResource(R.string.remote_everything_title), onDismiss = { confirming = false }) {
+                                Text(stringResource(R.string.remote_everything_body), style = DevxType.Body, color = DevxColors.TextSecondary, modifier = Modifier.padding(bottom = 18.dp))
+                                Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    PillButton(stringResource(R.string.dialog_cancel), onClick = { confirming = false }, filled = false, modifier = Modifier.weight(1f))
+                                    PillButton(stringResource(R.string.remote_everything_turn_on), onClick = { confirming = false; act { session.setMode(yolo = true, extra = true) } }, modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                     Stagger(2) {

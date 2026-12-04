@@ -54,6 +54,14 @@ object Prefs {
     var webSearch by mutableStateOf(true)
         private set
 
+    /** The service web search asks first: [SearchProviders.AUTO] (the free pages) until another is chosen. */
+    var webSearchProvider by mutableStateOf(SearchProviders.AUTO)
+        private set
+
+    /** The address of a service of the person's own; empty until given. */
+    var webSearchUrl by mutableStateOf("")
+        private set
+
     /** Lets the assistant make files, unpack and pack archives and APKs, and edit pictures. On until switched off. */
     var workTools by mutableStateOf(true)
         private set
@@ -150,6 +158,9 @@ object Prefs {
         onboarded = p.getBoolean("onboarded", false) || nickname.isNotBlank()
         thinkingGlow = p.getBoolean("thinkingGlow", false)
         webSearch = p.getBoolean("webSearch", true)
+        webSearchProvider = p.getString("webSearchProvider", null)?.takeIf { SearchProviders.isKnown(it) } ?: SearchProviders.AUTO
+        webSearchUrl = p.getString("webSearchUrl", "").orEmpty()
+        migrateSearchKey(context, p)
         workTools = p.getBoolean("workTools", true)
         terminal = p.getBoolean("terminal", true)
         phoneTools = p.getBoolean("phoneTools", true)
@@ -305,6 +316,39 @@ object Prefs {
     fun saveWebSearch(value: Boolean) {
         webSearch = value
         store?.edit()?.putBoolean("webSearch", value)?.apply()
+    }
+
+    fun saveWebSearchProvider(id: String) {
+        webSearchProvider = SearchProviders.byId(id).id
+        store?.edit()?.putString("webSearchProvider", webSearchProvider)?.apply()
+    }
+
+    fun saveWebSearchUrl(url: String) {
+        webSearchUrl = SearchProviders.cleanUrl(url)
+        store?.edit()?.putString("webSearchUrl", webSearchUrl)?.apply()
+    }
+
+    /**
+     * The app used to keep one search key and tell Tavily from Brave by how it begins. Each service has its own key now:
+     * the old one moves to the service it names and is removed. A key that names no service is left where it is (nothing
+     * is lost), and the move is not tried again.
+     */
+    private fun migrateSearchKey(context: Context, p: SharedPreferences) {
+        if (p.getBoolean("searchKeyMoved", false)) return
+        val secrets = Secrets(context)
+        val old = secrets.get(SearchProviders.OLD_KEY_ID)?.trim().orEmpty()
+        val provider = old.takeIf { it.isNotEmpty() }?.let { SearchProviders.kindOf(it) }
+        if (provider != null) {
+            val target = SearchProviders.secretId(provider)
+            if (secrets.get(target).isNullOrBlank()) secrets.put(target, old)
+            secrets.remove(SearchProviders.OLD_KEY_ID)
+            // A key of one's own means the person used that service: it is asked first from now on.
+            if (p.getString("webSearchProvider", null).isNullOrBlank()) {
+                webSearchProvider = provider
+                p.edit().putString("webSearchProvider", provider).apply()
+            }
+        }
+        p.edit().putBoolean("searchKeyMoved", true).apply()
     }
 
     /** The notification permission is asked for once, with the first message; never again after that. */

@@ -186,7 +186,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     ), shopTools)
 
     /** A file the assistant handed over, by its id (null if it is gone). */
-    fun artifact(id: String): Artifact? = artifacts.get(id)
+    fun artifact(id: String): Artifact? = artifacts.resolve(id)
 
     fun artifactFile(a: Artifact): java.io.File = artifacts.fileOf(a)
     private val prefs = context.getSharedPreferences(PrefFiles.SETTINGS, Context.MODE_PRIVATE)
@@ -2039,7 +2039,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         for (m in slice) {
             if (m.text.isBlank() && m.attachments.isEmpty()) continue
             val role = if (m.role == Role.User) "user" else "assistant"
-            var text = m.text
+            // File cards are for the screen only: the model would take the block for a thing to write itself, with a file name in it.
+            var text = com.apvcode.devx.data.SpaceBook.withoutFileCards(m.text)
             // What the person quoted comes first, as a reply does: the question is about it.
             val quoted = m.attachments.filter { it.isQuote }.joinToString("\n\n") { q ->
                 "[The person quotes this from the conversation:]\n" + attachmentStore.readText(q).lines().joinToString("\n") { "> $it" }
@@ -2090,6 +2091,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             if (skipped.isNotEmpty()) text += "\n\n[Attached earlier and not sent again: ${skipped.joinToString()}]"
+            // A message that was nothing but a card has nothing to say to the model.
+            if (text.isBlank() && images.isEmpty() && documents.isEmpty()) continue
             val last = out.lastOrNull()
             if (last != null && last.role == role) {
                 out[out.size - 1] = WireMessage(role, last.text + "\n\n" + text, last.images + images, last.documents + documents)

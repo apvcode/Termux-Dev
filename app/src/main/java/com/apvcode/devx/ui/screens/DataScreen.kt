@@ -81,7 +81,6 @@ import com.apvcode.devx.data.AutoBackup
 import com.apvcode.devx.data.ErrorLog
 import com.apvcode.devx.data.MapTools
 import com.apvcode.devx.data.Persona
-import com.apvcode.devx.data.SearchApi
 import com.apvcode.devx.data.Secrets
 import com.apvcode.devx.data.VoiceInput
 import com.apvcode.devx.ui.chat.ChatViewModel

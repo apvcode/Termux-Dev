@@ -73,11 +73,36 @@ class ArtifactStore(context: Context) {
         return Artifact(id, safe, mime, target.length())
     }
 
-    fun get(id: String): Artifact? = runCatching {
-        val dir = File(root, id.trim())
-        val meta = JSONObject(File(dir, "meta.json").readText())
-        Artifact(id.trim(), meta.getString("name"), meta.optString("mime", "application/octet-stream"), meta.optLong("size"))
-    }.logged("workspace").getOrNull()
+    /** The file by its id; null if there is none. Quiet: a card that points at nothing is not an error of the app. */
+    fun get(id: String): Artifact? {
+        val clean = id.trim()
+        if (!ID.matches(clean)) return null
+        return runCatching {
+            val dir = File(root, clean)
+            val meta = JSONObject(File(dir, "meta.json").readText())
+            Artifact(clean, meta.getString("name"), meta.optString("mime", "application/octet-stream"), meta.optLong("size"))
+        }.getOrNull()
+    }
+
+    /**
+     * What a card refers to: the id of the file, or — when the assistant wrote the name of the file into the card instead of the id —
+     * the file with that name, if there is exactly one.
+     */
+    fun resolve(ref: String): Artifact? = get(ref) ?: byName(ref)
+
+    /** The id of the file a card refers to, or the reference itself when there is no such file (kept as the model wrote it). */
+    fun idOf(ref: String): String = resolve(ref)?.id ?: ref.trim()
+
+    private fun byName(name: String): Artifact? {
+        val clean = name.trim()
+        if (clean.isEmpty() || clean.length > 200 || !NAME.matches(clean)) return null
+        val dirs = root.listFiles() ?: return null
+        return dirs.firstNotNullOfOrNull { dir ->
+            if (!dir.isDirectory) return@firstNotNullOfOrNull null
+            val art = get(dir.name) ?: return@firstNotNullOfOrNull null
+            if (art.name == clean || art.name.substringBeforeLast('.') == clean) art else null
+        }
+    }
 
     fun fileOf(a: Artifact): File = File(File(root, a.id), a.name)
 
@@ -86,6 +111,8 @@ class ArtifactStore(context: Context) {
     }
 
     companion object {
+        private val ID = Regex("[A-Za-z0-9_-]{1,64}")
+        private val NAME = Regex("[^/\\\\\\n\\u0000]{1,200}")
         private val REAL_EXTENSION = Regex("[A-Za-z0-9]{1,8}")
 
         /**

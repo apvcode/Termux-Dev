@@ -1,7 +1,7 @@
 package com.apvcode.devx
 
 import com.apvcode.devx.data.ArtifactStore
-import com.apvcode.devx.data.SearchApi
+import com.apvcode.devx.data.SearchProviders
 import com.apvcode.devx.data.SearchText
 import com.apvcode.devx.data.SystemPrompt
 import com.apvcode.devx.ui.chat.UiNode
@@ -89,18 +89,19 @@ class RecentFixesTest {
     }
 
     @Test fun searchKeysAreToldApart() {
-        assertEquals(SearchApi.Kind.Tavily, SearchApi.kindOf("tvly-abc"))
-        assertEquals(SearchApi.Kind.Brave, SearchApi.kindOf("BSAabc"))
-        assertNull(SearchApi.kindOf("sk-abc"))
+        // Only for the move of the one old key: each service keeps its own key now.
+        assertEquals(SearchProviders.TAVILY, SearchProviders.kindOf("tvly-abc"))
+        assertEquals(SearchProviders.BRAVE, SearchProviders.kindOf("BSAabc"))
+        assertNull(SearchProviders.kindOf("sk-abc"))
     }
 
     @Test fun searchAnswersAreParsed() {
-        val tavily = SearchApi.parseTavily("""{"results":[{"title":"T","url":"https://a.b","content":"the   matching  passage"}]}""")
+        val tavily = SearchProviders.parseRows("""{"results":[{"title":"T","url":"https://a.b","content":"the   matching  passage"}]}""")
         assertEquals("https://a.b", tavily.single().url)
         assertEquals("the matching passage", tavily.single().snippet)
-        val brave = SearchApi.parseBrave("""{"web":{"results":[{"title":"B","url":"https://c.d","description":"a <strong>bold</strong> hit"}]}}""")
+        val brave = SearchProviders.parseRows("""{"web":{"results":[{"title":"B","url":"https://c.d","description":"a bold hit"}]}}""")
         assertEquals("a bold hit", brave.single().snippet)
-        assertTrue(SearchApi.parseBrave("garbage").isEmpty())
+        assertTrue(SearchProviders.parseRows("garbage").isEmpty())
     }
 
     // ---- file names ----

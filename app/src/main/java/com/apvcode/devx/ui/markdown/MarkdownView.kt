@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -190,9 +193,7 @@ private fun BlockView(block: Md, math: List<MathSpan>, local: () -> Float) {
         }
         is Md.CodeBlock -> CodeView(block.language, block.code)
         is Md.Table -> TableView(block, math)
-        is Md.MathBlock -> Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-            MathPicture(block.math.latex, with(LocalDensity.current) { 22.sp.toPx() })
-        }
+        is Md.MathBlock -> MathBlockView(block.math)
         Md.Rule -> HorizontalDivider(color = DevxColors.Outline, thickness = 1.dp, modifier = Modifier.padding(vertical = 6.dp))
     }
 }
@@ -323,30 +324,52 @@ private fun Modifier.revealingDraw(length: Int, fadeWidth: () -> Float, shown: (
 
 private fun inlineMath(span: MathSpan, fontPx: Float, density: Density, color: Int): InlineTextContent {
     val rendered = MathRenderer.render(span.latex, fontPx, color)
-    val width = rendered?.let { with(density) { it.width.toSp() } } ?: (span.latex.length * 9).sp
-    val height = rendered?.let { with(density) { it.height.toSp() } } ?: 24.sp
+    // A formula that cannot be drawn is read as words, not as a backslash soup: "сила = масса × ускорение".
+    val words = if (rendered == null) MathClean.plain(span.latex) else ""
+    val width = rendered?.let { with(density) { it.width.toSp() } } ?: (words.length.coerceAtLeast(3) * 8).sp
+    val height = rendered?.let { with(density) { it.height.toSp() } } ?: 22.sp
     return InlineTextContent(Placeholder(width, height, PlaceholderVerticalAlign.TextCenter)) {
         if (rendered != null) {
             Image(rendered.bitmap, span.latex, Modifier.fillMaxSize())
         } else {
-            Text(span.latex, style = DevxType.Mono, color = DevxColors.TextSecondary)
+            Text(words, style = DevxType.Reply.copy(fontSize = (fontPx / density.density).sp), color = DevxColors.TextPrimary, maxLines = 1)
         }
     }
 }
 
+/**
+ * A formula on a line of its own. The picture never runs off the right edge: one wider than the screen is drawn smaller to fit
+ * it. A formula the renderer cannot draw is shown as readable text inside the same frame, and that text wraps — nothing is cut
+ * off and nothing has to be scrolled sideways.
+ */
 @Composable
-private fun MathPicture(latex: String, textSizePx: Float) {
+private fun MathBlockView(span: MathSpan) {
     val density = LocalDensity.current
     val color = DevxColors.TextPrimary.toArgb()
-    val rendered = remember(latex, textSizePx) { MathRenderer.render(latex, textSizePx, color) }
+    val px = with(density) { 22.sp.toPx() }
+    val rendered = remember(span.latex, px) { MathRenderer.render(span.latex, px, color) }
+    val shape = RoundedCornerShape(14.dp)
+    val frame = Modifier.fillMaxWidth().clip(shape).background(DevxColors.CardInner.copy(alpha = 0.55f)).padding(horizontal = 12.dp, vertical = 10.dp)
     if (rendered != null) {
-        Image(
-            rendered.bitmap,
-            latex,
-            Modifier.size(with(density) { rendered.width.toDp() }, with(density) { rendered.height.toDp() }),
-        )
+        BoxWithConstraints(frame, contentAlignment = Alignment.Center) {
+            val natural = with(density) { rendered.width.toDp() }
+            val naturalHeight = with(density) { rendered.height.toDp() }
+            // Smaller only when it does not fit: a formula that fits is drawn in its own size.
+            val scale = if (natural > maxWidth) maxWidth / natural else 1f
+            Image(
+                rendered.bitmap,
+                span.latex,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.size(natural * scale, naturalHeight * scale),
+            )
+        }
     } else {
-        Text(latex, style = DevxType.Mono, color = DevxColors.TextSecondary)
+        // No picture: the formula as text that can be selected and copied, in a frame of its own.
+        Column(frame, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SelectionContainer {
+                Text(MathClean.plain(span.latex), style = DevxType.Mono.copy(fontSize = 15.sp, lineHeight = 22.sp), color = DevxColors.TextPrimary)
+            }
+        }
     }
 }
 

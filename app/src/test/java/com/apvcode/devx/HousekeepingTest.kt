@@ -105,7 +105,23 @@ class HousekeepingTest {
         val same = base.filter { (k, v) -> !k.startsWith("lang_") && v.count { it.isLetter() } > 3 && langs.count { it[k] == v } >= langs.size - 1 }.keys
         val allowed = setOf(
             "app_name", "kind_anthropic", "about_github", "export_markdown", "compress_devx", "remote_title", "persona_name_ph",
+            // The names of the search services are their own: they are written the same way in every language.
+            "search_service_brave", "search_service_tavily", "search_service_serper", "search_service_deepseek", "search_service_exa",
         )
         assertTrue("Untranslated (same text in every language): ${same - allowed}", (same - allowed).isEmpty())
+    }
+
+    /**
+     * A string with a placeholder that is shown without its argument puts "%1$s" on the screen: it happened to the warning
+     * under the search key field. Every string with a placeholder must be called with one.
+     */
+    @Test fun aPlaceholderIsAlwaysFilledIn() {
+        val withPlaceholder = texts(File("src/main/res/values/strings.xml"))
+            .filterValues { Regex("%(?:\\d+\\$)?[sdf]").containsMatchIn(it) }.keys
+        val bare = Regex("""stringResource\(\s*R\.string\.([A-Za-z0-9_]+)\s*\)""")
+        val bad = File("src/main/java").walkTopDown().filter { it.extension == "kt" }.flatMap { f ->
+            bare.findAll(f.readText()).map { it.groupValues[1] }.filter { it in withPlaceholder }.map { "${f.name}: $it" }
+        }.toList()
+        assertTrue("Shown without their placeholder filled in: $bad", bad.isEmpty())
     }
 }

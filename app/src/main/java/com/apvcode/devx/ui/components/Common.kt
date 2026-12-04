@@ -44,6 +44,7 @@ import com.apvcode.devx.R
 import com.apvcode.devx.ui.theme.DevxColors
 import com.apvcode.devx.ui.theme.DevxType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.widthIn
 
 /** Round dark button, used for back / menu / actions in the header. */
 @Composable
@@ -165,7 +166,16 @@ fun SettingsRow(
             }
         }
         if (value != null) {
-            Text(value, style = DevxType.Body, color = DevxColors.TextSecondary)
+            // A long value must not squeeze the title into a narrow column: it takes what is left, and no more than a third of the row.
+            Text(
+                value,
+                style = DevxType.Body,
+                color = DevxColors.TextSecondary,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 150.dp),
+            )
         }
         trailing?.invoke()
         if (showChevron) {

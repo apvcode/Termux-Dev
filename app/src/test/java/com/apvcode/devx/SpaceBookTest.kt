@@ -168,6 +168,20 @@ class SpaceBookTest {
         assertEquals(setOf("a1", "art7", "art8"), SpaceBook.filesOf(c))
         assertEquals(listOf("art7", "art8"), SpaceBook.madeFiles(c))
     }
+
+    /** A card is for the screen. Sent to the model, the block came back copied, with a file name where the id belongs. */
+    @Test fun theFileCardsAreNotSentToTheModel() {
+        assertEquals("Made it:", SpaceBook.withoutFileCards("Made it:\n\n```devx-file\nabc123\n```\n\n"))
+        assertEquals("Here it is.\n\nAnd more words.", SpaceBook.withoutFileCards("Here it is.\n\n```devx-file\nResume.pdf\n```\n\nAnd more words."))
+        // Two cards in one answer: the words around them stay in place.
+        assertEquals("First.\nSecond.", SpaceBook.withoutFileCards("First.\n```devx-file\na1\n```\nSecond.\n```devx-file\na2\n```"))
+        // A card still being written when the message was saved goes too, not half of it.
+        assertEquals("Making it", SpaceBook.withoutFileCards("Making it\n```devx-file\nabc"))
+        // Code that is not a card is left alone.
+        assertEquals("```python\nprint(1)\n```", SpaceBook.withoutFileCards("```python\nprint(1)\n```"))
+        // A message of nothing but cards has nothing to say.
+        assertEquals("", SpaceBook.withoutFileCards("\n\n```devx-file\nabc\n```\n\n"))
+    }
 }
 
 class TurnsTest {

@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.apvcode.devx.R
@@ -79,7 +81,7 @@ import com.apvcode.devx.data.AutoBackup
 import com.apvcode.devx.data.ErrorLog
 import com.apvcode.devx.data.MapTools
 import com.apvcode.devx.data.Persona
-import com.apvcode.devx.data.SearchApi
+import com.apvcode.devx.data.SearchProviders
 import com.apvcode.devx.data.Secrets
 import com.apvcode.devx.data.VoiceInput
 import com.apvcode.devx.ui.chat.ChatViewModel
@@ -361,36 +363,7 @@ fun AssistantScreen(vm: ChatViewModel, onBack: () -> Unit) {
                     }
                 }
                 SettingsDivider()
-                var searchKeyDialog by remember { mutableStateOf(false) }
-                var searchHasKey by remember { mutableStateOf(!Secrets(twoGisContext).get(SearchApi.KEY_ID).isNullOrBlank()) }
-                SettingsRow(
-                    title = stringResource(R.string.settings_search_key),
-                    subtitle = stringResource(R.string.settings_search_key_hint),
-                    value = stringResource(if (searchHasKey) R.string.settings_twogis_key_set else R.string.settings_twogis_key_none),
-                    showChevron = true,
-                    onClick = { searchKeyDialog = true },
-                )
-                if (searchKeyDialog) {
-                    var text by remember { mutableStateOf("") }
-                    val valid = SearchApi.kindOf(text.trim()) != null
-                    DevxDialog(stringResource(R.string.settings_search_key), onDismiss = { searchKeyDialog = false }) {
-                        Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Text(stringResource(R.string.settings_search_key_about), style = DevxType.Caption, color = DevxColors.TextSecondary)
-                            DevxTextField("tvly-… / BSA…", text, { text = it }, password = true)
-                            if (text.isNotBlank() && !valid) Text(stringResource(R.string.settings_search_key_bad), style = DevxType.Caption, color = DevxColors.Warning)
-                            PillButton(stringResource(R.string.task_save), enabled = valid, onClick = {
-                                Secrets(twoGisContext).put(SearchApi.KEY_ID, text.trim())
-                                searchHasKey = true
-                                searchKeyDialog = false
-                            })
-                            if (searchHasKey) PillButton(stringResource(R.string.menu_delete), filled = false, onClick = {
-                                Secrets(twoGisContext).remove(SearchApi.KEY_ID)
-                                searchHasKey = false
-                                searchKeyDialog = false
-                            })
-                        }
-                    }
-                }
+                SearchServiceRows(twoGisContext)
                 SettingsDivider()
                 SettingsRow(
                     title = stringResource(R.string.settings_max_photos),
@@ -536,4 +509,153 @@ private fun NameDialog(onDismiss: () -> Unit) {
             )
         }
     }
+}
+
+/**
+ * The search service of the assistant, as in the command line: the free pages first, then the services that take a key
+ * of one's own, then one of one's own with an address. Each service keeps its own key, so switching does not lose one.
+ * Picking a service that has no key yet asks for it at once; the free way never does.
+ */
+@Composable
+private fun SearchServiceRows(context: Context) {
+    var choice by remember { mutableStateOf(false) }
+    var keyDialog by remember { mutableStateOf(false) }
+    var urlDialog by remember { mutableStateOf(false) }
+    // Bumped when a key or an address is saved, so that the row is drawn again.
+    var tick by remember { mutableIntStateOf(0) }
+    val provider = SearchProviders.byId(Prefs.webSearchProvider)
+    val hasKey = remember(tick, provider.id) { !Secrets(context).get(SearchProviders.secretId(provider.id)).isNullOrBlank() }
+    val url = Prefs.webSearchUrl
+    val ready = SearchProviders.ready(provider.id, if (hasKey) "key" else "", url)
+    val free = provider.id == SearchProviders.AUTO
+
+    SettingsRow(
+        title = stringResource(R.string.settings_search_service),
+        subtitle = stringResource(R.string.settings_search_service_hint),
+        value = providerShortName(provider.id),
+        showChevron = true,
+        onClick = { choice = true },
+    )
+    if (!free) {
+        SettingsDivider()
+        SettingsRow(
+            title = when {
+                provider.needsUrl -> stringResource(R.string.settings_search_address)
+                provider.needsKey -> stringResource(R.string.settings_search_key)
+                else -> stringResource(R.string.settings_search_key_optional)
+            },
+            subtitle = when {
+                provider.needsUrl && url.isBlank() -> stringResource(R.string.settings_search_url_none)
+                !hasKey && !provider.needsKey -> stringResource(R.string.settings_search_key_not_needed)
+                !hasKey -> stringResource(R.string.settings_search_key_none)
+                else -> stringResource(R.string.settings_search_key_set)
+            },
+            value = when {
+                provider.needsUrl && url.isBlank() -> stringResource(R.string.settings_search_add_url)
+                !hasKey -> stringResource(R.string.settings_search_add_key)
+                else -> stringResource(R.string.settings_search_change)
+            },
+            showChevron = true,
+            titleColor = if (ready) DevxColors.TextPrimary else DevxColors.Warning,
+            onClick = {
+                if (provider.needsUrl && url.isBlank()) urlDialog = true else keyDialog = true
+            },
+        )
+    }
+
+    if (choice) {
+        val options = SearchProviders.all.map { it.id to providerName(it.id) }
+        ChoiceDialog(stringResource(R.string.settings_search_service), options, provider.id, onPick = { id ->
+            choice = false
+            Prefs.saveWebSearchProvider(id)
+            val picked = SearchProviders.byId(id)
+            when {
+                picked.id == SearchProviders.AUTO -> Unit
+                picked.needsUrl && Prefs.webSearchUrl.isBlank() -> urlDialog = true
+                picked.needsKey && Secrets(context).get(SearchProviders.secretId(picked.id)).isNullOrBlank() -> keyDialog = true
+            }
+        }, onDismiss = { choice = false })
+    }
+    if (keyDialog) {
+        val target = SearchProviders.byId(Prefs.webSearchProvider)
+        val existing = remember { !Secrets(context).get(SearchProviders.secretId(target.id)).isNullOrBlank() }
+        var text by remember { mutableStateOf("") }
+        val wrong = SearchProviders.keyLooksWrong(target.id, text)
+        DevxDialog(providerName(target.id), onDismiss = { keyDialog = false }) {
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    stringResource(if (target.needsUrl) R.string.settings_search_key_about_custom else R.string.settings_search_key_about),
+                    style = DevxType.Caption,
+                    color = DevxColors.TextSecondary,
+                )
+                DevxTextField(stringResource(R.string.settings_search_key), text, { text = it }, password = true, placeholder = keyPlaceholder(target.id))
+                if (wrong) Text(stringResource(R.string.settings_search_key_bad, keyPrefix(target.id)), style = DevxType.Caption, color = DevxColors.Warning)
+                PillButton(stringResource(R.string.task_save), enabled = text.isNotBlank(), onClick = {
+                    Secrets(context).put(SearchProviders.secretId(target.id), text.trim())
+                    tick++
+                    keyDialog = false
+                })
+                if (existing) PillButton(stringResource(R.string.menu_delete), filled = false, onClick = {
+                    Secrets(context).remove(SearchProviders.secretId(target.id))
+                    tick++
+                    keyDialog = false
+                })
+            }
+        }
+    }
+    if (urlDialog) {
+        val target = SearchProviders.byId(Prefs.webSearchProvider)
+        var text by remember { mutableStateOf(Prefs.webSearchUrl) }
+        val wrong = text.isNotBlank() && SearchProviders.urlLooksWrong(text)
+        DevxDialog(stringResource(R.string.settings_search_url), onDismiss = { urlDialog = false }) {
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(stringResource(R.string.settings_search_url_about), style = DevxType.Caption, color = DevxColors.TextSecondary)
+                DevxTextField(stringResource(R.string.settings_search_url), text, { text = it }, placeholder = "https://…", keyboardType = KeyboardType.Uri)
+                if (wrong) Text(stringResource(R.string.settings_search_url_bad), style = DevxType.Caption, color = DevxColors.Warning)
+                PillButton(stringResource(R.string.task_save), enabled = text.isNotBlank() && !wrong, onClick = {
+                    Prefs.saveWebSearchUrl(text)
+                    tick++
+                    urlDialog = false
+                    if (target.needsKey && Secrets(context).get(SearchProviders.secretId(target.id)).isNullOrBlank()) keyDialog = true
+                })
+            }
+        }
+    }
+}
+
+/** The name of a service in the person's language. */
+@Composable
+private fun providerName(id: String): String = stringResource(providerNameRes(id))
+
+/**
+ * The name as it fits on the right of a row: the free way is only "Free" there, because "Free (no key)" is wide enough
+ * to squeeze the title and its hint into a narrow column. The list still shows the long name, where there is room.
+ */
+@Composable
+private fun providerShortName(id: String): String = stringResource(
+    if (SearchProviders.byId(id).id == SearchProviders.AUTO) R.string.search_service_free_short else providerNameRes(id),
+)
+
+private fun providerNameRes(id: String): Int = when (SearchProviders.byId(id).id) {
+    SearchProviders.BRAVE -> R.string.search_service_brave
+    SearchProviders.TAVILY -> R.string.search_service_tavily
+    SearchProviders.SERPER -> R.string.search_service_serper
+    SearchProviders.DEEPSEEK -> R.string.search_service_deepseek
+    SearchProviders.EXA -> R.string.search_service_exa
+    SearchProviders.CUSTOM -> R.string.search_service_custom
+    else -> R.string.search_service_free
+}
+
+/** The example that goes grey in the empty key field: the two keys with a known beginning get their own. */
+private fun keyPlaceholder(id: String): String = when (SearchProviders.byId(id).id) {
+    SearchProviders.BRAVE -> "BSA…"
+    SearchProviders.TAVILY -> "tvly-…"
+    else -> ""
+}
+
+/** The beginning the warning under the key field names; only the two known kinds of key are checked. */
+private fun keyPrefix(id: String): String = when (SearchProviders.byId(id).id) {
+    SearchProviders.BRAVE -> "BSA"
+    SearchProviders.TAVILY -> "tvly-"
+    else -> ""
 }

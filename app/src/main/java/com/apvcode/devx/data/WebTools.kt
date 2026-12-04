@@ -126,18 +126,27 @@ class WebTools(context: Context) {
         if (query.isEmpty()) return ToolOutcome("Give the words to search for.")
         val clean = SearchText.tidy(query)
         report.activity(ToolActivity(ToolKind.Search, clean))
-        val hits = findHits(clean)
-        if (hits.isEmpty()) return ToolOutcome("The search gave nothing: the search engines did not answer. Try other, shorter words, or open_url the official page directly.")
+        // The service chosen in the settings goes first; when it refuses, the free way answers and the note says who did not.
+        val asked = askProvider(clean, 8)
+        val hits = asked?.rows?.takeIf { it.isNotEmpty() }?.take(8) ?: freeHits(clean, 8)
+        val fellBack = asked?.takeIf { it.rows.isEmpty() }?.let { "${it.provider} did not answer (${it.why}); the free search was used." }
+        if (hits.isEmpty()) {
+            return ToolOutcome(
+                "The search gave nothing: the search engines did not answer." + (fellBack?.let { " $it" } ?: "") +
+                    " Try other, shorter words, or open_url the official page directly.",
+            )
+        }
         hits.forEach { report.source(Source(it.url, it.title, opened = false)) }
         report.activity(ToolActivity(ToolKind.Search, clean, note = "${hits.size} · " + hits.map { hostOf(it.url) }.distinct().take(4).joinToString(", ")))
         // What the pages themselves say about it: the engines' snippets are often a line of nothing, the page has the answer.
         val passages = passagesOf(hits.take(3), clean)
-        val note = if (clean != query) "\n(Searched as \"$clean\".)" else ""
+        val note = (if (clean != query) "\n(Searched as \"$clean\".)" else "") + (fellBack?.let { "\n($it)" } ?: "")
         return ToolOutcome(
             UNTRUSTED + "Results for \"$clean\":$note\n\n" +
                 hits.mapIndexed { i, h ->
                     "${i + 1}. ${h.title}\n   ${h.url}\n   ${h.snippet}" + (passages[h.url]?.let { "\n   From the page: $it" } ?: "")
                 }.joinToString("\n\n") +
+                (fellBack?.let { "\n\n$it Say it to the person in one short line; the results below still answer." } ?: "") +
                 "\n\nIf these do not answer it, search again with different, shorter words or open_url the most likely page; do not say that search does not work.",
         )
     }
@@ -156,31 +165,46 @@ class WebTools(context: Context) {
         }.awaitAll().mapNotNull { (u, p) -> p?.let { u to it } }.toMap()
     }
 
-    /** Search through the person's own key (Tavily or Brave), when they gave one. Empty when there is no key or the service did not answer. */
-    private suspend fun apiHits(query: String, count: Int): List<Hit> = withContext(Dispatchers.IO) {
-        val key = Secrets(app).get(SearchApi.KEY_ID)?.trim().orEmpty()
-        val kind = SearchApi.kindOf(key) ?: return@withContext emptyList()
-        runCatching {
-            val rows = when (kind) {
-                SearchApi.Kind.Tavily -> {
-                    val body = JSONObject().put("query", query).put("max_results", count).put("search_depth", "basic").toString()
-                    val request = Request.Builder().url("https://api.tavily.com/search")
-                        .header("Authorization", "Bearer $key")
-                        .post(body.toRequestBody("application/json".toMediaType())).build()
-                    searchHttp.newCall(request).execute().use { r -> if (r.isSuccessful) SearchApi.parseTavily(r.body?.string().orEmpty()) else emptyList() }
-                }
-                SearchApi.Kind.Brave -> {
-                    val request = Request.Builder().url("https://api.search.brave.com/res/v1/web/search?q=" + URLEncoder.encode(query, "UTF-8") + "&count=$count")
-                        .header("X-Subscription-Token", key).header("Accept", "application/json").build()
-                    searchHttp.newCall(request).execute().use { r -> if (r.isSuccessful) SearchApi.parseBrave(r.body?.string().orEmpty()) else emptyList() }
-                }
+    /**
+     * Asks the service chosen in the settings (Brave, Tavily, Serper, DeepSeek, Exa or one of the person's own). The answer
+     * has to be about the query, or it is not taken. Null when the service was not asked at all (the free way is chosen, or
+     * its key or address is missing); otherwise the rows, with [why] telling what went wrong when they are empty.
+     */
+    private class Ask(val rows: List<Hit>, val provider: String, val why: String?)
+
+    private suspend fun askProvider(query: String, count: Int): Ask? = withContext(Dispatchers.IO) {
+        val provider = SearchProviders.byId(Prefs.webSearchProvider).id
+        if (provider == SearchProviders.AUTO) return@withContext null
+        val key = Secrets(app).get(SearchProviders.secretId(provider))?.trim().orEmpty()
+        val url = Prefs.webSearchUrl
+        if (!SearchProviders.ready(provider, key, url)) return@withContext null
+        val call = SearchProviders.request(provider, query, key, url, count) ?: return@withContext null
+        val answer = runCatching {
+            val body = call.body?.toRequestBody("application/json".toMediaType())
+            val request = Request.Builder().url(call.url).apply {
+                call.headers.forEach { (name, value) -> header(name, value) }
+                if (body != null) post(body) else get()
+            }.build()
+            searchHttp.newCall(request).execute().use { r ->
+                val text = r.body?.string().orEmpty()
+                if (!r.isSuccessful) Ask(emptyList(), provider, "status ${r.code}") else Ask(SearchProviders.parseRows(text).map { Hit(it.title, it.url, it.snippet) }, provider, null)
             }
-            rows.map { Hit(it.title, it.url, it.snippet) }
-        }.logged("webtools").getOrDefault(emptyList())
+        }.logged("webtools").getOrElse { Ask(emptyList(), provider, it.message?.take(80) ?: "no answer") }
+        when {
+            answer.rows.isEmpty() -> Ask(emptyList(), provider, answer.why ?: "no results")
+            !SearchText.answers(query, answer.rows.map { SearchProviders.Row(it.title, it.url, it.snippet) }) ->
+                Ask(emptyList(), provider, "the results were not about the query")
+            else -> answer
+        }
     }
 
     suspend fun findHits(query: String, count: Int = 8): List<Hit> {
-        apiHits(query, count).takeIf { it.isNotEmpty() }?.let { return it.take(count) }
+        askProvider(query, count)?.rows?.takeIf { it.isNotEmpty() }?.let { return it.take(count) }
+        return freeHits(query, count)
+    }
+
+    /** The ways that need no key: the search pages read by the phone itself. */
+    private suspend fun freeHits(query: String, count: Int): List<Hit> {
         val q = URLEncoder.encode(query, "UTF-8")
         // First the quick way: a plain request to the light page of DuckDuckGo answers in about a second.
         httpHits(q).takeIf { it.isNotEmpty() }?.let { return it.take(count) }
