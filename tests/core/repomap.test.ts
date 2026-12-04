@@ -21,6 +21,17 @@ function write(root: string, rel: string, content = ''): void {
   fs.writeFileSync(full, content);
 }
 
+/**
+ * `write` for a folder that takes thousands of files: the folder is made once and the files go
+ * into it. One `mkdir` per file costs little on Linux and a lot on Windows, where the 9000 files
+ * of the walk test spent the whole default timeout before the walk even started.
+ */
+function writeMany(root: string, dir: string, name: (i: number) => string, count: number, content = ''): void {
+  const full = path.join(root, dir);
+  fs.mkdirSync(full, { recursive: true });
+  for (let i = 0; i < count; i++) fs.writeFileSync(path.join(full, name(i)), content);
+}
+
 function git(root: string): void {
   execFileSync('git', ['init', '-q'], { cwd: root });
 }
@@ -104,7 +115,7 @@ describe('the file list', () => {
   it('one huge tree does not take the walk from the projects next to it', async () => {
     const root = project();
     // A home directory: a huge data folder and a real project that the walk reaches later.
-    for (let i = 0; i < 9000; i++) write(root, `BigData/share/part${i}.h`, 'int x;\n');
+    writeMany(root, 'BigData/share', (i) => `part${i}.h`, 9000, 'int x;\n');
     write(root, 'Projects/app/src/engine.ts', 'export function run() {}\n');
 
     const files = await listProjectFiles(root);
@@ -112,7 +123,8 @@ describe('the file list', () => {
     expect(files.length).toBeLessThan(25000);
     // The big folder is capped rather than walked to the end.
     expect(files.filter((f) => f.startsWith('BigData/')).length).toBeLessThan(9000);
-  });
+    // Windows makes 9000 files in about ten seconds, and the runner is slower still.
+  }, 60000);
 
   it('skips an SDK or a toolchain tree without git telling it what to ignore', async () => {
     const root = project();
