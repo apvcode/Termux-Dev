@@ -41,6 +41,36 @@ describe('how the prompt draws its frame', () => {
     await expect(prompt).resolves.toBe('__CANCEL__');
   });
 
+  it('wipes the whole old frame when it is redrawn at a narrower width', async () => {
+    // The terminal re-wraps the rows it already drew: a frame drawn at 120 columns takes several
+    // rows at 60, so counting the lines of the old frame leaves its top on screen, and every
+    // redraw after that adds another copy.
+    process.stdout.columns = 120;
+    const prompt = open();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    writes.length = 0;
+
+    // The window got narrower and the next redraw comes from a key, not from the resize handler
+    // (which erases the frame on its own): drawFrame has to wipe the old rows itself.
+    process.stdout.columns = 60;
+    process.stdin.emit('data', Buffer.from('x'));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const text = writes.join('');
+    // Up to the top of the old frame: 120 columns re-wrapped at 60 take two rows per line.
+    const up = /\x1b\[(\d+)A/.exec(text);
+    expect(up).not.toBeNull();
+    expect(Number(up![1])).toBeGreaterThanOrEqual(2);
+    // Everything under that point is wiped before the new rows are drawn.
+    expect(text).toContain('\x1b[J');
+    const afterWipe = text.slice(text.indexOf('\x1b[J'));
+    const firstRow = afterWipe.split('\x1b[2K')[1] ?? '';
+    expect(displayWidth(firstRow.split('\x1b[0m')[0])).toBeLessThanOrEqual(59);
+
+    process.stdin.emit('data', Buffer.from('\x03'));
+    await expect(prompt).resolves.toBe('__CANCEL__');
+  });
+
   it('writes every row one cell short of the right edge at most', async () => {
     process.stdout.columns = 70;
     const prompt = open();

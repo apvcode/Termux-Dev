@@ -355,7 +355,11 @@ export class TurnComposer {
     this.redraw();
   }
 
-  /** The terminal changed size. */
+  /**
+   * The terminal changed size. The frame is built again for the new width; the rows of the old one
+   * are wiped from the cursor row down (see eraseSeq), so nothing of them stays on screen even
+   * where the terminal re-wrapped them onto more rows.
+   */
   onResize(): void {
     this.refresh();
   }
@@ -534,6 +538,8 @@ export class TurnComposer {
 
   /** Draws the frame under the cursor row and puts the cursor back where the text goes on. */
   private drawSeq(): string {
+    // The frame is built for the width the terminal had when it was rendered: if that changed in
+    // between (a resize during a turn), the rows are cut to the width the terminal has now.
     const lines = clipLines(this.lines, this.cols());
     if (lines.length === 0) return '';
     this.shown = true;

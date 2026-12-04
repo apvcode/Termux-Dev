@@ -105,7 +105,9 @@ interface Family {
 
 const ALWAYS_ON = [
   /^deepseek-reasoner/, /^deepseek-r1/, /^r1-/, /-r1(-|$)/, /^qwq/, /^magistral/, /thinking(-\d+)?$/,
-  /^kimi-k2-thinking/, /^minimax-m2/, /^glm-z1/, /^sonar-reasoning/, /^grok-4/,
+  /^kimi-k2-thinking/, /^minimax-m2/, /^glm-z1/, /^sonar-reasoning/,
+  // Grok 4.0-4.2 and the multi-agent builds reason without a setting; 4.3 and later take an effort.
+  /^grok-4(?!\.(3|[4-9])|-[3-9])/, /^grok-4-20/, /^grok-4\.20/,
 ];
 
 const OPENAI_EFFORT = { low: 'low', normal: 'medium', high: 'high' } as const;
@@ -149,6 +151,15 @@ function familyFor(name: string): Family | 'always-on' | null {
     return { id: 'grok-3-mini', kind: 'effort', levels: ['low', 'high'], confidence: 'known', effort: { low: 'low', high: 'high' } };
   }
 
+  // Grok 4.3 and later take a reasoning effort; 4.0-4.2 and the multi-agent builds are always on (see ALWAYS_ON).
+  if (/^grok-(?:4\.[3-9]|4-[3-9]|[5-9])/.test(name)) {
+    const levels: ReasoningLevel[] = ['low', 'normal', 'high', 'xhigh'];
+    return {
+      id: 'grok-4', kind: 'effort', levels, confidence: 'guess',
+      effort: { low: 'low', normal: 'medium', high: 'high', xhigh: 'xhigh' },
+    };
+  }
+
   if (/^claude-/.test(name) && /claude-(3[-.]7|(opus|sonnet|haiku|fable)-[4-9]|[4-9])/.test(name)) {
     // Opus 4 / 4.1 can write at most 32k tokens, newer models 64k: that bounds the thinking budget.
     const smallOutput = /opus-4(?![.-]?[5-9])/.test(name);
@@ -171,8 +182,14 @@ function familyFor(name: string): Family | 'always-on' | null {
       budgets: { off: 0, low: 1024, normal: 8192, high: 16384, max: 24576 },
     };
   }
-  if (/^gemini-3/.test(name)) {
-    return { id: 'gemini-3', kind: 'effort', levels: ['low', 'high'], confidence: 'guess', effort: { low: 'low', high: 'high' } };
+  // Gemini 3.x and 4.x take an effort: Flash is low/medium/high, Pro adds xhigh and max.
+  if (/^gemini-[3-9]/.test(name)) {
+    const pro = /(^|-)pro(-|$)|argon|carbon|hydrogen|neon/.test(name);
+    const levels: ReasoningLevel[] = pro ? ['low', 'normal', 'high', 'xhigh', 'max'] : ['low', 'normal', 'high'];
+    return {
+      id: 'gemini-3', kind: 'effort', levels, confidence: 'guess',
+      effort: { low: 'low', normal: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    };
   }
 
   if (/^qwen3/.test(name) && !/(thinking|instruct|coder)/.test(name)) {

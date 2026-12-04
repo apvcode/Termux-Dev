@@ -380,6 +380,35 @@ export function rowsToTop(lineWidths: number[], cursorRow: number, cursorCol: nu
 }
 
 /**
+ * How many rows the whole block takes on screen once the terminal is `cols` wide.
+ *
+ * Two readings, and the larger one: a terminal that re-wraps the lines it already drew (kitty,
+ * foot, tmux 3.4+) makes a line that was as wide as the old window take several rows, while one
+ * that cuts them at the edge keeps one row per line. Neither can be known from here, so the count
+ * is never short: too few rows leave the top of the old block on screen.
+ */
+export function blockRows(lineWidths: number[], cols: number): number {
+  const width = Math.max(1, cols);
+  let reflowed = 0;
+  for (const w of lineWidths) reflowed += Math.max(1, Math.ceil(w / width));
+  return Math.max(reflowed, lineWidths.length);
+}
+
+/**
+ * How many rows up the top of a block is from the cursor when the block is about to be erased or
+ * drawn over, after the window may have changed width.
+ *
+ * Same two readings as `blockRows`: `rowsToTop` counts the rows a re-wrapping terminal made of the
+ * lines, the line number of the cursor counts them as a cutting terminal kept them. The larger one
+ * wins. On a terminal that cuts, that can take a row or two of the transcript above the block on
+ * the one redraw that follows a narrowing: the lesser evil, because a count that is too small
+ * leaves the top of the old block on screen and every redraw adds another copy of it.
+ */
+export function eraseBlockSeq(lineWidths: number[], cursorRow: number, cursorCol: number, cols: number): number {
+  return Math.max(rowsToTop(lineWidths, cursorRow, cursorCol, cols), Math.max(0, cursorRow));
+}
+
+/**
  * The column (0-based, in cells) the cursor is in after `text` is written starting at column `col`
  * of a terminal `cols` wide. Escape sequences take no room; a line break and a carriage return go
  * to column 0; a character that does not fit wraps to the next row. A cursor that has just filled

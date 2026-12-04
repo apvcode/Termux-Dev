@@ -10,6 +10,8 @@ import {
   frameMode,
   columnAfter,
   rowsToTop,
+  blockRows,
+  eraseBlockSeq,
   displayWidth,
   padEndWidth,
   padStartWidth,
@@ -106,6 +108,57 @@ describe('rowsToTop', () => {
   it('is safe with nothing drawn or a zero width', () => {
     expect(rowsToTop([], 0, 0, 80)).toBe(0);
     expect(rowsToTop(widths, 1, 0, 0)).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('blockRows', () => {
+  it('is the number of lines while the window is as wide as the lines', () => {
+    expect(blockRows([100, 100, 100], 100)).toBe(3);
+    expect(blockRows([], 80)).toBe(0);
+    expect(blockRows([10, 0, 5], 80)).toBe(3); // an empty line is still a row
+  });
+
+  it('counts the rows a narrower window makes of the lines', () => {
+    expect(blockRows([120, 120], 90)).toBe(4);
+    expect(blockRows([120, 120, 74], 40)).toBe(3 + 3 + 2);
+  });
+
+  it('never counts fewer rows than lines, whatever the terminal does with them', () => {
+    // A terminal that cuts the lines instead of re-wrapping them keeps one row per line.
+    expect(blockRows([200, 200, 200], 40)).toBeGreaterThanOrEqual(3);
+    expect(blockRows([1, 1, 1], 40)).toBe(3);
+  });
+});
+
+describe('eraseBlockSeq', () => {
+  // A frame of 3 lines drawn at 120 columns, the cursor on the middle line at column 4.
+  const widths = [120, 120, 120];
+
+  it('takes the cursor to the top of the block in a window that got narrower', () => {
+    // 120 -> 90: every line above the cursor takes 2 rows, so the top is 2 rows up.
+    expect(eraseBlockSeq(widths, 1, 4, 90)).toBe(2);
+    expect(eraseBlockSeq(widths, 2, 4, 90)).toBe(4);
+  });
+
+  it('never goes up fewer rows than the line number of the cursor', () => {
+    // A terminal that cut the lines keeps one row per line: the line number is what gets to the top.
+    expect(eraseBlockSeq([120, 120, 120], 2, 4, 90)).toBeGreaterThanOrEqual(2);
+    expect(eraseBlockSeq([10, 10, 10], 2, 4, 120)).toBe(2);
+  });
+
+  it('is the line number of the cursor when the width did not change', () => {
+    expect(eraseBlockSeq(widths, 1, 4, 120)).toBe(1);
+    expect(eraseBlockSeq(widths, 0, 4, 120)).toBe(0);
+  });
+
+  it('does not go up more than the rows the lines take when the window got wider', () => {
+    // Wider window: the lines stay one row each, so the cursor row is the whole answer.
+    expect(eraseBlockSeq(widths, 2, 4, 200)).toBe(2);
+  });
+
+  it('is safe with nothing drawn', () => {
+    expect(eraseBlockSeq([], 0, 0, 80)).toBe(0);
+    expect(eraseBlockSeq([120], 0, 0, 80)).toBe(0);
   });
 });
 

@@ -91,12 +91,24 @@ describe('what each model offers', () => {
     expect(levelsOf('grok-3-mini')).toEqual(['low', 'high']);
   });
 
+  it('Grok 4.3 and later take an effort, 4.0-4.2 still reason by themselves', () => {
+    for (const model of ['grok-4.3', 'grok-4.5', 'grok-4-7']) {
+      expect(levelsOf(model), model).toEqual(['low', 'normal', 'high', 'xhigh']);
+    }
+    expect(resolveReasoning('grok-4.7', 'https://api.x.ai/v1').build('high')).toEqual({ reasoning_effort: 'high' });
+    for (const model of ['grok-4', 'grok-4-1-fast-reasoning', 'grok-4-20-reasoning']) {
+      expect(resolveReasoning(model, 'https://api.x.ai/v1').alwaysOn, model).toBe(true);
+    }
+  });
+
   it('Claude: a budget from off to max; Opus 4 tops out one step earlier', () => {
     expect(levelsOf('claude-sonnet-4-5-20250929', ANTHROPIC)).toEqual(['off', 'low', 'normal', 'high', 'xhigh', 'max']);
     expect(levelsOf('anthropic/claude-3.7-sonnet', OPENROUTER)).toContain('max');
     expect(levelsOf('claude-haiku-4-5', ANTHROPIC)).toContain('max');
     expect(levelsOf('claude-opus-4-1', ANTHROPIC)).toEqual(['off', 'low', 'normal', 'high', 'xhigh']);
     expect(levelsOf('claude-opus-4-5', ANTHROPIC)).toContain('max');
+    expect(levelsOf('claude-opus-5.5', ANTHROPIC)).toContain('max');
+    expect(levelsOf('claude-fable-5.2', ANTHROPIC)).toContain('max');
     expect(resolveReasoning('claude-3-5-sonnet-20241022', ANTHROPIC).supported).toBe(false); // no extended thinking
   });
 
@@ -105,7 +117,9 @@ describe('what each model offers', () => {
     expect(resolveReasoning('gemini-2.5-pro', GOOGLE).alwaysOn).toBe(true);
     expect(levelsOf('gemini-2.5-flash', GOOGLE)).toEqual(['off', 'low', 'normal', 'high', 'max']);
     expect(levelsOf('google/gemini-2.5-flash-lite', OPENROUTER)).toContain('off');
-    expect(levelsOf('gemini-3-pro-preview', GOOGLE)).toEqual(['low', 'high']);
+    expect(levelsOf('gemini-3-pro-preview', GOOGLE)).toEqual(['low', 'normal', 'high', 'xhigh', 'max']);
+    expect(levelsOf('gemini-3.8-flash', GOOGLE)).toEqual(['low', 'normal', 'high']);
+    expect(levelsOf('gemini-4-argon', GOOGLE)).toContain('xhigh');
     expect(resolveReasoning('gemini-2.0-flash', GOOGLE).supported).toBe(false);
   });
 

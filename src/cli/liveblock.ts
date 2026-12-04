@@ -1,4 +1,4 @@
-import { clipLines, columnsOf, displayWidth, noWrap } from './width.js';
+import { blockRows, clipLines, columnsOf, displayWidth, noWrap } from './width.js';
 
 export interface BlockOutput {
   write(chunk: string): unknown;
@@ -35,10 +35,20 @@ export class LiveBlock {
     return columnsOf(this.out.columns ?? process.stdout.columns);
   }
 
-  /** Rows of the screen the given lines take at the current width. */
+  /**
+   * Rows of the screen the given lines take at the current width. The terminal may have re-wrapped
+   * them since they were drawn (the window got narrower), so this is the larger of "re-wrapped on
+   * the new width" and "one row per line": a count that is too small leaves the top of the old
+   * block on screen, and every redraw after that adds another copy of it.
+   */
   private rowsOf(widths: number[]): number {
-    const cols = this.columns();
-    return widths.reduce((n, w) => n + Math.max(1, Math.ceil(w / cols)), 0);
+    return blockRows(widths, this.columns());
+  }
+
+  /** Rows up to the top of the block from its last row, the one the cursor rests on. */
+  private rowsUp(widths: number[]): number {
+    const rows = this.rowsOf(widths);
+    return rows > 0 ? rows - 1 : 0;
   }
 
   draw(lines: string[]): void {
@@ -46,33 +56,26 @@ export class LiveBlock {
     // Autowrap off and every row cut to the terminal's width: a row that is a cell too wide must be
     // cut, not wrapped, or it takes two rows and every "up N rows" after it lands on the wrong line.
     const shown = clipLines(lines, cols);
-    const before = this.rowsOf(this.widths);
+    const up = this.rowsUp(this.widths);
     let buf = '\x1b[?25l';
-    if (before > 1) buf += `\x1b[${before - 1}A`;
+    if (up > 0) buf += `\x1b[${up}A`;
     buf += '\r';
-    const frame = shown
-      .map((line, i) => '\x1b[2K' + line + '\x1b[0m' + (i < shown.length - 1 ? '\n' : ''))
-      .join('');
-    const widths = shown.map((line) => displayWidth(line));
-    const now = this.rowsOf(widths);
-    let extra = 0;
-    let wipe = '';
-    for (let k = now; k < before; k++) {
-      wipe += '\n\x1b[2K';
-      extra++;
-    }
-    this.out.write(noWrap(buf + frame + wipe) + (extra > 0 ? `\x1b[${extra}A` : ''));
-    this.widths = widths;
+    buf += shown.map((line) => '\x1b[2K' + line + '\x1b[0m').join('\n');
+    // Everything under the last row goes: rows left over from a taller block, and the rows the
+    // terminal made of the old block's lines when it re-wrapped them in a narrower window.
+    buf += '\x1b[J';
+    this.out.write(noWrap(buf));
+    this.widths = shown.map((line) => displayWidth(line));
   }
 
   /** Removes the block from the screen and shows the cursor again. */
   erase(): void {
-    const rows = this.rowsOf(this.widths);
-    if (rows === 0) {
+    const up = this.rowsUp(this.widths);
+    if (this.widths.length === 0) {
       this.out.write('\x1b[?25h');
       return;
     }
-    this.out.write(`\r${rows > 1 ? `\x1b[${rows - 1}A` : ''}\x1b[J\x1b[?25h`);
+    this.out.write(`\r${up > 0 ? `\x1b[${up}A` : ''}\x1b[J\x1b[?25h`);
     this.widths = [];
   }
 

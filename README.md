@@ -320,14 +320,16 @@ Rules by model name (the fallback):
 | Model | Levels | Sent as |
 | :--- | :--- | :--- |
 | OpenAI o-series, gpt-oss | low, normal, high | `reasoning_effort` (`reasoning.effort` on OpenRouter) |
-| GPT-5.x, 5.5+ | off (minimal on GPT-5), low, normal, high, plus xhigh from 5.2 | `reasoning_effort` |
+| GPT-5 through 5.6 (sol, luna, terra, codex) | off (minimal on GPT-5), low, normal, high, plus xhigh from 5.2 | `reasoning_effort` |
 | Grok 3 mini | low, high | `reasoning_effort` |
-| Claude 3.7 / 4.x / 5.x (Fable, Opus, Sonnet, Haiku) | off, low, normal, high, xhigh, max (Opus 4 and 4.1 without max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
-| Gemini 3.x (3.1 Pro, 3.6 Flash) | low, high | `reasoning_effort` |
+| Grok 4.3 and later (4.5, 4.6, 4.7) | low, normal, high, xhigh | `reasoning_effort` |
+| Claude 3.7 / 4.x / 5.x (Fable, Opus, Sonnet, Haiku, Mythos) | off, low, normal, high, xhigh, max (Opus 4 and 4.1 without max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
+| Gemini 3.x / 4.x Pro and the 4.x names (argon, carbon, hydrogen, neon) | low, normal, high, xhigh, max | `reasoning_effort` |
+| Gemini 3.x / 4.x Flash and Flash-Lite | low, normal, high | `reasoning_effort` |
 | Gemini 2.5 Pro / Flash | low to max (Flash also off) | `thinking_budget` (Google), `reasoning.max_tokens` (OpenRouter) |
-| Qwen3 | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
-| DeepSeek V3.1+, GLM 4.5+ | off, normal | `reasoning.enabled`, `thinking.type` |
-| DeepSeek-R1, QwQ, Grok 4, Magistral | none: they always reason | nothing |
+| Qwen3, Qwen3.5 through 3.8 | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
+| DeepSeek V3.1+, V4, GLM 4.5+ through 5.x | off, normal | `reasoning.enabled`, `thinking.type` |
+| DeepSeek-R1, QwQ, Grok 4.0-4.2, Grok 4.20 multi-agent, Magistral | none: they always reason | nothing |
 
 A model that none of the sources describes gets no levels instead of a guess. If you know how it takes a reasoning setting, describe it in `~/.devxrc.json`:
 

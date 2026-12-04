@@ -6,7 +6,7 @@ import { CustomCommandManager } from '../core/commands.js';
 import { filterCommandPalette } from './prompt_palette.js';
 import { PromptHistoryNavigator } from './history_search.js';
 import { buildPromptFrame, moveCursorRow, palette, renderUserEcho, resolveMode } from './ui.js';
-import { clipLines, columnsOf, displayWidth, frameMode, noWrap, rowsToTop } from './width.js';
+import { clipLines, columnsOf, displayWidth, eraseBlockSeq, frameMode, noWrap } from './width.js';
 import { extendedKeysOff, extendedKeysOn, isNewlineKey, normalizeKey } from './keys.js';
 import { startsWithPath } from './slash.js';
 import { loadPromptHistory, promptHistory, recordPrompt } from './prompt_history.js';
@@ -167,7 +167,7 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
     // (the terminal re-wraps the rows, so the number of lines is not the number of rows).
     let frameLineWidths: number[] = [];
     let frameCursorCol = 0;
-    const rowsUpToFrameTop = () => rowsToTop(frameLineWidths, frameCursorRow, frameCursorCol, columnsOf(process.stdout.columns));
+    const rowsUpToFrameTop = () => eraseBlockSeq(frameLineWidths, frameCursorRow, frameCursorCol, columnsOf(process.stdout.columns));
 
     function cleanDropdownRows(items: DropdownItem[], cols: number, rows: number): string[] {
       if (items.length === 0) return [];
@@ -176,10 +176,10 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
       return renderDropdown(items, selectedIndex, cols, rows);
     }
 
-    function drawFrame() {
-      const cols = columnsOf(process.stdout.columns);
+    /** The frame as it looks at `cols`: the rows, and where the cursor goes in them. */
+    function buildFrame(cols: number) {
       const rows = process.stdout.rows || 24;
-      const frame = buildPromptFrame({
+      return buildPromptFrame({
         cols,
         mode: resolveMode(!!opts.planMode, !!opts.isYolo, !!opts.isExtra),
         model: opts.model,
@@ -195,27 +195,48 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
         placeholder,
         below: cleanDropdownRows(getDropdownItems(), cols, rows),
       });
+    }
+
+    function drawFrame() {
+      let cols = columnsOf(process.stdout.columns);
+      const rows = process.stdout.rows || 24;
+      let frame = buildFrame(cols);
+
+      // The width can change between building the frame and writing it (a resize in the same tick):
+      // a frame built for a width the terminal no longer has is drawn wider than the screen, the
+      // terminal wraps its rows, and the next erase counts rows that are not there. Built once more.
+      const widthNow = columnsOf(process.stdout.columns);
+      if (widthNow !== cols) {
+        cols = widthNow;
+        frame = buildFrame(cols);
+      }
 
       // The rows are cut to the terminal's width here as well: a glyph the terminal draws wider
       // than devx measured must be cut, not wrapped, or the whole frame moves down a row.
       const lines = clipLines(frame.lines, cols);
       let buf = '\x1b[0m';
-      const up = frameRowsDrawn > 0 ? rowsUpToFrameTop() : 0;
-      if (up > 0) buf += `\x1b[${up}A`;
-      buf += '\r';
+      let up = 0;
+      if (frameRowsDrawn > 0) {
+        up = rowsUpToFrameTop();
+        if (up > 0) buf += `\x1b[${up}A`;
+        buf += '\r';
+        // Everything under the top of the old frame is wiped, not just as many rows as the old
+        // frame had lines: a terminal that re-wrapped those lines (the window got narrower since
+        // they were drawn) made several rows of each of them, and counting lines left the rest of
+        // the old frame on screen, with another copy of it on every redraw after that.
+        buf += '\x1b[J';
+      } else {
+        buf += '\r';
+      }
       lines.forEach((line, i) => {
         buf += '\x1b[2K' + line + '\x1b[0m' + (i < lines.length - 1 ? '\n' : '');
       });
-      let rowNow = lines.length - 1;
-      for (let k = lines.length; k < frameRowsDrawn; k++) {
-        buf += '\n\x1b[2K'; // wipe rows left over from a taller previous frame
-        rowNow++;
-      }
+      const rowNow = lines.length - 1;
       if (rowNow > frame.cursorRow) buf += `\x1b[${rowNow - frame.cursorRow}A`;
       buf += '\r' + (frame.cursorCol > 0 ? `\x1b[${frame.cursorCol}C` : '');
       // Autowrap is off for the rows themselves and on again before the cursor moves that follow.
       process.stdout.write(noWrap(buf));
-      trace('frame', { rows: lines.length, cols, termRows: rows, mode: frameMode(), cursorRow: frame.cursorRow, cursorCol: frame.cursorCol }, 250);
+      trace('frame', { rows: lines.length, cols, termCols: process.stdout.columns, up, termRows: rows, mode: frameMode(), cursorRow: frame.cursorRow, cursorCol: frame.cursorCol }, 250);
       frameRowsDrawn = lines.length;
       frameCursorRow = frame.cursorRow;
       frameCursorCol = frame.cursorCol;

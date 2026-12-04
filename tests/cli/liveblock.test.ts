@@ -37,13 +37,13 @@ describe('LiveBlock', () => {
     expect(chunks[1].startsWith('\x1b[?7l\x1b[?25l\x1b[7A\r')).toBe(true);
   });
 
-  it('wipes the rows an old, taller block leaves behind, counted in rows too', () => {
+  it('wipes everything under the new block, including the rows of a taller one', () => {
     const { out, chunks } = fakeOut(100);
     const block = new LiveBlock(out);
     block.draw([line(100), line(100)]); // 2 rows
     out.resize(50);                      // 4 rows
-    block.draw([line(10), line(10)]);    // 2 rows: 2 left over
-    expect(chunks[1].endsWith('\n\x1b[2K\n\x1b[2K\x1b[?7h\x1b[2A')).toBe(true);
+    block.draw([line(10), line(10)]);    // 2 rows: the rows under the last one are wiped
+    expect(chunks[1].endsWith('\x1b[J\x1b[?7h')).toBe(true);
   });
 
   it('erases the whole block, counted in rows after a resize', () => {

@@ -43,7 +43,7 @@ describe('LiveBlock', () => {
 
   it('draws rows separated by newlines and hides the cursor', () => {
     block.draw(['one', 'two', 'three']);
-    expect(chunks[0]).toBe('\x1b[?7l\x1b[?25l\r\x1b[2Kone\x1b[0m\n\x1b[2Ktwo\x1b[0m\n\x1b[2Kthree\x1b[0m\x1b[?7h');
+    expect(chunks[0]).toBe('\x1b[?7l\x1b[?25l\r\x1b[2Kone\x1b[0m\n\x1b[2Ktwo\x1b[0m\n\x1b[2Kthree\x1b[0m\x1b[J\x1b[?7h');
     expect(block.height).toBe(3);
   });
 
@@ -57,7 +57,8 @@ describe('LiveBlock', () => {
   it('wipes leftover rows when the block gets shorter, and returns the cursor', () => {
     block.draw(['a', 'b', 'c', 'd']);
     block.draw(['a', 'b']);
-    expect(chunks[1].endsWith('\n\x1b[2K\n\x1b[2K\x1b[?7h\x1b[2A')).toBe(true);
+    // Everything under the last row goes, so the two rows of the taller block cannot stay behind.
+    expect(chunks[1].endsWith('\x1b[J\x1b[?7h')).toBe(true);
     expect(block.height).toBe(2);
   });
 
