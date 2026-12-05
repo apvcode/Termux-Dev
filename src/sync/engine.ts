@@ -158,6 +158,7 @@ export class SyncEngine {
   private syncPromise: Promise<SyncStats> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private lastStats: SyncStats | null = null;
+  private currentProgress: SyncProgress | null = null;
 
   constructor(opts: SyncEngineOptions) {
     this.configFile = path.join(opts.devxDir, 'sync-config.json');
@@ -245,6 +246,7 @@ export class SyncEngine {
       autoIntervalMs: cfg?.autoIntervalMs || DEFAULT_AUTO_INTERVAL_MS,
       backend: backendSummary,
       syncing: this.syncing,
+      progress: this.currentProgress,
       lastSyncAt: cfg?.lastSyncAt || null,
       lastError: cfg?.lastError || null,
       lastStats: this.lastStats,
@@ -929,6 +931,7 @@ export class SyncEngine {
     const touchedTypes = new Set<RecordType>();
 
     const emitProgress = (p: SyncProgress) => {
+      this.currentProgress = p.phase === 'done' ? null : p;
       try {
         this.broadcast({ e: 'sync.progress', progress: p });
       } catch {}
@@ -1310,6 +1313,19 @@ export class SyncEngine {
       if (latestCfg) {
         this.writeConfig({ ...latestCfg, lastError: msg });
       }
+      this.currentProgress = null;
+      this.broadcast({
+        e: 'sync.progress',
+        progress: {
+          phase: 'done',
+          label: 'Ошибка',
+          pullTotal: 0,
+          pullDone: 0,
+          pushTotal: 0,
+          pushDone: 0,
+          merged: 0,
+        },
+      });
       this.broadcast({ e: 'sync.status', status: this.status() });
       throw err;
     }

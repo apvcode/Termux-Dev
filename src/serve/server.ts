@@ -549,6 +549,13 @@ export class CoreServer {
         this.pendingPair.resolve(params?.ok === true);
         return { handled: true, result: { ok: true } };
       }
+      case 'remote.device.remove': {
+        const target = String(params?.did ?? '').trim();
+        if (target) this.store.removeDevice(target);
+        const devices = this.store.listDevices().map((d) => ({ did: d.did, name: d.name, lastSeen: d.lastSeen }));
+        this.host.broadcastLocal({ e: 'remote.devices', devices });
+        return { handled: true, result: { ok: true, devices } };
+      }
       case 'settings.get':
         return { handled: true, result: { settings: this.readSanitizedSettings() } };
       case 'settings.patch': {
@@ -1127,6 +1134,7 @@ export class CoreServer {
     switch (method) {
       case 'sync.peer.info': {
         const info = await this.syncEngine.ensurePeerVault(vaultDir);
+        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: ctx.name, did: ctx.did });
         await this.syncEngine.syncNow();
         return {
           handled: true,
@@ -1137,6 +1145,37 @@ export class CoreServer {
             deviceName: info.deviceName,
           },
         };
+      }
+      case 'sync.peer.getBatch': {
+        const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        const paths = Array.isArray(params?.paths) ? params.paths.slice(0, 64).map(String) : [];
+        const files: Array<{ path: string; found: boolean; dataBase64?: string }> = [];
+        let totalBytes = 0;
+        const maxBatchBytes = 512 * 1024;
+        const bufs = await Promise.all(paths.map(async (p: string) => ({ p, buf: await backend.get(p) })));
+        for (const { p, buf } of bufs) {
+          if (!buf) {
+            files.push({ path: p, found: false });
+          } else if (files.length > 0 && totalBytes + buf.length > maxBatchBytes) {
+            break;
+          } else {
+            totalBytes += buf.length;
+            files.push({ path: p, found: true, dataBase64: buf.toString('base64') });
+          }
+        }
+        return { handled: true, result: { files } };
+      }
+      case 'sync.peer.putBatch': {
+        const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        const files = Array.isArray(params?.files) ? params.files : [];
+        await Promise.all(
+          files.map(async (f: any) => {
+            const relPath = String(f?.path ?? '');
+            const buf = Buffer.from(String(f?.dataBase64 ?? ''), 'base64');
+            if (relPath) await backend.put(relPath, buf);
+          }),
+        );
+        return { handled: true, result: { ok: true, count: files.length } };
       }
       case 'sync.peer.list': {
         const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
@@ -1197,9 +1236,14 @@ export class CoreServer {
       }
       case 'sync.peer.pull': {
         await this.syncEngine.ensurePeerVault(vaultDir);
-        const stats = await this.syncEngine.syncNow();
-        this.host.broadcastLocal({ e: 'sync.updated', stats, status: this.syncEngine.status() });
-        return { handled: true, result: { ok: true, stats } };
+        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: ctx.name, did: ctx.did });
+        try {
+          const stats = await this.syncEngine.syncNow();
+          this.host.broadcastLocal({ e: 'sync.updated', stats, status: this.syncEngine.status(), deviceName: ctx.name });
+          return { handled: true, result: { ok: true, stats } };
+        } finally {
+          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
+        }
       }
       default:
         return { handled: false };

@@ -142,7 +142,7 @@ export interface AttachmentInput {
   dataBase64: string;
 }
 
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 

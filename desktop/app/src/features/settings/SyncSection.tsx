@@ -34,6 +34,15 @@ interface SyncStatus {
     | { type: 'webdav'; url: string; user: string; hasPassword: boolean }
     | null;
   syncing: boolean;
+  progress?: {
+    phase: 'counting' | 'pulling' | 'pushing' | 'applying' | 'done';
+    label: string;
+    pullTotal: number;
+    pullDone: number;
+    pushTotal: number;
+    pushDone: number;
+    merged: number;
+  } | null;
   lastSyncAt: number | null;
   lastError: string | null;
   lastStats: SyncStats | null;
@@ -80,6 +89,7 @@ export function SyncSection({
     sas: string;
     via: string;
   } | null>(null);
+  const [activePeerName, setActivePeerName] = useState<string | null>(null);
   const [progress, setProgress] = useState<{
     phase: 'counting' | 'pulling' | 'pushing' | 'applying' | 'done';
     label: string;
@@ -104,6 +114,7 @@ export function SyncSection({
       if (remoteRes?.devices) setRemoteDevices(remoteRes.devices);
       if (res?.status) {
         setStatus(res.status);
+        setProgress(res.status.syncing && res.status.progress ? res.status.progress : null);
         setDeviceName(res.status.deviceName || '');
         if (res.status.backend?.type === 'folder') {
           setBackendType('folder');
@@ -133,15 +144,25 @@ export function SyncSection({
         });
       } else if (ev?.e === 'remote.devices' && Array.isArray(ev.devices)) {
         setRemoteDevices(ev.devices);
+      } else if (ev?.e === 'sync.peer.active') {
+        setActivePeerName(ev.deviceName ? String(ev.deviceName) : null);
+      } else if (ev?.e === 'sync.status' && ev.status) {
+        setStatus(ev.status);
+        if (!ev.status.syncing) {
+          setProgress(null);
+          setActivePeerName(null);
+        }
       } else if (ev?.e === 'sync.progress' && ev.progress) {
         if (ev.progress.phase === 'done') setProgress(null);
         else setProgress(ev.progress);
       } else if (ev?.e === 'sync.updated') {
         setProgress(null);
+        setActivePeerName(null);
         if (ev.status) setStatus(ev.status);
         const st = ev.stats;
         if (st) {
-          setNotice(`Синхронизация с телефоном завершена: ↓ ${st.pulled}, ↑ ${st.pushed}, слияний ${st.merged}`);
+          const dev = ev.deviceName ? ` (${ev.deviceName})` : '';
+          setNotice(`Синхронизация${dev} завершена: ↓ ${st.pulled}, ↑ ${st.pushed}, слияний ${st.merged}`);
         }
       }
     });
@@ -165,6 +186,16 @@ export function SyncSection({
       setErr(error?.message || 'Не удалось создать QR-код для телефона');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const removeRemoteDevice = async (did: string) => {
+    if (!client) return;
+    try {
+      const res = await client.call<{ devices: Array<{ did: string; name: string; lastSeen?: number }> }>('remote.device.remove', { did });
+      if (res?.devices) setRemoteDevices(res.devices);
+    } catch (error: any) {
+      setErr(error?.message || 'Не удалось удалить устройство');
     }
   };
 
@@ -319,10 +350,12 @@ export function SyncSection({
       <div className="devx-android-group devx-skill-form">
         <div className="devx-android-static-row devx-memory-row">
           <div>
-            <div className="devx-android-row-title">Подключение без облака и лишних программ</div>
+            <div className="devx-android-row-title">
+              {activePeerName ? `Синхронизация с ${activePeerName}` : 'Подключение без облака и лишних программ'}
+            </div>
             <div className="devx-session-meta">
               {remoteDevices.length > 0
-                ? `Подключённые телефоны: ${remoteDevices.map((d) => d.name).join(', ')}`
+                ? `Привязано устройств: ${remoteDevices.length}`
                 : 'Отсканируй QR-код телефоном в DevX → Настройки → Синхронизация'}
             </div>
           </div>
@@ -345,7 +378,10 @@ export function SyncSection({
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div className="devx-sync-stats-row">
-                <span>{progress?.label || 'Подготовка синхронизации...'}</span>
+                <span>
+                  {activePeerName ? `${activePeerName}: ` : ''}
+                  {progress?.label || 'Подготовка синхронизации...'}
+                </span>
                 <span>{total > 0 ? `${pct}%` : '...'}</span>
               </div>
               {total > 0 ? (
@@ -365,6 +401,31 @@ export function SyncSection({
             </div>
           );
         })()}
+
+        {remoteDevices.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {remoteDevices.map((d) => (
+              <div key={d.did} className="devx-android-static-row" style={{ padding: '6px 10px' }}>
+                <div>
+                  <div className="devx-android-row-title">{d.name}</div>
+                  <div className="devx-session-meta">
+                    ID {d.did.slice(0, 8)}
+                    {d.lastSeen ? ` · ${new Date(d.lastSeen).toLocaleString()}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="devx-ghost-pill"
+                  onClick={() => void removeRemoteDevice(d.did)}
+                  title="Отключить и удалить телефон"
+                >
+                  <IconTrash size={14} />
+                  <span>Удалить</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {incomingPair && (
           <div className="devx-pair-box">

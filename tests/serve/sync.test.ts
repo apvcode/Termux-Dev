@@ -503,6 +503,34 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
 
     const pullRes = await client.call<{ ok: boolean }>('sync.peer.pull');
     expect(pullRes.ok).toBe(true);
+
+    // Batch put & batch get
+    await client.call('sync.peer.putBatch', {
+      files: [
+        { path: 'records/Chat/b1/one.enc', dataBase64: Buffer.from('one').toString('base64') },
+        { path: 'records/Chat/b2/two.enc', dataBase64: Buffer.from('two').toString('base64') },
+      ],
+    });
+    const batchGot = await client.call<{ files: Array<{ path: string; found: boolean; dataBase64?: string }> }>('sync.peer.getBatch', {
+      paths: ['records/Chat/b1/one.enc', 'records/Chat/b2/two.enc', 'records/Chat/missing.enc'],
+    });
+    expect(batchGot.files).toHaveLength(3);
+    expect(Buffer.from(batchGot.files[0].dataBase64!, 'base64').toString()).toBe('one');
+    expect(batchGot.files[2].found).toBe(false);
+
+    // Device removal RPC
+    remoteStore.addDevice({
+      did: 'deadbeef00112233',
+      name: 'OldPhone',
+      pub: Buffer.alloc(32, 1),
+      addedAt: 1,
+      lastSeen: 1,
+    });
+    const rmRes = await client.call<{ ok: boolean; devices: Array<{ did: string }> }>('remote.device.remove', {
+      did: 'deadbeef00112233',
+    });
+    expect(rmRes.ok).toBe(true);
+    expect(rmRes.devices.some((d) => d.did === 'deadbeef00112233')).toBe(false);
   });
 
   it('merges empty PC with populated peer cleanly (union of chats, projects, notebooks, library, keys — zero deletions)', async () => {
