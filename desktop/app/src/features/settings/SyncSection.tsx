@@ -34,6 +34,7 @@ interface SyncStatus {
     | { type: 'webdav'; url: string; user: string; hasPassword: boolean }
     | null;
   syncing: boolean;
+  activePeerName?: string | null;
   progress?: {
     phase: 'counting' | 'pulling' | 'pushing' | 'applying' | 'done';
     label: string;
@@ -114,6 +115,7 @@ export function SyncSection({
       if (remoteRes?.devices) setRemoteDevices(remoteRes.devices);
       if (res?.status) {
         setStatus(res.status);
+        setActivePeerName(res.status.activePeerName || null);
         setProgress(res.status.syncing && res.status.progress ? res.status.progress : null);
         setDeviceName(res.status.deviceName || '');
         if (res.status.backend?.type === 'folder') {
@@ -197,6 +199,18 @@ export function SyncSection({
     } catch (error: any) {
       setErr(error?.message || 'Не удалось удалить устройство');
     }
+  };
+
+  const cancelSync = async () => {
+    if (!client) return;
+    setBusy(false);
+    setProgress(null);
+    setActivePeerName(null);
+    try {
+      const res = await client.call<{ status: SyncStatus }>('sync.cancel');
+      if (res?.status) setStatus(res.status);
+      setNotice('Синхронизация отменена');
+    } catch {}
   };
 
   const respondPair = async (ok: boolean) => {
@@ -377,12 +391,17 @@ export function SyncSection({
           const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div className="devx-sync-stats-row">
+              <div className="devx-sync-stats-row" style={{ alignItems: 'center' }}>
                 <span>
-                  {activePeerName ? `${activePeerName}: ` : ''}
+                  {activePeerName ? `Телефон: ${activePeerName} · ` : ''}
                   {progress?.label || 'Подготовка синхронизации...'}
                 </span>
-                <span>{total > 0 ? `${pct}%` : '...'}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span>{total > 0 ? `${pct}%` : '...'}</span>
+                  <button type="button" className="devx-ghost-pill" onClick={() => void cancelSync()}>
+                    Отмена
+                  </button>
+                </div>
               </div>
               {total > 0 ? (
                 <div className="devx-sync-bar">

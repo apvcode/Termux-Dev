@@ -155,10 +155,32 @@ export class SyncEngine {
   private log: (line: string) => void;
 
   private syncing = false;
+  private cancelRequested = false;
   private syncPromise: Promise<SyncStats> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private lastStats: SyncStats | null = null;
   private currentProgress: SyncProgress | null = null;
+
+  cancelSync(): void {
+    this.cancelRequested = true;
+    this.syncing = false;
+    this.currentProgress = null;
+    try {
+      this.broadcast({
+        e: 'sync.progress',
+        progress: {
+          phase: 'done',
+          label: 'Отменено',
+          pullTotal: 0,
+          pullDone: 0,
+          pushTotal: 0,
+          pushDone: 0,
+          merged: 0,
+        },
+      });
+      this.broadcast({ e: 'sync.status', status: this.status() });
+    } catch {}
+  }
 
   constructor(opts: SyncEngineOptions) {
     this.configFile = path.join(opts.devxDir, 'sync-config.json');
@@ -915,6 +937,7 @@ export class SyncEngine {
     }
 
     this.syncing = true;
+    this.cancelRequested = false;
     this.broadcast({ e: 'sync.status', status: this.status() });
 
     const srk = Buffer.from(cfg.srkBase64, 'base64');
@@ -1028,6 +1051,7 @@ export class SyncEngine {
       // 3. Download, merge & apply changed records from peers
       const downloadedBlobs = new Set<string>();
       for (const [key, entry] of changedRemoteEntries.entries()) {
+        if (this.cancelRequested) throw new Error('Синхронизация отменена');
         emitProgress({
           phase: 'pulling',
           label: 'Получение данных...',
@@ -1139,6 +1163,7 @@ export class SyncEngine {
         pushTotal = countPushItems(dirtyKeys);
 
         for (const key of dirtyKeys) {
+          if (this.cancelRequested) throw new Error('Синхронизация отменена');
           const env = state.envelopes[key];
           if (!env) continue;
 

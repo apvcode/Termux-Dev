@@ -88,6 +88,7 @@ export class CoreServer {
   private pendingPair: { id: number; resolve: (ok: boolean) => void; timer: NodeJS.Timeout } | null = null;
   private nextPairId = 1;
   private peerUploads = new Map<string, { path: string; total: number; parts: Map<number, Buffer> }>();
+  private activeSyncPeerName: string | null = null;
   private sockets = new Set<WebSocket>();
 
   constructor(opts: CoreServerOptions = {}) {
@@ -1084,7 +1085,19 @@ export class CoreServer {
         return { handled: true, result: { deleted } };
       }
       case 'sync.status': {
-        return { handled: true, result: { status: this.syncEngine.status() } };
+        return {
+          handled: true,
+          result: { status: { ...this.syncEngine.status(), activePeerName: this.activeSyncPeerName } },
+        };
+      }
+      case 'sync.cancel': {
+        this.syncEngine.cancelSync();
+        this.activeSyncPeerName = null;
+        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
+        return {
+          handled: true,
+          result: { status: { ...this.syncEngine.status(), activePeerName: null } },
+        };
       }
       case 'sync.configure': {
         const status = await this.syncEngine.configure({
@@ -1134,20 +1147,30 @@ export class CoreServer {
     switch (method) {
       case 'sync.peer.info': {
         const info = await this.syncEngine.ensurePeerVault(vaultDir);
-        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: ctx.name, did: ctx.did });
-        await this.syncEngine.syncNow();
-        return {
-          handled: true,
-          result: {
-            vaultId: info.vaultId,
-            epoch: info.epoch,
-            srk: info.srk,
-            deviceName: info.deviceName,
-          },
-        };
+        this.activeSyncPeerName = ctx.name || 'Телефон';
+        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
+        try {
+          await this.syncEngine.syncNow();
+          return {
+            handled: true,
+            result: {
+              vaultId: info.vaultId,
+              epoch: info.epoch,
+              srk: info.srk,
+              deviceName: info.deviceName,
+            },
+          };
+        } finally {
+          this.activeSyncPeerName = null;
+          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
+        }
       }
       case 'sync.peer.getBatch': {
         const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        if (this.activeSyncPeerName !== ctx.name) {
+          this.activeSyncPeerName = ctx.name || 'Телефон';
+          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
+        }
         const paths = Array.isArray(params?.paths) ? params.paths.slice(0, 64).map(String) : [];
         const files: Array<{ path: string; found: boolean; dataBase64?: string }> = [];
         let totalBytes = 0;
@@ -1167,6 +1190,10 @@ export class CoreServer {
       }
       case 'sync.peer.putBatch': {
         const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        if (this.activeSyncPeerName !== ctx.name) {
+          this.activeSyncPeerName = ctx.name || 'Телефон';
+          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
+        }
         const files = Array.isArray(params?.files) ? params.files : [];
         await Promise.all(
           files.map(async (f: any) => {
@@ -1236,12 +1263,14 @@ export class CoreServer {
       }
       case 'sync.peer.pull': {
         await this.syncEngine.ensurePeerVault(vaultDir);
-        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: ctx.name, did: ctx.did });
+        this.activeSyncPeerName = ctx.name || 'Телефон';
+        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
         try {
           const stats = await this.syncEngine.syncNow();
           this.host.broadcastLocal({ e: 'sync.updated', stats, status: this.syncEngine.status(), deviceName: ctx.name });
           return { handled: true, result: { ok: true, stats } };
         } finally {
+          this.activeSyncPeerName = null;
           this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
         }
       }
