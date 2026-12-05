@@ -80,6 +80,15 @@ export function SyncSection({
     sas: string;
     via: string;
   } | null>(null);
+  const [progress, setProgress] = useState<{
+    phase: 'counting' | 'pulling' | 'pushing' | 'applying' | 'done';
+    label: string;
+    pullTotal: number;
+    pullDone: number;
+    pushTotal: number;
+    pushDone: number;
+    merged: number;
+  } | null>(null);
 
   const [importCode, setImportCode] = useState('');
   const [importFolder, setImportFolder] = useState('');
@@ -124,7 +133,11 @@ export function SyncSection({
         });
       } else if (ev?.e === 'remote.devices' && Array.isArray(ev.devices)) {
         setRemoteDevices(ev.devices);
+      } else if (ev?.e === 'sync.progress' && ev.progress) {
+        if (ev.progress.phase === 'done') setProgress(null);
+        else setProgress(ev.progress);
       } else if (ev?.e === 'sync.updated') {
+        setProgress(null);
         if (ev.status) setStatus(ev.status);
         const st = ev.stats;
         if (st) {
@@ -324,7 +337,34 @@ export function SyncSection({
           </button>
         </div>
 
-        {(busy || status?.syncing) && <div className="devx-sync-bar" />}
+        {(busy || status?.syncing || progress) && (() => {
+          const total = progress ? progress.pullTotal + progress.pushTotal : 0;
+          const done = progress ? progress.pullDone + progress.pushDone : 0;
+          const left = Math.max(0, total - done);
+          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="devx-sync-stats-row">
+                <span>{progress?.label || 'Подготовка синхронизации...'}</span>
+                <span>{total > 0 ? `${pct}%` : '...'}</span>
+              </div>
+              {total > 0 ? (
+                <div className="devx-sync-bar">
+                  <div className="devx-sync-bar-fill" style={{ width: `${pct}%` }} />
+                </div>
+              ) : (
+                <div className="devx-sync-bar" />
+              )}
+              {progress && (
+                <div className="devx-sync-stats-row">
+                  <span>Получено: {progress.pullDone}/{progress.pullTotal}</span>
+                  <span>Отправлено: {progress.pushDone}/{progress.pushTotal}</span>
+                  <span>Осталось: {left}</span>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {incomingPair && (
           <div className="devx-pair-box">

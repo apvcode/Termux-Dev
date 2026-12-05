@@ -2840,6 +2840,23 @@ body,
   position: relative;
 }
 
+.devx-sync-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #ffffff);
+  transition: width 180ms ease-out;
+}
+
+.devx-sync-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted, rgba(255, 255, 255, 0.7));
+  font-variant-numeric: tabular-nums;
+}
+
 .devx-sync-bar::after {
   content: '';
   position: absolute;

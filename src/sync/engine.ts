@@ -134,6 +134,16 @@ function blobRelPath(opBlobId: string): string {
   return `blobs/${opBlobId.slice(0, 2)}/${opBlobId}.0.enc`;
 }
 
+export interface SyncProgress {
+  phase: 'counting' | 'pulling' | 'pushing' | 'applying' | 'done';
+  label: string;
+  pullTotal: number;
+  pullDone: number;
+  pushTotal: number;
+  pushDone: number;
+  merged: number;
+}
+
 export class SyncEngine {
   readonly configFile: string;
   readonly stateFile: string;
@@ -918,7 +928,40 @@ export class SyncEngine {
     let blobsDown = 0;
     const touchedTypes = new Set<RecordType>();
 
+    const emitProgress = (p: SyncProgress) => {
+      try {
+        this.broadcast({ e: 'sync.progress', progress: p });
+      } catch {}
+    };
+
+    const countPushItems = (keysSet: Set<string>): number => {
+      const seenBlobs = new Set(state.uploadedBlobs);
+      let n = 0;
+      for (const k of keysSet) {
+        const env = state.envelopes[k];
+        if (!env) continue;
+        n += 1;
+        for (const h of this.extractBlobHashesFromPayload(env.payload)) {
+          if (!seenBlobs.has(h) && this.chatStore.readBlob(h)) {
+            seenBlobs.add(h);
+            n += 1;
+          }
+        }
+      }
+      return n;
+    };
+
     try {
+      emitProgress({
+        phase: 'counting',
+        label: 'Подсчёт изменений...',
+        pullTotal: 0,
+        pullDone: 0,
+        pushTotal: 0,
+        pushDone: 0,
+        merged: 0,
+      });
+
       const initialJoin = Boolean(
         opts.initialJoin && state.localSeq === 0 && Object.keys(state.envelopes).length === 0,
       );
@@ -964,9 +1007,33 @@ export class SyncEngine {
         state.cursors[peerId] = head.lastSeq;
       }
 
+      const pullTotal = changedRemoteEntries.size;
+      let pullDone = 0;
+      let pushTotal = countPushItems(dirtyKeys);
+      let pushDone = 0;
+
+      emitProgress({
+        phase: 'counting',
+        label: 'Подсчёт завершён',
+        pullTotal,
+        pullDone,
+        pushTotal,
+        pushDone,
+        merged: 0,
+      });
+
       // 3. Download, merge & apply changed records from peers
       const downloadedBlobs = new Set<string>();
       for (const [key, entry] of changedRemoteEntries.entries()) {
+        emitProgress({
+          phase: 'pulling',
+          label: 'Получение данных...',
+          pullTotal,
+          pullDone,
+          pushTotal,
+          pushDone,
+          merged,
+        });
         const recPath = recordRelPath(entry.type, entry.opaqueId);
         const recBuf = await backend.get(recPath);
         if (!recBuf) continue;
@@ -1045,16 +1112,28 @@ export class SyncEngine {
             }
           }
         }
+        pullDone += 1;
+        emitProgress({
+          phase: 'pulling',
+          label: 'Получение данных...',
+          pullTotal,
+          pullDone,
+          pushTotal,
+          pushDone,
+          merged,
+        });
       }
 
       if (initialJoin) {
         dirtyKeys = this.diffLocalChanges(state, clock, cfg.deviceId);
+        pushTotal = countPushItems(dirtyKeys);
       }
 
       // 4. Push locally created / modified / merged records & missing blobs
       if (dirtyKeys.size > 0) {
         const uploadedSet = new Set(state.uploadedBlobs);
         const segEntries: IndexEntry[] = [];
+        pushTotal = countPushItems(dirtyKeys);
 
         for (const key of dirtyKeys) {
           const env = state.envelopes[key];
@@ -1079,6 +1158,16 @@ export class SyncEngine {
             await backend.put(bPath, sealedBlob);
             uploadedSet.add(hash);
             blobsUp += 1;
+            pushDone += 1;
+            emitProgress({
+              phase: 'pushing',
+              label: 'Отправка данных...',
+              pullTotal,
+              pullDone,
+              pushTotal,
+              pushDone,
+              merged,
+            });
           }
 
           if (env.type === 'Provider' && env.payload?.secretHash) {
@@ -1120,6 +1209,16 @@ export class SyncEngine {
             deleted: env.deleted,
           });
           pushed += 1;
+          pushDone += 1;
+          emitProgress({
+            phase: 'pushing',
+            label: 'Отправка данных...',
+            pullTotal,
+            pullDone,
+            pushTotal,
+            pushDone,
+            merged,
+          });
         }
 
         state.uploadedBlobs = Array.from(uploadedSet);
@@ -1194,6 +1293,15 @@ export class SyncEngine {
       }
 
       this.broadcast({ e: 'sync.status', status: this.status() });
+      emitProgress({
+        phase: 'done',
+        label: 'Готово',
+        pullTotal,
+        pullDone,
+        pushTotal,
+        pushDone,
+        merged,
+      });
       return stats;
     } catch (err: any) {
       const msg = String(err?.message || 'Sync failed');
