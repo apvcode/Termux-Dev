@@ -1,0 +1,15 @@
+{
+  "name": "devx-desktop-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:sidecar": "node scripts/build-sidecar.mjs",
+    "fetch:node": "node scripts/fetch-node-bins.mjs --use-system-node",
+    "dev": "npm --prefix app run dev",
+    "build": "npm run build:sidecar && npm --prefix app run build"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

@@ -1,0 +1,6 @@
+DevX Desktop includes third-party open-source components:
+
+- Inter (variable font) — SIL Open Font License 1.1
+- Source Serif 4 (variable & italic fonts) — SIL Open Font License 1.1
+- Tabler Icons (@tabler/icons-react) — MIT License
+- React, Zustand, Vite, Tauri — MIT / Apache-2.0 Licenses

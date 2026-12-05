@@ -5,3 +5,4 @@ tsconfig.json
 .devxrc.json
 .env*
 *.log
+desktop/

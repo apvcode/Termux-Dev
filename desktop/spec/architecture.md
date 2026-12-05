@@ -141,13 +141,11 @@ DevX Desktop объединяет два полноценных рабочих �
 | **Виртуализация длинных лент** | **`@tanstack/react-virtual`** | Длинные агентские сессии содержат сотни шагов с инструментами, картинками и diff'ами. `@tanstack/react-virtual` с `measureElement` корректно работает с элементами переменной высоты, поддерживает точный auto-follow при стриминге, сохранение скролла при подгрузке истории и безболезненную вставку раскрывающихся блоков `reasoning`/`tool`. *(Альтернатива — `react-virtuoso`, если захочется готовый `followOutput` из коробки, но `react-virtual` даёт предсказуемый контроль над DOM при смене веток и ресайзе diff-блоков.)* |
 | **Встроенный терминал** | **`@xterm/xterm`** + `@xterm/addon-fit` + `@xterm/addon-webgl` + `@xterm/addon-web-links` | Индустриальный стандарт для IDE-терминалов. Важно предусмотреть автоматический откат с `addon-webgl` на стандартный DOM/Canvas рендерер в случае сбоев WebGL-контекста на Linux WebKitGTK + NVIDIA. Подключается к PTY-потоку в Rust (`portable-pty`) или worker-процессу ядра. |
 
-### 3.1. Переиспользование 18 тем и 9 языков из `devx`
+### 3.1. Визуальная система 1-в-1 с Android (11 тем, типографика) и 9 языков
 
-1. **18 цветовых тем (`src/cli/theme.ts`):**
-   - В `src/cli/theme.ts` массив `SPECS` уже содержит все **18 канонических палитр** (`cyan`, `purple`, `matrix`, `amber`, `crimson`, `monochrome`, `nord`, `dracula`, `tokyonight`, `gruvbox`, `catppuccin`, `solarized`, `rosepine`, `monokai`, `github`, `ocean`, `sunset`, `forest`) с ключами `ThemeColors`: `accent`, `plan`, `ok`, `warn`, `err`, `yolo`, `text`, `muted`, `faint`, `rule`, `shade`.
-   - Эти данные сейчас сцеплены с `picocolors` и ANSI-функциями (`./colors.js`).
-   - **Решение:** вынести чистый массив `THEME_SPECS` (только `id`, `name`, `desc`, `aliases`, `colors`) в общий файл без Node/ANSI-зависимостей (например, `src/core/themes-data.ts`), откуда его импортируют и `src/cli/theme.ts`, и `desktop/app`.
-   - В React UI тема применяется через CSS Custom Properties на `:root` (`--devx-accent`, `--devx-plan`, `--devx-text`, `--devx-bg: #0a0a0c` для `pureBlack`, и т. д.), синхронизированные с настройкой `theme` в `~/.devxrc.json`.
+1. **Базовая визуальная система и 11 тем `devx-android` (`Theme.kt`):**
+   - Базовой визуальной темой **DevX Desktop** (и особенно Режима чата — один в один с телефоном) являются **11 тем из `devx-android` (`Theme.kt`)**: `Black` (OLED `#000000`), `Gray`, `Light`, `Midnight`, `Forest`, `Dusk`, `Ember`, `Ocean`, `Paper`, `Sakura`, `Mint` + `System`, а также типографика **Inter** (интерфейс) + **Source Serif 4** (ответы ассистента и заголовки чата) + **Tabler Icons**.
+   - Дополнительно в `src/cli/theme.ts` присутствуют 18 терминальных палитр (для подсветки кода/терминального акцента). В React UI палитра применяется через CSS Custom Properties на `:root` (`--devx-bg`, `--devx-drawer`, `--devx-card`, `--devx-card-inner`, `--devx-outline`, `--devx-text`, `--devx-text-secondary`, `--devx-text-disabled`, `--devx-accent`, `--devx-on-accent`, `--devx-success`, `--devx-warning`, `--devx-danger`).
 
 2. **9 языков (`src/core/i18n.ts` и `src/core/locales/*.ts`):**
    - В `src/core/locales/` уже поддерживаются **9 языков**: `en`, `ru`, `uk`, `de`, `es`, `fr`, `pt`, `zh`, `ja` (~411 ключей в `en.ts`, типизированных через `Messages` и `MsgKey` — TypeScript проверяет наличие всех ключей во всех локалях на этапе компиляции).

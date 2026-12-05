@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import fs from 'fs/promises';
 import { fileURLToPath } from 'url';
+import { DEVX_VERSION } from '../core/types.js';
 
 const GITHUB_REPO_URL = 'https://github.com/apvcode/Termux-Dev';
 // Where to look for the newest version. Overridable (a mirror, a test server).
@@ -46,14 +47,21 @@ export async function getCurrentVersion(): Promise<string> {
     const pkgPath = path.resolve(__dirname, '../../package.json');
     const data = await fs.readFile(pkgPath, 'utf8');
     const parsed = JSON.parse(data);
-    return parsed.version || '1.0.0';
+    return parsed.version || DEVX_VERSION;
   } catch {
-    return '1.0.0';
+    return DEVX_VERSION;
   }
 }
 
 export async function checkForUpdates(timeoutMs = 10000): Promise<UpdateCheckResult> {
   const currentVersion = await getCurrentVersion();
+  if (process.env.DEVX_DESKTOP === '1') {
+    return {
+      updateAvailable: false,
+      currentVersion,
+      latestVersion: currentVersion,
+    };
+  }
   // One deadline for the whole check. The signal is passed to EVERY request: on a flaky
   // mobile connection a stalled second request used to block devx at startup forever.
   const signal = AbortSignal.timeout(timeoutMs);

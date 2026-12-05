@@ -1011,6 +1011,12 @@ export async function main() {
     const code = await runServeCli(process.argv.slice(3));
     process.exit(code);
   }
+  // `devx app ...`: install, open, update or uninstall DevX Desktop.
+  if (process.argv[2] === 'app') {
+    const { runAppCli } = await import('./app.js');
+    const code = await runAppCli(process.argv.slice(3));
+    process.exit(code);
+  }
 
   // DEVX_TRACE=1: the platform, the terminal and every frame land in ~/.devx/logs/trace.log.
   traceStartup({ argv: process.argv.slice(2, 4) });

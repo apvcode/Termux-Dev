@@ -1,0 +1,312 @@
+@font-face {
+  font-family: 'Inter';
+  src: url('/fonts/inter_variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Source Serif 4';
+  src: url('/fonts/source_serif_4_variable.ttf') format('truetype');
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Source Serif 4';
+  src: url('/fonts/source_serif_4_italic.ttf') format('truetype');
+  font-weight: 200 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-serif: 'Source Serif 4', Georgia, serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --devx-bg: #000000;
+  --devx-drawer: #1A1A1A;
+  --devx-card: #2A2A2A;
+  --devx-card-inner: #111111;
+  --devx-outline: #3A3A3A;
+  --devx-text: #F2F2F2;
+  --devx-text-secondary: #9A9A9A;
+  --devx-text-disabled: #5C5C5C;
+  --devx-accent: #FFFFFF;
+  --devx-on-accent: #000000;
+  --devx-success: #3FB950;
+  --devx-warning: #E3A008;
+  --devx-danger: #F0524F;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--devx-bg);
+  color: var(--devx-text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 22px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.devx-shell {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: var(--devx-bg);
+}
+
+.devx-drawer {
+  width: 272px;
+  min-width: 272px;
+  background: var(--devx-drawer);
+  border-right: 1px solid var(--devx-outline);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 12px;
+  gap: 12px;
+}
+
+.devx-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--devx-card-inner);
+  border: 1px solid var(--devx-outline);
+}
+
+.devx-mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: none;
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  color: var(--devx-text-secondary);
+  background: transparent;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.devx-mode-btn.active {
+  background: var(--devx-accent);
+  color: var(--devx-on-accent);
+}
+
+.devx-new-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--devx-outline);
+  background: var(--devx-card);
+  color: var(--devx-text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.devx-section-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--devx-text-secondary);
+  padding: 4px 6px 0;
+}
+
+.devx-session-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.devx-session-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--devx-text);
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+
+.devx-session-item:hover {
+  background: var(--devx-card-inner);
+  border-color: var(--devx-outline);
+}
+
+.devx-session-title {
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.devx-session-meta {
+  font-size: 12px;
+  color: var(--devx-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.devx-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--devx-bg);
+}
+
+.devx-topbar {
+  height: 54px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--devx-outline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.devx-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.devx-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--devx-card-inner);
+  border: 1px solid var(--devx-outline);
+  color: var(--devx-text-secondary);
+}
+
+.devx-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--devx-text-disabled);
+}
+
+.devx-dot.connected {
+  background: var(--devx-success);
+}
+
+.devx-dot.error {
+  background: var(--devx-danger);
+}
+
+.devx-theme-select {
+  background: var(--devx-card);
+  color: var(--devx-text);
+  border: 1px solid var(--devx-outline);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.devx-stage {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+}
+
+.devx-hero {
+  width: 100%;
+  max-width: 660px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.devx-greeting {
+  font-family: var(--font-serif);
+  font-size: 30px;
+  line-height: 38px;
+  font-weight: 400;
+  margin: 0;
+  color: var(--devx-text);
+}
+
+.devx-reply-sample {
+  font-family: var(--font-serif);
+  font-size: 17px;
+  line-height: 27px;
+  color: var(--devx-text-secondary);
+  margin: 0;
+}
+
+.devx-card {
+  background: var(--devx-card);
+  border: 1px solid var(--devx-outline);
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.devx-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.devx-stat {
+  background: var(--devx-card-inner);
+  border: 1px solid var(--devx-outline);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.devx-stat-label {
+  font-size: 12px;
+  color: var(--devx-text-secondary);
+}
+
+.devx-stat-value {
+  font-size: 15px;
+  font-weight: 500;
+  margin-top: 2px;
+}

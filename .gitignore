@@ -40,3 +40,11 @@ Thumbs.db
 
 # Build output (created by npm run build; npm publish and CI build it themselves)
 dist/
+
+# DevX Desktop build artifacts & dependencies
+desktop/node_modules/
+desktop/app/node_modules/
+desktop/app/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/binaries/
+desktop/src-tauri/resources/
