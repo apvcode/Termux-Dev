@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import fsSync from 'fs';
 import http from 'http';
 import net from 'net';
 import path from 'path';
@@ -6,6 +7,12 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { DEVX_VERSION } from '../core/types.js';
 import { plainLine } from '../core/plain-text.js';
 import { installCapabilities } from '../core/capabilities.js';
+import { customProviders } from '../core/custom-providers.js';
+import { ALL_PROVIDERS } from '../cli/providers.js';
+import { removeUserServer, saveUserServers, userMcpFile } from '../mcp/manager.js';
+import type { MCPServerConfig } from '../mcp/types.js';
+import { autostartOn, autostartPlan, disableAutostart, enableAutostart } from '../remote/autostart.js';
+import { CONFIG_PATH, patchGlobalConfig } from '../remote/config.js';
 import { ConfirmAnswer, ConfirmRequest, PeerChannel, PeerCtx, RemoteHost, WorkerFactory } from '../remote/host.js';
 import { RemoteStore } from '../remote/store.js';
 import { serveControl } from '../remote/control.js';
@@ -429,9 +436,118 @@ export class CoreServer {
         await this.host.enableRemote();
         return { handled: true, result: { running: true, port: this.host.directPort() } };
       }
+      case 'settings.get':
+        return { handled: true, result: { settings: this.readSanitizedSettings() } };
+      case 'settings.patch': {
+        const patch = params?.patch && typeof params.patch === 'object' ? params.patch : {};
+        await patchGlobalConfig((c) => {
+          if (typeof patch.language === 'string') c.language = patch.language;
+          if (typeof patch.theme === 'string') c.theme = patch.theme;
+          if (typeof patch.model === 'string') c.model = patch.model;
+          if (typeof patch.maxIterations === 'number' && Number.isFinite(patch.maxIterations) && patch.maxIterations >= 1) {
+            c.maxIterations = Math.round(patch.maxIterations);
+          }
+          if (typeof patch.maxContextTokens === 'number' && Number.isFinite(patch.maxContextTokens) && patch.maxContextTokens >= 0) {
+            c.maxContextTokens = Math.round(patch.maxContextTokens);
+          }
+          if (typeof patch.provider === 'string' && patch.provider.trim()) {
+            const pid = patch.provider.trim();
+            c.provider = pid;
+            const custom = customProviders(c)[pid];
+            const listed = ALL_PROVIDERS.find((p) => p.value === pid);
+            const nextBase = c.baseUrls?.[pid] || custom?.baseUrl || listed?.baseUrl;
+            if (nextBase) c.baseUrl = nextBase;
+            if (c.apiKeys?.[pid] !== undefined) c.apiKey = c.apiKeys[pid];
+          }
+        });
+        if (patch.remote && typeof patch.remote === 'object') {
+          let changed = false;
+          if (typeof patch.remote.name === 'string' && patch.remote.name.trim()) {
+            this.store.settings.name = plainLine(patch.remote.name, 40) || this.store.settings.name;
+            changed = true;
+          }
+          if (typeof patch.remote.relay === 'boolean') {
+            this.store.settings.relay = patch.remote.relay;
+            changed = true;
+          }
+          if (changed) this.store.saveSettings();
+        }
+        const settings = this.readSanitizedSettings();
+        this.host.broadcastLocal({ e: 'settings.updated', settings });
+        return { handled: true, result: { settings } };
+      }
+      case 'settings.autostart.get':
+        return { handled: true, result: { supported: !!autostartPlan(), enabled: autostartOn() } };
+      case 'settings.autostart.set':
+        if (params?.enabled) enableAutostart();
+        else disableAutostart();
+        return { handled: true, result: { enabled: autostartOn() } };
+      case 'mcp.list': {
+        const file = userMcpFile();
+        let raw: any = {};
+        try { raw = JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch {}
+        const map: Record<string, MCPServerConfig> = raw?.mcpServers && typeof raw.mcpServers === 'object' ? raw.mcpServers : {};
+        const servers = Object.entries(map).map(([name, cfg]) => ({
+          name,
+          command: cfg?.command,
+          args: Array.isArray(cfg?.args) ? cfg.args : undefined,
+          url: cfg?.url,
+          hasEnv: Boolean(cfg?.env && Object.keys(cfg.env).length > 0),
+        }));
+        return { handled: true, result: { servers } };
+      }
+      case 'mcp.add': {
+        const name = String(params?.name ?? '').trim();
+        if (!name) throw new Error('Give the MCP server a name.');
+        const url = typeof params?.url === 'string' ? params.url.trim() : '';
+        const command = typeof params?.command === 'string' ? params.command.trim() : '';
+        let cfg: MCPServerConfig;
+        if (url) {
+          let parsed: URL;
+          try { parsed = new URL(url); } catch { throw new Error('The MCP URL is not valid.'); }
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error('The MCP URL must start with http:// or https://');
+          }
+          cfg = { url: parsed.toString() };
+        } else if (command) {
+          const args = Array.isArray(params?.args) ? params.args.map(String).filter(Boolean) : undefined;
+          cfg = args && args.length > 0 ? { command, args } : { command };
+        } else {
+          throw new Error('Specify either command or url for the MCP server.');
+        }
+        saveUserServers({ [name]: cfg }, true);
+        this.host.broadcastLocal({ e: 'mcp.updated' });
+        return { handled: true, result: { added: true, name } };
+      }
+      case 'mcp.remove': {
+        const name = String(params?.name ?? '').trim();
+        const removed = name ? removeUserServer(name) : false;
+        if (removed) this.host.broadcastLocal({ e: 'mcp.updated' });
+        return { handled: true, result: { removed } };
+      }
       default:
         return { handled: false };
     }
+  }
+
+  private readSanitizedSettings() {
+    let cfg: any = {};
+    try { cfg = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')); } catch {}
+    return {
+      language: typeof cfg.language === 'string' ? cfg.language : 'en',
+      theme: typeof cfg.theme === 'string' ? cfg.theme : 'black',
+      provider: typeof cfg.provider === 'string' ? cfg.provider : '',
+      model: typeof cfg.model === 'string' ? cfg.model : '',
+      maxIterations: Number(cfg.maxIterations) || 50,
+      maxContextTokens: Number(cfg.maxContextTokens) || 0,
+      remote: {
+        enabled: this.host.isRemoteActive(),
+        name: this.store.settings.name,
+        port: this.store.settings.port,
+        relay: this.store.settings.relay,
+      },
+      autostart: autostartOn(),
+    };
   }
 
   private scheduleIdleCheck(): void {

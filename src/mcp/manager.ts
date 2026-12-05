@@ -109,7 +109,8 @@ function uniqueName(name: string, existing: Array<{ name: string }>): string {
   return out;
 }
 
-const stateFile = () => path.join(os.homedir(), '.devx', 'mcp-state.json');
+const devxRootDir = () => (process.env.DEVX_HOME ? path.resolve(process.env.DEVX_HOME) : path.join(os.homedir(), '.devx'));
+const stateFile = () => path.join(devxRootDir(), 'mcp-state.json');
 
 function readOverrides(): Record<string, boolean> {
   try {
@@ -150,7 +151,7 @@ function toolInfo(def: { name: string; description?: string; annotations?: any; 
   };
 }
 
-const userMcpFile = () => path.join(os.homedir(), '.devx', 'mcp.json');
+export const userMcpFile = () => process.env.DEVX_MCP_PATH || path.join(devxRootDir(), 'mcp.json');
 
 /**
  * The servers of Claude Code (`~/.claude.json`: the user's own and the ones of this folder and its parents).

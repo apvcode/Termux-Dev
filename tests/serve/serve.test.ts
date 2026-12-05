@@ -10,6 +10,7 @@ import type { LLMProvider } from '../../src/core/types.js';
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-serve-test-'));
 process.env.DEVX_SESSIONS_DIR = path.join(work, 'sessions');
 process.env.DEVX_CONFIG_PATH = path.join(work, 'config.json');
+process.env.DEVX_MCP_PATH = path.join(work, 'mcp.json');
 
 import { inProcessWorkerFactory } from '../../src/remote/host.js';
 import { controlPath } from '../../src/remote/control.js';
@@ -327,5 +328,44 @@ describe('CoreServer HTTP/WS auth, multi-client RPC, replay and lifecycle', () =
     expect(found).toBeDefined();
     expect(found.terminal).toBe(true);
     expect(found.open).toBe(true);
+  });
+
+  it('handles settings.* and mcp.* RPCs safely', async () => {
+    const devxDir = makeDevxDir();
+    const server = new CoreServer({
+      devxDir,
+      port: 0,
+      withRemote: false,
+      withControl: false,
+      workerFactory: inProcessWorkerFactory(() => echoProvider()),
+    });
+    const info = await server.start();
+    closers.push(() => server.stop());
+
+    const desktop = await CoreClient.connect({ info, clientType: 'desktop' });
+    closers.push(() => desktop!.close());
+
+    const initial = await desktop!.call('settings.get');
+    expect(initial.settings).toBeDefined();
+    expect((initial.settings as any).apiKey).toBeUndefined();
+
+    const patched = await desktop!.call('settings.patch', {
+      patch: { language: 'ru', theme: 'midnight', maxIterations: 75, remote: { name: 'My PC' } },
+    });
+    expect(patched.settings.language).toBe('ru');
+    expect(patched.settings.theme).toBe('midnight');
+    expect(patched.settings.maxIterations).toBe(75);
+    expect(patched.settings.remote.name).toBe('My PC');
+
+    await desktop!.call('mcp.add', { name: 'local-fs', command: 'npx', args: ['-y', '@example/fs'] });
+    await desktop!.call('mcp.add', { name: 'remote-docs', url: 'https://docs.example.invalid/mcp' });
+
+    const listed = await desktop!.call('mcp.list');
+    expect(listed.servers.map((s: any) => s.name).sort()).toEqual(['local-fs', 'remote-docs']);
+
+    const rem = await desktop!.call('mcp.remove', { name: 'local-fs' });
+    expect(rem.removed).toBe(true);
+    const listedAfter = await desktop!.call('mcp.list');
+    expect(listedAfter.servers.map((s: any) => s.name)).toEqual(['remote-docs']);
   });
 });

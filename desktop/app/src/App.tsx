@@ -6,6 +6,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSettings,
   IconTerminal2,
 } from '@tabler/icons-react';
 import {
@@ -15,19 +16,25 @@ import {
 } from './api/coreClient';
 import { AgentWorkspace } from './features/agent/AgentWorkspace';
 import { FolderPickerModal } from './features/agent/FolderPickerModal';
+import { SettingsModal } from './features/settings/SettingsModal';
+import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor } from './i18n';
 import { useAgentStore } from './stores/agentStore';
-import { applyTheme, getSavedTheme, THEME_LIST, ThemeId } from './styles/themes';
+import { applyTheme, getSavedTheme, PALETTES, THEME_LIST, ThemeId } from './styles/themes';
 
 type WorkspaceMode = 'chat' | 'agent';
 
 export function App() {
   const [theme, setTheme] = useState<ThemeId>(() => getSavedTheme());
+  const [lang, setLang] = useState<LangId>(() => getSavedLang());
   const [mode, setMode] = useState<WorkspaceMode>('agent');
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'detached' | 'error'>('connecting');
   const [connDetail, setConnDetail] = useState<string>('');
   const [status, setStatus] = useState<ServeStatus | null>(null);
   const [search, setSearch] = useState('');
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const s = stringsFor(lang);
 
   const clientRef = useRef<DesktopCoreClient | null>(null);
   const pendingCwdRef = useRef<string | null>(null);
@@ -107,6 +114,18 @@ export function App() {
       setConnDetail(detail ?? '');
       if (state === 'connected') {
         void refreshListAndStatus(client, '');
+        void client
+          .call<{ settings: { language?: string; theme?: string } }>('settings.get')
+          .then((res) => {
+            if (res?.settings?.language) {
+              const l = normalizeLang(res.settings.language);
+              setLang(l);
+              saveLang(l);
+            }
+            const t = res?.settings?.theme as ThemeId | undefined;
+            if (t && (t === 'system' || t in PALETTES)) setTheme(t);
+          })
+          .catch(() => {});
         if (pendingCwdRef.current) {
           const cwd = pendingCwdRef.current;
           pendingCwdRef.current = null;
@@ -117,6 +136,15 @@ export function App() {
     client.onEvent = (s, n, e) => applyEvent(s, n, e);
     client.onGlobal = (e) => {
       if (e?.e === 'sessions') void refreshListAndStatus(client);
+      if (e?.e === 'settings.updated' && e.settings) {
+        if (e.settings.language) {
+          const l = normalizeLang(e.settings.language);
+          setLang(l);
+          saveLang(l);
+        }
+        const t = e.settings.theme as ThemeId | undefined;
+        if (t && (t === 'system' || t in PALETTES)) setTheme(t);
+      }
     };
     void client.connect();
 
@@ -152,12 +180,12 @@ export function App() {
 
   const statusLabel =
     connState === 'connected'
-      ? `Ядро подключено · порт ${status?.port ?? '…'}`
+      ? `${s.coreConnected} · ${status?.port ?? '…'}`
       : connState === 'connecting'
-        ? 'Подключение к ядру…'
+        ? s.coreConnecting
         : connState === 'detached'
-          ? 'Предпросмотр UI'
-          : 'Ядро не подключено';
+          ? s.coreDetached
+          : s.coreDisconnected;
 
   const statusDotClass = (s: SessionListItem) => {
     if (s.running) return 'running';
@@ -177,7 +205,7 @@ export function App() {
             onClick={() => setMode('chat')}
           >
             <IconMessageCircle size={16} stroke={1.8} />
-            Чат
+            {s.chatMode}
           </button>
           <button
             type="button"
@@ -185,7 +213,7 @@ export function App() {
             onClick={() => setMode('agent')}
           >
             <IconTerminal2 size={16} stroke={1.8} />
-            Агент
+            {s.agentMode}
           </button>
         </div>
 
@@ -199,21 +227,21 @@ export function App() {
           }}
         >
           <IconPlus size={16} stroke={1.8} />
-          {mode === 'chat' ? 'Новый чат' : 'Новая сессия агента'}
+          {mode === 'chat' ? s.newChat : s.newAgentSession}
         </button>
 
         <div className="devx-search-box">
           <IconSearch size={14} color="var(--devx-text-secondary)" />
           <input
             type="text"
-            placeholder="Поиск сессий…"
+            placeholder={s.searchSessions}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
 
         <div className="devx-section-label">
-          {mode === 'chat' ? 'Недавние чаты' : 'Сессии агента'}
+          {mode === 'chat' ? s.recentChats : s.agentSessions}
         </div>
 
         <div className="devx-session-list">
@@ -222,28 +250,37 @@ export function App() {
               {connState === 'connected' ? 'Пока нет сохранённых сессий' : 'Появятся после подключения к ядру'}
             </div>
           ) : (
-            sessions.map((s) => {
-              const dot = statusDotClass(s);
+            sessions.map((item) => {
+              const dot = statusDotClass(item);
               return (
                 <button
-                  key={s.id}
+                  key={item.id}
                   type="button"
-                  className={`devx-session-item ${activeSessionId === s.id ? 'active' : ''}`}
-                  onClick={() => void openSession({ id: s.id })}
+                  className={`devx-session-item ${activeSessionId === item.id ? 'active' : ''}`}
+                  onClick={() => void openSession({ id: item.id })}
                 >
                   <span className="devx-session-row">
                     {dot && <span className={`devx-sess-dot ${dot}`} />}
-                    <span className="devx-session-title">{s.title || 'Без названия'}</span>
+                    <span className="devx-session-title">{item.title || 'Без названия'}</span>
                   </span>
                   <span className="devx-session-meta">
-                    {s.terminal ? 'терминал · ' : ''}
-                    {s.cwd || 'без папки'}
+                    {item.terminal ? 'терминал · ' : ''}
+                    {item.cwd || 'без папки'}
                   </span>
                 </button>
               );
             })
           )}
         </div>
+
+        <button
+          type="button"
+          className="devx-drawer-footer-btn"
+          onClick={() => setSettingsOpen(true)}
+        >
+          <IconSettings size={16} stroke={1.8} />
+          <span>{s.settings}</span>
+        </button>
       </aside>
 
       <main className="devx-main">
@@ -318,7 +355,7 @@ export function App() {
                     onClick={() => setFolderPickerOpen(true)}
                   >
                     <IconFolderPlus size={16} />
-                    Выбрать папку проекта
+                    {s.chooseFolder}
                   </button>
                 </div>
               )}
@@ -362,6 +399,22 @@ export function App() {
             setFolderPickerOpen(false);
             void openSession({ cwd });
           }}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsModal
+          client={clientRef.current}
+          connected={connState === 'connected'}
+          theme={theme}
+          lang={lang}
+          onThemeChange={setTheme}
+          onLangChange={(next) => {
+            setLang(next);
+            saveLang(next);
+          }}
+          onProvidersChanged={setProviders}
+          onClose={() => setSettingsOpen(false)}
         />
       )}
     </div>

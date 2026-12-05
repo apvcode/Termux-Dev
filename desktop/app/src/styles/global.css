@@ -1096,3 +1096,164 @@ body,
   0%, 100% { opacity: 0.35; }
   50% { opacity: 1; }
 }
+
+/* Settings Modal & Drawer Footer */
+.devx-drawer-footer-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--devx-outline);
+  background: var(--devx-card-inner);
+  color: var(--devx-text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.devx-drawer-footer-btn:hover {
+  background: var(--devx-card);
+}
+
+.devx-settings-modal {
+  max-width: 720px;
+  height: 82vh;
+}
+
+.devx-settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--devx-outline);
+  padding-bottom: 10px;
+}
+
+.devx-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--devx-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.devx-tab-btn.active {
+  background: var(--devx-card);
+  border-color: var(--devx-outline);
+  color: var(--devx-text);
+}
+
+.devx-settings-body {
+  flex: 1;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.devx-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.devx-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.devx-theme-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--devx-outline);
+  background: var(--devx-card-inner);
+  color: var(--devx-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.devx-theme-tile.active {
+  border-color: var(--devx-accent);
+  background: var(--devx-card);
+}
+
+.devx-theme-swatch {
+  height: 44px;
+  border-radius: 8px;
+  border: 1px solid;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8px;
+}
+
+.devx-swatch-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+}
+
+.devx-swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.devx-theme-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.devx-settings-row-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--devx-outline);
+  background: var(--devx-card-inner);
+}
+
+.devx-settings-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.devx-inline-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.devx-avail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.devx-lang-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
