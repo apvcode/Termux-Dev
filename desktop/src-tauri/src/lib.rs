@@ -33,7 +33,8 @@ fn dispatch_cli_args(app: &tauri::AppHandle, args: &[String]) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg_attr(debug_assertions, allow(unused_mut))]
+    let mut builder = tauri::Builder::default()
         .manage(CoreState::new())
         .manage(TrayActive(AtomicBool::new(false)))
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -48,8 +49,14 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
-        ))
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        ));
+
+    #[cfg(not(debug_assertions))]
+    {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+
+    builder
         .setup(|app| {
             let has_tray = tray::setup_tray(app.handle());
             app.state::<TrayActive>().0.store(has_tray, Ordering::Relaxed);
