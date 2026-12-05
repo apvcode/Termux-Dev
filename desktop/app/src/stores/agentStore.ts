@@ -1,0 +1,367 @@
+import { create } from 'zustand';
+import type { SessionListItem } from '../api/coreClient';
+
+export interface SessionState {
+  id: string;
+  title: string;
+  cwd: string;
+  running: boolean;
+  plan: boolean;
+  yolo: boolean;
+  extra: boolean;
+  model: string;
+  provider?: string;
+  effort: {
+    supported: boolean;
+    levels: string[];
+    level: string | null;
+    alwaysOn: boolean;
+  };
+  cost: number;
+  costEstimated: boolean;
+  ctx: { used: number; limit: number };
+  trusted: boolean;
+  mcpPending: number;
+  queued: number;
+  terminal?: boolean;
+}
+
+export type FeedItem =
+  | { k: 'user'; text: string; files?: string[]; images?: number; at?: number }
+  | { k: 'thought'; text: string; sec?: string }
+  | { k: 'assistant'; text: string }
+  | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null }
+  | { k: 'compact'; text: string }
+  | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string }
+  | { k: 'note'; text: string }
+  | { k: 'system'; text: string }
+  | { k: 'error'; text: string; fatal?: boolean };
+
+export interface PermEvent {
+  id: string;
+  title: string;
+  lines: string[];
+  notes: string[];
+  danger: boolean;
+  offer: { session?: boolean; always?: boolean };
+  timeoutMs: number;
+  deadline: number | null;
+}
+
+export interface AskQuestion {
+  id?: string;
+  question: string;
+  options: string[];
+  allowCustom?: boolean;
+}
+
+export interface AskEvent {
+  id: string;
+  questions: AskQuestion[];
+}
+
+export interface PlanEvent {
+  id: string;
+  summary: string;
+  files: string[];
+  steps: string[];
+}
+
+export interface SlashCommand {
+  cmd: string;
+  desc: string;
+  custom?: boolean;
+}
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasKey: boolean;
+  custom: boolean;
+  current: boolean;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  context: number | null;
+  viaAnthropic?: boolean;
+}
+
+interface AgentStoreState {
+  sessions: SessionListItem[];
+  activeSessionId: string | null;
+  sessionState: SessionState | null;
+  items: FeedItem[];
+  liveText: string;
+  liveReasoning: string;
+  liveTools: Array<{ id: string; name: string; args: string; desc?: string }>;
+  pendingPerm: PermEvent | null;
+  pendingAsk: AskEvent | null;
+  pendingPlan: PlanEvent | null;
+  commands: SlashCommand[];
+  providers: ProviderInfo[];
+  models: ModelInfo[];
+  seq: number;
+  loadingSession: boolean;
+  errorBanner: string | null;
+
+  setSessions: (sessions: SessionListItem[]) => void;
+  setLoadingSession: (loading: boolean) => void;
+  setErrorBanner: (msg: string | null) => void;
+  setCommands: (commands: SlashCommand[]) => void;
+  setProviders: (providers: ProviderInfo[]) => void;
+  setModels: (models: ModelInfo[]) => void;
+  loadSnapshot: (sessionId: string, snap: any, seq: number) => void;
+  applyEvent: (sessionId: string, n: number, ev: any) => void;
+  clearSession: () => void;
+}
+
+export const useAgentStore = create<AgentStoreState>((set, get) => ({
+  sessions: [],
+  activeSessionId: null,
+  sessionState: null,
+  items: [],
+  liveText: '',
+  liveReasoning: '',
+  liveTools: [],
+  pendingPerm: null,
+  pendingAsk: null,
+  pendingPlan: null,
+  commands: [],
+  providers: [],
+  models: [],
+  seq: 0,
+  loadingSession: false,
+  errorBanner: null,
+
+  setSessions: (sessions) => set({ sessions }),
+  setLoadingSession: (loadingSession) => set({ loadingSession }),
+  setErrorBanner: (errorBanner) => set({ errorBanner }),
+  setCommands: (commands) => set({ commands }),
+  setProviders: (providers) => set({ providers }),
+  setModels: (models) => set({ models }),
+
+  clearSession: () =>
+    set({
+      activeSessionId: null,
+      sessionState: null,
+      items: [],
+      liveText: '',
+      liveReasoning: '',
+      liveTools: [],
+      pendingPerm: null,
+      pendingAsk: null,
+      pendingPlan: null,
+      commands: [],
+      seq: 0,
+      loadingSession: false,
+      errorBanner: null,
+    }),
+
+  loadSnapshot: (sessionId, snap, seq) => {
+    const baseItems: FeedItem[] = Array.isArray(snap?.items) ? [...snap.items] : [];
+    const live = snap?.live ?? null;
+    const liveTools: Array<{ id: string; name: string; args: string; desc?: string }> = Array.isArray(live?.tools)
+      ? live.tools
+      : [];
+    for (const t of liveTools) {
+      if (!baseItems.some((it) => it.k === 'tool' && it.id === t.id)) {
+        baseItems.push({ k: 'tool', id: t.id, name: t.name, args: t.args ?? '', desc: t.desc, result: null });
+      }
+    }
+    set({
+      activeSessionId: sessionId,
+      sessionState: snap?.state ?? null,
+      items: baseItems,
+      liveText: typeof live?.text === 'string' ? live.text : '',
+      liveReasoning: typeof live?.reasoning === 'string' ? live.reasoning : '',
+      liveTools,
+      pendingPerm: live?.perm ?? null,
+      pendingAsk: live?.ask ?? null,
+      pendingPlan: live?.plan ?? null,
+      seq: Number(seq ?? snap?.seq ?? 0),
+      loadingSession: false,
+      errorBanner: null,
+    });
+  },
+
+  applyEvent: (sessionId, n, ev) => {
+    const state = get();
+    if (!state.activeSessionId || state.activeSessionId !== sessionId) return;
+    if (n > 0 && n <= state.seq && ev?.e !== 'reset') return;
+
+    const kind = String(ev?.e ?? '');
+    const items = [...state.items];
+    let liveText = state.liveText;
+    let liveReasoning = state.liveReasoning;
+    let liveTools = [...state.liveTools];
+    let sessionState = state.sessionState;
+    let pendingPerm = state.pendingPerm;
+    let pendingAsk = state.pendingAsk;
+    let pendingPlan = state.pendingPlan;
+    let activeSessionId = state.activeSessionId;
+    let errorBanner = state.errorBanner;
+    let nextSeq = n > state.seq ? n : state.seq;
+
+    const flushTextAndReasoning = () => {
+      if (liveReasoning.trim()) {
+        items.push({ k: 'thought', text: liveReasoning });
+        liveReasoning = '';
+      }
+      if (liveText.trim()) {
+        items.push({ k: 'assistant', text: liveText });
+        liveText = '';
+      }
+    };
+
+    switch (kind) {
+      case 'turn_start':
+        liveText = '';
+        liveReasoning = '';
+        liveTools = [];
+        errorBanner = null;
+        if (sessionState) sessionState = { ...sessionState, running: true };
+        break;
+      case 'user':
+        items.push({
+          k: 'user',
+          text: String(ev.text ?? ''),
+          files: Array.isArray(ev.files) ? ev.files : [],
+          images: Number(ev.images ?? 0),
+          at: ev.at,
+        });
+        break;
+      case 'queued':
+        items.push({ k: 'note', text: `В очереди (#${ev.n ?? 1}): ${String(ev.text ?? '')}` });
+        break;
+      case 'queued_taken':
+        items.push({ k: 'user', text: String(ev.text ?? '') });
+        break;
+      case 'reasoning':
+        liveReasoning += String(ev.d ?? '');
+        break;
+      case 'text':
+        liveText += String(ev.d ?? '');
+        break;
+      case 'tool_start': {
+        flushTextAndReasoning();
+        const toolEntry = {
+          id: String(ev.id ?? ''),
+          name: String(ev.name ?? 'tool'),
+          args: String(ev.args ?? ''),
+          desc: typeof ev.desc === 'string' ? ev.desc : undefined,
+        };
+        liveTools.push(toolEntry);
+        items.push({ k: 'tool', ...toolEntry, result: null });
+        break;
+      }
+      case 'tool_end': {
+        const id = String(ev.id ?? '');
+        liveTools = liveTools.filter((t) => t.id !== id);
+        const idx = items.findIndex((it) => it.k === 'tool' && it.id === id);
+        if (idx >= 0) {
+          const prev = items[idx] as Extract<FeedItem, { k: 'tool' }>;
+          items[idx] = { ...prev, result: String(ev.result ?? '') };
+        } else {
+          items.push({
+            k: 'tool',
+            id,
+            name: String(ev.name ?? 'tool'),
+            args: '',
+            result: String(ev.result ?? ''),
+          });
+        }
+        break;
+      }
+      case 'media':
+        items.push({
+          k: 'media',
+          id: String(ev.id ?? ''),
+          name: String(ev.name ?? 'file'),
+          mime: String(ev.mime ?? 'application/octet-stream'),
+          size: Number(ev.size ?? 0),
+          by: ev.by,
+        });
+        break;
+      case 'state':
+        sessionState = ev as SessionState;
+        if (ev.id && ev.id !== activeSessionId) activeSessionId = String(ev.id);
+        break;
+      case 'title':
+        if (sessionState) sessionState = { ...sessionState, title: String(ev.title ?? sessionState.title) };
+        break;
+      case 'perm':
+        pendingPerm = ev as PermEvent;
+        break;
+      case 'perm_done':
+        if (!pendingPerm || pendingPerm.id === ev.id) pendingPerm = null;
+        break;
+      case 'ask':
+        pendingAsk = ev as AskEvent;
+        break;
+      case 'ask_done':
+        if (!pendingAsk || pendingAsk.id === ev.id) pendingAsk = null;
+        break;
+      case 'plan':
+        pendingPlan = ev as PlanEvent;
+        break;
+      case 'plan_done':
+        if (!pendingPlan || pendingPlan.id === ev.id) pendingPlan = null;
+        break;
+      case 'compact':
+        flushTextAndReasoning();
+        items.push({ k: 'compact', text: String(ev.summary ?? ev.text ?? 'Контекст сжат') });
+        break;
+      case 'undone':
+        items.push({ k: 'system', text: 'Выполнен откат последнего шага (/undo).' });
+        break;
+      case 'reset':
+        items.length = 0;
+        liveText = '';
+        liveReasoning = '';
+        liveTools = [];
+        pendingPerm = null;
+        pendingAsk = null;
+        pendingPlan = null;
+        nextSeq = 0;
+        if (ev.id) activeSessionId = String(ev.id);
+        break;
+      case 'note':
+        items.push({ k: 'note', text: String(ev.text ?? '') });
+        break;
+      case 'system':
+        items.push({ k: 'system', text: String(ev.text ?? '') });
+        break;
+      case 'error':
+        items.push({ k: 'error', text: String(ev.text ?? 'Ошибка'), fatal: !!ev.fatal });
+        break;
+      case 'turn_end':
+        flushTextAndReasoning();
+        liveTools = [];
+        if (sessionState) sessionState = { ...sessionState, running: false };
+        break;
+      case 'gone':
+        if (sessionState) sessionState = { ...sessionState, running: false };
+        errorBanner = 'Сессия была закрыта на сервере.';
+        break;
+      default:
+        break;
+    }
+
+    set({
+      activeSessionId,
+      sessionState,
+      items,
+      liveText,
+      liveReasoning,
+      liveTools,
+      pendingPerm,
+      pendingAsk,
+      pendingPlan,
+      seq: nextSeq,
+      errorBanner,
+    });
+  },
+}));
