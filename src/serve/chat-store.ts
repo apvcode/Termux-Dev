@@ -14,7 +14,7 @@ export interface ChatRecord {
   kind: 'chat';
   title: string;
   titleFinal: boolean;
-  spaceKind: 'project' | null;
+  spaceKind: 'project' | 'ideas' | 'study' | null;
   spaceId: string | null;
   spaceName: string | null;
   model: ModelRef | null;
@@ -488,12 +488,18 @@ export class ChatStore {
   createChat(input: {
     title?: string;
     projectId?: string | null;
+    spaceKind?: 'project' | 'ideas' | 'study' | null;
+    spaceId?: string | null;
+    spaceName?: string | null;
     model?: ModelRef | null;
     temporary?: boolean;
   } = {}): ChatRecord {
     const now = Date.now();
     const project = input.projectId ? this.getProject(input.projectId) : null;
     const rawTitle = (input.title ?? '').trim();
+    const spaceKind = project ? 'project' : input.spaceKind ?? null;
+    const spaceId = project ? project.id : input.spaceId ?? null;
+    const spaceName = project ? project.name : input.spaceName ?? null;
     const chat: ChatRecord = {
       schemaVersion: 1,
       type: 'Chat',
@@ -501,9 +507,9 @@ export class ChatStore {
       kind: 'chat',
       title: rawTitle ? rawTitle.slice(0, 200) : 'Новый чат',
       titleFinal: Boolean(rawTitle),
-      spaceKind: project ? 'project' : null,
-      spaceId: project ? project.id : null,
-      spaceName: project ? project.name : null,
+      spaceKind,
+      spaceId,
+      spaceName,
       model: input.model ?? project?.defaultModel ?? null,
       selectedChildren: {},
       pinned: false,

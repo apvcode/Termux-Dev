@@ -17,9 +17,51 @@ import {
   MessageRecord,
   newId,
 } from './chat-store.js';
+import type { NotebookStore } from './notebook-store.js';
+
+export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?: string): any {
+  let raw: any = {};
+  try {
+    raw = JSON.parse(fs.readFileSync(CONFIG_PATH(), 'utf8'));
+  } catch {
+    raw = {};
+  }
+  const config: any = { ...raw };
+  config.apiKeys = { ...(config.apiKeys || {}) };
+  config.baseUrls = { ...(config.baseUrls || {}) };
+  if (config.provider && config.apiKey) {
+    config.apiKeys[config.provider] = config.apiKey;
+  }
+  if (config.provider && config.baseUrl) {
+    config.baseUrls[config.provider] = config.baseUrl;
+  }
+
+  const pid = overrideProvider || config.provider || '';
+  const model = overrideModel || config.model || '';
+  const next = pid && model ? forProvider(config, pid, model) : { ...config };
+  if (pid) {
+    next.provider = pid;
+    if (!next.baseUrl) {
+      const custom = customProviders(config)[pid];
+      const listed = ALL_PROVIDERS.find((p) => p.value === pid);
+      next.baseUrl = config.baseUrls?.[pid] || custom?.baseUrl || listed?.baseUrl || next.baseUrl;
+    }
+    if (config.apiKeys?.[pid] !== undefined) {
+      next.apiKey = config.apiKeys[pid];
+    }
+  }
+  if (model) {
+    next.model = model;
+    const own = config.contextLimits?.[model];
+    const info = getModelContextInfo(model);
+    next.maxContextTokens = typeof own === 'number' && own >= 1024 ? own : info.limit;
+  }
+  return next;
+}
 
 export interface ChatEngineOptions {
   store: ChatStore;
+  notebookStore?: NotebookStore;
   broadcast: (event: any) => void;
   providerFactory?: (config: any) => LLMProvider;
   log?: (line: string) => void;
@@ -103,6 +145,7 @@ function toolLabel(name: string, args: any): string {
 
 export class ChatEngine {
   private store: ChatStore;
+  private notebookStore?: NotebookStore;
   private broadcast: (event: any) => void;
   private providerFactory: (config: any) => LLMProvider;
   private log: (line: string) => void;
@@ -112,61 +155,35 @@ export class ChatEngine {
 
   constructor(opts: ChatEngineOptions) {
     this.store = opts.store;
+    this.notebookStore = opts.notebookStore;
     this.broadcast = opts.broadcast;
     this.providerFactory = opts.providerFactory ?? ((cfg) => createProvider(cfg));
     this.log = opts.log ?? (() => {});
   }
 
   private loadRuntimeConfig(overrideProvider?: string, overrideModel?: string): any {
-    let raw: any = {};
-    try {
-      raw = JSON.parse(fs.readFileSync(CONFIG_PATH(), 'utf8'));
-    } catch {
-      raw = {};
-    }
-    const config: any = { ...raw };
-    config.apiKeys = { ...(config.apiKeys || {}) };
-    config.baseUrls = { ...(config.baseUrls || {}) };
-    if (config.provider && config.apiKey) {
-      config.apiKeys[config.provider] = config.apiKey;
-    }
-    if (config.provider && config.baseUrl) {
-      config.baseUrls[config.provider] = config.baseUrl;
-    }
-
-    const pid = overrideProvider || config.provider || '';
-    const model = overrideModel || config.model || '';
-    let next = pid && model ? forProvider(config, pid, model) : { ...config };
-    if (pid) {
-      next.provider = pid;
-      if (!next.baseUrl) {
-        const custom = customProviders(config)[pid];
-        const listed = ALL_PROVIDERS.find((p) => p.value === pid);
-        next.baseUrl = config.baseUrls?.[pid] || custom?.baseUrl || listed?.baseUrl || next.baseUrl;
-      }
-      if (config.apiKeys?.[pid] !== undefined) {
-        next.apiKey = config.apiKeys[pid];
-      }
-    }
-    if (model) {
-      next.model = model;
-      const own = config.contextLimits?.[model];
-      const info = getModelContextInfo(model);
-      next.maxContextTokens =
-        typeof own === 'number' && own >= 1024 ? own : info.limit;
-    }
-    return next;
+    return loadServeRuntimeConfig(overrideProvider, overrideModel);
   }
 
-  private buildSystemPrompt(projectInstructions?: string): string {
+  private buildSystemPrompt(opts: {
+    projectInstructions?: string;
+    notebookInstructions?: string;
+    notebookSources?: string;
+  }): string {
     const base = [
       'You are DevX, a helpful, accurate, and thoughtful AI assistant running in chat mode.',
       'Format answers clearly using Markdown. Use ```mermaid code blocks when diagrams help explain a concept or workflow.',
       'If you need clarifying choices from the user before giving a tailored answer, you may call the ask_questions tool.',
       'In chat mode you do not have access to local filesystem or shell tools—do not claim to read or modify local workspace files unless attached in the conversation.',
     ];
-    if (projectInstructions && projectInstructions.trim()) {
-      base.push('', '## Project Instructions', projectInstructions.trim());
+    if (opts.projectInstructions && opts.projectInstructions.trim()) {
+      base.push('', '## Project Instructions', opts.projectInstructions.trim());
+    }
+    if (opts.notebookInstructions && opts.notebookInstructions.trim()) {
+      base.push('', '## Notebook Instructions', opts.notebookInstructions.trim());
+    }
+    if (opts.notebookSources && opts.notebookSources.trim()) {
+      base.push('', '## Notebook Sources (Enabled)', opts.notebookSources.trim());
     }
     return base.join('\n');
   }
@@ -440,12 +457,30 @@ export class ChatEngine {
       return;
     }
 
-    const project = data.chat.spaceId ? this.store.getProject(data.chat.spaceId) : null;
-    const systemPrompt = this.buildSystemPrompt(project?.instructions);
+    const isNotebook =
+      (data.chat.spaceKind === 'study' || data.chat.spaceKind === 'ideas') &&
+      Boolean(data.chat.spaceId) &&
+      Boolean(this.notebookStore);
+    const project =
+      !isNotebook && data.chat.spaceId ? this.store.getProject(data.chat.spaceId) : null;
+    const notebook =
+      isNotebook && data.chat.spaceId ? this.notebookStore!.getNotebook(data.chat.spaceId) : null;
+    const notebookSources =
+      notebook && this.notebookStore
+        ? this.notebookStore.collectEnabledSourcesContext(notebook.id)
+        : '';
+
+    const systemPrompt = this.buildSystemPrompt({
+      projectInstructions: project?.instructions,
+      notebookInstructions: notebook?.instructions,
+      notebookSources,
+    });
     const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
 
-    const selectedProvider = opts.provider ?? data.chat.model?.provider ?? project?.defaultModel?.provider;
-    const selectedModel = opts.model ?? data.chat.model?.model ?? project?.defaultModel?.model;
+    const selectedProvider =
+      opts.provider ?? data.chat.model?.provider ?? project?.defaultModel?.provider ?? notebook?.defaultModel?.provider;
+    const selectedModel =
+      opts.model ?? data.chat.model?.model ?? project?.defaultModel?.model ?? notebook?.defaultModel?.model;
 
     const tools: ToolDefinition[] = [askQuestionsTool.definition];
     if (opts.webSearch) {

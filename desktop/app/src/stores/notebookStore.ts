@@ -1,0 +1,128 @@
+import { create } from 'zustand';
+import type { ModelRef } from './chatStore';
+
+export type NotebookKind = 'study' | 'ideas';
+export type SrsRating = 'again' | 'hard' | 'good' | 'easy';
+
+export interface NotebookRecord {
+  id: string;
+  kind: NotebookKind;
+  name: string;
+  description: string;
+  instructions: string;
+  goal: string;
+  look: { icon: string; color: string };
+  defaultModel: ModelRef | null;
+  cheatsheet: string;
+  pinned: boolean;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NotebookListItem extends NotebookRecord {
+  sourceCount: number;
+  cardCount: number;
+  dueCount: number;
+}
+
+export interface SourceRecord {
+  id: string;
+  spaceKind: NotebookKind;
+  spaceId: string;
+  kind: 'text' | 'web' | 'file' | 'image' | 'pdf';
+  title: string;
+  mime: string;
+  size: number;
+  url: string | null;
+  blobHash: string | null;
+  enabled: boolean;
+  summary: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FlashcardSrs {
+  algorithm: 'sm2';
+  dueAt: number;
+  intervalDays: number;
+  easeFactor: number;
+  reps: number;
+  lapses: number;
+  lastReviewedAt: number | null;
+  lastRating: SrsRating | null;
+}
+
+export interface FlashcardRecord {
+  id: string;
+  notebookId: string;
+  front: string;
+  back: string;
+  topic: string;
+  srs: FlashcardSrs;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ConceptNode {
+  id: string;
+  name: string;
+  note: string;
+}
+
+export interface ConceptLink {
+  fromId: string;
+  toId: string;
+  label: string;
+}
+
+export interface ConceptMapRecord {
+  id: string;
+  notebookId: string;
+  concepts: ConceptNode[];
+  links: ConceptLink[];
+  updatedAt: number;
+}
+
+export interface NotebookFullData {
+  notebook: NotebookRecord;
+  sources: SourceRecord[];
+  cards: FlashcardRecord[];
+  conceptMap: ConceptMapRecord;
+  dueCount: number;
+}
+
+interface NotebookStoreState {
+  notebooks: NotebookListItem[];
+  activeNotebookId: string | null;
+  activeData: NotebookFullData | null;
+  loading: boolean;
+  error: string | null;
+
+  setNotebooks: (notebooks: NotebookListItem[]) => void;
+  setActiveData: (data: NotebookFullData | null) => void;
+  clearActiveNotebook: () => void;
+  setLoading: (loading: boolean) => void;
+  setError: (error: string | null) => void;
+}
+
+export const useNotebookStore = create<NotebookStoreState>((set) => ({
+  notebooks: [],
+  activeNotebookId: null,
+  activeData: null,
+  loading: false,
+  error: null,
+
+  setNotebooks: (notebooks) => set({ notebooks }),
+  setActiveData: (activeData) =>
+    set({
+      activeData,
+      activeNotebookId: activeData ? activeData.notebook.id : null,
+      loading: false,
+      error: null,
+    }),
+  clearActiveNotebook: () =>
+    set({ activeNotebookId: null, activeData: null, loading: false, error: null }),
+  setLoading: (loading) => set({ loading }),
+  setError: (error) => set({ error }),
+}));

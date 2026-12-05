@@ -26,6 +26,7 @@ import { FolderPickerModal } from './features/agent/FolderPickerModal';
 import { DraftAttachment, filesToDraftAttachments } from './features/chat/attachments';
 import { ChatWorkspace } from './features/chat/ChatWorkspace';
 import { ProjectModal } from './features/chat/ProjectModal';
+import { NotebooksView } from './features/notebooks/NotebooksView';
 import { SettingsSectionId, SettingsView } from './features/settings/SettingsView';
 import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor } from './i18n';
 import { useAgentStore } from './stores/agentStore';
@@ -35,6 +36,11 @@ import {
   ProjectRecord,
   useChatStore,
 } from './stores/chatStore';
+import {
+  NotebookFullData,
+  NotebookListItem,
+  useNotebookStore,
+} from './stores/notebookStore';
 import { applyTheme, getSavedTheme, PALETTES, ThemeId } from './styles/themes';
 
 type WorkspaceMode = 'chat' | 'agent';
@@ -95,6 +101,9 @@ export function App() {
   const clearActiveChat = useChatStore((st) => st.clearActiveChat);
   const applyChatEvent = useChatStore((st) => st.applyChatEvent);
 
+  const setNotebooks = useNotebookStore((st) => st.setNotebooks);
+  const setActiveNotebookData = useNotebookStore((st) => st.setActiveData);
+
   const s = stringsFor(lang);
 
   useEffect(() => {
@@ -109,18 +118,38 @@ export function App() {
   const refreshChatLists = useCallback(
     async (client: DesktopCoreClient, q = search, projId = activeProjectId) => {
       try {
-        const [chatRes, projRes] = await Promise.all([
+        const [chatRes, projRes, nbRes] = await Promise.all([
           client.call<{ chats: ChatListItem[] }>('chat.list', {
             ...(q.trim() ? { search: q.trim() } : {}),
             ...(projId !== null ? { projectId: projId } : {}),
           }),
           client.call<{ projects: ProjectRecord[] }>('project.list', {}),
+          client.call<{ notebooks: NotebookListItem[] }>('notebook.list', {}).catch(() => ({ notebooks: [] })),
         ]);
         setChats(chatRes.chats ?? []);
         setProjects(projRes.projects ?? []);
+        setNotebooks(nbRes.notebooks ?? []);
       } catch {}
     },
-    [activeProjectId, search, setChats, setProjects],
+    [activeProjectId, search, setChats, setNotebooks, setProjects],
+  );
+
+  const startNotebookChat = useCallback(
+    async (notebookId: string) => {
+      const client = clientRef.current;
+      if (!client) return;
+      try {
+        const res = await client.call<{ chat: { id: string } }>('chat.create', { notebookId });
+        const payload = await client.call<ChatFullPayload>('chat.get', { chatId: res.chat.id });
+        loadChatPayload(payload);
+        setMode('chat');
+        setScreen('workspace');
+        void refreshChatLists(client);
+      } catch (err: any) {
+        setChatErrorBanner(err?.message || 'Не удалось создать чат с источниками');
+      }
+    },
+    [loadChatPayload, refreshChatLists, setChatErrorBanner],
   );
 
   const openChat = useCallback(
@@ -253,8 +282,14 @@ export function App() {
           .then((payload) => loadChatPayload(payload))
           .catch(() => {});
       }
-      if (e?.e === 'chat.list.updated' || e?.e === 'project.list.updated') {
+      if (e?.e === 'chat.list.updated' || e?.e === 'project.list.updated' || e?.e === 'notebook.list.updated') {
         void refreshChatLists(client);
+      }
+      if (e?.e === 'notebook.updated' && e.notebookId && useNotebookStore.getState().activeNotebookId === e.notebookId) {
+        void client
+          .call<NotebookFullData>('notebook.get', { notebookId: e.notebookId })
+          .then((data) => setActiveNotebookData(data))
+          .catch(() => {});
       }
       if (e?.e === 'settings.updated' && e.settings) {
         if (e.settings.language) {
@@ -763,16 +798,21 @@ export function App() {
               </div>
             )}
           </section>
-        ) : screen === 'notebooks' || screen === 'library' ? (
+        ) : screen === 'notebooks' ? (
+          <NotebooksView
+            client={clientRef.current}
+            connected={connState === 'connected'}
+            onRefreshList={() => {
+              if (clientRef.current) void refreshChatLists(clientRef.current);
+            }}
+            onStartNotebookChat={(notebookId) => void startNotebookChat(notebookId)}
+          />
+        ) : screen === 'library' ? (
           <section className="devx-home-stage">
             <div className="devx-home-center">
-              <h1 className="devx-home-greeting">
-                {screen === 'notebooks' ? 'Блокноты' : 'Библиотека'}
-              </h1>
+              <h1 className="devx-home-greeting">Библиотека</h1>
               <p className="devx-home-sub">
-                {screen === 'notebooks'
-                  ? 'Блокноты, источники, карточки и карта понятий появятся на Этапе 5b.'
-                  : 'Общая библиотека файлов, память, навыки и характер появятся на Этапе 5c.'}
+                Общая библиотека файлов, память, навыки и характер появятся на Этапе 5c.
               </p>
               <button type="button" className="devx-ghost-pill" onClick={() => setScreen('workspace')}>
                 Вернуться к диалогу

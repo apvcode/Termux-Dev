@@ -8,6 +8,8 @@ import type { LLMProvider } from '../core/types.js';
 import { DEVX_VERSION } from '../core/types.js';
 import { ChatEngine } from './chat-engine.js';
 import { ChatStore } from './chat-store.js';
+import { NotebookAI } from './notebook-ai.js';
+import { NotebookStore } from './notebook-store.js';
 import { plainLine } from '../core/plain-text.js';
 import { installCapabilities } from '../core/capabilities.js';
 import { customProviders } from '../core/custom-providers.js';
@@ -55,6 +57,8 @@ export class CoreServer {
   readonly managedBy: 'daemon' | 'managed';
   readonly token: string;
   readonly chatStore: ChatStore;
+  readonly notebookStore: NotebookStore;
+  readonly notebookAI: NotebookAI;
   readonly chatEngine: ChatEngine;
 
   private requestedPort: number;
@@ -98,8 +102,14 @@ export class CoreServer {
     });
 
     this.chatStore = new ChatStore(this.devxDir);
+    this.notebookStore = new NotebookStore(this.devxDir, this.chatStore);
+    this.notebookAI = new NotebookAI({
+      store: this.notebookStore,
+      providerFactory: opts.chatProviderFactory,
+    });
     this.chatEngine = new ChatEngine({
       store: this.chatStore,
+      notebookStore: this.notebookStore,
       broadcast: (ev) => this.host.broadcastLocal(ev),
       providerFactory: opts.chatProviderFactory,
       log: this.log,
@@ -549,10 +559,16 @@ export class CoreServer {
         return { handled: true, result: { chats } };
       }
       case 'chat.create': {
+        const nbId = typeof params?.notebookId === 'string' && params.notebookId ? params.notebookId : null;
+        const nb = nbId ? this.notebookStore.getNotebook(nbId) : null;
+        if (nbId && !nb) throw new Error('Notebook not found');
         const chat = this.chatStore.createChat({
           title: typeof params?.title === 'string' ? params.title : undefined,
-          projectId: params?.projectId ?? null,
-          model: params?.model ?? null,
+          projectId: nb ? null : params?.projectId ?? null,
+          spaceKind: nb ? nb.kind : undefined,
+          spaceId: nb ? nb.id : undefined,
+          spaceName: nb ? nb.name : undefined,
+          model: params?.model ?? nb?.defaultModel ?? null,
           temporary: params?.temporary === true,
         });
         this.host.broadcastLocal({ e: 'chat.list.updated' });
@@ -684,6 +700,169 @@ export class CoreServer {
         const base64 = buf.toString('base64');
         const mime = typeof params?.mime === 'string' && params.mime ? params.mime : 'application/octet-stream';
         return { handled: true, result: { base64, dataUrl: `data:${mime};base64,${base64}` } };
+      }
+      case 'notebook.list': {
+        const notebooks = this.notebookStore.listNotebooks(params?.includeArchived === true);
+        return { handled: true, result: { notebooks } };
+      }
+      case 'notebook.create': {
+        const notebook = this.notebookStore.createNotebook({
+          name: String(params?.name ?? ''),
+          kind: params?.kind === 'ideas' ? 'ideas' : 'study',
+          description: typeof params?.description === 'string' ? params.description : '',
+          instructions: typeof params?.instructions === 'string' ? params.instructions : '',
+          goal: typeof params?.goal === 'string' ? params.goal : '',
+          look: params?.look,
+          defaultModel: params?.defaultModel ?? null,
+          cheatsheet: typeof params?.cheatsheet === 'string' ? params.cheatsheet : '',
+        });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { notebook } };
+      }
+      case 'notebook.get': {
+        const data = this.notebookStore.getNotebookData(String(params?.notebookId ?? ''));
+        if (!data) throw new Error('Notebook not found');
+        return { handled: true, result: data };
+      }
+      case 'notebook.update': {
+        const notebook = this.notebookStore.updateNotebook(String(params?.notebookId ?? ''), {
+          kind: params?.kind,
+          name: typeof params?.name === 'string' ? params.name : undefined,
+          description: typeof params?.description === 'string' ? params.description : undefined,
+          instructions: typeof params?.instructions === 'string' ? params.instructions : undefined,
+          goal: typeof params?.goal === 'string' ? params.goal : undefined,
+          look: params?.look,
+          defaultModel: params?.defaultModel !== undefined ? params.defaultModel : undefined,
+          cheatsheet: typeof params?.cheatsheet === 'string' ? params.cheatsheet : undefined,
+          pinned: typeof params?.pinned === 'boolean' ? params.pinned : undefined,
+          archived: typeof params?.archived === 'boolean' ? params.archived : undefined,
+        });
+        if (!notebook) throw new Error('Notebook not found');
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId: notebook.id });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { notebook } };
+      }
+      case 'notebook.delete': {
+        const notebookId = String(params?.notebookId ?? '');
+        const deleted = this.notebookStore.deleteNotebook(notebookId);
+        if (deleted) this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { deleted } };
+      }
+      case 'notebook.source.add': {
+        const notebookId = String(params?.notebookId ?? '');
+        let source;
+        if (params?.kind === 'web' && typeof params?.url === 'string' && !params?.text && !params?.dataBase64) {
+          source = await this.notebookAI.addWebSource(
+            notebookId,
+            params.url,
+            typeof params?.title === 'string' ? params.title : undefined,
+          );
+        } else {
+          source = this.notebookStore.addSource(notebookId, {
+            kind: params?.kind,
+            title: String(params?.title ?? 'Источник'),
+            text: typeof params?.text === 'string' ? params.text : undefined,
+            dataBase64: typeof params?.dataBase64 === 'string' ? params.dataBase64 : undefined,
+            mime: typeof params?.mime === 'string' ? params.mime : undefined,
+            url: typeof params?.url === 'string' ? params.url : null,
+          });
+        }
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { source } };
+      }
+      case 'notebook.source.toggle': {
+        const notebookId = String(params?.notebookId ?? '');
+        const source = this.notebookStore.toggleSource(
+          notebookId,
+          String(params?.sourceId ?? ''),
+          params?.enabled !== undefined ? Boolean(params.enabled) : undefined,
+        );
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        return { handled: true, result: { source } };
+      }
+      case 'notebook.source.delete': {
+        const notebookId = String(params?.notebookId ?? '');
+        const deleted = this.notebookStore.deleteSource(notebookId, String(params?.sourceId ?? ''));
+        if (deleted) {
+          this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+          this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        }
+        return { handled: true, result: { deleted } };
+      }
+      case 'notebook.source.read': {
+        const res = this.notebookStore.readSourceText(
+          String(params?.notebookId ?? ''),
+          String(params?.sourceId ?? ''),
+        );
+        return { handled: true, result: res };
+      }
+      case 'notebook.cards.create': {
+        const notebookId = String(params?.notebookId ?? '');
+        const card = this.notebookStore.createCard(notebookId, {
+          front: String(params?.front ?? ''),
+          back: String(params?.back ?? ''),
+          topic: typeof params?.topic === 'string' ? params.topic : '',
+        });
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { card } };
+      }
+      case 'notebook.cards.update': {
+        const notebookId = String(params?.notebookId ?? '');
+        const card = this.notebookStore.updateCard(notebookId, String(params?.cardId ?? ''), {
+          front: typeof params?.front === 'string' ? params.front : undefined,
+          back: typeof params?.back === 'string' ? params.back : undefined,
+          topic: typeof params?.topic === 'string' ? params.topic : undefined,
+        });
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        return { handled: true, result: { card } };
+      }
+      case 'notebook.cards.delete': {
+        const notebookId = String(params?.notebookId ?? '');
+        const deleted = this.notebookStore.deleteCard(notebookId, String(params?.cardId ?? ''));
+        if (deleted) {
+          this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+          this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        }
+        return { handled: true, result: { deleted } };
+      }
+      case 'notebook.cards.review': {
+        const notebookId = String(params?.notebookId ?? '');
+        const card = this.notebookStore.reviewCard(
+          notebookId,
+          String(params?.cardId ?? ''),
+          params?.rating,
+        );
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { card } };
+      }
+      case 'notebook.cards.generate': {
+        const notebookId = String(params?.notebookId ?? '');
+        const cards = await this.notebookAI.generateFlashcards(
+          notebookId,
+          typeof params?.count === 'number' ? params.count : 8,
+        );
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { cards } };
+      }
+      case 'notebook.map.save': {
+        const notebookId = String(params?.notebookId ?? '');
+        const conceptMap = this.notebookStore.saveConceptMap(
+          notebookId,
+          Array.isArray(params?.concepts) ? params.concepts : [],
+          Array.isArray(params?.links) ? params.links : [],
+        );
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        return { handled: true, result: { conceptMap } };
+      }
+      case 'notebook.map.generate': {
+        const notebookId = String(params?.notebookId ?? '');
+        const conceptMap = await this.notebookAI.generateConceptMap(notebookId);
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        return { handled: true, result: { conceptMap } };
       }
       default:
         return { handled: false };
