@@ -2,6 +2,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { ALL_PROVIDERS } from '../cli/providers.js';
+import { customProviders, listCustomProviders } from '../core/custom-providers.js';
+import { resolveFormat } from '../core/formats.js';
+import { writeSecureFile } from '../core/secure-file.js';
+import { CONFIG_PATH } from '../remote/config.js';
 import type { ChatStore, MessageRecord } from '../serve/chat-store.js';
 import type { NotebookStore } from '../serve/notebook-store.js';
 import type { PersonalStore } from '../serve/personal-store.js';
@@ -92,6 +97,7 @@ interface IndexSegment {
 
 export interface SyncEngineOptions {
   devxDir: string;
+  configPath?: string;
   chatStore: ChatStore;
   notebookStore: NotebookStore;
   personalStore: PersonalStore;
@@ -131,6 +137,7 @@ function blobRelPath(opBlobId: string): string {
 export class SyncEngine {
   readonly configFile: string;
   readonly stateFile: string;
+  private globalConfigPath: string;
   private chatStore: ChatStore;
   private notebookStore: NotebookStore;
   private personalStore: PersonalStore;
@@ -145,6 +152,7 @@ export class SyncEngine {
   constructor(opts: SyncEngineOptions) {
     this.configFile = path.join(opts.devxDir, 'sync-config.json');
     this.stateFile = path.join(opts.devxDir, 'sync-state.json');
+    this.globalConfigPath = opts.configPath || CONFIG_PATH();
     this.chatStore = opts.chatStore;
     this.notebookStore = opts.notebookStore;
     this.personalStore = opts.personalStore;
@@ -441,7 +449,7 @@ export class SyncEngine {
       deviceName: opts.deviceName,
       enabled: true,
     });
-    const stats = await this.syncNow();
+    const stats = await this.syncNow({ initialJoin: true });
     return { status: st, stats };
   }
 
@@ -459,9 +467,9 @@ export class SyncEngine {
     return st;
   }
 
-  async syncNow(): Promise<SyncStats> {
+  async syncNow(opts: { initialJoin?: boolean } = {}): Promise<SyncStats> {
     if (this.syncPromise) return this.syncPromise;
-    this.syncPromise = this.runSyncCycle().finally(() => {
+    this.syncPromise = this.runSyncCycle(opts).finally(() => {
       this.syncing = false;
       this.syncPromise = null;
     });
@@ -540,7 +548,82 @@ export class SyncEngine {
       out.set(`Persona:${persona.id}`, { type: 'Persona', id: persona.id, fields: persona });
     }
 
+    const globalCfg = this.readGlobalCfg();
+    if (Object.keys(globalCfg).length > 0) {
+      const apiKeys: Record<string, string> = { ...(globalCfg.apiKeys || {}) };
+      if (globalCfg.provider && globalCfg.apiKey && !apiKeys[globalCfg.provider]) {
+        apiKeys[globalCfg.provider] = globalCfg.apiKey;
+      }
+      const baseUrls: Record<string, string> = { ...(globalCfg.baseUrls || {}) };
+      if (globalCfg.provider && globalCfg.baseUrl && !baseUrls[globalCfg.provider]) {
+        baseUrls[globalCfg.provider] = globalCfg.baseUrl;
+      }
+      const customMap = customProviders(globalCfg);
+      const pids = new Set<string>([
+        ...Object.keys(customMap),
+        ...Object.keys(apiKeys),
+        ...Object.keys(baseUrls),
+        ...(typeof globalCfg.provider === 'string' && globalCfg.provider ? [globalCfg.provider] : []),
+      ]);
+      for (const pid of pids) {
+        const listed = ALL_PROVIDERS.find((p) => p.value === pid);
+        const custom = customMap[pid];
+        const baseUrl = baseUrls[pid] || custom?.baseUrl || listed?.baseUrl || '';
+        const key = typeof apiKeys[pid] === 'string' ? apiKeys[pid] : '';
+        const format = resolveFormat({
+          baseUrl: baseUrl || 'https://api.openai.com/v1',
+          model: globalCfg.model || '',
+          apiFormat: globalCfg.apiFormat,
+        });
+        out.set(`Provider:${pid}`, {
+          type: 'Provider',
+          id: pid,
+          fields: {
+            id: pid,
+            name: custom?.name || listed?.label || pid,
+            kind: format,
+            baseUrl,
+            custom: Boolean(custom),
+            secretHash: key ? crypto.createHash('sha256').update(key, 'utf8').digest('hex') : null,
+          },
+        });
+      }
+
+      out.set('Settings:global', {
+        type: 'Settings',
+        id: 'global',
+        fields: {
+          language: typeof globalCfg.language === 'string' ? globalCfg.language : 'en',
+          theme: typeof globalCfg.theme === 'string' ? globalCfg.theme : 'black',
+          provider: typeof globalCfg.provider === 'string' ? globalCfg.provider : '',
+          model: typeof globalCfg.model === 'string' ? globalCfg.model : '',
+          maxContextTokens: Number(globalCfg.maxContextTokens) || 0,
+          maxIterations: Number(globalCfg.maxIterations) || 50,
+        },
+      });
+    }
+
     return out;
+  }
+
+  private readGlobalCfg(): Record<string, any> {
+    return readJsonSafe<Record<string, any>>(this.globalConfigPath, {});
+  }
+
+  private async patchGlobalCfg(mutator: (cfg: Record<string, any>) => void): Promise<void> {
+    const cur = this.readGlobalCfg();
+    mutator(cur);
+    fs.mkdirSync(path.dirname(this.globalConfigPath), { recursive: true, mode: 0o700 });
+    const tmp = `${this.globalConfigPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    await writeSecureFile(tmp, JSON.stringify(cur, null, 2));
+    fs.renameSync(tmp, this.globalConfigPath);
+  }
+
+  private readApiKeyForProvider(pid: string): string {
+    const cfg = this.readGlobalCfg();
+    if (cfg.apiKeys && typeof cfg.apiKeys[pid] === 'string') return cfg.apiKeys[pid];
+    if (cfg.provider === pid && typeof cfg.apiKey === 'string') return cfg.apiKey;
+    return '';
   }
 
   private extractBlobHashesFromPayload(payload: Record<string, any> | null): string[] {
@@ -559,7 +642,7 @@ export class SyncEngine {
     return hashes;
   }
 
-  private applyEnvelopeToStore(env: SyncEnvelope): void {
+  private async applyEnvelopeToStore(env: SyncEnvelope, secretPlaintext?: string | null): Promise<void> {
     if (env.deleted || !env.payload) {
       try {
         switch (env.type) {
@@ -625,6 +708,46 @@ export class SyncEngine {
       case 'Persona':
         this.personalStore.importPersona(clean as any);
         break;
+      case 'Provider': {
+        await this.patchGlobalCfg((cfg) => {
+          cfg.baseUrls = cfg.baseUrls || {};
+          cfg.apiKeys = cfg.apiKeys || {};
+          if (typeof clean.baseUrl === 'string' && clean.baseUrl) {
+            cfg.baseUrls[env.id] = clean.baseUrl;
+            if (cfg.provider === env.id) cfg.baseUrl = clean.baseUrl;
+          }
+          if (clean.custom) {
+            cfg.customProviders = cfg.customProviders || {};
+            cfg.customProviders[env.id] = {
+              name: String(clean.name || env.id),
+              baseUrl: String(clean.baseUrl || ''),
+            };
+          }
+          if (typeof secretPlaintext === 'string' && secretPlaintext.length > 0) {
+            cfg.apiKeys[env.id] = secretPlaintext;
+            if (cfg.provider === env.id || !cfg.apiKey) cfg.apiKey = secretPlaintext;
+          }
+        });
+        break;
+      }
+      case 'Settings': {
+        await this.patchGlobalCfg((cfg) => {
+          if (typeof clean.language === 'string') cfg.language = clean.language;
+          if (typeof clean.theme === 'string') cfg.theme = clean.theme;
+          if (typeof clean.provider === 'string') {
+            cfg.provider = clean.provider;
+            const custom = listCustomProviders(cfg).find((c) => c.id === clean.provider);
+            const listed = ALL_PROVIDERS.find((p) => p.value === clean.provider);
+            const nextBase = cfg.baseUrls?.[clean.provider] || custom?.baseUrl || listed?.baseUrl;
+            if (nextBase) cfg.baseUrl = nextBase;
+            if (cfg.apiKeys?.[clean.provider] !== undefined) cfg.apiKey = cfg.apiKeys[clean.provider];
+          }
+          if (typeof clean.model === 'string') cfg.model = clean.model;
+          if (typeof clean.maxContextTokens === 'number') cfg.maxContextTokens = clean.maxContextTokens;
+          if (typeof clean.maxIterations === 'number') cfg.maxIterations = clean.maxIterations;
+        });
+        break;
+      }
     }
   }
 
@@ -739,7 +862,7 @@ export class SyncEngine {
     return dirtyKeys;
   }
 
-  private async runSyncCycle(): Promise<SyncStats> {
+  private async runSyncCycle(opts: { initialJoin?: boolean } = {}): Promise<SyncStats> {
     const cfg = this.readConfig();
     if (!cfg || !cfg.backend || !cfg.srkBase64) {
       throw new Error('Синхронизация не настроена');
@@ -762,8 +885,13 @@ export class SyncEngine {
     const touchedTypes = new Set<RecordType>();
 
     try {
-      // 1. Scan local changes first so local edits have accurate HLCs before merging remote updates
-      const dirtyKeys = this.diffLocalChanges(state, clock, cfg.deviceId);
+      const initialJoin = Boolean(
+        opts.initialJoin && state.localSeq === 0 && Object.keys(state.envelopes).length === 0,
+      );
+      // 1. Scan local changes first (unless joining an existing vault for the first time)
+      let dirtyKeys = initialJoin
+        ? new Set<string>()
+        : this.diffLocalChanges(state, clock, cfg.deviceId);
 
       // 2. Pull remote peer deltas
       const peerDirs = await backend.list('indices');
@@ -841,10 +969,27 @@ export class SyncEngine {
           }
         }
 
+        let pulledSecret: string | null = null;
+        if (remoteEnv.type === 'Provider' && remoteEnv.payload?.secretHash) {
+          const secOp = opaqueId(keys.kBlobId, 'Secret', remoteEnv.id);
+          const secPath = `secrets/${secOp}.sec.enc`;
+          const secBuf = await backend.get(secPath);
+          if (secBuf) {
+            const secPlain = openFile({
+              key: keys.kSecretsWrap,
+              domainTag: 'secret',
+              targetPath: secPath,
+              data: secBuf,
+            }).plaintext;
+            const secJson = JSON.parse(secPlain.toString('utf8'));
+            if (typeof secJson?.apiKey === 'string') pulledSecret = secJson.apiKey;
+          }
+        }
+
         const localEnv = state.envelopes[key];
         if (!localEnv) {
           state.envelopes[key] = remoteEnv;
-          this.applyEnvelopeToStore(remoteEnv);
+          await this.applyEnvelopeToStore(remoteEnv, pulledSecret);
           touchedTypes.add(remoteEnv.type);
           pulled += 1;
         } else {
@@ -854,7 +999,7 @@ export class SyncEngine {
           const differsFromRemote = JSON.stringify(mergedEnv) !== JSON.stringify(remoteEnv);
 
           if (differsFromLocal) {
-            this.applyEnvelopeToStore(mergedEnv);
+            await this.applyEnvelopeToStore(mergedEnv, pulledSecret);
             touchedTypes.add(mergedEnv.type);
             pulled += 1;
           }
@@ -866,6 +1011,10 @@ export class SyncEngine {
             }
           }
         }
+      }
+
+      if (initialJoin) {
+        dirtyKeys = this.diffLocalChanges(state, clock, cfg.deviceId);
       }
 
       // 4. Push locally created / modified / merged records & missing blobs
@@ -896,6 +1045,25 @@ export class SyncEngine {
             await backend.put(bPath, sealedBlob);
             uploadedSet.add(hash);
             blobsUp += 1;
+          }
+
+          if (env.type === 'Provider' && env.payload?.secretHash) {
+            const apiKey = this.readApiKeyForProvider(env.id);
+            if (apiKey) {
+              const secOp = opaqueId(keys.kBlobId, 'Secret', env.id);
+              const secPath = `secrets/${secOp}.sec.enc`;
+              await backend.put(
+                secPath,
+                sealFile({
+                  key: keys.kSecretsWrap,
+                  epoch: keys.epoch,
+                  domainTag: 'secret',
+                  targetPath: secPath,
+                  plaintext: Buffer.from(JSON.stringify({ id: env.id, apiKey }), 'utf8'),
+                  padMultiple: 512,
+                }),
+              );
+            }
           }
 
           const opId = opaqueId(keys.kBlobId, env.type, env.id);
@@ -987,6 +1155,9 @@ export class SyncEngine {
         this.broadcast({ e: 'persona.updated', persona: this.personalStore.getPersona() });
       }
       if (touchedTypes.has('LibraryFile')) this.broadcast({ e: 'library.updated' });
+      if (touchedTypes.has('Settings') || touchedTypes.has('Provider')) {
+        this.broadcast({ e: 'settings.updated' });
+      }
 
       this.broadcast({ e: 'sync.status', status: this.status() });
       return stats;

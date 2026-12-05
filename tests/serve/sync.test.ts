@@ -164,9 +164,27 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
     const vaultFolder = makeDir('vault-');
     const dirA = makeDir('devA-');
     const dirB = makeDir('devB-');
+    const cfgA = path.join(dirA, 'devxrc.json');
+    const cfgB = path.join(dirB, 'devxrc.json');
+    fs.writeFileSync(
+      cfgA,
+      JSON.stringify({
+        language: 'ru',
+        theme: 'midnight',
+        provider: 'openai',
+        model: 'gpt-4o',
+        baseUrls: { openai: 'https://api.openai.com/v1' },
+        apiKeys: { openai: 'sk-super-secret-api-key-999' },
+        customProviders: {
+          'custom-local': { name: 'LocalGW', baseUrl: 'http://127.0.0.1:8080/v1' },
+        },
+      }),
+    );
+    fs.writeFileSync(cfgB, JSON.stringify({ language: 'en', theme: 'black' }));
 
     const serverA = new CoreServer({
       devxDir: dirA,
+      configPath: cfgA,
       store: new RemoteStore(path.join(dirA, 'remote')),
       port: 0,
       withControl: false,
@@ -174,6 +192,7 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
     });
     const serverB = new CoreServer({
       devxDir: dirB,
+      configPath: cfgB,
       store: new RemoteStore(path.join(dirB, 'remote')),
       port: 0,
       withControl: false,
@@ -201,6 +220,8 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
       title: 'Original Chat',
       projectId: proj.project.id,
     });
+    const archChat = await clientA.call<{ chat: any }>('chat.create', { title: 'Archived Chat' });
+    await clientA.call('chat.update', { chatId: archChat.chat.id, archived: true });
     const imgB64 = Buffer.from('SECRET_PNG_DATA_123').toString('base64');
     await clientA.call('chat.send', {
       chatId: chat.chat.id,
@@ -238,6 +259,12 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
     );
     expect(encSample.toString('utf8')).not.toContain('Original Chat');
 
+    const secDir = path.join(vaultFolder, 'devx-sync', 'v1', 'secrets');
+    const secFiles = fs.readdirSync(secDir);
+    expect(secFiles.length).toBeGreaterThanOrEqual(1);
+    const encSecretSample = fs.readFileSync(path.join(secDir, secFiles[0]));
+    expect(encSecretSample.toString('utf8')).not.toContain('sk-super-secret-api-key-999');
+
     // Pair Device B via export/import
     const pair = await clientA.call<{ code: string; sas: string }>('sync.pair.export', {});
     expect(pair.code.startsWith('devx-sync1:')).toBe(true);
@@ -271,6 +298,15 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
 
     const bPersona = await clientB.call<{ persona: any }>('persona.get');
     expect(bPersona.persona.assistantName).toBe('Atlas');
+
+    const bArchived = await clientB.call<{ chats: any[] }>('chat.list', { archived: true });
+    expect(bArchived.chats.some((c) => c.id === archChat.chat.id && c.archived)).toBe(true);
+
+    const parsedCfgB = JSON.parse(fs.readFileSync(cfgB, 'utf8'));
+    expect(parsedCfgB.apiKeys?.openai).toBe('sk-super-secret-api-key-999');
+    expect(parsedCfgB.customProviders?.['custom-local']?.baseUrl).toBe('http://127.0.0.1:8080/v1');
+    expect(parsedCfgB.theme).toBe('midnight');
+    expect(parsedCfgB.language).toBe('ru');
 
     // Offline conflict on same Chat: A changes title, B pins chat + 50ms later
     await clientA.call('chat.update', { chatId: chat.chat.id, title: 'Renamed On A' });

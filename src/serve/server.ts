@@ -35,6 +35,7 @@ import { extractBearerToken, generateToken, isAllowedLocalHost, isAllowedOrigin,
 
 export interface CoreServerOptions {
   devxDir?: string;
+  configPath?: string;
   store?: RemoteStore;
   port?: number;
   managedBy?: 'daemon' | 'managed';
@@ -114,6 +115,7 @@ export class CoreServer {
     this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
     this.syncEngine = new SyncEngine({
       devxDir: this.devxDir,
+      configPath: opts.configPath,
       chatStore: this.chatStore,
       notebookStore: this.notebookStore,
       personalStore: this.personalStore,

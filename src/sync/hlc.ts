@@ -9,7 +9,9 @@ export type RecordType =
   | 'LibraryFile'
   | 'MemoryNote'
   | 'Skill'
-  | 'Persona';
+  | 'Persona'
+  | 'Provider'
+  | 'Settings';
 
 export interface SyncEnvelope {
   id: string;
