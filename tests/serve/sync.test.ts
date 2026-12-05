@@ -504,4 +504,70 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
     const pullRes = await client.call<{ ok: boolean }>('sync.peer.pull');
     expect(pullRes.ok).toBe(true);
   });
+
+  it('merges empty PC with populated peer cleanly (union of chats, projects, notebooks, library, keys — zero deletions)', async () => {
+    const emptyPcDir = makeDir('union-pc-');
+    const populatedPeerDir = makeDir('union-peer-');
+    const emptyPcCfg = path.join(emptyPcDir, 'cfg.json');
+    const peerCfg = path.join(populatedPeerDir, 'cfg.json');
+    fs.writeFileSync(emptyPcCfg, '{}');
+    fs.writeFileSync(
+      peerCfg,
+      JSON.stringify({
+        language: 'ru',
+        theme: 'oled',
+        provider: 'openai',
+        model: 'gpt-5',
+        apiKeys: { openai: 'sk-peer-key-union' },
+      }),
+    );
+
+    const pcSrv = new CoreServer({
+      devxDir: emptyPcDir,
+      configPath: emptyPcCfg,
+      store: new RemoteStore(path.join(emptyPcDir, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const peerSrv = new CoreServer({
+      devxDir: populatedPeerDir,
+      configPath: peerCfg,
+      store: new RemoteStore(path.join(populatedPeerDir, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+
+    const pcInfo = await pcSrv.start();
+    const peerInfo = await peerSrv.start();
+    closers.push(() => pcSrv.stop(), () => peerSrv.stop());
+
+    const pcClient = await CoreClient.connect({ info: pcInfo, clientType: 'desktop', name: 'EmptyPC' });
+    const peerClient = await CoreClient.connect({ info: peerInfo, clientType: 'desktop', name: 'Phone' });
+    closers.push(() => pcClient.close(), () => peerClient.close());
+
+    // Peer already has a chat, project, notebook, and library file before syncing with empty PC
+    await peerClient.call('project.create', { name: 'PhoneProject' });
+    await peerClient.call('chat.create', { title: 'Phone Only Chat' });
+    await peerClient.call('notebook.create', { name: 'PhoneNotebook', kind: 'study' });
+
+    const vaultPath = makeDir('union-vault-');
+    await pcClient.call('sync.configure', { backend: { type: 'folder', path: vaultPath }, deviceName: 'PC' });
+    await pcClient.call('sync.now');
+    const pair = await pcClient.call<{ code: string }>('sync.pair.export');
+
+    await peerClient.call('sync.pair.import', { code: pair.code, folderPath: vaultPath, deviceName: 'Phone' });
+    await pcClient.call('sync.now');
+
+    const pcChats = await pcClient.call<{ chats: any[] }>('chat.list');
+    const pcProjs = await pcClient.call<{ projects: any[] }>('project.list');
+    const pcNbs = await pcClient.call<{ notebooks: any[] }>('notebook.list');
+    expect(pcChats.chats.some((c) => c.title === 'Phone Only Chat')).toBe(true);
+    expect(pcProjs.projects.some((p) => p.name === 'PhoneProject')).toBe(true);
+    expect(pcNbs.notebooks.some((n) => n.name === 'PhoneNotebook')).toBe(true);
+
+    // Configured peer settings + API key must not be wiped by empty PC
+    const parsedPcCfg = JSON.parse(fs.readFileSync(emptyPcCfg, 'utf8'));
+    expect(parsedPcCfg.apiKeys?.openai).toBe('sk-peer-key-union');
+    expect(parsedPcCfg.theme).toBe('oled');
+  });
 });

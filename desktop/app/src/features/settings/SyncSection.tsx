@@ -124,6 +124,12 @@ export function SyncSection({
         });
       } else if (ev?.e === 'remote.devices' && Array.isArray(ev.devices)) {
         setRemoteDevices(ev.devices);
+      } else if (ev?.e === 'sync.updated') {
+        if (ev.status) setStatus(ev.status);
+        const st = ev.stats;
+        if (st) {
+          setNotice(`Синхронизация с телефоном завершена: ↓ ${st.pulled}, ↑ ${st.pushed}, слияний ${st.merged}`);
+        }
       }
     });
   }, [client]);
@@ -318,6 +324,8 @@ export function SyncSection({
           </button>
         </div>
 
+        {(busy || status?.syncing) && <div className="devx-sync-bar" />}
+
         {incomingPair && (
           <div className="devx-pair-box">
             <div className="devx-android-row-title">Подключается телефон: {incomingPair.name}</div>
@@ -416,7 +424,7 @@ export function SyncSection({
                   disabled={!connected || busy || status.syncing}
                   onClick={() => void runSyncNow()}
                 >
-                  <IconRefresh size={14} />
+                  <IconRefresh size={14} className={busy || status.syncing ? 'devx-spin' : ''} />
                   <span>{busy || status.syncing ? 'Синк…' : 'Синхронизировать'}</span>
                 </button>
                 {status.enabled && (

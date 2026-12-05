@@ -1198,6 +1198,7 @@ export class CoreServer {
       case 'sync.peer.pull': {
         await this.syncEngine.ensurePeerVault(vaultDir);
         const stats = await this.syncEngine.syncNow();
+        this.host.broadcastLocal({ e: 'sync.updated', stats, status: this.syncEngine.status() });
         return { handled: true, result: { ok: true, stats } };
       }
       default:

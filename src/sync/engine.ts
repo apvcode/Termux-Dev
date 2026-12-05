@@ -618,18 +618,23 @@ export class SyncEngine {
         });
       }
 
-      out.set('Settings:global', {
-        type: 'Settings',
-        id: 'global',
-        fields: {
-          language: typeof globalCfg.language === 'string' ? globalCfg.language : 'en',
-          theme: typeof globalCfg.theme === 'string' ? globalCfg.theme : 'black',
-          provider: typeof globalCfg.provider === 'string' ? globalCfg.provider : '',
-          model: typeof globalCfg.model === 'string' ? globalCfg.model : '',
-          maxContextTokens: Number(globalCfg.maxContextTokens) || 0,
-          maxIterations: Number(globalCfg.maxIterations) || 50,
-        },
-      });
+      const hasConfiguredSettings = Boolean(
+        globalCfg.provider || globalCfg.model || globalCfg.theme || globalCfg.language,
+      );
+      if (hasConfiguredSettings) {
+        out.set('Settings:global', {
+          type: 'Settings',
+          id: 'global',
+          fields: {
+            language: typeof globalCfg.language === 'string' ? globalCfg.language : 'en',
+            theme: typeof globalCfg.theme === 'string' ? globalCfg.theme : 'black',
+            provider: typeof globalCfg.provider === 'string' ? globalCfg.provider : '',
+            model: typeof globalCfg.model === 'string' ? globalCfg.model : '',
+            maxContextTokens: Number(globalCfg.maxContextTokens) || 0,
+            maxIterations: Number(globalCfg.maxIterations) || 50,
+          },
+        });
+      }
     }
 
     return out;
