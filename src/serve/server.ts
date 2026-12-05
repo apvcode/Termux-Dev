@@ -4,7 +4,10 @@ import http from 'http';
 import net from 'net';
 import path from 'path';
 import WebSocket, { WebSocketServer } from 'ws';
+import type { LLMProvider } from '../core/types.js';
 import { DEVX_VERSION } from '../core/types.js';
+import { ChatEngine } from './chat-engine.js';
+import { ChatStore } from './chat-store.js';
 import { plainLine } from '../core/plain-text.js';
 import { installCapabilities } from '../core/capabilities.js';
 import { customProviders } from '../core/custom-providers.js';
@@ -36,6 +39,7 @@ export interface CoreServerOptions {
   devOrigin?: string;
   idleGraceMs?: number;
   workerFactory?: WorkerFactory;
+  chatProviderFactory?: (config: any) => LLMProvider;
   log?: (line: string) => void;
   onStop?: () => void;
 }
@@ -50,6 +54,8 @@ export class CoreServer {
   readonly host: RemoteHost;
   readonly managedBy: 'daemon' | 'managed';
   readonly token: string;
+  readonly chatStore: ChatStore;
+  readonly chatEngine: ChatEngine;
 
   private requestedPort: number;
   private withRemote: boolean;
@@ -90,6 +96,14 @@ export class CoreServer {
       log: this.log,
       onLocalRpc: (ctx, method, params) => this.handleLocalRpc(ctx, method, params),
     });
+
+    this.chatStore = new ChatStore(this.devxDir);
+    this.chatEngine = new ChatEngine({
+      store: this.chatStore,
+      broadcast: (ev) => this.host.broadcastLocal(ev),
+      providerFactory: opts.chatProviderFactory,
+      log: this.log,
+    });
   }
 
   get port(): number {
@@ -108,7 +122,7 @@ export class CoreServer {
       managedBy: this.managedBy,
       devxVersion: DEVX_VERSION,
       hostId: this.host.hostId,
-      capabilities: ['agent', 'remote'],
+      capabilities: ['agent', 'chat', 'remote'],
     };
   }
 
@@ -164,6 +178,7 @@ export class CoreServer {
         this.pendingConfirm.resolve(false);
         this.pendingConfirm = null;
       }
+      this.chatEngine.stopAll();
       for (const ws of [...this.sockets]) {
         try { ws.close(1001, 'Server stopping'); } catch {}
       }
@@ -524,6 +539,151 @@ export class CoreServer {
         const removed = name ? removeUserServer(name) : false;
         if (removed) this.host.broadcastLocal({ e: 'mcp.updated' });
         return { handled: true, result: { removed } };
+      }
+      case 'chat.list': {
+        const chats = this.chatStore.listChats({
+          search: typeof params?.search === 'string' ? params.search : undefined,
+          projectId: params?.projectId !== undefined ? params.projectId : undefined,
+          archived: params?.archived === true,
+        });
+        return { handled: true, result: { chats } };
+      }
+      case 'chat.create': {
+        const chat = this.chatStore.createChat({
+          title: typeof params?.title === 'string' ? params.title : undefined,
+          projectId: params?.projectId ?? null,
+          model: params?.model ?? null,
+          temporary: params?.temporary === true,
+        });
+        this.host.broadcastLocal({ e: 'chat.list.updated' });
+        return { handled: true, result: { chat } };
+      }
+      case 'chat.get': {
+        const data = this.chatStore.getChatData(String(params?.chatId ?? ''));
+        if (!data) throw new Error('Chat not found');
+        return { handled: true, result: data };
+      }
+      case 'chat.update': {
+        const chat = this.chatStore.updateChat(String(params?.chatId ?? ''), {
+          title: typeof params?.title === 'string' ? params.title : undefined,
+          pinned: typeof params?.pinned === 'boolean' ? params.pinned : undefined,
+          archived: typeof params?.archived === 'boolean' ? params.archived : undefined,
+          locked: typeof params?.locked === 'boolean' ? params.locked : undefined,
+          model: params?.model !== undefined ? params.model : undefined,
+          projectId: params?.projectId !== undefined ? params.projectId : undefined,
+        });
+        if (!chat) throw new Error('Chat not found');
+        this.host.broadcastLocal({ e: 'chat.updated', chatId: chat.id });
+        this.host.broadcastLocal({ e: 'chat.list.updated' });
+        return { handled: true, result: { chat } };
+      }
+      case 'chat.delete': {
+        const chatId = String(params?.chatId ?? '');
+        this.chatEngine.stop(chatId);
+        const deleted = this.chatStore.deleteChat(chatId);
+        if (deleted) this.host.broadcastLocal({ e: 'chat.list.updated' });
+        return { handled: true, result: { deleted } };
+      }
+      case 'chat.send': {
+        const res = await this.chatEngine.sendMessage({
+          chatId: String(params?.chatId ?? ''),
+          text: String(params?.text ?? ''),
+          parentId: params?.parentId !== undefined ? params.parentId : undefined,
+          attachments: Array.isArray(params?.attachments) ? params.attachments : undefined,
+          webSearch: params?.webSearch === true,
+          model: typeof params?.model === 'string' ? params.model : undefined,
+          provider: typeof params?.provider === 'string' ? params.provider : undefined,
+        });
+        return { handled: true, result: res };
+      }
+      case 'chat.edit': {
+        const res = await this.chatEngine.editMessage({
+          chatId: String(params?.chatId ?? ''),
+          messageId: String(params?.messageId ?? ''),
+          text: String(params?.text ?? ''),
+          attachments: Array.isArray(params?.attachments) ? params.attachments : undefined,
+          webSearch: params?.webSearch === true,
+          model: typeof params?.model === 'string' ? params.model : undefined,
+          provider: typeof params?.provider === 'string' ? params.provider : undefined,
+        });
+        return { handled: true, result: res };
+      }
+      case 'chat.regenerate': {
+        const res = await this.chatEngine.regenerate({
+          chatId: String(params?.chatId ?? ''),
+          messageId: String(params?.messageId ?? ''),
+          webSearch: params?.webSearch === true,
+          model: typeof params?.model === 'string' ? params.model : undefined,
+          provider: typeof params?.provider === 'string' ? params.provider : undefined,
+        });
+        return { handled: true, result: res };
+      }
+      case 'chat.branch.select': {
+        const data = this.chatStore.selectBranch(
+          String(params?.chatId ?? ''),
+          params?.parentId ?? null,
+          String(params?.childId ?? ''),
+        );
+        this.host.broadcastLocal({ e: 'chat.updated', chatId: data.chat.id });
+        return { handled: true, result: data };
+      }
+      case 'chat.stop': {
+        const stopped = this.chatEngine.stop(String(params?.chatId ?? ''));
+        return { handled: true, result: { stopped } };
+      }
+      case 'chat.answer': {
+        const ok = this.chatEngine.answerQuestion(
+          String(params?.chatId ?? ''),
+          Number(params?.qid),
+          Array.isArray(params?.answers) ? params.answers : [],
+        );
+        return { handled: true, result: { ok } };
+      }
+      case 'project.list': {
+        const projects = this.chatStore.listProjects(params?.includeArchived === true);
+        return { handled: true, result: { projects } };
+      }
+      case 'project.create': {
+        const project = this.chatStore.createProject({
+          name: String(params?.name ?? ''),
+          description: typeof params?.description === 'string' ? params.description : '',
+          instructions: typeof params?.instructions === 'string' ? params.instructions : '',
+          look: params?.look,
+          defaultModel: params?.defaultModel ?? null,
+        });
+        this.host.broadcastLocal({ e: 'project.list.updated' });
+        return { handled: true, result: { project } };
+      }
+      case 'project.update': {
+        const project = this.chatStore.updateProject(String(params?.projectId ?? ''), {
+          name: typeof params?.name === 'string' ? params.name : undefined,
+          description: typeof params?.description === 'string' ? params.description : undefined,
+          instructions: typeof params?.instructions === 'string' ? params.instructions : undefined,
+          look: params?.look,
+          defaultModel: params?.defaultModel !== undefined ? params.defaultModel : undefined,
+          pinned: typeof params?.pinned === 'boolean' ? params.pinned : undefined,
+          archived: typeof params?.archived === 'boolean' ? params.archived : undefined,
+        });
+        if (!project) throw new Error('Project not found');
+        this.host.broadcastLocal({ e: 'project.list.updated' });
+        this.host.broadcastLocal({ e: 'chat.list.updated' });
+        return { handled: true, result: { project } };
+      }
+      case 'project.delete': {
+        const deleted = this.chatStore.deleteProject(String(params?.projectId ?? ''));
+        if (deleted) {
+          this.host.broadcastLocal({ e: 'project.list.updated' });
+          this.host.broadcastLocal({ e: 'chat.list.updated' });
+        }
+        return { handled: true, result: { deleted } };
+      }
+      case 'blob.get': {
+        const hash = String(params?.hash ?? '');
+        const buf = this.chatStore.readBlob(hash);
+        if (!buf) throw new Error('Blob not found');
+        const base64 = buf.toString('base64');
+        const mime = typeof params?.mime === 'string' && params.mime ? params.mime : 'application/octet-stream';
+        return { handled: true, result: { base64, dataUrl: `data:${mime};base64,${base64}` } };
       }
       default:
         return { handled: false };

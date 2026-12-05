@@ -1,0 +1,670 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+
+export interface ModelRef {
+  provider: string;
+  model: string;
+}
+
+export interface ChatRecord {
+  schemaVersion: 1;
+  type: 'Chat';
+  id: string;
+  kind: 'chat';
+  title: string;
+  titleFinal: boolean;
+  spaceKind: 'project' | null;
+  spaceId: string | null;
+  spaceName: string | null;
+  model: ModelRef | null;
+  selectedChildren: Record<string, string>;
+  pinned: boolean;
+  archived: boolean;
+  locked: boolean;
+  temporary?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface ChatStep {
+  id: string;
+  name: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+  detail?: string;
+}
+
+export interface ChatSource {
+  title: string;
+  url: string;
+  snippet?: string;
+}
+
+export interface ChatUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  cost?: number;
+}
+
+export interface MessageRecord {
+  schemaVersion: 1;
+  type: 'Message';
+  id: string;
+  chatId: string;
+  parentId: string | null;
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+  attachmentIds: string[];
+  reasoning?: {
+    text: string;
+    durationSeconds?: number;
+    stats?: string;
+  } | null;
+  steps?: ChatStep[];
+  sources?: ChatSource[];
+  usage?: ChatUsage | null;
+  status: 'complete' | 'inflight' | 'stopped' | 'error';
+  errorDetail?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface AttachmentRecord {
+  schemaVersion: 1;
+  type: 'Attachment';
+  id: string;
+  kind: 'image' | 'text' | 'pdf' | 'file';
+  name: string;
+  mime: string;
+  size: number;
+  blobHash: string;
+  ownerKind: 'message';
+  ownerId: string;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface ProjectRecord {
+  schemaVersion: 1;
+  type: 'Project';
+  id: string;
+  name: string;
+  sortOrder: number;
+  description: string;
+  instructions: string;
+  look: { icon: string; color: string };
+  useNotes: false;
+  defaultModel: ModelRef | null;
+  archived: boolean;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+}
+
+export interface ChatFilePayload {
+  chat: ChatRecord;
+  messages: MessageRecord[];
+  attachments: AttachmentRecord[];
+}
+
+export interface ChatListItem {
+  id: string;
+  title: string;
+  spaceId: string | null;
+  spaceName: string | null;
+  model: ModelRef | null;
+  pinned: boolean;
+  archived: boolean;
+  locked: boolean;
+  messageCount: number;
+  preview: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatFullData {
+  chat: ChatRecord;
+  messages: MessageRecord[];
+  attachments: AttachmentRecord[];
+  activePath: MessageRecord[];
+  siblingsMap: Record<string, string[]>;
+}
+
+export interface AttachmentInput {
+  name: string;
+  mime: string;
+  dataBase64: string;
+}
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+
+let lastIdTime = 0;
+let seqCounter = 0;
+
+/** Generate a monotonic time-ordered UUID v7 string. */
+export function newId(): string {
+  let now = Date.now();
+  if (now <= lastIdTime) {
+    seqCounter = (seqCounter + 1) & 0x0fff;
+    if (seqCounter === 0) now = lastIdTime + 1;
+  } else {
+    seqCounter = crypto.randomInt(0, 0x0fff);
+  }
+  lastIdTime = now;
+
+  const bytes = crypto.randomBytes(16);
+  // 48-bit timestamp big-endian
+  bytes[0] = (now / 0x10000000000) & 0xff;
+  bytes[1] = (now / 0x100000000) & 0xff;
+  bytes[2] = (now >>> 24) & 0xff;
+  bytes[3] = (now >>> 16) & 0xff;
+  bytes[4] = (now >>> 8) & 0xff;
+  bytes[5] = now & 0xff;
+  // Version 7 (0111) + 12-bit monotonic seq
+  bytes[6] = 0x70 | ((seqCounter >> 8) & 0x0f);
+  bytes[7] = seqCounter & 0xff;
+  // RFC 4122 variant (10xx)
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function classifyAttachmentKind(mime: string, name: string): AttachmentRecord['kind'] {
+  const m = mime.toLowerCase();
+  if (m.startsWith('image/')) return 'image';
+  if (m === 'application/pdf' || name.toLowerCase().endsWith('.pdf')) return 'pdf';
+  if (
+    m.startsWith('text/') ||
+    m === 'application/json' ||
+    m === 'application/xml' ||
+    m === 'application/javascript' ||
+    m === 'application/typescript' ||
+    /\.(txt|md|markdown|json|ts|tsx|js|jsx|py|rs|go|java|kt|c|cpp|h|hpp|css|html|yml|yaml|toml|sh|sql|csv|log)$/i.test(name)
+  ) {
+    return 'text';
+  }
+  return 'file';
+}
+
+function writeAtomic(file: string, content: string | Buffer): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/** Persistent JSON + content-addressed blob store for Desktop Chat mode. */
+export class ChatStore {
+  readonly chatsDir: string;
+  readonly blobsDir: string;
+  readonly projectsFile: string;
+
+  constructor(readonly devxDir: string) {
+    this.chatsDir = path.join(devxDir, 'chats');
+    this.blobsDir = path.join(devxDir, 'blobs');
+    this.projectsFile = path.join(devxDir, 'projects.json');
+  }
+
+  private ensureSafeId(id: string, label = 'id'): string {
+    if (typeof id !== 'string' || !SAFE_ID_RE.test(id)) {
+      throw new Error(`Invalid ${label}`);
+    }
+    return id;
+  }
+
+  private chatFile(chatId: string): string {
+    return path.join(this.chatsDir, `${this.ensureSafeId(chatId, 'chatId')}.json`);
+  }
+
+  private readProjectsRaw(): ProjectRecord[] {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.projectsFile, 'utf8'));
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeProjectsRaw(projects: ProjectRecord[]): void {
+    writeAtomic(this.projectsFile, JSON.stringify(projects, null, 2));
+  }
+
+  listProjects(includeArchived = false): ProjectRecord[] {
+    return this.readProjectsRaw()
+      .filter((p) => !p.deletedAt && (includeArchived || !p.archived))
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return b.updatedAt - a.updatedAt;
+      });
+  }
+
+  getProject(id: string): ProjectRecord | null {
+    this.ensureSafeId(id, 'projectId');
+    return this.readProjectsRaw().find((p) => p.id === id && !p.deletedAt) ?? null;
+  }
+
+  createProject(input: {
+    name: string;
+    description?: string;
+    instructions?: string;
+    look?: { icon?: string; color?: string };
+    defaultModel?: ModelRef | null;
+  }): ProjectRecord {
+    const name = String(input.name ?? '').trim();
+    if (!name) throw new Error('Project name is required');
+    const now = Date.now();
+    const list = this.readProjectsRaw();
+    const record: ProjectRecord = {
+      schemaVersion: 1,
+      type: 'Project',
+      id: newId(),
+      name: name.slice(0, 120),
+      sortOrder: list.length,
+      description: String(input.description ?? '').trim(),
+      instructions: String(input.instructions ?? ''),
+      look: {
+        icon: String(input.look?.icon || 'folder'),
+        color: String(input.look?.color || '#3b82f6'),
+      },
+      useNotes: false,
+      defaultModel: input.defaultModel ?? null,
+      archived: false,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    list.push(record);
+    this.writeProjectsRaw(list);
+    return record;
+  }
+
+  updateProject(
+    id: string,
+    patch: Partial<Pick<ProjectRecord, 'name' | 'description' | 'instructions' | 'look' | 'defaultModel' | 'archived' | 'pinned' | 'sortOrder'>>,
+  ): ProjectRecord | null {
+    this.ensureSafeId(id, 'projectId');
+    const list = this.readProjectsRaw();
+    const idx = list.findIndex((p) => p.id === id && !p.deletedAt);
+    if (idx < 0) return null;
+    const prev = list[idx];
+    const nextName = patch.name !== undefined ? String(patch.name).trim().slice(0, 120) : prev.name;
+    if (!nextName) throw new Error('Project name cannot be empty');
+    const next: ProjectRecord = {
+      ...prev,
+      name: nextName,
+      description: patch.description !== undefined ? String(patch.description).trim() : prev.description,
+      instructions: patch.instructions !== undefined ? String(patch.instructions) : prev.instructions,
+      look: patch.look ? { icon: String(patch.look.icon || prev.look.icon), color: String(patch.look.color || prev.look.color) } : prev.look,
+      defaultModel: patch.defaultModel !== undefined ? patch.defaultModel : prev.defaultModel,
+      archived: patch.archived !== undefined ? Boolean(patch.archived) : prev.archived,
+      pinned: patch.pinned !== undefined ? Boolean(patch.pinned) : prev.pinned,
+      sortOrder: typeof patch.sortOrder === 'number' ? patch.sortOrder : prev.sortOrder,
+      updatedAt: Date.now(),
+    };
+    list[idx] = next;
+    this.writeProjectsRaw(list);
+
+    if (nextName !== prev.name) {
+      for (const payload of this.readAllChatFiles()) {
+        if (payload.chat.spaceId === id) {
+          payload.chat.spaceName = nextName;
+          payload.chat.updatedAt = Date.now();
+          this.writeChatFile(payload);
+        }
+      }
+    }
+    return next;
+  }
+
+  deleteProject(id: string): boolean {
+    this.ensureSafeId(id, 'projectId');
+    const list = this.readProjectsRaw();
+    const idx = list.findIndex((p) => p.id === id && !p.deletedAt);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    this.writeProjectsRaw(list);
+
+    for (const payload of this.readAllChatFiles()) {
+      if (payload.chat.spaceId === id) {
+        payload.chat.spaceId = null;
+        payload.chat.spaceKind = null;
+        payload.chat.spaceName = null;
+        payload.chat.updatedAt = Date.now();
+        this.writeChatFile(payload);
+      }
+    }
+    return true;
+  }
+
+  private readChatFile(chatId: string): ChatFilePayload | null {
+    const file = this.chatFile(chatId);
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!raw?.chat?.id || !Array.isArray(raw?.messages)) return null;
+      return {
+        chat: raw.chat,
+        messages: raw.messages,
+        attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private writeChatFile(payload: ChatFilePayload): void {
+    writeAtomic(this.chatFile(payload.chat.id), JSON.stringify(payload, null, 2));
+  }
+
+  private readAllChatFiles(): ChatFilePayload[] {
+    if (!fs.existsSync(this.chatsDir)) return [];
+    const entries = fs.readdirSync(this.chatsDir).filter((f) => f.endsWith('.json'));
+    const items: ChatFilePayload[] = [];
+    for (const file of entries) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(this.chatsDir, file), 'utf8'));
+        if (raw?.chat?.id && !raw.chat.deletedAt && Array.isArray(raw.messages)) {
+          items.push({
+            chat: raw.chat,
+            messages: raw.messages,
+            attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
+          });
+        }
+      } catch {}
+    }
+    return items;
+  }
+
+  listChats(opts: { search?: string; projectId?: string | null; archived?: boolean } = {}): ChatListItem[] {
+    const q = (opts.search ?? '').trim().toLowerCase();
+    const includeArchived = opts.archived === true;
+    const all = this.readAllChatFiles();
+    const out: ChatListItem[] = [];
+
+    for (const payload of all) {
+      const { chat, messages } = payload;
+      if (!includeArchived && chat.archived) continue;
+      if (opts.projectId !== undefined) {
+        if ((chat.spaceId ?? null) !== opts.projectId) continue;
+      }
+      const activePath = this.resolveActivePath(chat, messages);
+      const lastMsg = [...activePath].reverse().find((m) => m.content.trim().length > 0);
+      const preview = lastMsg ? lastMsg.content.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      if (q) {
+        const inTitle = chat.title.toLowerCase().includes(q);
+        const inMsgs = activePath.some((m) => m.content.toLowerCase().includes(q));
+        if (!inTitle && !inMsgs) continue;
+      }
+      out.push({
+        id: chat.id,
+        title: chat.title,
+        spaceId: chat.spaceId,
+        spaceName: chat.spaceName,
+        model: chat.model,
+        pinned: chat.pinned,
+        archived: chat.archived,
+        locked: chat.locked,
+        messageCount: activePath.length,
+        preview,
+        createdAt: chat.createdAt,
+        updatedAt: chat.updatedAt,
+      });
+    }
+
+    return out.sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    });
+  }
+
+  resolveActivePath(chat: ChatRecord, messages: MessageRecord[]): MessageRecord[] {
+    const live = messages.filter((m) => !m.deletedAt);
+    const byId = new Map<string, MessageRecord>();
+    const byParent = new Map<string, MessageRecord[]>();
+    for (const m of live) {
+      byId.set(m.id, m);
+      const pKey = m.parentId ?? 'root';
+      const arr = byParent.get(pKey);
+      if (arr) arr.push(m);
+      else byParent.set(pKey, [m]);
+    }
+    for (const arr of byParent.values()) {
+      arr.sort((a, b) => a.createdAt - b.createdAt);
+    }
+
+    const pathOut: MessageRecord[] = [];
+    const seen = new Set<string>();
+    let currentKey = 'root';
+    while (true) {
+      const children = byParent.get(currentKey);
+      if (!children || children.length === 0) break;
+      const selectedId = chat.selectedChildren[currentKey];
+      const chosen =
+        (selectedId && children.find((c) => c.id === selectedId)) ||
+        children[children.length - 1];
+      if (!chosen || seen.has(chosen.id)) break;
+      seen.add(chosen.id);
+      pathOut.push(chosen);
+      currentKey = chosen.id;
+    }
+    return pathOut;
+  }
+
+  buildSiblingsMap(messages: MessageRecord[]): Record<string, string[]> {
+    const live = messages.filter((m) => !m.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
+    const map: Record<string, string[]> = {};
+    for (const m of live) {
+      const key = m.parentId ?? 'root';
+      if (!map[key]) map[key] = [];
+      map[key].push(m.id);
+    }
+    return map;
+  }
+
+  getChatData(id: string): ChatFullData | null {
+    const payload = this.readChatFile(id);
+    if (!payload || payload.chat.deletedAt) return null;
+    const liveMessages = payload.messages.filter((m) => !m.deletedAt);
+    const liveAttachments = payload.attachments.filter((a) => !a.deletedAt);
+    return {
+      chat: payload.chat,
+      messages: liveMessages,
+      attachments: liveAttachments,
+      activePath: this.resolveActivePath(payload.chat, liveMessages),
+      siblingsMap: this.buildSiblingsMap(liveMessages),
+    };
+  }
+
+  createChat(input: {
+    title?: string;
+    projectId?: string | null;
+    model?: ModelRef | null;
+    temporary?: boolean;
+  } = {}): ChatRecord {
+    const now = Date.now();
+    const project = input.projectId ? this.getProject(input.projectId) : null;
+    const rawTitle = (input.title ?? '').trim();
+    const chat: ChatRecord = {
+      schemaVersion: 1,
+      type: 'Chat',
+      id: newId(),
+      kind: 'chat',
+      title: rawTitle ? rawTitle.slice(0, 200) : 'Новый чат',
+      titleFinal: Boolean(rawTitle),
+      spaceKind: project ? 'project' : null,
+      spaceId: project ? project.id : null,
+      spaceName: project ? project.name : null,
+      model: input.model ?? project?.defaultModel ?? null,
+      selectedChildren: {},
+      pinned: false,
+      archived: false,
+      locked: false,
+      ...(input.temporary ? { temporary: true } : {}),
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    this.writeChatFile({ chat, messages: [], attachments: [] });
+    return chat;
+  }
+
+  updateChat(
+    id: string,
+    patch: Partial<Pick<ChatRecord, 'title' | 'titleFinal' | 'pinned' | 'archived' | 'locked' | 'model'>> & { projectId?: string | null },
+  ): ChatRecord | null {
+    const payload = this.readChatFile(id);
+    if (!payload) return null;
+    const chat = { ...payload.chat };
+    if (patch.title !== undefined) {
+      const next = String(patch.title).trim().slice(0, 200);
+      if (next) {
+        chat.title = next;
+        chat.titleFinal = patch.titleFinal ?? true;
+      }
+    } else if (patch.titleFinal !== undefined) {
+      chat.titleFinal = patch.titleFinal;
+    }
+    if (patch.pinned !== undefined) chat.pinned = Boolean(patch.pinned);
+    if (patch.archived !== undefined) chat.archived = Boolean(patch.archived);
+    if (patch.locked !== undefined) chat.locked = Boolean(patch.locked);
+    if (patch.model !== undefined) chat.model = patch.model;
+    if (patch.projectId !== undefined) {
+      if (patch.projectId === null) {
+        chat.spaceId = null;
+        chat.spaceKind = null;
+        chat.spaceName = null;
+      } else {
+        const proj = this.getProject(patch.projectId);
+        if (!proj) throw new Error('Project not found');
+        chat.spaceId = proj.id;
+        chat.spaceKind = 'project';
+        chat.spaceName = proj.name;
+      }
+    }
+    chat.updatedAt = Date.now();
+    this.writeChatFile({ ...payload, chat });
+    return chat;
+  }
+
+  deleteChat(id: string): boolean {
+    const file = this.chatFile(id);
+    if (!fs.existsSync(file)) return false;
+    fs.unlinkSync(file);
+    return true;
+  }
+
+  appendMessage(chatId: string, msg: MessageRecord, selectBranch = true): ChatFullData {
+    const payload = this.readChatFile(chatId);
+    if (!payload) throw new Error('Chat not found');
+    payload.messages.push(msg);
+    if (selectBranch) {
+      payload.chat.selectedChildren = {
+        ...payload.chat.selectedChildren,
+        [msg.parentId ?? 'root']: msg.id,
+      };
+    }
+    payload.chat.updatedAt = Date.now();
+    this.writeChatFile(payload);
+    return this.getChatData(chatId)!;
+  }
+
+  updateMessage(
+    chatId: string,
+    messageId: string,
+    mutator: (msg: MessageRecord, chat: ChatRecord) => MessageRecord,
+  ): MessageRecord {
+    const payload = this.readChatFile(chatId);
+    if (!payload) throw new Error('Chat not found');
+    const idx = payload.messages.findIndex((m) => m.id === messageId && !m.deletedAt);
+    if (idx < 0) throw new Error('Message not found');
+    const updated = mutator({ ...payload.messages[idx] }, payload.chat);
+    updated.updatedAt = Date.now();
+    payload.messages[idx] = updated;
+    payload.chat.updatedAt = updated.updatedAt;
+    this.writeChatFile(payload);
+    return updated;
+  }
+
+  selectBranch(chatId: string, parentId: string | null, childId: string): ChatFullData {
+    const payload = this.readChatFile(chatId);
+    if (!payload) throw new Error('Chat not found');
+    const target = payload.messages.find(
+      (m) => m.id === childId && !m.deletedAt && (m.parentId ?? null) === (parentId ?? null),
+    );
+    if (!target) throw new Error('Branch message not found for this parent');
+    payload.chat.selectedChildren = {
+      ...payload.chat.selectedChildren,
+      [parentId ?? 'root']: childId,
+    };
+    payload.chat.updatedAt = Date.now();
+    this.writeChatFile(payload);
+    return this.getChatData(chatId)!;
+  }
+
+  saveBlob(buffer: Buffer): { hash: string; size: number } {
+    if (buffer.length > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`Attachment exceeds ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB limit`);
+    }
+    const hash = crypto.createHash('sha256').update(buffer).digest('hex');
+    fs.mkdirSync(this.blobsDir, { recursive: true, mode: 0o700 });
+    const target = path.join(this.blobsDir, hash);
+    if (!fs.existsSync(target)) {
+      writeAtomic(target, buffer);
+    }
+    return { hash, size: buffer.length };
+  }
+
+  readBlob(hash: string): Buffer | null {
+    if (typeof hash !== 'string' || !SHA256_RE.test(hash)) return null;
+    const file = path.join(this.blobsDir, hash);
+    try {
+      return fs.readFileSync(file);
+    } catch {
+      return null;
+    }
+  }
+
+  saveAttachments(chatId: string, messageId: string, inputs: AttachmentInput[]): AttachmentRecord[] {
+    if (!inputs || inputs.length === 0) return [];
+    const payload = this.readChatFile(chatId);
+    if (!payload) throw new Error('Chat not found');
+    const created: AttachmentRecord[] = [];
+    const now = Date.now();
+    for (const item of inputs) {
+      const name = path.basename(String(item.name || 'file')).slice(0, 180) || 'file';
+      const mime = String(item.mime || 'application/octet-stream').slice(0, 120);
+      const rawB64 = String(item.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(rawB64, 'base64');
+      const { hash, size } = this.saveBlob(buf);
+      const rec: AttachmentRecord = {
+        schemaVersion: 1,
+        type: 'Attachment',
+        id: newId(),
+        kind: classifyAttachmentKind(mime, name),
+        name,
+        mime,
+        size,
+        blobHash: hash,
+        ownerKind: 'message',
+        ownerId: messageId,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      };
+      payload.attachments.push(rec);
+      created.push(rec);
+    }
+    this.writeChatFile(payload);
+    return created;
+  }
+}

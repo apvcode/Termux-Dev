@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   IconArrowUp,
   IconBolt,
@@ -6,24 +6,36 @@ import {
   IconBooks,
   IconCheck,
   IconEdit,
+  IconFile,
   IconFolder,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconMessageCircle,
+  IconPinnedFilled,
   IconPlayerStop,
   IconPlus,
   IconSearch,
   IconSettings,
   IconTerminal2,
+  IconWorld,
+  IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
 import { AgentWorkspace } from './features/agent/AgentWorkspace';
 import { FolderPickerModal } from './features/agent/FolderPickerModal';
+import { DraftAttachment, filesToDraftAttachments } from './features/chat/attachments';
+import { ChatWorkspace } from './features/chat/ChatWorkspace';
+import { ProjectModal } from './features/chat/ProjectModal';
 import { SettingsSectionId, SettingsView } from './features/settings/SettingsView';
 import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor } from './i18n';
 import { useAgentStore } from './stores/agentStore';
+import {
+  ChatFullPayload,
+  ChatListItem,
+  ProjectRecord,
+  useChatStore,
+} from './stores/chatStore';
 import { applyTheme, getSavedTheme, PALETTES, ThemeId } from './styles/themes';
-import { useCallback, useRef } from 'react';
 
 type WorkspaceMode = 'chat' | 'agent';
 type ActiveScreen = 'workspace' | 'settings' | 'projects' | 'notebooks' | 'library';
@@ -42,9 +54,12 @@ export function App() {
   const [status, setStatus] = useState<ServeStatus | null>(null);
   const [search, setSearch] = useState('');
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);
 
   // Home screen composer state
   const [homePrompt, setHomePrompt] = useState('');
+  const [homeAttachments, setHomeAttachments] = useState<DraftAttachment[]>([]);
   const [homeCwd, setHomeCwd] = useState<string | null>(null);
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
   const [agentSubMode, setAgentSubMode] = useState<'agent' | 'plan' | 'yolo'>('agent');
@@ -52,6 +67,7 @@ export function App() {
 
   const clientRef = useRef<DesktopCoreClient | null>(null);
   const pendingCwdRef = useRef<string | null>(null);
+  const homeFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const sessions = useAgentStore((s) => s.sessions);
   const activeSessionId = useAgentStore((s) => s.activeSessionId);
@@ -64,6 +80,21 @@ export function App() {
   const applyEvent = useAgentStore((s) => s.applyEvent);
   const clearSession = useAgentStore((s) => s.clearSession);
 
+  const chats = useChatStore((st) => st.chats);
+  const projects = useChatStore((st) => st.projects);
+  const activeChatId = useChatStore((st) => st.activeChatId);
+  const activeProjectId = useChatStore((st) => st.activeProjectId);
+  const webSearchEnabled = useChatStore((st) => st.webSearchEnabled);
+  const setChats = useChatStore((st) => st.setChats);
+  const setProjects = useChatStore((st) => st.setProjects);
+  const setActiveProjectId = useChatStore((st) => st.setActiveProjectId);
+  const setWebSearchEnabled = useChatStore((st) => st.setWebSearchEnabled);
+  const setLoadingChat = useChatStore((st) => st.setLoadingChat);
+  const setChatErrorBanner = useChatStore((st) => st.setErrorBanner);
+  const loadChatPayload = useChatStore((st) => st.loadChatPayload);
+  const clearActiveChat = useChatStore((st) => st.clearActiveChat);
+  const applyChatEvent = useChatStore((st) => st.applyChatEvent);
+
   const s = stringsFor(lang);
 
   useEffect(() => {
@@ -74,6 +105,42 @@ export function App() {
     mq?.addEventListener('change', onChange);
     return () => mq?.removeEventListener('change', onChange);
   }, [theme]);
+
+  const refreshChatLists = useCallback(
+    async (client: DesktopCoreClient, q = search, projId = activeProjectId) => {
+      try {
+        const [chatRes, projRes] = await Promise.all([
+          client.call<{ chats: ChatListItem[] }>('chat.list', {
+            ...(q.trim() ? { search: q.trim() } : {}),
+            ...(projId !== null ? { projectId: projId } : {}),
+          }),
+          client.call<{ projects: ProjectRecord[] }>('project.list', {}),
+        ]);
+        setChats(chatRes.chats ?? []);
+        setProjects(projRes.projects ?? []);
+      } catch {}
+    },
+    [activeProjectId, search, setChats, setProjects],
+  );
+
+  const openChat = useCallback(
+    async (chatId: string) => {
+      const client = clientRef.current;
+      if (!client) return;
+      setLoadingChat(true);
+      setChatErrorBanner(null);
+      try {
+        const payload = await client.call<ChatFullPayload>('chat.get', { chatId });
+        loadChatPayload(payload);
+        setMode('chat');
+        setScreen('workspace');
+      } catch (err: any) {
+        setLoadingChat(false);
+        setChatErrorBanner(err?.message ?? 'Не удалось открыть чат');
+      }
+    },
+    [loadChatPayload, setChatErrorBanner, setLoadingChat],
+  );
 
   const refreshListAndStatus = useCallback(
     async (client: DesktopCoreClient, q = search) => {
@@ -93,8 +160,9 @@ export function App() {
           setHomeCwd(dirs?.recent?.[0] ?? dirs?.home ?? null);
         }
       } catch {}
+      void refreshChatLists(client, q, useChatStore.getState().activeProjectId);
     },
-    [homeCwd, search, setSessions],
+    [homeCwd, refreshChatLists, search, setSessions],
   );
 
   const openSession = useCallback(
@@ -178,6 +246,16 @@ export function App() {
     client.onEvent = (sId, n, e) => applyEvent(sId, n, e);
     client.onGlobal = (e) => {
       if (e?.e === 'sessions') void refreshListAndStatus(client);
+      if (e?.e === 'chat.stream') applyChatEvent(e);
+      if (e?.e === 'chat.updated' && e.chatId && useChatStore.getState().activeChatId === e.chatId) {
+        void client
+          .call<ChatFullPayload>('chat.get', { chatId: e.chatId })
+          .then((payload) => loadChatPayload(payload))
+          .catch(() => {});
+      }
+      if (e?.e === 'chat.list.updated' || e?.e === 'project.list.updated') {
+        void refreshChatLists(client);
+      }
       if (e?.e === 'settings.updated' && e.settings) {
         if (e.settings.language) {
           const l = normalizeLang(e.settings.language);
@@ -216,12 +294,19 @@ export function App() {
   useEffect(() => {
     if (connState !== 'connected' || !clientRef.current) return;
     const t = window.setTimeout(() => {
-      if (clientRef.current) void refreshListAndStatus(clientRef.current, search);
+      if (clientRef.current) {
+        void refreshListAndStatus(clientRef.current, search);
+      }
     }, 180);
     return () => window.clearTimeout(t);
-  }, [search, connState, refreshListAndStatus]);
+  }, [search, activeProjectId, connState, refreshListAndStatus]);
 
   const startNewHome = async () => {
+    if (mode === 'chat') {
+      clearActiveChat();
+      setScreen('workspace');
+      return;
+    }
     if (activeSessionId && clientRef.current) {
       await clientRef.current.call('session.detach', { s: activeSessionId }).catch(() => {});
     }
@@ -229,21 +314,49 @@ export function App() {
     setScreen('workspace');
   };
 
+  const addHomeFiles = async (files: FileList | File[]) => {
+    const added = await filesToDraftAttachments(files);
+    if (added.length > 0) setHomeAttachments((prev) => [...prev, ...added]);
+  };
+
   const submitHomeComposer = async () => {
     const text = homePrompt.trim();
-    if (!text || sendingHome) return;
-    if (mode === 'chat') {
-      setMode('agent');
-    }
-    if (connState !== 'connected') return;
+    if ((!text && homeAttachments.length === 0) || sendingHome) return;
+    if (connState !== 'connected' || !clientRef.current) return;
+
     setSendingHome(true);
     try {
-      setHomePrompt('');
-      await openSession({
-        cwd: homeCwd || undefined,
-        plan: agentSubMode === 'plan',
-        initialPrompt: text,
-      });
+      if (mode === 'chat') {
+        const atts = [...homeAttachments];
+        setHomePrompt('');
+        setHomeAttachments([]);
+        const created = await clientRef.current.call<{ chat: { id: string } }>('chat.create', {
+          projectId: activeProjectId,
+        });
+        const chatId = created.chat.id;
+        await clientRef.current.call('chat.send', {
+          chatId,
+          text,
+          webSearch: webSearchEnabled,
+          attachments: atts.map((a) => ({
+            name: a.name,
+            mime: a.mime,
+            dataBase64: a.dataBase64,
+          })),
+        });
+        await openChat(chatId);
+        void refreshChatLists(clientRef.current);
+      } else {
+        setHomePrompt('');
+        await openSession({
+          cwd: homeCwd || undefined,
+          plan: agentSubMode === 'plan',
+          initialPrompt: text,
+        });
+      }
+    } catch (err: any) {
+      if (mode === 'chat') setChatErrorBanner(err?.message || 'Не удалось создать чат');
+      else setErrorBanner(err?.message || 'Не удалось запустить агента');
     } finally {
       setSendingHome(false);
     }
@@ -273,6 +386,9 @@ export function App() {
       />
     );
   }
+
+  const projectById = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
+  const selectedProject = activeProjectId ? projectById.get(activeProjectId) ?? null : null;
 
   const statusDotClass = (item: SessionListItem) => {
     if (item.running) return 'running';
@@ -307,12 +423,17 @@ export function App() {
         <nav className="devx-sidebar-nav">
           <button
             type="button"
-            className={`devx-nav-row ${screen === 'workspace' && !activeSessionId ? 'active' : ''}`}
+            className={`devx-nav-row ${
+              screen === 'workspace' &&
+              (mode === 'chat' ? !activeChatId : !activeSessionId)
+                ? 'active'
+                : ''
+            }`}
             onClick={() => void startNewHome()}
-            title={s.newChat}
+            title={mode === 'chat' ? s.newChat : 'Новая сессия'}
           >
             <IconEdit size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{s.newChat}</span>}
+            {!sidebarCollapsed && <span>{mode === 'chat' ? s.newChat : 'Новая сессия'}</span>}
           </button>
 
           <button
@@ -384,29 +505,117 @@ export function App() {
 
         {!sidebarCollapsed && (
           <>
-            <div className="devx-sidebar-section">Недавние</div>
-            <div className="devx-session-list">
-              {sessions.length === 0 ? (
-                <div className="devx-session-empty">
-                  {connState === 'connected' ? 'Диалогов пока нет' : 'Ожидание подключения…'}
+            {mode === 'chat' ? (
+              <>
+                <div className="devx-sidebar-section-row">
+                  <span className="devx-sidebar-section">Проекты</span>
+                  <button
+                    type="button"
+                    className="devx-sidebar-mini-add"
+                    onClick={() => {
+                      setEditingProject(null);
+                      setProjectModalOpen(true);
+                    }}
+                    title="Новый проект"
+                  >
+                    <IconPlus size={13} />
+                  </button>
                 </div>
-              ) : (
-                sessions.map((item) => {
-                  const dot = statusDotClass(item);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`devx-chat-row ${activeSessionId === item.id && screen === 'workspace' ? 'active' : ''}`}
-                      onClick={() => void openSession({ id: item.id })}
-                    >
-                      {dot && <span className={`devx-sess-dot ${dot}`} />}
-                      <span className="devx-chat-row-title">{item.title || 'Без названия'}</span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
+                {projects.length > 0 && (
+                  <div className="devx-sidebar-projects">
+                    {projects.map((proj) => (
+                      <div key={proj.id} className="devx-sidebar-proj-wrap">
+                        <button
+                          type="button"
+                          className={`devx-chat-row ${activeProjectId === proj.id ? 'active' : ''}`}
+                          onClick={() => {
+                            setActiveProjectId(activeProjectId === proj.id ? null : proj.id);
+                            setScreen('workspace');
+                          }}
+                          title={proj.description || proj.name}
+                        >
+                          <span
+                            className="devx-project-dot"
+                            style={{ background: proj.look?.color || '#3b82f6' }}
+                          />
+                          <span className="devx-chat-row-title">{proj.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="devx-proj-edit-btn"
+                          onClick={() => {
+                            setEditingProject(proj);
+                            setProjectModalOpen(true);
+                          }}
+                          title="Настроить проект"
+                        >
+                          <IconEdit size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="devx-sidebar-section">
+                  {selectedProject ? `Чаты · ${selectedProject.name}` : 'Чаты'}
+                </div>
+                <div className="devx-session-list">
+                  {chats.length === 0 ? (
+                    <div className="devx-session-empty">
+                      {connState === 'connected' ? 'Чатов пока нет' : 'Ожидание подключения…'}
+                    </div>
+                  ) : (
+                    chats.map((item) => {
+                      const proj = item.spaceId ? projectById.get(item.spaceId) : null;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`devx-chat-row ${activeChatId === item.id && screen === 'workspace' ? 'active' : ''}`}
+                          onClick={() => void openChat(item.id)}
+                        >
+                          {item.pinned ? (
+                            <IconPinnedFilled size={13} className="devx-chat-pin-icon" />
+                          ) : proj ? (
+                            <span
+                              className="devx-project-dot"
+                              style={{ background: proj.look?.color || '#3b82f6' }}
+                            />
+                          ) : null}
+                          <span className="devx-chat-row-title">{item.title || 'Новый чат'}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="devx-sidebar-section">Недавние</div>
+                <div className="devx-session-list">
+                  {sessions.length === 0 ? (
+                    <div className="devx-session-empty">
+                      {connState === 'connected' ? 'Диалогов пока нет' : 'Ожидание подключения…'}
+                    </div>
+                  ) : (
+                    sessions.map((item) => {
+                      const dot = statusDotClass(item);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`devx-chat-row ${activeSessionId === item.id && screen === 'workspace' ? 'active' : ''}`}
+                          onClick={() => void openSession({ id: item.id })}
+                        >
+                          {dot && <span className={`devx-sess-dot ${dot}`} />}
+                          <span className="devx-chat-row-title">{item.title || 'Без названия'}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
           </>
         )}
 
@@ -450,7 +659,6 @@ export function App() {
               onClick={() => {
                 setMode('chat');
                 setScreen('workspace');
-                clearSession();
               }}
             >
               <IconMessageCircle size={15} stroke={1.75} />
@@ -484,20 +692,104 @@ export function App() {
           </div>
         </header>
 
-        {screen === 'projects' || screen === 'notebooks' || screen === 'library' ? (
+        {screen === 'projects' ? (
+          <section className="devx-projects-stage">
+            <div className="devx-projects-header">
+              <div>
+                <h1 className="devx-projects-title">Проекты</h1>
+                <p className="devx-projects-sub">
+                  Группируйте чаты и задавайте общие системные инструкции для модели.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="devx-btn-primary"
+                disabled={connState !== 'connected'}
+                onClick={() => {
+                  setEditingProject(null);
+                  setProjectModalOpen(true);
+                }}
+              >
+                <IconPlus size={15} />
+                <span>Создать проект</span>
+              </button>
+            </div>
+
+            {projects.length === 0 ? (
+              <div className="devx-projects-empty">
+                Проектов пока нет. Создайте первый проект, чтобы задать инструкции и объединить чаты.
+              </div>
+            ) : (
+              <div className="devx-projects-grid">
+                {projects.map((proj) => (
+                  <div key={proj.id} className="devx-project-card">
+                    <div className="devx-project-card-top">
+                      <button
+                        type="button"
+                        className="devx-project-card-main"
+                        onClick={() => {
+                          setActiveProjectId(proj.id);
+                          setMode('chat');
+                          clearActiveChat();
+                          setScreen('workspace');
+                        }}
+                      >
+                        <span
+                          className="devx-project-dot lg"
+                          style={{ background: proj.look?.color || '#3b82f6' }}
+                        />
+                        <span className="devx-project-card-name">{proj.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="devx-icon-btn"
+                        onClick={() => {
+                          setEditingProject(proj);
+                          setProjectModalOpen(true);
+                        }}
+                        title="Редактировать"
+                      >
+                        <IconEdit size={15} />
+                      </button>
+                    </div>
+                    {proj.description && (
+                      <div className="devx-project-card-desc">{proj.description}</div>
+                    )}
+                    {proj.instructions && (
+                      <div className="devx-project-card-inst">{proj.instructions}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        ) : screen === 'notebooks' || screen === 'library' ? (
           <section className="devx-home-stage">
             <div className="devx-home-center">
               <h1 className="devx-home-greeting">
-                {screen === 'projects' ? 'Проекты' : screen === 'notebooks' ? 'Блокноты' : 'Библиотека'}
+                {screen === 'notebooks' ? 'Блокноты' : 'Библиотека'}
               </h1>
               <p className="devx-home-sub">
-                Этот раздел единого режима чата появится на Этапе 5 — с полным паритетом интерфейса DevX Android.
+                {screen === 'notebooks'
+                  ? 'Блокноты, источники, карточки и карта понятий появятся на Этапе 5b.'
+                  : 'Общая библиотека файлов, память, навыки и характер появятся на Этапе 5c.'}
               </p>
               <button type="button" className="devx-ghost-pill" onClick={() => setScreen('workspace')}>
                 Вернуться к диалогу
               </button>
             </div>
           </section>
+        ) : mode === 'chat' && activeChatId && clientRef.current ? (
+          <ChatWorkspace
+            client={clientRef.current}
+            onRefreshLists={() => {
+              if (clientRef.current) void refreshChatLists(clientRef.current);
+            }}
+            onDeleted={() => {
+              clearActiveChat();
+              if (clientRef.current) void refreshChatLists(clientRef.current);
+            }}
+          />
         ) : mode === 'agent' && activeSessionId && clientRef.current ? (
           <AgentWorkspace
             client={clientRef.current}
@@ -507,19 +799,77 @@ export function App() {
             }}
           />
         ) : (
-          <section className="devx-home-stage">
+          <section
+            className="devx-home-stage"
+            onDragOver={(e) => {
+              if (mode === 'chat') e.preventDefault();
+            }}
+            onDrop={(e) => {
+              if (mode === 'chat' && e.dataTransfer.files?.length) {
+                e.preventDefault();
+                void addHomeFiles(e.dataTransfer.files);
+              }
+            }}
+          >
             <div className="devx-home-center">
               <h1 className="devx-home-greeting">
                 {mode === 'chat' ? 'Чем займёмся сегодня?' : 'С чего начнём?'}
               </h1>
 
+              {mode === 'chat' && selectedProject && (
+                <div className="devx-home-proj-badge">
+                  <span
+                    className="devx-project-dot"
+                    style={{ background: selectedProject.look?.color || '#3b82f6' }}
+                  />
+                  <span>Проект: {selectedProject.name}</span>
+                  <button
+                    type="button"
+                    className="devx-proj-clear-btn"
+                    onClick={() => setActiveProjectId(null)}
+                    title="Убрать фильтр проекта"
+                  >
+                    <IconX size={13} />
+                  </button>
+                </div>
+              )}
+
               <div className="devx-pill-composer">
+                {mode === 'chat' && homeAttachments.length > 0 && (
+                  <div className="devx-draft-att-list">
+                    {homeAttachments.map((f) => (
+                      <div key={f.id} className="devx-draft-att-item">
+                        {f.isImage && f.previewUrl ? (
+                          <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
+                        ) : (
+                          <IconFile size={14} />
+                        )}
+                        <span className="devx-draft-att-name">{f.name}</span>
+                        <button
+                          type="button"
+                          className="devx-draft-att-rm"
+                          onClick={() =>
+                            setHomeAttachments((prev) => prev.filter((x) => x.id !== f.id))
+                          }
+                        >
+                          <IconX size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <textarea
                   className="devx-home-textarea"
                   rows={1}
                   placeholder={mode === 'chat' ? 'Спросить DevX…' : 'Опишите задачу агенту…'}
                   value={homePrompt}
                   onChange={(e) => setHomePrompt(e.target.value)}
+                  onPaste={(e) => {
+                    if (mode === 'chat' && e.clipboardData?.files?.length) {
+                      void addHomeFiles(e.clipboardData.files);
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
@@ -528,14 +878,26 @@ export function App() {
                   }}
                 />
 
+                <input
+                  ref={homeFileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    if (e.target.files?.length) void addHomeFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+
                 <div className="devx-pill-footer">
                   <div className="devx-pill-tools">
                     <button
                       type="button"
                       className="devx-circle-icon"
-                      title={mode === 'agent' ? 'Выбрать папку проекта' : 'Прикрепить файл'}
+                      title={mode === 'agent' ? 'Выбрать папку проекта' : 'Прикрепить файлы или изображения'}
                       onClick={() => {
                         if (mode === 'agent' && connState === 'connected') setFolderPickerOpen(true);
+                        else if (mode === 'chat') homeFileInputRef.current?.click();
                       }}
                     >
                       <IconPlus size={18} stroke={1.8} />
@@ -556,7 +918,15 @@ export function App() {
                         ))}
                       </>
                     ) : (
-                      <span className="devx-home-hint">Режим чата · Этап 5</span>
+                      <button
+                        type="button"
+                        className={`devx-chip-toggle ${webSearchEnabled ? 'active' : ''}`}
+                        onClick={() => setWebSearchEnabled(!webSearchEnabled)}
+                        title="Веб-поиск в интернете"
+                      >
+                        <IconWorld size={14} />
+                        <span>Поиск</span>
+                      </button>
                     )}
                   </div>
 
@@ -568,7 +938,10 @@ export function App() {
                     <button
                       type="button"
                       className="devx-circle-send"
-                      disabled={!homePrompt.trim() || connState !== 'connected'}
+                      disabled={
+                        (!homePrompt.trim() && (mode !== 'chat' || homeAttachments.length === 0)) ||
+                        connState !== 'connected'
+                      }
                       onClick={() => void submitHomeComposer()}
                       title="Отправить"
                     >
@@ -606,6 +979,25 @@ export function App() {
           onSelect={(cwd) => {
             setFolderPickerOpen(false);
             void openSession({ cwd, plan: agentSubMode === 'plan' });
+          }}
+        />
+      )}
+
+      {projectModalOpen && clientRef.current && (
+        <ProjectModal
+          client={clientRef.current}
+          project={editingProject}
+          onClose={() => {
+            setProjectModalOpen(false);
+            setEditingProject(null);
+          }}
+          onSaved={(proj) => {
+            if (clientRef.current) void refreshChatLists(clientRef.current);
+            if (!editingProject) setActiveProjectId(proj.id);
+          }}
+          onDeleted={(deletedId) => {
+            if (activeProjectId === deletedId) setActiveProjectId(null);
+            if (clientRef.current) void refreshChatLists(clientRef.current);
           }}
         />
       )}

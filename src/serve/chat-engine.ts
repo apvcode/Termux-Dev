@@ -1,0 +1,699 @@
+import fs from 'fs';
+import { ALL_PROVIDERS } from '../cli/providers.js';
+import { customProviders } from '../core/custom-providers.js';
+import { getModelContextInfo } from '../core/models.js';
+import type { LLMProvider, Message, ToolDefinition, TokenUsage } from '../core/types.js';
+import { createProvider } from '../providers/index.js';
+import { CONFIG_PATH, forProvider } from '../remote/config.js';
+import { askQuestionsTool } from '../tools/questions.js';
+import { fetchUrlTool, webSearchTool } from '../tools/web.js';
+import {
+  AttachmentInput,
+  AttachmentRecord,
+  ChatFullData,
+  ChatSource,
+  ChatStep,
+  ChatStore,
+  MessageRecord,
+  newId,
+} from './chat-store.js';
+
+export interface ChatEngineOptions {
+  store: ChatStore;
+  broadcast: (event: any) => void;
+  providerFactory?: (config: any) => LLMProvider;
+  log?: (line: string) => void;
+}
+
+export interface SendMessageParams {
+  chatId: string;
+  text: string;
+  parentId?: string | null;
+  attachments?: AttachmentInput[];
+  webSearch?: boolean;
+  model?: string;
+  provider?: string;
+}
+
+export interface EditMessageParams {
+  chatId: string;
+  messageId: string;
+  text: string;
+  attachments?: AttachmentInput[];
+  webSearch?: boolean;
+  model?: string;
+  provider?: string;
+}
+
+export interface RegenerateParams {
+  chatId: string;
+  messageId: string;
+  webSearch?: boolean;
+  model?: string;
+  provider?: string;
+}
+
+const MAX_TOOL_TURNS = 4;
+const MAX_TEXT_ATTACHMENT_CHARS = 32_000;
+
+interface PendingQuestion {
+  qid: number;
+  resolve: (answers: Array<{ id?: string; question: string; answer: string }>) => void;
+}
+
+function deriveAutoTitle(text: string): string {
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  if (!firstLine) return 'Новый чат';
+  return firstLine.length > 60 ? `${firstLine.slice(0, 59)}…` : firstLine;
+}
+
+function parseWebSearchSources(raw: string): ChatSource[] {
+  const sources: ChatSource[] = [];
+  const blocks = raw.split(/\n{2,}/);
+  for (const block of blocks) {
+    const titleMatch = block.match(/^\[\d+\]\s+(.+)$/m);
+    const urlMatch = block.match(/^URL:\s*(https?:\/\/\S+)$/m);
+    const snippetMatch = block.match(/^Snippet:\s*(.+)$/ms);
+    if (urlMatch) {
+      sources.push({
+        title: titleMatch ? titleMatch[1].trim() : urlMatch[1].trim(),
+        url: urlMatch[1].trim(),
+        snippet: snippetMatch ? snippetMatch[1].trim() : undefined,
+      });
+    }
+  }
+  return sources;
+}
+
+function toolLabel(name: string, args: any): string {
+  if (name === 'web_search') {
+    return args?.query ? `Поиск: ${String(args.query).slice(0, 60)}` : 'Поиск в интернете';
+  }
+  if (name === 'fetch_url') {
+    return args?.url ? `Чтение: ${String(args.url).slice(0, 60)}` : 'Чтение веб-страницы';
+  }
+  if (name === 'ask_questions') {
+    return 'Уточняющие вопросы';
+  }
+  return name;
+}
+
+export class ChatEngine {
+  private store: ChatStore;
+  private broadcast: (event: any) => void;
+  private providerFactory: (config: any) => LLMProvider;
+  private log: (line: string) => void;
+  private activeRuns = new Map<string, AbortController>();
+  private pendingQuestions = new Map<string, PendingQuestion>();
+  private nextQid = 1;
+
+  constructor(opts: ChatEngineOptions) {
+    this.store = opts.store;
+    this.broadcast = opts.broadcast;
+    this.providerFactory = opts.providerFactory ?? ((cfg) => createProvider(cfg));
+    this.log = opts.log ?? (() => {});
+  }
+
+  private loadRuntimeConfig(overrideProvider?: string, overrideModel?: string): any {
+    let raw: any = {};
+    try {
+      raw = JSON.parse(fs.readFileSync(CONFIG_PATH(), 'utf8'));
+    } catch {
+      raw = {};
+    }
+    const config: any = { ...raw };
+    config.apiKeys = { ...(config.apiKeys || {}) };
+    config.baseUrls = { ...(config.baseUrls || {}) };
+    if (config.provider && config.apiKey) {
+      config.apiKeys[config.provider] = config.apiKey;
+    }
+    if (config.provider && config.baseUrl) {
+      config.baseUrls[config.provider] = config.baseUrl;
+    }
+
+    const pid = overrideProvider || config.provider || '';
+    const model = overrideModel || config.model || '';
+    let next = pid && model ? forProvider(config, pid, model) : { ...config };
+    if (pid) {
+      next.provider = pid;
+      if (!next.baseUrl) {
+        const custom = customProviders(config)[pid];
+        const listed = ALL_PROVIDERS.find((p) => p.value === pid);
+        next.baseUrl = config.baseUrls?.[pid] || custom?.baseUrl || listed?.baseUrl || next.baseUrl;
+      }
+      if (config.apiKeys?.[pid] !== undefined) {
+        next.apiKey = config.apiKeys[pid];
+      }
+    }
+    if (model) {
+      next.model = model;
+      const own = config.contextLimits?.[model];
+      const info = getModelContextInfo(model);
+      next.maxContextTokens =
+        typeof own === 'number' && own >= 1024 ? own : info.limit;
+    }
+    return next;
+  }
+
+  private buildSystemPrompt(projectInstructions?: string): string {
+    const base = [
+      'You are DevX, a helpful, accurate, and thoughtful AI assistant running in chat mode.',
+      'Format answers clearly using Markdown. Use ```mermaid code blocks when diagrams help explain a concept or workflow.',
+      'If you need clarifying choices from the user before giving a tailored answer, you may call the ask_questions tool.',
+      'In chat mode you do not have access to local filesystem or shell tools—do not claim to read or modify local workspace files unless attached in the conversation.',
+    ];
+    if (projectInstructions && projectInstructions.trim()) {
+      base.push('', '## Project Instructions', projectInstructions.trim());
+    }
+    return base.join('\n');
+  }
+
+  private buildPathToNode(messages: MessageRecord[], leafId: string): MessageRecord[] {
+    const byId = new Map<string, MessageRecord>();
+    for (const m of messages) {
+      if (!m.deletedAt) byId.set(m.id, m);
+    }
+    const chain: MessageRecord[] = [];
+    const seen = new Set<string>();
+    let cur: MessageRecord | undefined = byId.get(leafId);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.push(cur);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return chain.reverse();
+  }
+
+  private buildLlmMessages(
+    data: ChatFullData,
+    userLeafId: string,
+    systemPrompt: string,
+  ): Message[] {
+    const chain = this.buildPathToNode(data.messages, userLeafId);
+    const attById = new Map<string, AttachmentRecord>();
+    for (const a of data.attachments) attById.set(a.id, a);
+
+    const out: Message[] = [{ role: 'system', content: systemPrompt }];
+    for (const msg of chain) {
+      if (msg.role === 'system') continue;
+      let content = msg.content;
+      const images: Array<{ path: string; dataUrl: string }> = [];
+
+      for (const attId of msg.attachmentIds || []) {
+        const att = attById.get(attId);
+        if (!att) continue;
+        const buf = this.store.readBlob(att.blobHash);
+        if (!buf) continue;
+        if (att.kind === 'image') {
+          images.push({
+            path: att.name,
+            dataUrl: `data:${att.mime || 'image/png'};base64,${buf.toString('base64')}`,
+          });
+        } else if (att.kind === 'text') {
+          let text = buf.toString('utf8');
+          if (text.length > MAX_TEXT_ATTACHMENT_CHARS) {
+            text = `${text.slice(0, MAX_TEXT_ATTACHMENT_CHARS)}\n...[truncated]`;
+          }
+          content = `${content}\n\n--- File: ${att.name} ---\n${text}`;
+        } else {
+          content = `${content}\n\n[Attached file: ${att.name} (${att.mime}, ${att.size} bytes)]`;
+        }
+      }
+
+      const llmMsg: Message = {
+        role: msg.role === 'assistant' ? 'assistant' : 'user',
+        content,
+      };
+      if (images.length > 0) llmMsg.images = images;
+      out.push(llmMsg);
+    }
+    return out;
+  }
+
+  stop(chatId: string): boolean {
+    const pending = this.pendingQuestions.get(chatId);
+    if (pending) {
+      this.pendingQuestions.delete(chatId);
+      pending.resolve([]);
+    }
+    const ctrl = this.activeRuns.get(chatId);
+    if (!ctrl) return false;
+    ctrl.abort();
+    return true;
+  }
+
+  stopAll(): void {
+    for (const chatId of [...this.activeRuns.keys()]) {
+      this.stop(chatId);
+    }
+  }
+
+  answerQuestion(
+    chatId: string,
+    qid: number,
+    answers: Array<{ id?: string; question: string; answer: string }>,
+  ): boolean {
+    const pending = this.pendingQuestions.get(chatId);
+    if (!pending || pending.qid !== qid) return false;
+    this.pendingQuestions.delete(chatId);
+    pending.resolve(Array.isArray(answers) ? answers : []);
+    return true;
+  }
+
+  async sendMessage(params: SendMessageParams): Promise<{ userMessage: MessageRecord; assistantMessage: MessageRecord }> {
+    const chatId = String(params.chatId || '');
+    const data = this.store.getChatData(chatId);
+    if (!data) throw new Error('Chat not found');
+
+    this.stop(chatId);
+
+    const now = Date.now();
+    const resolvedParent =
+      params.parentId !== undefined
+        ? params.parentId
+        : data.activePath.length > 0
+          ? data.activePath[data.activePath.length - 1].id
+          : null;
+
+    const userId = newId();
+    let attachmentIds: string[] = [];
+    if (params.attachments && params.attachments.length > 0) {
+      const saved = this.store.saveAttachments(chatId, userId, params.attachments);
+      attachmentIds = saved.map((a) => a.id);
+    }
+
+    const text = String(params.text ?? '').trim();
+    if (!text && attachmentIds.length === 0) {
+      throw new Error('Message text or attachment is required');
+    }
+
+    const userMessage: MessageRecord = {
+      schemaVersion: 1,
+      type: 'Message',
+      id: userId,
+      chatId,
+      parentId: resolvedParent,
+      role: 'user',
+      content: text,
+      attachmentIds,
+      status: 'complete',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    this.store.appendMessage(chatId, userMessage, true);
+
+    if (!data.chat.titleFinal && text) {
+      this.store.updateChat(chatId, { title: deriveAutoTitle(text), titleFinal: true });
+      this.broadcast({ e: 'chat.list.updated' });
+    }
+
+    const assistantMessage = this.createInflightAssistant(chatId, userId);
+    void this.runAssistantTurn({
+      chatId,
+      userMessageId: userId,
+      assistantMessageId: assistantMessage.id,
+      webSearch: params.webSearch === true,
+      provider: params.provider,
+      model: params.model,
+    });
+
+    return { userMessage, assistantMessage };
+  }
+
+  async editMessage(params: EditMessageParams): Promise<{ userMessage: MessageRecord; assistantMessage: MessageRecord }> {
+    const chatId = String(params.chatId || '');
+    const data = this.store.getChatData(chatId);
+    if (!data) throw new Error('Chat not found');
+
+    const orig = data.messages.find((m) => m.id === params.messageId && !m.deletedAt);
+    if (!orig || orig.role !== 'user') throw new Error('User message not found');
+
+    this.stop(chatId);
+
+    const now = Date.now();
+    const userId = newId();
+    let attachmentIds = orig.attachmentIds || [];
+    if (params.attachments && params.attachments.length > 0) {
+      const saved = this.store.saveAttachments(chatId, userId, params.attachments);
+      attachmentIds = saved.map((a) => a.id);
+    }
+
+    const text = String(params.text ?? '').trim();
+    const userMessage: MessageRecord = {
+      schemaVersion: 1,
+      type: 'Message',
+      id: userId,
+      chatId,
+      parentId: orig.parentId,
+      role: 'user',
+      content: text,
+      attachmentIds,
+      status: 'complete',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    this.store.appendMessage(chatId, userMessage, true);
+
+    const assistantMessage = this.createInflightAssistant(chatId, userId);
+    void this.runAssistantTurn({
+      chatId,
+      userMessageId: userId,
+      assistantMessageId: assistantMessage.id,
+      webSearch: params.webSearch === true,
+      provider: params.provider,
+      model: params.model,
+    });
+
+    return { userMessage, assistantMessage };
+  }
+
+  async regenerate(params: RegenerateParams): Promise<{ assistantMessage: MessageRecord }> {
+    const chatId = String(params.chatId || '');
+    const data = this.store.getChatData(chatId);
+    if (!data) throw new Error('Chat not found');
+
+    const orig = data.messages.find((m) => m.id === params.messageId && !m.deletedAt);
+    if (!orig || orig.role !== 'assistant' || !orig.parentId) {
+      throw new Error('Assistant message with user parent not found');
+    }
+
+    this.stop(chatId);
+
+    const assistantMessage = this.createInflightAssistant(chatId, orig.parentId);
+    void this.runAssistantTurn({
+      chatId,
+      userMessageId: orig.parentId,
+      assistantMessageId: assistantMessage.id,
+      webSearch: params.webSearch === true,
+      provider: params.provider,
+      model: params.model,
+    });
+
+    return { assistantMessage };
+  }
+
+  private createInflightAssistant(chatId: string, parentId: string): MessageRecord {
+    const now = Date.now();
+    const msg: MessageRecord = {
+      schemaVersion: 1,
+      type: 'Message',
+      id: newId(),
+      chatId,
+      parentId,
+      role: 'assistant',
+      content: '',
+      attachmentIds: [],
+      reasoning: null,
+      steps: [],
+      sources: [],
+      usage: null,
+      status: 'inflight',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    this.store.appendMessage(chatId, msg, true);
+    this.broadcast({ e: 'chat.updated', chatId });
+    return msg;
+  }
+
+  private async runAssistantTurn(opts: {
+    chatId: string;
+    userMessageId: string;
+    assistantMessageId: string;
+    webSearch: boolean;
+    provider?: string;
+    model?: string;
+  }): Promise<void> {
+    const { chatId, userMessageId, assistantMessageId } = opts;
+    const ctrl = new AbortController();
+    this.activeRuns.set(chatId, ctrl);
+
+    const data = this.store.getChatData(chatId);
+    if (!data) {
+      this.activeRuns.delete(chatId);
+      return;
+    }
+
+    const project = data.chat.spaceId ? this.store.getProject(data.chat.spaceId) : null;
+    const systemPrompt = this.buildSystemPrompt(project?.instructions);
+    const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
+
+    const selectedProvider = opts.provider ?? data.chat.model?.provider ?? project?.defaultModel?.provider;
+    const selectedModel = opts.model ?? data.chat.model?.model ?? project?.defaultModel?.model;
+
+    const tools: ToolDefinition[] = [askQuestionsTool.definition];
+    if (opts.webSearch) {
+      tools.push(webSearchTool.definition, fetchUrlTool.definition);
+    }
+
+    let content = '';
+    let reasoning = '';
+    const steps: ChatStep[] = [];
+    const sources: ChatSource[] = [];
+    const seenUrls = new Set<string>();
+    const totalUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
+    const startedAt = Date.now();
+
+    const addSource = (src: ChatSource) => {
+      if (!src.url || seenUrls.has(src.url)) return;
+      seenUrls.add(src.url);
+      sources.push(src);
+    };
+
+    try {
+      const cfg = this.loadRuntimeConfig(selectedProvider, selectedModel);
+      const provider = this.providerFactory(cfg);
+
+      for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
+        if (ctrl.signal.aborted) break;
+
+        let turnText = '';
+        let turnResponse: { content: string | null; toolCalls?: any[]; usage?: TokenUsage; thinkingBlocks?: any[] } | null = null;
+
+        if (typeof provider.chatStream === 'function') {
+          const gen = provider.chatStream({
+            messages: llmMessages,
+            tools,
+            signal: ctrl.signal,
+          });
+          while (true) {
+            const next = await gen.next();
+            if (next.done) {
+              turnResponse = next.value;
+              break;
+            }
+            const chunk = next.value;
+            if (chunk.type === 'reasoning_delta' && chunk.delta) {
+              reasoning += chunk.delta;
+              this.broadcast({
+                e: 'chat.stream',
+                chatId,
+                messageId: assistantMessageId,
+                kind: 'reasoning',
+                delta: chunk.delta,
+              });
+            } else if (chunk.type === 'content_delta' && chunk.delta) {
+              turnText += chunk.delta;
+              content += chunk.delta;
+              this.broadcast({
+                e: 'chat.stream',
+                chatId,
+                messageId: assistantMessageId,
+                kind: 'delta',
+                delta: chunk.delta,
+              });
+            }
+          }
+        } else {
+          turnResponse = await provider.chat({
+            messages: llmMessages,
+            tools,
+            signal: ctrl.signal,
+          });
+          if (turnResponse.content) {
+            turnText = turnResponse.content;
+            content += turnResponse.content;
+            this.broadcast({
+              e: 'chat.stream',
+              chatId,
+              messageId: assistantMessageId,
+              kind: 'delta',
+              delta: turnResponse.content,
+            });
+          }
+        }
+
+        if (turnResponse?.usage) {
+          totalUsage.promptTokens += turnResponse.usage.promptTokens || 0;
+          totalUsage.completionTokens += turnResponse.usage.completionTokens || 0;
+          totalUsage.totalTokens += turnResponse.usage.totalTokens || 0;
+          totalUsage.cost = (totalUsage.cost || 0) + (turnResponse.usage.cost || 0);
+        }
+
+        const toolCalls = turnResponse?.toolCalls;
+        if (!toolCalls || toolCalls.length === 0 || ctrl.signal.aborted) {
+          break;
+        }
+
+        llmMessages.push({
+          role: 'assistant',
+          content: turnResponse?.content ?? turnText,
+          tool_calls: toolCalls,
+          ...(turnResponse?.thinkingBlocks ? { thinking_blocks: turnResponse.thinkingBlocks } : {}),
+        });
+
+        for (const call of toolCalls) {
+          if (ctrl.signal.aborted) break;
+          const args = call.arguments && typeof call.arguments === 'object' ? call.arguments : {};
+
+          if (call.name === 'ask_questions') {
+            const qid = this.nextQid++;
+            const questions = Array.isArray(args.questions) ? args.questions : [];
+            const step: ChatStep = {
+              id: call.id || `step-${qid}`,
+              name: call.name,
+              label: toolLabel(call.name, args),
+              status: 'running',
+            };
+            steps.push(step);
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+            this.broadcast({
+              e: 'chat.stream',
+              chatId,
+              messageId: assistantMessageId,
+              kind: 'question',
+              qid,
+              questions,
+            });
+
+            const answers = await new Promise<Array<{ id?: string; question: string; answer: string }>>((resolve) => {
+              this.pendingQuestions.set(chatId, { qid, resolve });
+            });
+
+            step.status = 'done';
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+            const toolOutput =
+              answers.length > 0
+                ? answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`).join('\n\n')
+                : 'User did not answer the questions.';
+            llmMessages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: call.name,
+              content: toolOutput,
+            });
+            continue;
+          }
+
+          if (opts.webSearch && (call.name === 'web_search' || call.name === 'fetch_url')) {
+            const step: ChatStep = {
+              id: call.id || `step-${steps.length + 1}`,
+              name: call.name,
+              label: toolLabel(call.name, args),
+              status: 'running',
+            };
+            steps.push(step);
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+
+            let resultText = '';
+            try {
+              if (call.name === 'web_search') {
+                webSearchTool.validateArgs(args);
+                resultText = await webSearchTool.execute(args);
+                for (const src of parseWebSearchSources(resultText)) addSource(src);
+              } else {
+                fetchUrlTool.validateArgs(args);
+                resultText = await fetchUrlTool.execute(args);
+                if (typeof args.url === 'string' && /^https?:\/\//i.test(args.url)) {
+                  addSource({ title: args.url, url: args.url });
+                }
+              }
+              step.status = 'done';
+            } catch (toolErr: any) {
+              step.status = 'error';
+              step.detail = toolErr?.message || 'Tool failed';
+              resultText = `Error: ${step.detail}`;
+            }
+
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+            llmMessages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: call.name,
+              content: resultText,
+            });
+            continue;
+          }
+
+          llmMessages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            name: call.name,
+            content: `Tool "${call.name}" is disabled in chat mode.`,
+          });
+        }
+      }
+
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+      const status: MessageRecord['status'] = ctrl.signal.aborted ? 'stopped' : 'complete';
+      const updated = this.store.updateMessage(chatId, assistantMessageId, (m) => ({
+        ...m,
+        content,
+        reasoning: reasoning ? { text: reasoning, durationSeconds: Number(elapsedSec) } : null,
+        steps: steps.length > 0 ? steps : undefined,
+        sources: sources.length > 0 ? sources : undefined,
+        usage: {
+          promptTokens: totalUsage.promptTokens,
+          completionTokens: totalUsage.completionTokens,
+          totalTokens: totalUsage.totalTokens,
+          cost: totalUsage.cost,
+        },
+        status,
+      }));
+
+      this.broadcast({
+        e: 'chat.stream',
+        chatId,
+        messageId: assistantMessageId,
+        kind: status === 'stopped' ? 'stopped' : 'done',
+        message: updated,
+      });
+      this.broadcast({ e: 'chat.updated', chatId });
+    } catch (err: any) {
+      const aborted = ctrl.signal.aborted || err?.name === 'AbortError';
+      const errMsg = aborted ? undefined : String(err?.message || 'Chat generation failed');
+      if (!aborted) this.log(`chat-engine error (${chatId}): ${errMsg}`);
+
+      const updated = this.store.updateMessage(chatId, assistantMessageId, (m) => ({
+        ...m,
+        content,
+        reasoning: reasoning ? { text: reasoning } : null,
+        steps: steps.length > 0 ? steps : undefined,
+        sources: sources.length > 0 ? sources : undefined,
+        status: aborted ? 'stopped' : 'error',
+        errorDetail: errMsg ?? null,
+      }));
+
+      this.broadcast({
+        e: 'chat.stream',
+        chatId,
+        messageId: assistantMessageId,
+        kind: aborted ? 'stopped' : 'error',
+        message: updated,
+        error: errMsg,
+      });
+      this.broadcast({ e: 'chat.updated', chatId });
+    } finally {
+      this.pendingQuestions.delete(chatId);
+      if (this.activeRuns.get(chatId) === ctrl) {
+        this.activeRuns.delete(chatId);
+      }
+    }
+  }
+}
