@@ -2646,3 +2646,176 @@ body,
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+
+/* ───────────────── Stage 5c: Library, Persona (13 traits), Memory & Skills ───────────────── */
+
+.devx-lib-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.devx-lib-search {
+  flex: 1;
+  min-width: 200px;
+  max-width: 340px;
+}
+
+.devx-lib-file-lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.devx-lib-file-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--devx-card);
+  color: var(--devx-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.devx-lib-preview-img-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 8px;
+  background: var(--devx-card-inner);
+  border-radius: 12px;
+}
+
+.devx-lib-preview-img {
+  max-width: 100%;
+  max-height: 60vh;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.devx-personal-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.devx-personal-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.devx-persona-top-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.devx-persona-field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.devx-preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.devx-trait-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.devx-trait-segment {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--devx-bg);
+  border: 1px solid var(--devx-outline);
+  gap: 2px;
+}
+
+.devx-trait-btn {
+  padding: 5px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--devx-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.devx-trait-btn:hover {
+  color: var(--devx-text);
+}
+
+.devx-trait-btn.active {
+  background: var(--devx-card);
+  color: var(--devx-text);
+  font-weight: 500;
+}
+
+.devx-memory-add-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.devx-memory-add-form .devx-input {
+  flex: 1;
+}
+
+.devx-memory-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.devx-memory-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.devx-memory-edit-row {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  align-items: center;
+}
+
+.devx-memory-edit-row .devx-input {
+  flex: 1;
+}
+
+.devx-skill-form {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.devx-skill-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

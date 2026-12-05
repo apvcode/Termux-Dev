@@ -27,6 +27,7 @@ import { DraftAttachment, filesToDraftAttachments } from './features/chat/attach
 import { ChatWorkspace } from './features/chat/ChatWorkspace';
 import { ProjectModal } from './features/chat/ProjectModal';
 import { NotebooksView } from './features/notebooks/NotebooksView';
+import { LibraryView } from './features/library/LibraryView';
 import { SettingsSectionId, SettingsView } from './features/settings/SettingsView';
 import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor } from './i18n';
 import { useAgentStore } from './stores/agentStore';
@@ -808,17 +809,7 @@ export function App() {
             onStartNotebookChat={(notebookId) => void startNotebookChat(notebookId)}
           />
         ) : screen === 'library' ? (
-          <section className="devx-home-stage">
-            <div className="devx-home-center">
-              <h1 className="devx-home-greeting">Библиотека</h1>
-              <p className="devx-home-sub">
-                Общая библиотека файлов, память, навыки и характер появятся на Этапе 5c.
-              </p>
-              <button type="button" className="devx-ghost-pill" onClick={() => setScreen('workspace')}>
-                Вернуться к диалогу
-              </button>
-            </div>
-          </section>
+          <LibraryView client={clientRef.current} connected={connState === 'connected'} />
         ) : mode === 'chat' && activeChatId && clientRef.current ? (
           <ChatWorkspace
             client={clientRef.current}

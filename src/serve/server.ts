@@ -10,6 +10,7 @@ import { ChatEngine } from './chat-engine.js';
 import { ChatStore } from './chat-store.js';
 import { NotebookAI } from './notebook-ai.js';
 import { NotebookStore } from './notebook-store.js';
+import { PersonalStore } from './personal-store.js';
 import { plainLine } from '../core/plain-text.js';
 import { installCapabilities } from '../core/capabilities.js';
 import { customProviders } from '../core/custom-providers.js';
@@ -59,6 +60,7 @@ export class CoreServer {
   readonly chatStore: ChatStore;
   readonly notebookStore: NotebookStore;
   readonly notebookAI: NotebookAI;
+  readonly personalStore: PersonalStore;
   readonly chatEngine: ChatEngine;
 
   private requestedPort: number;
@@ -107,9 +109,11 @@ export class CoreServer {
       store: this.notebookStore,
       providerFactory: opts.chatProviderFactory,
     });
+    this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
     this.chatEngine = new ChatEngine({
       store: this.chatStore,
       notebookStore: this.notebookStore,
+      personalStore: this.personalStore,
       broadcast: (ev) => this.host.broadcastLocal(ev),
       providerFactory: opts.chatProviderFactory,
       log: this.log,
@@ -863,6 +867,130 @@ export class CoreServer {
         const conceptMap = await this.notebookAI.generateConceptMap(notebookId);
         this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
         return { handled: true, result: { conceptMap } };
+      }
+      case 'persona.get': {
+        return { handled: true, result: { persona: this.personalStore.getPersona() } };
+      }
+      case 'persona.update': {
+        const persona = this.personalStore.updatePersona({
+          assistantName: typeof params?.assistantName === 'string' ? params.assistantName : undefined,
+          stylePreset: params?.stylePreset !== undefined ? params.stylePreset : undefined,
+          traits: params?.traits && typeof params.traits === 'object' ? params.traits : undefined,
+          customInstructions:
+            typeof params?.customInstructions === 'string' ? params.customInstructions : undefined,
+        });
+        this.host.broadcastLocal({ e: 'persona.updated', persona });
+        return { handled: true, result: { persona } };
+      }
+      case 'memory.list': {
+        const notes = this.personalStore.listMemory({
+          scope: params?.scope,
+          spaceId: params?.spaceId !== undefined ? params.spaceId : undefined,
+          search: typeof params?.search === 'string' ? params.search : undefined,
+          includeExpired: params?.includeExpired === true,
+        });
+        return { handled: true, result: { notes } };
+      }
+      case 'memory.create': {
+        const note = this.personalStore.createMemory({
+          text: String(params?.text ?? ''),
+          scope: params?.scope,
+          spaceId: params?.spaceId ?? null,
+          expiresAt: params?.expiresAt ?? null,
+        });
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { note } };
+      }
+      case 'memory.update': {
+        const note = this.personalStore.updateMemory(String(params?.id ?? ''), {
+          text: typeof params?.text === 'string' ? params.text : undefined,
+          expiresAt: params?.expiresAt !== undefined ? params.expiresAt : undefined,
+        });
+        if (!note) throw new Error('Memory note not found');
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { note } };
+      }
+      case 'memory.delete': {
+        const deleted = this.personalStore.deleteMemory(String(params?.id ?? ''));
+        if (deleted) this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { deleted } };
+      }
+      case 'skills.list': {
+        const skills = this.personalStore.listSkills();
+        return { handled: true, result: { skills } };
+      }
+      case 'skills.create': {
+        const skill = this.personalStore.createSkill({
+          name: String(params?.name ?? ''),
+          description: typeof params?.description === 'string' ? params.description : '',
+          slashCommand: params?.slashCommand ?? null,
+          instructionsMarkdown:
+            typeof params?.instructionsMarkdown === 'string' ? params.instructionsMarkdown : '',
+          scope: params?.scope,
+          projectId: params?.projectId ?? null,
+          enabled: params?.enabled,
+        });
+        this.host.broadcastLocal({ e: 'skills.updated' });
+        return { handled: true, result: { skill } };
+      }
+      case 'skills.update': {
+        const skill = this.personalStore.updateSkill(String(params?.id ?? ''), {
+          name: typeof params?.name === 'string' ? params.name : undefined,
+          description: typeof params?.description === 'string' ? params.description : undefined,
+          slashCommand: params?.slashCommand !== undefined ? params.slashCommand : undefined,
+          instructionsMarkdown:
+            typeof params?.instructionsMarkdown === 'string'
+              ? params.instructionsMarkdown
+              : undefined,
+          enabled: typeof params?.enabled === 'boolean' ? params.enabled : undefined,
+        });
+        if (!skill) throw new Error('Skill not found');
+        this.host.broadcastLocal({ e: 'skills.updated' });
+        return { handled: true, result: { skill } };
+      }
+      case 'skills.toggle': {
+        const skill = this.personalStore.toggleSkill(
+          String(params?.id ?? ''),
+          params?.enabled !== undefined ? Boolean(params.enabled) : undefined,
+        );
+        this.host.broadcastLocal({ e: 'skills.updated' });
+        return { handled: true, result: { skill } };
+      }
+      case 'skills.delete': {
+        const deleted = this.personalStore.deleteSkill(String(params?.id ?? ''));
+        if (deleted) this.host.broadcastLocal({ e: 'skills.updated' });
+        return { handled: true, result: { deleted } };
+      }
+      case 'library.list': {
+        const files = this.personalStore.listLibrary({
+          search: typeof params?.search === 'string' ? params.search : undefined,
+          kind: params?.kind,
+        });
+        return { handled: true, result: { files } };
+      }
+      case 'library.upload': {
+        const file = this.personalStore.uploadLibraryFile({
+          name: String(params?.name ?? 'file'),
+          mime: typeof params?.mime === 'string' ? params.mime : undefined,
+          dataBase64: typeof params?.dataBase64 === 'string' ? params.dataBase64 : undefined,
+          text: typeof params?.text === 'string' ? params.text : undefined,
+          summary: typeof params?.summary === 'string' ? params.summary : undefined,
+        });
+        this.host.broadcastLocal({ e: 'library.updated' });
+        return { handled: true, result: { file } };
+      }
+      case 'library.read': {
+        const content = this.personalStore.readLibraryFile({
+          id: typeof params?.id === 'string' ? params.id : undefined,
+          blobHash: typeof params?.blobHash === 'string' ? params.blobHash : undefined,
+          mime: typeof params?.mime === 'string' ? params.mime : undefined,
+        });
+        return { handled: true, result: content };
+      }
+      case 'library.delete': {
+        const deleted = this.personalStore.deleteLibraryFile(String(params?.id ?? ''));
+        if (deleted) this.host.broadcastLocal({ e: 'library.updated' });
+        return { handled: true, result: { deleted } };
       }
       default:
         return { handled: false };

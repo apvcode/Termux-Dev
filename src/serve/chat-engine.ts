@@ -18,6 +18,7 @@ import {
   newId,
 } from './chat-store.js';
 import type { NotebookStore } from './notebook-store.js';
+import type { PersonalStore } from './personal-store.js';
 
 export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?: string): any {
   let raw: any = {};
@@ -62,6 +63,7 @@ export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?
 export interface ChatEngineOptions {
   store: ChatStore;
   notebookStore?: NotebookStore;
+  personalStore?: PersonalStore;
   broadcast: (event: any) => void;
   providerFactory?: (config: any) => LLMProvider;
   log?: (line: string) => void;
@@ -146,6 +148,7 @@ function toolLabel(name: string, args: any): string {
 export class ChatEngine {
   private store: ChatStore;
   private notebookStore?: NotebookStore;
+  private personalStore?: PersonalStore;
   private broadcast: (event: any) => void;
   private providerFactory: (config: any) => LLMProvider;
   private log: (line: string) => void;
@@ -156,6 +159,7 @@ export class ChatEngine {
   constructor(opts: ChatEngineOptions) {
     this.store = opts.store;
     this.notebookStore = opts.notebookStore;
+    this.personalStore = opts.personalStore;
     this.broadcast = opts.broadcast;
     this.providerFactory = opts.providerFactory ?? ((cfg) => createProvider(cfg));
     this.log = opts.log ?? (() => {});
@@ -169,6 +173,9 @@ export class ChatEngine {
     projectInstructions?: string;
     notebookInstructions?: string;
     notebookSources?: string;
+    personaPrompt?: string;
+    memoryPrompt?: string;
+    skillsPrompt?: string;
   }): string {
     const base = [
       'You are DevX, a helpful, accurate, and thoughtful AI assistant running in chat mode.',
@@ -176,6 +183,15 @@ export class ChatEngine {
       'If you need clarifying choices from the user before giving a tailored answer, you may call the ask_questions tool.',
       'In chat mode you do not have access to local filesystem or shell tools—do not claim to read or modify local workspace files unless attached in the conversation.',
     ];
+    if (opts.personaPrompt && opts.personaPrompt.trim()) {
+      base.push('', '## Persona & Style', opts.personaPrompt.trim());
+    }
+    if (opts.memoryPrompt && opts.memoryPrompt.trim()) {
+      base.push('', '## Remembered Facts', opts.memoryPrompt.trim());
+    }
+    if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
+      base.push('', '## Enabled Skills', opts.skillsPrompt.trim());
+    }
     if (opts.projectInstructions && opts.projectInstructions.trim()) {
       base.push('', '## Project Instructions', opts.projectInstructions.trim());
     }
@@ -470,10 +486,22 @@ export class ChatEngine {
         ? this.notebookStore.collectEnabledSourcesContext(notebook.id)
         : '';
 
+    const userText = data.messages.find((m) => m.id === userMessageId)?.content ?? '';
+    const personaPrompt = this.personalStore ? this.personalStore.buildPersonaPrompt() : '';
+    const memoryPrompt = this.personalStore
+      ? this.personalStore.collectMemoryPrompt(data.chat.spaceId)
+      : '';
+    const skillsPrompt = this.personalStore
+      ? this.personalStore.collectSkillsPrompt(userText, project?.id ?? null)
+      : '';
+
     const systemPrompt = this.buildSystemPrompt({
       projectInstructions: project?.instructions,
       notebookInstructions: notebook?.instructions,
       notebookSources,
+      personaPrompt,
+      memoryPrompt,
+      skillsPrompt,
     });
     const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
 

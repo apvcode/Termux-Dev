@@ -24,6 +24,7 @@ import type { DesktopCoreClient, ServeStatus } from '../../api/coreClient';
 import { LANGUAGES, LangId, stringsFor } from '../../i18n';
 import { PALETTES, ThemeId } from '../../styles/themes';
 import type { ProviderInfo } from '../../stores/agentStore';
+import { MemorySection, PersonaSection, SkillsSection } from './PersonalSections';
 
 export type SettingsSectionId =
   | 'profile'
@@ -935,18 +936,9 @@ export function SettingsView({
             </div>
           )}
 
-          {(section === 'persona' || section === 'memory' || section === 'skills') && (
-            <div className="devx-android-group">
-              <div className="devx-android-static-row">
-                <div>
-                  <div className="devx-android-row-title">{activeTitle}</div>
-                  <div className="devx-session-meta">
-                    Полное управление (13 шкал характера, заметки памяти, навыки и блокноты как в Android) подключается на Этапе 5.
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
+          {section === 'persona' && <PersonaSection client={client} connected={connected} />}
+          {section === 'memory' && <MemorySection client={client} connected={connected} />}
+          {section === 'skills' && <SkillsSection client={client} connected={connected} />}
 
           {section === 'data' && (
             <div className="devx-android-group">
