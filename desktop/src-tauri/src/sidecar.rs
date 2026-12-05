@@ -140,6 +140,10 @@ pub fn ensure_core_running(app: &tauri::AppHandle, state: &CoreState) -> Result<
             let mut cmd = if let Some((node_bin, serve_mjs, worker_mjs)) = find_sidecar_paths(app) {
                 let mut c = Command::new(node_bin);
                 c.arg(serve_mjs).arg("--managed");
+                #[cfg(debug_assertions)]
+                {
+                    c.arg("--dev-origin").arg("http://127.0.0.1:1420");
+                }
                 if let Some(worker) = worker_mjs {
                     c.env("DEVX_WORKER_ENTRY", worker);
                 }

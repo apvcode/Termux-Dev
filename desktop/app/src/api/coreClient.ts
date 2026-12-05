@@ -36,14 +36,21 @@ export class DesktopCoreClient {
   private ws: WebSocket | null = null;
   private nextId = 1;
   private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: number }>();
+  private closedByUser = false;
+  private reconnectTimer: number | null = null;
 
   onEvent: (s: string, n: number, e: any) => void = () => {};
   onGlobal: (e: any) => void = () => {};
   onStateChange: (state: 'connecting' | 'connected' | 'detached' | 'error', detail?: string) => void = () => {};
 
   async connect(): Promise<void> {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.closedByUser = false;
     if (!isTauriRuntime()) {
-      this.onStateChange('detached', 'Запущено вне оболочки Tauri (режим предпросмотра UI)');
+      this.onStateChange('detached', 'Запущено вне оболочки Tauri');
       return;
     }
 
@@ -55,7 +62,16 @@ export class DesktopCoreClient {
       this.onStateChange('connected');
     } catch (err: any) {
       this.onStateChange('error', err?.message ?? String(err));
+      this.scheduleReconnect();
     }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closedByUser || this.reconnectTimer !== null) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.closedByUser) void this.connect();
+    }, 2000);
   }
 
   private openWs(conn: CoreConnectionInfo): Promise<void> {
@@ -125,6 +141,7 @@ export class DesktopCoreClient {
           reject(new Error('Не удалось открыть WebSocket к devx serve'));
         } else {
           this.onStateChange('error', 'Соединение с devx serve прервано');
+          this.scheduleReconnect();
         }
       });
     });
@@ -146,6 +163,11 @@ export class DesktopCoreClient {
   }
 
   close(): void {
+    this.closedByUser = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     try { this.ws?.close(); } catch {}
     this.ws = null;
   }

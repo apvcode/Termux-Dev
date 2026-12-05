@@ -1,22 +1,44 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  IconAdjustments,
+  IconArrowLeft,
+  IconBell,
+  IconBolt,
   IconCheck,
-  IconKey,
+  IconChevronRight,
+  IconCloud,
+  IconDevices,
+  IconInfoCircle,
   IconLanguage,
+  IconLock,
+  IconMoodSmile,
+  IconNotes,
   IconPalette,
   IconPlug,
   IconPlus,
   IconServer,
-  IconSettings,
   IconTrash,
-  IconX,
+  IconUser,
 } from '@tabler/icons-react';
-import type { DesktopCoreClient } from '../../api/coreClient';
+import type { DesktopCoreClient, ServeStatus } from '../../api/coreClient';
 import { LANGUAGES, LangId, stringsFor } from '../../i18n';
 import { PALETTES, ThemeId } from '../../styles/themes';
 import type { ProviderInfo } from '../../stores/agentStore';
 
-type Tab = 'appearance' | 'providers' | 'mcp' | 'general';
+export type SettingsSectionId =
+  | 'profile'
+  | 'persona'
+  | 'memory'
+  | 'skills'
+  | 'providers'
+  | 'mcp'
+  | 'limits'
+  | 'appearance'
+  | 'language'
+  | 'notifications'
+  | 'data'
+  | 'remote'
+  | 'about';
 
 interface AvailableProvider {
   id: string;
@@ -56,29 +78,44 @@ const OTHER_THEMES: Array<Exclude<ThemeId, 'system'>> = [
   'mint',
 ];
 
-export function SettingsModal({
+export function SettingsView({
   client,
   connected,
+  serveStatus,
   theme,
   lang,
+  initialSection = 'appearance',
   onThemeChange,
   onLangChange,
   onProvidersChanged,
-  onClose,
+  onBack,
 }: {
   client: DesktopCoreClient | null;
   connected: boolean;
+  serveStatus: ServeStatus | null;
   theme: ThemeId;
   lang: LangId;
+  initialSection?: SettingsSectionId;
   onThemeChange: (t: ThemeId) => void;
   onLangChange: (l: LangId) => void;
   onProvidersChanged: (providers: ProviderInfo[]) => void;
-  onClose: () => void;
+  onBack: () => void;
 }) {
   const s = stringsFor(lang);
-  const [tab, setTab] = useState<Tab>('appearance');
+  const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Local profile/appearance flags
+  const [nickname, setNickname] = useState<string>(() => {
+    try { return localStorage.getItem('devx.nickname') || ''; } catch { return ''; }
+  });
+  const [blurGlass, setBlurGlass] = useState<boolean>(() => {
+    try { return localStorage.getItem('devx.blur') !== '0'; } catch { return true; }
+  });
+  const [notifyDone, setNotifyDone] = useState<boolean>(() => {
+    try { return localStorage.getItem('devx.notify') !== '0'; } catch { return true; }
+  });
 
   // Providers
   const [configured, setConfigured] = useState<ProviderInfo[]>([]);
@@ -98,7 +135,7 @@ export function SettingsModal({
   const [mcpArgs, setMcpArgs] = useState('');
   const [mcpUrl, setMcpUrl] = useState('');
 
-  // General
+  // General / Limits / Remote
   const [coreSettings, setCoreSettings] = useState<CoreSettings | null>(null);
   const [autostartSupported, setAutostartSupported] = useState(false);
   const [autostartEnabled, setAutostartEnabled] = useState(false);
@@ -132,8 +169,20 @@ export function SettingsModal({
   };
 
   useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
+
+  useEffect(() => {
     void loadAll();
   }, [connected]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onBack();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onBack]);
 
   const filteredAvailable = useMemo(() => {
     const q = provQuery.trim().toLowerCase();
@@ -250,7 +299,7 @@ export function SettingsModal({
     }
   };
 
-  const saveGeneral = async (e: React.FormEvent) => {
+  const saveLimits = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!client) return;
     setError(null);
@@ -259,13 +308,25 @@ export function SettingsModal({
         patch: {
           maxIterations: Number(maxIterDraft) || 50,
           maxContextTokens: Number(maxCtxDraft) || 0,
-          remote: pcNameDraft.trim() ? { name: pcNameDraft.trim() } : undefined,
         },
       });
-      setNotice('Настройки сохранены.');
+      setNotice('Параметры агента сохранены.');
       await loadAll();
     } catch (err: any) {
-      setError(err?.message ?? 'Ошибка сохранения настроек');
+      setError(err?.message ?? 'Ошибка сохранения');
+    }
+  };
+
+  const savePcName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!client || !pcNameDraft.trim()) return;
+    setError(null);
+    try {
+      await client.call('settings.patch', { patch: { remote: { name: pcNameDraft.trim() } } });
+      setNotice('Имя компьютера обновлено.');
+      await loadAll();
+    } catch (err: any) {
+      setError(err?.message ?? 'Ошибка сохранения имени');
     }
   };
 
@@ -285,7 +346,7 @@ export function SettingsModal({
     setError(null);
     try {
       await client.call('remote.enable');
-      setNotice('Devx Remote запущен.');
+      setNotice('Devx Remote включён.');
       await loadAll();
     } catch (err: any) {
       setError(err?.message ?? 'Не удалось включить Remote');
@@ -315,84 +376,148 @@ export function SettingsModal({
     );
   };
 
+  const groups: Array<{
+    label?: string;
+    items: Array<{ id: SettingsSectionId; title: string; icon: React.ReactNode; value?: string }>;
+  }> = [
+    {
+      items: [{ id: 'profile', title: 'Имя', icon: <IconUser size={18} stroke={1.65} />, value: nickname || undefined }],
+    },
+    {
+      label: 'Личное',
+      items: [
+        { id: 'persona', title: 'Характер', icon: <IconMoodSmile size={18} stroke={1.65} /> },
+        { id: 'memory', title: 'Память', icon: <IconNotes size={18} stroke={1.65} /> },
+        { id: 'skills', title: 'Навыки', icon: <IconBolt size={18} stroke={1.65} /> },
+      ],
+    },
+    {
+      label: 'Ассистент',
+      items: [
+        { id: 'providers', title: s.tabProviders, icon: <IconCloud size={18} stroke={1.65} /> },
+        { id: 'mcp', title: 'Возможности и MCP', icon: <IconPlug size={18} stroke={1.65} /> },
+        { id: 'limits', title: 'Лимиты агента', icon: <IconAdjustments size={18} stroke={1.65} /> },
+      ],
+    },
+    {
+      label: 'Общие',
+      items: [
+        { id: 'appearance', title: s.tabAppearance, icon: <IconPalette size={18} stroke={1.65} />, value: theme === 'system' ? 'Системная' : PALETTES[theme].label },
+        { id: 'language', title: 'Язык', icon: <IconLanguage size={18} stroke={1.65} />, value: LANGUAGES.find((l) => l.id === lang)?.name },
+        { id: 'notifications', title: 'Уведомления', icon: <IconBell size={18} stroke={1.65} /> },
+      ],
+    },
+    {
+      label: 'Данные и устройства',
+      items: [
+        { id: 'data', title: 'Данные и защита', icon: <IconLock size={18} stroke={1.65} /> },
+        { id: 'remote', title: 'Синхронизация и Remote', icon: <IconDevices size={18} stroke={1.65} /> },
+        { id: 'about', title: 'О приложении', icon: <IconInfoCircle size={18} stroke={1.65} /> },
+      ],
+    },
+  ];
+
+  const activeTitle =
+    groups.flatMap((g) => g.items).find((i) => i.id === section)?.title ?? s.settingsTitle;
+
   return (
-    <div className="devx-modal-backdrop" onClick={onClose}>
-      <div className="devx-modal devx-settings-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="devx-modal-head">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 500, fontSize: 17 }}>
-            <IconSettings size={19} />
-            {s.settingsTitle}
-          </span>
-          <button type="button" className="devx-icon-btn" onClick={onClose} aria-label={s.close}>
-            <IconX size={18} />
+    <div className="devx-settings-screen">
+      <aside className="devx-settings-nav">
+        <div className="devx-settings-nav-head">
+          <button type="button" className="devx-back-btn" onClick={onBack}>
+            <IconArrowLeft size={18} stroke={1.8} />
+            <span>Назад</span>
           </button>
+          <h1 className="devx-settings-heading">{s.settingsTitle}</h1>
         </div>
 
-        <div className="devx-settings-tabs" role="tablist">
-          <button
-            type="button"
-            className={`devx-tab-btn ${tab === 'appearance' ? 'active' : ''}`}
-            onClick={() => setTab('appearance')}
-          >
-            <IconPalette size={15} />
-            {s.tabAppearance}
-          </button>
-          <button
-            type="button"
-            className={`devx-tab-btn ${tab === 'providers' ? 'active' : ''}`}
-            onClick={() => setTab('providers')}
-          >
-            <IconKey size={15} />
-            {s.tabProviders}
-          </button>
-          <button
-            type="button"
-            className={`devx-tab-btn ${tab === 'mcp' ? 'active' : ''}`}
-            onClick={() => setTab('mcp')}
-          >
-            <IconPlug size={15} />
-            {s.tabMcp}
-          </button>
-          <button
-            type="button"
-            className={`devx-tab-btn ${tab === 'general' ? 'active' : ''}`}
-            onClick={() => setTab('general')}
-          >
-            <IconLanguage size={15} />
-            {s.tabGeneral}
-          </button>
+        <div className="devx-settings-nav-scroll">
+          {groups.map((grp, gi) => (
+            <div key={gi} className="devx-settings-nav-group">
+              {grp.label && <div className="devx-android-sec-label">{grp.label}</div>}
+              <div className="devx-android-group">
+                {grp.items.map((item, idx) => (
+                  <div key={item.id}>
+                    {idx > 0 && <div className="devx-android-divider" />}
+                    <button
+                      type="button"
+                      className={`devx-android-row ${section === item.id ? 'active' : ''}`}
+                      onClick={() => {
+                        setSection(item.id);
+                        setError(null);
+                        setNotice(null);
+                      }}
+                    >
+                      <span className="devx-android-row-left">
+                        <span className="devx-android-row-icon">{item.icon}</span>
+                        <span className="devx-android-row-title">{item.title}</span>
+                      </span>
+                      <span className="devx-android-row-right">
+                        {item.value && <span className="devx-android-row-val">{item.value}</span>}
+                        <IconChevronRight size={16} stroke={1.6} />
+                      </span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
+      </aside>
 
-        {error && <div className="devx-inline-error">{error}</div>}
-        {notice && <div className="devx-feed-notice">{notice}</div>}
+      <main className="devx-settings-content">
+        <div className="devx-settings-content-inner">
+          <h2 className="devx-settings-page-title">{activeTitle}</h2>
 
-        <div className="devx-settings-body">
-          {tab === 'appearance' && (
+          {error && <div className="devx-inline-error">{error}</div>}
+          {notice && <div className="devx-feed-notice">{notice}</div>}
+
+          {section === 'appearance' && (
             <div className="devx-settings-stack">
-              <div className="devx-tool-label">{s.quickThemes}</div>
+              <div className="devx-android-sec-label">{s.quickThemes}</div>
               <div className="devx-theme-grid">{QUICK_THEMES.map(renderThemeTile)}</div>
 
-              <div className="devx-tool-label" style={{ marginTop: 8 }}>
-                {s.otherThemes}
-              </div>
+              <div className="devx-android-sec-label">{s.otherThemes}</div>
               <div className="devx-theme-grid">{OTHER_THEMES.map(renderThemeTile)}</div>
+
+              <div className="devx-android-sec-label">Эффекты</div>
+              <div className="devx-android-group">
+                <div className="devx-android-static-row">
+                  <div>
+                    <div className="devx-android-row-title">Размытое стекло</div>
+                    <div className="devx-session-meta">Полупрозрачные поверхности карточек и меню</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={blurGlass}
+                    className={`devx-switch ${blurGlass ? 'on' : ''}`}
+                    onClick={() => {
+                      const next = !blurGlass;
+                      setBlurGlass(next);
+                      try { localStorage.setItem('devx.blur', next ? '1' : '0'); } catch {}
+                    }}
+                  >
+                    <span className="devx-switch-thumb" />
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
-          {tab === 'providers' && (
+          {section === 'providers' && (
             <div className="devx-settings-stack">
               {!connected ? (
-                <div className="devx-feed-notice">Подключитесь к ядру devx serve, чтобы управлять провайдерами.</div>
+                <div className="devx-feed-notice">Ядро не подключено. Запустите или переподключите ядро, чтобы управлять провайдерами.</div>
               ) : (
                 <>
-                  <div className="devx-tool-label">{s.configuredProviders}</div>
+                  <div className="devx-android-sec-label">{s.configuredProviders}</div>
                   {configured.map((p) => (
                     <div key={p.id} className="devx-settings-row-card">
                       <div className="devx-settings-row-top">
                         <div>
                           <div style={{ fontWeight: 500 }}>
-                            {p.name}{' '}
-                            {p.current && <span className="devx-badge">{s.currentBadge}</span>}
+                            {p.name} {p.current && <span className="devx-badge">{s.currentBadge}</span>}
                           </div>
                           <div className="devx-session-meta">{p.baseUrl}</div>
                         </div>
@@ -441,9 +566,7 @@ export function SettingsModal({
                     </div>
                   ))}
 
-                  <div className="devx-tool-label" style={{ marginTop: 10 }}>
-                    {s.addCustomProvider}
-                  </div>
+                  <div className="devx-android-sec-label">{s.addCustomProvider}</div>
                   <form className="devx-settings-row-card" onSubmit={(e) => void addCustomProvider(e)}>
                     <div className="devx-inline-form">
                       <input
@@ -478,9 +601,7 @@ export function SettingsModal({
                     </div>
                   </form>
 
-                  <div className="devx-tool-label" style={{ marginTop: 10 }}>
-                    {s.availableProviders}
-                  </div>
+                  <div className="devx-android-sec-label">{s.availableProviders}</div>
                   <input
                     type="text"
                     className="devx-input"
@@ -529,44 +650,45 @@ export function SettingsModal({
             </div>
           )}
 
-          {tab === 'mcp' && (
+          {section === 'mcp' && (
             <div className="devx-settings-stack">
               {!connected ? (
-                <div className="devx-feed-notice">Подключитесь к ядру devx serve, чтобы управлять MCP-серверами.</div>
+                <div className="devx-feed-notice">Ядро не подключено.</div>
               ) : (
                 <>
-                  <div className="devx-tool-label">{s.mcpServers}</div>
+                  <div className="devx-android-sec-label">{s.mcpServers}</div>
                   {mcpServers.length === 0 ? (
                     <div className="devx-feed-notice">Пользовательские MCP-серверы не добавлены.</div>
                   ) : (
-                    mcpServers.map((m) => (
-                      <div key={m.name} className="devx-settings-row-card">
-                        <div className="devx-settings-row-top">
-                          <div>
-                            <div style={{ fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                              <IconServer size={15} />
-                              {m.name}
+                    <div className="devx-android-group">
+                      {mcpServers.map((m, i) => (
+                        <div key={m.name}>
+                          {i > 0 && <div className="devx-android-divider" />}
+                          <div className="devx-android-static-row">
+                            <div>
+                              <div className="devx-android-row-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                <IconServer size={15} />
+                                {m.name}
+                              </div>
+                              <div className="devx-session-meta" style={{ fontFamily: 'var(--font-mono)' }}>
+                                {m.url || [m.command, ...(m.args ?? [])].join(' ')}
+                              </div>
                             </div>
-                            <div className="devx-session-meta" style={{ fontFamily: 'var(--font-mono)' }}>
-                              {m.url || [m.command, ...(m.args ?? [])].join(' ')}
-                            </div>
+                            <button
+                              type="button"
+                              className="devx-icon-btn danger"
+                              onClick={() => void removeMcp(m.name)}
+                              title={s.remove}
+                            >
+                              <IconTrash size={15} />
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            className="devx-icon-btn danger"
-                            onClick={() => void removeMcp(m.name)}
-                            title={s.remove}
-                          >
-                            <IconTrash size={15} />
-                          </button>
                         </div>
-                      </div>
-                    ))
+                      ))}
+                    </div>
                   )}
 
-                  <div className="devx-tool-label" style={{ marginTop: 10 }}>
-                    {s.addMcpServer}
-                  </div>
+                  <div className="devx-android-sec-label">{s.addMcpServer}</div>
                   <form className="devx-settings-row-card" onSubmit={(e) => void addMcp(e)}>
                     <div className="devx-seg" style={{ alignSelf: 'flex-start' }}>
                       <button
@@ -632,27 +754,13 @@ export function SettingsModal({
             </div>
           )}
 
-          {tab === 'general' && (
+          {section === 'limits' && (
             <div className="devx-settings-stack">
-              <div className="devx-settings-row-card">
-                <div className="devx-tool-label">{s.languageLabel}</div>
-                <div className="devx-lang-grid">
-                  {LANGUAGES.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`devx-opt-chip ${lang === item.id ? 'selected' : ''}`}
-                      onClick={() => void selectLanguage(item.id)}
-                    >
-                      {item.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {connected && coreSettings && (
+              {!connected || !coreSettings ? (
+                <div className="devx-feed-notice">Ядро не подключено.</div>
+              ) : (
                 <>
-                  <form className="devx-settings-row-card" onSubmit={(e) => void saveGeneral(e)}>
+                  <form className="devx-settings-row-card" onSubmit={(e) => void saveLimits(e)}>
                     <div className="devx-tool-label">{s.maxIterationsLabel}</div>
                     <input
                       type="number"
@@ -669,13 +777,6 @@ export function SettingsModal({
                       value={maxCtxDraft}
                       onChange={(e) => setMaxCtxDraft(e.target.value)}
                     />
-                    <div className="devx-tool-label">{s.computerNameLabel}</div>
-                    <input
-                      type="text"
-                      className="devx-input"
-                      value={pcNameDraft}
-                      onChange={(e) => setPcNameDraft(e.target.value)}
-                    />
                     <div>
                       <button type="submit" className="devx-btn primary">
                         {s.save}
@@ -683,35 +784,23 @@ export function SettingsModal({
                     </div>
                   </form>
 
-                  <div className="devx-settings-row-card">
-                    <div className="devx-settings-row-top">
+                  <div className="devx-android-group">
+                    <div className="devx-android-static-row">
                       <div>
-                        <div style={{ fontWeight: 500 }}>{s.autostartLabel}</div>
+                        <div className="devx-android-row-title">{s.autostartLabel}</div>
                         <div className="devx-session-meta">
-                          {autostartSupported ? (autostartEnabled ? 'Включён' : 'Выключен') : 'Не поддерживается на этой ОС'}
+                          {autostartSupported ? (autostartEnabled ? 'Включён' : 'Выключен') : 'Не поддерживается'}
                         </div>
                       </div>
                       {autostartSupported && (
-                        <button type="button" className="devx-btn" onClick={() => void toggleAutostart()}>
-                          {autostartEnabled ? 'Выключить' : 'Включить'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="devx-settings-row-card">
-                    <div className="devx-settings-row-top">
-                      <div>
-                        <div style={{ fontWeight: 500 }}>{s.remoteLabel}</div>
-                        <div className="devx-session-meta">
-                          {coreSettings.remote.enabled
-                            ? `Активен (порт ${coreSettings.remote.port || '—'})`
-                            : 'Выключен'}
-                        </div>
-                      </div>
-                      {!coreSettings.remote.enabled && (
-                        <button type="button" className="devx-btn primary" onClick={() => void enableRemoteNow()}>
-                          {s.enableRemote}
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autostartEnabled}
+                          className={`devx-switch ${autostartEnabled ? 'on' : ''}`}
+                          onClick={() => void toggleAutostart()}
+                        >
+                          <span className="devx-switch-thumb" />
                         </button>
                       )}
                     </div>
@@ -720,8 +809,178 @@ export function SettingsModal({
               )}
             </div>
           )}
+
+          {section === 'language' && (
+            <div className="devx-android-group">
+              {LANGUAGES.map((item, idx) => (
+                <div key={item.id}>
+                  {idx > 0 && <div className="devx-android-divider" />}
+                  <button
+                    type="button"
+                    className="devx-android-row"
+                    onClick={() => void selectLanguage(item.id)}
+                  >
+                    <span className="devx-android-row-title">{item.name}</span>
+                    {lang === item.id && <IconCheck size={16} />}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {section === 'remote' && (
+            <div className="devx-settings-stack">
+              <div className="devx-android-sec-label">Ядро devx serve</div>
+              <div className="devx-android-group">
+                <div className="devx-android-static-row">
+                  <span className="devx-android-row-title">Состояние</span>
+                  <span className="devx-android-row-val">
+                    {connected && serveStatus
+                      ? `Работает · PID ${serveStatus.pid} · порт ${serveStatus.port}`
+                      : 'Не подключено'}
+                  </span>
+                </div>
+                <div className="devx-android-divider" />
+                <div className="devx-android-static-row">
+                  <span className="devx-android-row-title">Подключённые клиенты</span>
+                  <span className="devx-android-row-val">{serveStatus ? serveStatus.clients.length : 0}</span>
+                </div>
+                <div className="devx-android-divider" />
+                <div className="devx-android-static-row">
+                  <span className="devx-android-row-title">Devx Remote (доступ с телефона)</span>
+                  <span className="devx-android-row-right">
+                    <span className="devx-android-row-val">
+                      {coreSettings?.remote?.enabled ? `порт ${coreSettings.remote.port || '—'}` : 'Выкл'}
+                    </span>
+                    {connected && coreSettings && !coreSettings.remote.enabled && (
+                      <button type="button" className="devx-btn primary" onClick={() => void enableRemoteNow()}>
+                        {s.enableRemote}
+                      </button>
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              {connected && coreSettings && (
+                <form className="devx-settings-row-card" onSubmit={(e) => void savePcName(e)}>
+                  <div className="devx-tool-label">{s.computerNameLabel}</div>
+                  <div className="devx-inline-form">
+                    <input
+                      type="text"
+                      className="devx-input"
+                      value={pcNameDraft}
+                      onChange={(e) => setPcNameDraft(e.target.value)}
+                    />
+                    <button type="submit" className="devx-btn primary">
+                      {s.save}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="devx-feed-notice">
+                Синхронизация чатов, блокнотов и памяти с телефоном (QR + 6-значный код, WebDAV / папка) появится на Этапе 6.
+              </div>
+            </div>
+          )}
+
+          {section === 'profile' && (
+            <div className="devx-settings-stack">
+              <div className="devx-settings-row-card">
+                <div className="devx-tool-label">Как ассистент может обращаться к вам</div>
+                <div className="devx-inline-form">
+                  <input
+                    type="text"
+                    className="devx-input"
+                    placeholder="Ваше имя…"
+                    value={nickname}
+                    onChange={(e) => setNickname(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="devx-btn primary"
+                    onClick={() => {
+                      try { localStorage.setItem('devx.nickname', nickname.trim()); } catch {}
+                      setNotice('Имя сохранено.');
+                    }}
+                  >
+                    {s.save}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'notifications' && (
+            <div className="devx-android-group">
+              <div className="devx-android-static-row">
+                <div>
+                  <div className="devx-android-row-title">Уведомлять о завершении ответа</div>
+                  <div className="devx-session-meta">Когда окно свёрнуто в трей или не в фокусе</div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={notifyDone}
+                  className={`devx-switch ${notifyDone ? 'on' : ''}`}
+                  onClick={() => {
+                    const next = !notifyDone;
+                    setNotifyDone(next);
+                    try { localStorage.setItem('devx.notify', next ? '1' : '0'); } catch {}
+                  }}
+                >
+                  <span className="devx-switch-thumb" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(section === 'persona' || section === 'memory' || section === 'skills') && (
+            <div className="devx-android-group">
+              <div className="devx-android-static-row">
+                <div>
+                  <div className="devx-android-row-title">{activeTitle}</div>
+                  <div className="devx-session-meta">
+                    Полное управление (13 шкал характера, заметки памяти, навыки и блокноты как в Android) подключается на Этапе 5.
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'data' && (
+            <div className="devx-android-group">
+              <div className="devx-android-static-row">
+                <div>
+                  <div className="devx-android-row-title">Локальное хранилище</div>
+                  <div className="devx-session-meta">
+                    Все чаты, сессии и конфигурация хранятся локально в ~/.devx и ~/.devxrc.json. Внешний сервер не используется.
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'about' && (
+            <div className="devx-android-group">
+              <div className="devx-android-static-row">
+                <span className="devx-android-row-title">DevX Desktop</span>
+                <span className="devx-android-row-val">v0.1.0</span>
+              </div>
+              <div className="devx-android-divider" />
+              <div className="devx-android-static-row">
+                <span className="devx-android-row-title">Ядро devx</span>
+                <span className="devx-android-row-val">{serveStatus ? `v${serveStatus.version}` : 'не подключено'}</span>
+              </div>
+              <div className="devx-android-divider" />
+              <div className="devx-android-static-row">
+                <span className="devx-android-row-title">Лицензия</span>
+                <span className="devx-android-row-val">MIT · SIL OFL (Inter, Source Serif 4)</span>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      </main>
     </div>
   );
 }

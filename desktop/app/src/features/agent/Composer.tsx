@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { IconPlayerStop, IconSend } from '@tabler/icons-react';
+import { IconArrowUp, IconPlayerStop } from '@tabler/icons-react';
 import type { SlashCommand } from '../../stores/agentStore';
 
 const BUILTIN_COMMANDS: SlashCommand[] = [
@@ -74,12 +74,12 @@ export function Composer({
         </div>
       )}
 
-      <div className="devx-composer">
+      <div className="devx-pill-composer compact">
         <textarea
           className="devx-textarea"
           rows={2}
           disabled={disabled}
-          placeholder="Напишите задачу агенту или введите / для команд… (Enter — отправить, Shift+Enter — новая строка)"
+          placeholder="Спросить DevX или ввести / для команд…"
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -121,18 +121,18 @@ export function Composer({
           }}
         />
         {running ? (
-          <button type="button" className="devx-send-btn stop" onClick={onStop} title="Остановить">
-            <IconPlayerStop size={18} />
+          <button type="button" className="devx-circle-send stop" onClick={onStop} title="Остановить">
+            <IconPlayerStop size={16} />
           </button>
         ) : (
           <button
             type="button"
-            className="devx-send-btn"
+            className="devx-circle-send"
             disabled={disabled || !text.trim()}
             onClick={submit}
             title="Отправить"
           >
-            <IconSend size={18} />
+            <IconArrowUp size={18} stroke={2.2} />
           </button>
         )}
       </div>
