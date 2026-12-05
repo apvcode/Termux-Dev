@@ -427,4 +427,81 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
     await dav.delete('indices/abc/head.enc');
     expect(await dav.get('indices/abc/head.enc')).toBeNull();
   });
+
+  it('supports direct peer sync (sync.peer.*) and remote.pair QR generation', async () => {
+    const devxDir = path.join(work, 'peer-sync-devx');
+    const cfgPath = path.join(work, 'peer-sync-cfg.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ provider: 'openai', model: 'gpt-5' }));
+    const remoteStore = new RemoteStore(path.join(devxDir, 'remote'));
+    remoteStore.settings.relay = false;
+    remoteStore.settings.port = 0;
+
+    const srv = new CoreServer({
+      devxDir,
+      configPath: cfgPath,
+      store: remoteStore,
+      port: 0,
+      withControl: false,
+      withRemote: false,
+    });
+    const info = await srv.start();
+    closers.push(() => srv.stop());
+
+    const client = await CoreClient.connect({ info, clientType: 'desktop', name: 'PC-Peer' });
+    closers.push(() => client.close());
+
+    const pairRes = await client.call<{ uri: string; qrModules: boolean[][] }>('remote.pair');
+    expect(pairRes.uri.startsWith('devx1:')).toBe(true);
+    expect(pairRes.qrModules.length).toBeGreaterThan(15);
+    expect(pairRes.qrModules[0].length).toBe(pairRes.qrModules.length);
+
+    const statusRes = await client.call<{ running: boolean; port: number; devices: any[] }>('remote.status');
+    expect(statusRes.running).toBe(true);
+    expect(statusRes.port).toBeGreaterThan(0);
+
+    const peerInfo = await client.call<{ vaultId: string; srk: string; epoch: number }>('sync.peer.info');
+    expect(peerInfo.vaultId).toHaveLength(32);
+    expect(Buffer.from(peerInfo.srk, 'base64')).toHaveLength(32);
+
+    // Chunked put + list + chunked get + delete + pull
+    const big = Buffer.alloc(600_000, 0xab);
+    const half = 300_000;
+    await client.call('sync.peer.put', {
+      path: 'blobs/aa/test.0.enc',
+      uploadId: 'u1',
+      chunkIndex: 0,
+      totalChunks: 2,
+      dataBase64: big.subarray(0, half).toString('base64'),
+    });
+    await client.call('sync.peer.put', {
+      path: 'blobs/aa/test.0.enc',
+      uploadId: 'u1',
+      chunkIndex: 1,
+      totalChunks: 2,
+      dataBase64: big.subarray(half).toString('base64'),
+    });
+
+    const listRes = await client.call<{ entries: string[] }>('sync.peer.list', { dir: 'blobs/aa' });
+    expect(listRes.entries).toContain('test.0.enc');
+
+    const g1 = await client.call<{ found: boolean; total: number; dataBase64: string }>('sync.peer.get', {
+      path: 'blobs/aa/test.0.enc',
+      offset: 0,
+      len: 384 * 1024,
+    });
+    const g2 = await client.call<{ found: boolean; total: number; dataBase64: string }>('sync.peer.get', {
+      path: 'blobs/aa/test.0.enc',
+      offset: 384 * 1024,
+      len: 384 * 1024,
+    });
+    const joined = Buffer.concat([Buffer.from(g1.dataBase64, 'base64'), Buffer.from(g2.dataBase64, 'base64')]);
+    expect(joined.equals(big)).toBe(true);
+
+    await client.call('sync.peer.delete', { path: 'blobs/aa/test.0.enc' });
+    const gMissing = await client.call<{ found: boolean }>('sync.peer.get', { path: 'blobs/aa/test.0.enc' });
+    expect(gMissing.found).toBe(false);
+
+    const pullRes = await client.call<{ ok: boolean }>('sync.peer.pull');
+    expect(pullRes.ok).toBe(true);
+  });
 });

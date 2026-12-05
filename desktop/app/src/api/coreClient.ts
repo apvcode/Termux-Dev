@@ -41,7 +41,15 @@ export class DesktopCoreClient {
 
   onEvent: (s: string, n: number, e: any) => void = () => {};
   onGlobal: (e: any) => void = () => {};
+  private globalListeners = new Set<(e: any) => void>();
   onStateChange: (state: 'connecting' | 'connected' | 'detached' | 'error', detail?: string) => void = () => {};
+
+  addGlobalListener(fn: (e: any) => void): () => void {
+    this.globalListeners.add(fn);
+    return () => {
+      this.globalListeners.delete(fn);
+    };
+  }
 
   async connect(): Promise<void> {
     if (this.reconnectTimer !== null) {
@@ -126,6 +134,7 @@ export class DesktopCoreClient {
           this.onEvent(String(msg.s ?? ''), Number(msg.n ?? 0), msg.e);
         } else if (msg?.k === 'g') {
           this.onGlobal(msg.e);
+          for (const listener of this.globalListeners) listener(msg.e);
         }
       });
 

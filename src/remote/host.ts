@@ -179,6 +179,8 @@ export interface HostOptions {
   remote?: boolean;
   /** Optional handler for trusted local-client RPCs (`serve.*`, `confirm.decision`, etc.). */
   onLocalRpc?: (ctx: PeerCtx, method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
+  /** Optional handler for peer RPCs from paired phones (e.g. `sync.peer.*`). */
+  onPeerRpc?: (ctx: PeerCtx, method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
 }
 
 export interface PairInfo {
@@ -470,6 +472,10 @@ export class RemoteHost {
     if (ctx.trusted && this.opts.onLocalRpc) {
       const local = await this.opts.onLocalRpc(ctx, m, p);
       if (local.handled) return local.result;
+    }
+    if (this.opts.onPeerRpc) {
+      const peer = await this.opts.onPeerRpc(ctx, m, p);
+      if (peer.handled) return peer.result;
     }
     switch (m) {
       case 'hello': {

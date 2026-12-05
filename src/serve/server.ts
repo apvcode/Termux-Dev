@@ -3,6 +3,7 @@ import fsSync from 'fs';
 import http from 'http';
 import net from 'net';
 import path from 'path';
+import qrcode from 'qrcode-terminal';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { LLMProvider } from '../core/types.js';
 import { DEVX_VERSION } from '../core/types.js';
@@ -84,6 +85,9 @@ export class CoreServer {
   private idleTimer: NodeJS.Timeout | null = null;
   private pendingConfirm: { id: number; resolve: (ok: boolean) => boolean } | null = null;
   private nextConfirmId = 1;
+  private pendingPair: { id: number; resolve: (ok: boolean) => void; timer: NodeJS.Timeout } | null = null;
+  private nextPairId = 1;
+  private peerUploads = new Map<string, { path: string; total: number; parts: Map<number, Buffer> }>();
   private sockets = new Set<WebSocket>();
 
   constructor(opts: CoreServerOptions = {}) {
@@ -104,6 +108,7 @@ export class CoreServer {
       remote: this.withRemote,
       log: this.log,
       onLocalRpc: (ctx, method, params) => this.handleLocalRpc(ctx, method, params),
+      onPeerRpc: (ctx, method, params) => this.handlePeerRpc(ctx, method, params),
     });
 
     this.chatStore = new ChatStore(this.devxDir);
@@ -477,6 +482,72 @@ export class CoreServer {
       case 'remote.enable': {
         await this.host.enableRemote();
         return { handled: true, result: { running: true, port: this.host.directPort() } };
+      }
+      case 'remote.status': {
+        return {
+          handled: true,
+          result: {
+            running: this.host.isRemoteActive(),
+            port: this.host.directPort(),
+            name: this.store.settings.name,
+            devices: this.store.listDevices().map((d) => ({ did: d.did, name: d.name, lastSeen: d.lastSeen })),
+          },
+        };
+      }
+      case 'remote.pair': {
+        await this.host.enableRemote();
+        this.host.onPairRequest = (req) =>
+          new Promise<boolean>((resolve) => {
+            if (this.pendingPair) {
+              clearTimeout(this.pendingPair.timer);
+              this.pendingPair.resolve(false);
+            }
+            const id = this.nextPairId++;
+            const timer = setTimeout(() => {
+              if (this.pendingPair?.id === id) {
+                this.pendingPair = null;
+                resolve(false);
+              }
+            }, 60_000);
+            timer.unref();
+            this.pendingPair = {
+              id,
+              timer,
+              resolve: (ok) => {
+                clearTimeout(timer);
+                if (this.pendingPair?.id === id) this.pendingPair = null;
+                this.host.broadcastLocal({ e: 'remote.devices', devices: this.store.listDevices().map((d) => ({ did: d.did, name: d.name, lastSeen: d.lastSeen })) });
+                resolve(ok);
+              },
+            };
+            this.host.broadcastLocal({
+              e: 'remote.pair.request',
+              id,
+              name: req.name,
+              sas: req.sas,
+              via: req.via,
+            });
+          });
+        const pair = this.host.beginPairing();
+        const qrModules = await generateQrMatrix(pair.uri);
+        return {
+          handled: true,
+          result: {
+            uri: pair.uri,
+            expiresAt: pair.expiresAt,
+            qrModules,
+            running: this.host.isRemoteActive(),
+            port: this.host.directPort(),
+            devices: this.store.listDevices().map((d) => ({ did: d.did, name: d.name, lastSeen: d.lastSeen })),
+          },
+        };
+      }
+      case 'remote.pair.decision': {
+        if (!this.pendingPair || Number(params?.id) !== this.pendingPair.id) {
+          return { handled: true, result: { ok: false } };
+        }
+        this.pendingPair.resolve(params?.ok === true);
+        return { handled: true, result: { ok: true } };
       }
       case 'settings.get':
         return { handled: true, result: { settings: this.readSanitizedSettings() } };
@@ -1051,6 +1122,89 @@ export class CoreServer {
     }
   }
 
+  private async handlePeerRpc(ctx: PeerCtx, method: string, params: any): Promise<{ handled: boolean; result?: any }> {
+    const vaultDir = path.join(this.devxDir, 'sync-vault');
+    switch (method) {
+      case 'sync.peer.info': {
+        const info = await this.syncEngine.ensurePeerVault(vaultDir);
+        await this.syncEngine.syncNow();
+        return {
+          handled: true,
+          result: {
+            vaultId: info.vaultId,
+            epoch: info.epoch,
+            srk: info.srk,
+            deviceName: info.deviceName,
+          },
+        };
+      }
+      case 'sync.peer.list': {
+        const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        const entries = await backend.list(String(params?.dir ?? ''));
+        return { handled: true, result: { entries } };
+      }
+      case 'sync.peer.get': {
+        const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        const buf = await backend.get(String(params?.path ?? ''));
+        if (!buf) return { handled: true, result: { found: false } };
+        const offset = Math.max(0, Number(params?.offset || 0));
+        const len = Math.min(Math.max(1, Number(params?.len || 384 * 1024)), 512 * 1024);
+        const slice = buf.subarray(offset, offset + len);
+        return {
+          handled: true,
+          result: {
+            found: true,
+            total: buf.length,
+            offset,
+            dataBase64: slice.toString('base64'),
+          },
+        };
+      }
+      case 'sync.peer.put': {
+        const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        const relPath = String(params?.path ?? '');
+        const chunk = Buffer.from(String(params?.dataBase64 ?? ''), 'base64');
+        const totalChunks = Math.max(1, Number(params?.totalChunks || 1));
+        if (totalChunks <= 1) {
+          await backend.put(relPath, chunk);
+          return { handled: true, result: { ok: true } };
+        }
+        const uploadId = String(params?.uploadId ?? '');
+        const chunkIndex = Number(params?.chunkIndex ?? 0);
+        const key = `${ctx.did}:${uploadId}`;
+        let entry = this.peerUploads.get(key);
+        if (!entry) {
+          entry = { path: relPath, total: totalChunks, parts: new Map() };
+          this.peerUploads.set(key, entry);
+        }
+        entry.parts.set(chunkIndex, chunk);
+        if (entry.parts.size === entry.total) {
+          const ordered: Buffer[] = [];
+          for (let i = 0; i < entry.total; i++) {
+            const part = entry.parts.get(i);
+            if (!part) throw new Error(`Missing upload chunk ${i}`);
+            ordered.push(part);
+          }
+          this.peerUploads.delete(key);
+          await backend.put(entry.path, Buffer.concat(ordered));
+        }
+        return { handled: true, result: { ok: true } };
+      }
+      case 'sync.peer.delete': {
+        const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
+        await backend.delete(String(params?.path ?? ''));
+        return { handled: true, result: { ok: true } };
+      }
+      case 'sync.peer.pull': {
+        await this.syncEngine.ensurePeerVault(vaultDir);
+        const stats = await this.syncEngine.syncNow();
+        return { handled: true, result: { ok: true, stats } };
+      }
+      default:
+        return { handled: false };
+    }
+  }
+
   private readSanitizedSettings() {
     let cfg: any = {};
     try { cfg = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')); } catch {}
@@ -1091,4 +1245,19 @@ export class CoreServer {
     }
     await this.stop();
   }
+}
+
+async function generateQrMatrix(text: string): Promise<boolean[][]> {
+  return await new Promise((resolve) => {
+    qrcode.generate(text, { small: false }, (ascii: string) => {
+      const rows: boolean[][] = [];
+      for (const line of ascii.split('\n')) {
+        const matches = [...line.matchAll(/\u001b\[(40|47)m  \u001b\[0m/g)];
+        if (matches.length > 0) {
+          rows.push(matches.map((m) => m[1] === '40'));
+        }
+      }
+      resolve(rows);
+    });
+  });
 }

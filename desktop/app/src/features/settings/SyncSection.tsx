@@ -67,6 +67,20 @@ export function SyncSection({
   const [includeCreds, setIncludeCreds] = useState(false);
   const [copiedPair, setCopiedPair] = useState(false);
 
+  const [remoteDevices, setRemoteDevices] = useState<Array<{ did: string; name: string; lastSeen?: number }>>([]);
+  const [remoteQr, setRemoteQr] = useState<{
+    uri: string;
+    expiresAt: number;
+    qrModules: boolean[][];
+  } | null>(null);
+  const [copiedRemoteUri, setCopiedRemoteUri] = useState(false);
+  const [incomingPair, setIncomingPair] = useState<{
+    id: number;
+    name: string;
+    sas: string;
+    via: string;
+  } | null>(null);
+
   const [importCode, setImportCode] = useState('');
   const [importFolder, setImportFolder] = useState('');
   const [importDavPass, setImportDavPass] = useState('');
@@ -74,7 +88,11 @@ export function SyncSection({
   const loadStatus = useCallback(async () => {
     if (!client || !connected) return;
     try {
-      const res = await client.call<{ status: SyncStatus }>('sync.status');
+      const [res, remoteRes] = await Promise.all([
+        client.call<{ status: SyncStatus }>('sync.status'),
+        client.call<{ devices: Array<{ did: string; name: string; lastSeen?: number }> }>('remote.status').catch(() => null),
+      ]);
+      if (remoteRes?.devices) setRemoteDevices(remoteRes.devices);
       if (res?.status) {
         setStatus(res.status);
         setDeviceName(res.status.deviceName || '');
@@ -93,6 +111,60 @@ export function SyncSection({
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
+
+  useEffect(() => {
+    if (!client) return;
+    return client.addGlobalListener((ev) => {
+      if (ev?.e === 'remote.pair.request') {
+        setIncomingPair({
+          id: Number(ev.id),
+          name: String(ev.name || 'Телефон'),
+          sas: String(ev.sas || ''),
+          via: String(ev.via || ''),
+        });
+      } else if (ev?.e === 'remote.devices' && Array.isArray(ev.devices)) {
+        setRemoteDevices(ev.devices);
+      }
+    });
+  }, [client]);
+
+  const startRemoteQrPair = async () => {
+    if (!client) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const res = await client.call<{
+        uri: string;
+        expiresAt: number;
+        qrModules: boolean[][];
+        devices: Array<{ did: string; name: string; lastSeen?: number }>;
+      }>('remote.pair', {}, 20_000);
+      setRemoteQr({ uri: res.uri, expiresAt: res.expiresAt, qrModules: res.qrModules || [] });
+      if (res.devices) setRemoteDevices(res.devices);
+    } catch (error: any) {
+      setErr(error?.message || 'Не удалось создать QR-код для телефона');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const respondPair = async (ok: boolean) => {
+    if (!client || !incomingPair) return;
+    try {
+      await client.call('remote.pair.decision', { id: incomingPair.id, ok });
+      setIncomingPair(null);
+      if (ok) {
+        setRemoteQr(null);
+        setNotice('Телефон подключён! Теперь на телефоне можно нажать «Синхронизировать».');
+      } else {
+        setNotice('Запрос подключения отклонён.');
+      }
+      void loadStatus();
+    } catch (error: any) {
+      setErr(error?.message || 'Не удалось ответить на запрос');
+    }
+  };
 
   const buildBackendPayload = () => {
     if (backendType === 'folder') {
@@ -223,6 +295,97 @@ export function SyncSection({
 
   return (
     <div className="devx-personal-stack">
+      <div className="devx-android-section-label">Прямая синхронизация с телефоном (по QR-коду, как Remote)</div>
+
+      <div className="devx-android-group devx-skill-form">
+        <div className="devx-android-static-row devx-memory-row">
+          <div>
+            <div className="devx-android-row-title">Подключение без облака и лишних программ</div>
+            <div className="devx-session-meta">
+              {remoteDevices.length > 0
+                ? `Подключённые телефоны: ${remoteDevices.map((d) => d.name).join(', ')}`
+                : 'Отсканируй QR-код телефоном в DevX → Настройки → Синхронизация'}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="devx-btn-primary"
+            disabled={!connected || busy}
+            onClick={() => void startRemoteQrPair()}
+          >
+            <IconQrcode size={15} />
+            <span>{remoteQr ? 'Обновить QR-код' : 'Показать QR-код для телефона'}</span>
+          </button>
+        </div>
+
+        {incomingPair && (
+          <div className="devx-pair-box">
+            <div className="devx-android-row-title">Подключается телефон: {incomingPair.name}</div>
+            <div className="devx-sas-row">
+              <IconKey size={16} />
+              <span>Сверь код с экраном телефона:</span>
+              <strong className="devx-sas-digits">{incomingPair.sas}</strong>
+            </div>
+            <div className="devx-nb-actions-row">
+              <button type="button" className="devx-btn-primary" onClick={() => void respondPair(true)}>
+                Подтвердить
+              </button>
+              <button type="button" className="devx-ghost-pill" onClick={() => void respondPair(false)}>
+                Отклонить
+              </button>
+            </div>
+          </div>
+        )}
+
+        {remoteQr && (
+          <div className="devx-pair-box">
+            {remoteQr.qrModules.length > 0 && (
+              <div style={{ background: '#ffffff', padding: 12, borderRadius: 12, width: 'fit-content' }}>
+                <svg
+                  width={200}
+                  height={200}
+                  viewBox={`0 0 ${remoteQr.qrModules[0].length} ${remoteQr.qrModules.length}`}
+                  shapeRendering="crispEdges"
+                >
+                  <rect
+                    x={0}
+                    y={0}
+                    width={remoteQr.qrModules[0].length}
+                    height={remoteQr.qrModules.length}
+                    fill="#ffffff"
+                  />
+                  {remoteQr.qrModules.map((row, y) =>
+                    row.map((dark, x) =>
+                      dark ? <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1} fill="#000000" /> : null,
+                    ),
+                  )}
+                </svg>
+              </div>
+            )}
+            <div className="devx-pair-code-row">
+              <code className="devx-pair-code">{remoteQr.uri}</code>
+              <button
+                type="button"
+                className="devx-ghost-pill"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(remoteQr.uri);
+                  setCopiedRemoteUri(true);
+                  window.setTimeout(() => setCopiedRemoteUri(false), 1500);
+                }}
+              >
+                {copiedRemoteUri ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                <span>{copiedRemoteUri ? 'Скопировано' : 'Копировать'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <details>
+        <summary className="devx-android-section-label" style={{ cursor: 'pointer' }}>
+          Дополнительно: облако WebDAV или локальная папка
+        </summary>
+        <div className="devx-personal-stack" style={{ marginTop: 10 }}>
       <div className="devx-android-section-label">Сквозная синхронизация v1 (E2EE)</div>
 
       <div className="devx-android-group">
@@ -456,6 +619,8 @@ export function SyncSection({
           </div>
         </form>
       </div>
+        </div>
+      </details>
 
       {notice && <div className="devx-feed-notice">{notice}</div>}
       {err && <div className="devx-inline-error">{err}</div>}

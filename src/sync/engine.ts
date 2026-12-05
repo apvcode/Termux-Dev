@@ -250,6 +250,35 @@ export class SyncEngine {
     return backend.test();
   }
 
+  /** Ensures a local encrypted vault exists when acting as a direct-sync peer for a phone. */
+  async ensurePeerVault(defaultVaultDir: string): Promise<{
+    backend: SyncBackend;
+    vaultId: string;
+    epoch: number;
+    srk: string;
+    deviceName: string;
+  }> {
+    let cfg = this.readConfig();
+    if (!cfg?.backend || !cfg?.srkBase64) {
+      fs.mkdirSync(defaultVaultDir, { recursive: true });
+      await this.configure({
+        backend: { type: 'folder', path: defaultVaultDir },
+        enabled: true,
+      });
+      cfg = this.readConfig();
+    }
+    if (!cfg?.backend || !cfg?.srkBase64 || !cfg?.deviceId || !cfg?.vaultId) {
+      throw new Error('Failed to initialize peer sync vault');
+    }
+    return {
+      backend: createSyncBackend(cfg.backend, cfg.deviceId),
+      vaultId: cfg.vaultId,
+      epoch: cfg.epoch || 1,
+      srk: cfg.srkBase64,
+      deviceName: cfg.deviceName || os.hostname(),
+    };
+  }
+
   async configure(opts: {
     backend: SyncBackendConfig;
     deviceName?: string;
