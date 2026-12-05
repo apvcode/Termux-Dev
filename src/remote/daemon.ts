@@ -1,12 +1,11 @@
 import fs from 'fs';
 import path from 'path';
-import { RemoteHost } from './host.js';
 import { RemoteStore } from './store.js';
-import { ControlClient, serveControl } from './control.js';
+import { ControlClient } from './control.js';
 import { DEVX_VERSION } from '../core/types.js';
-import { installCapabilities } from '../core/capabilities.js';
+import { CoreServer } from '../serve/server.js';
 
-/** The host as a program: runs until it is told to stop. `devx remote start` runs it in the background. */
+/** The host as a program: runs until it is told to stop. `devx remote start` and `devx serve` share this single core server. */
 export async function runDaemon(): Promise<void> {
   // One host per user: a second one would fight over the port and the sockets.
   const existing = await ControlClient.connect();
@@ -16,7 +15,6 @@ export async function runDaemon(): Promise<void> {
     process.exit(0);
   }
 
-  installCapabilities();
   const store = new RemoteStore();
   const logFile = path.join(store.dir, 'host.log');
   const log = (line: string) => {
@@ -25,21 +23,29 @@ export async function runDaemon(): Promise<void> {
       fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`);
     } catch {}
   };
-  const host = new RemoteHost(store, { log });
-  const { port } = await host.start();
-  log(`devx ${DEVX_VERSION} remote host started, port ${port}, relay ${store.settings.relay ? 'on' : 'off'}`);
 
   let stopping = false;
+  const server = new CoreServer({
+    store,
+    withRemote: true,
+    withControl: true,
+    managedBy: 'daemon',
+    log,
+    onStop: () => {
+      if (stopping) process.exit(0);
+    },
+  });
+
+  const info = await server.start();
+  log(`devx ${DEVX_VERSION} serve/remote host started, local port ${info.port}, direct ${server.host.directPort()}, relay ${store.settings.relay ? 'on' : 'off'}`);
+  fs.writeFileSync(path.join(store.dir, 'host.pid'), String(process.pid), { mode: 0o600 });
+
   const stop = async () => {
     if (stopping) return;
     stopping = true;
-    log('stopping');
-    control.close();
-    await host.stop().catch(() => null);
+    await server.stop().catch(() => null);
     process.exit(0);
   };
-  const control = serveControl(host, () => void stop());
-  fs.writeFileSync(path.join(store.dir, 'host.pid'), String(process.pid), { mode: 0o600 });
 
   process.on('SIGTERM', () => void stop());
   process.on('SIGINT', () => void stop());

@@ -94,6 +94,13 @@ export class TerminalLink {
 
   start(): void { this.connect(); }
 
+  /** Retries connecting immediately if not currently connected (used when `devx serve` is discovered). */
+  reconnectNow(): void {
+    if (this.closed || this.socket) return;
+    if (this.retry) { clearTimeout(this.retry); this.retry = null; }
+    this.connect();
+  }
+
   close(): void {
     this.closed = true;
     setPhoneAttached(false);

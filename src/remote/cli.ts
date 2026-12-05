@@ -112,7 +112,17 @@ export async function runRemoteCli(args: string[]): Promise<number> {
       }
       case 'start': {
         const c = await ensureHost();
-        printStatus(await c.call('status'));
+        let st = await c.call('status');
+        if (!st.port && (!st.relay || st.relay.length === 0)) {
+          const { CoreClient } = await import('../serve/client.js');
+          const core = await CoreClient.connect({ clientType: 'cli' }).catch(() => null);
+          if (core) {
+            await core.call('remote.enable').catch(() => {});
+            core.close();
+            st = await c.call('status');
+          }
+        }
+        printStatus(st);
         c.close();
         return 0;
       }

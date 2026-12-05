@@ -33,7 +33,16 @@ const write = (socket: net.Socket, msg: Line) => { if (!socket.destroyed) socket
 
 // ───────────────────────── the host side ─────────────────────────
 
-export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteDir()): net.Server {
+export interface ServeControlOptions {
+  hasExtraDeciders?: () => boolean;
+  onConfirmBroadcast?: (
+    req: { id: number; kind: string; title: string; lines: string[]; from: string },
+    resolve: (ok: boolean) => boolean,
+  ) => void;
+  onConfirmDone?: (id: number, ok: boolean) => void;
+}
+
+export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteDir(), opts?: ServeControlOptions): net.Server {
   const sock = controlPath(dir);
   if (process.platform !== 'win32') { try { fs.unlinkSync(sock); } catch {} }
   let pairing: { socket: net.Socket; decide: ((ok: boolean) => void) | null } | null = null;
@@ -66,19 +75,26 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
     if (pendingConfirm) return Promise.resolve<ConfirmAnswer>('busy');
     const id = nextConfirmId++;
     const sockets = [...terminals].filter((s) => !s.destroyed);
-    if (sockets.length === 0) return Promise.resolve<ConfirmAnswer>('nobody');
+    const hasExtra = !!opts?.hasExtraDeciders?.();
+    if (sockets.length === 0 && !hasExtra) return Promise.resolve<ConfirmAnswer>('nobody');
     return new Promise<ConfirmAnswer>((resolve) => {
       const decide = (answer: ConfirmAnswer) => {
         if (!pendingConfirm || pendingConfirm.id !== id) return;
         pendingConfirm = null;
         clearTimeout(timer);
         for (const s of sockets) write(s, { ev: 'confirm-done', id, ok: answer === 'yes' });
+        opts?.onConfirmDone?.(id, answer === 'yes');
         resolve(answer);
       };
       const timer = setTimeout(() => decide('timeout'), 60_000);
       timer.unref();
       pendingConfirm = { id, decide };
       for (const s of sockets) write(s, { ev: 'confirm-request', id, kind: r.kind, title: r.title, lines: r.lines, from: r.from });
+      opts?.onConfirmBroadcast?.({ id, kind: r.kind, title: r.title, lines: r.lines, from: r.from }, (ok) => {
+        if (!pendingConfirm || pendingConfirm.id !== id) return false;
+        decide(ok ? 'yes' : 'no');
+        return true;
+      });
     });
   };
 

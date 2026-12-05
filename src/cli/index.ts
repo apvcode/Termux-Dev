@@ -87,6 +87,7 @@ import { autostartOn, disableAutostart, enableAutostart } from '../remote/autost
 import { runMcpPanel } from './mcp-panel.js';
 import { TerminalLink } from '../remote/terminal-link.js';
 import { snapshotItems } from '../remote/runtime.js';
+import { probeServe, serveInfoPath } from '../serve/discovery.js';
 import { renderResumedMessages } from './resume.js';
 import { askConfirm, askPlanDecision, printFarewell } from './confirm.js';
 import { Checkpoint, createCheckpoint, diffCheckpoint, restoreCheckpoint } from '../core/checkpoint.js';
@@ -1003,6 +1004,13 @@ export async function main() {
     const code = await runRemoteCli(process.argv.slice(3));
     process.exit(code);
   }
+  // `devx serve ...`: local core server shared by CLI, DevX Desktop and Devx Remote (see serve/).
+  if (process.argv[2] === 'serve') {
+    if (process.argv[3] === undefined || process.argv[3].startsWith('--')) acquireWakeLock();
+    const { runServeCli } = await import('../serve/cli.js');
+    const code = await runServeCli(process.argv.slice(3));
+    process.exit(code);
+  }
 
   // DEVX_TRACE=1: the platform, the terminal and every frame land in ~/.devx/logs/trace.log.
   traceStartup({ argv: process.argv.slice(2, 4) });
@@ -1054,6 +1062,7 @@ export async function main() {
     .option('-q, --quiet', 'Quiet output in headless mode (suppress banners and tool logs)')
     .option('--json', 'Output structured JSON in headless mode')
     .option('--plan', 'Start in plan mode (architect & planner)')
+    .option('--standalone', 'Run standalone without attaching to a running devx serve instance')
     .option('-e, --effort <level>', 'Reasoning effort for this run: off, low, normal, high, xhigh, max, or auto')
     .parse(process.argv);
 
@@ -1247,7 +1256,12 @@ export async function main() {
       };
     },
   });
-  if (process.stdin.isTTY && process.stdout.isTTY) link.start();
+  if (process.stdin.isTTY && process.stdout.isTTY && !options.standalone) {
+    link.start();
+    if (fsSync.existsSync(serveInfoPath())) {
+      void probeServe().then((info) => { if (info) link.reconnectNow(); }).catch(() => {});
+    }
+  }
   // Commands typed while the agent worked that change the conversation (/compact, /new ...): they run after the turn.
   const pendingCommands: string[] = [];
   // ctrl+p and ctrl+o while the agent works: reasoning and tool output, collapsed unless switched on.

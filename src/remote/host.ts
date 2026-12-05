@@ -87,11 +87,22 @@ export function inProcessWorkerFactory(providerFactory: (config: any, light?: bo
   };
 }
 
+const EVENT_HISTORY_MAX = 500;
+
+export interface PeerChannel {
+  send(msg: any): void;
+  close(): void;
+  link?: { kind: string };
+}
+
+export type PeerClientType = 'phone' | 'cli' | 'desktop';
+
 interface OpenSession {
   worker: Worker;
   id: string;
   cwd: string;
   seq: number;
+  history: Array<{ n: number; e: RtEvent }>;
   peers: Set<PeerCtx>;
   lastActive: number;
   /** Something was sent in it (or it is an old chat): a new chat nobody has written in is not kept. */
@@ -106,10 +117,13 @@ interface OpenSession {
   state: RtEvent | null;
 }
 
-interface PeerCtx {
-  peer: Peer;
+export interface PeerCtx {
+  peer: PeerChannel;
   did: string;
   name: string;
+  clientType: PeerClientType;
+  trusted: boolean;
+  connectedAt: number;
   /** What the phone says about its owner (name, and whether its memory may be read). */
   profile: { name?: string; memory?: boolean };
   attached: Set<OpenSession>;
@@ -161,6 +175,10 @@ export interface HostOptions {
   /** Port 0 picks a free one (tests). */
   port?: number;
   bindHost?: string;
+  /** Start direct WS and MQTT relay listeners in `start()` (default: true). */
+  remote?: boolean;
+  /** Optional handler for trusted local-client RPCs (`serve.*`, `confirm.decision`, etc.). */
+  onLocalRpc?: (ctx: PeerCtx, method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
 }
 
 export interface PairInfo {
@@ -262,6 +280,17 @@ export class RemoteHost {
   // ───────────────────────── life ─────────────────────────
 
   async start(): Promise<{ port: number }> {
+    if (this.opts.remote !== false) {
+      await this.enableRemote();
+    }
+    this.reaper = setInterval(() => void this.reapIdle(), 60_000);
+    this.reaper.unref();
+    return { port: this.direct?.port ?? 0 };
+  }
+
+  /** Starts the remote phone listeners (direct WS + MQTT relay) if they are not running yet. */
+  async enableRemote(): Promise<{ port: number }> {
+    if (this.direct || this.relay) return { port: this.direct?.port ?? 0 };
     const onLink = (link: Link) => acceptLink(link, this.hooks());
     const port = this.opts.port ?? this.store.settings.port;
     // The port is taken (another devx, or a host that is still shutting down): take the next one, so that
@@ -281,9 +310,11 @@ export class RemoteHost {
       this.relay = new RelayHost(this.hostId, (link) => onLink(link), (line) => this.log(line));
       this.relay.start(brokers);
     }
-    this.reaper = setInterval(() => void this.reapIdle(), 60_000);
-    this.reaper.unref();
     return { port: this.direct?.port ?? 0 };
+  }
+
+  isRemoteActive(): boolean {
+    return !!this.direct || !!this.relay;
   }
 
   async stop(): Promise<void> {
@@ -349,7 +380,10 @@ export class RemoteHost {
   // ───────────────────────── peers ─────────────────────────
 
   private attachPeer(peer: Peer): void {
-    const ctx: PeerCtx = { peer, did: peer.did, name: peer.name, profile: {}, attached: new Set(), rpcWaiting: new Map() };
+    const ctx: PeerCtx = {
+      peer, did: peer.did, name: peer.name, clientType: 'phone', trusted: false, connectedAt: Date.now(),
+      profile: {}, attached: new Set(), rpcWaiting: new Map(),
+    };
     this.peers.add(ctx);
     this.store.touch(peer.did);
     this.log(`phone connected: ${peer.name} via ${peer.link.kind}`);
@@ -364,13 +398,47 @@ export class RemoteHost {
     };
   }
 
+  /** Attaches a trusted local client (`cli` or `desktop`) connected over `devx serve` loopback WebSocket. */
+  attachLocalPeer(peer: PeerChannel, meta: { id: string; clientType: 'cli' | 'desktop'; name: string }) {
+    const ctx: PeerCtx = {
+      peer, did: meta.id, name: meta.name, clientType: meta.clientType, trusted: true, connectedAt: Date.now(),
+      profile: {}, attached: new Set(), rpcWaiting: new Map(),
+    };
+    this.peers.add(ctx);
+    this.log(`local ${meta.clientType} connected: ${meta.name}`);
+    this.onChange();
+    return {
+      ctx,
+      onMessage: (msg: any) => this.onMessage(ctx, msg),
+      onClose: () => {
+        this.peers.delete(ctx);
+        for (const s of ctx.attached) { s.peers.delete(ctx); this.dropIfEmpty(s); }
+        for (const w of ctx.rpcWaiting.values()) { clearTimeout(w.timer); w.reject(new Error('the client disconnected')); }
+        this.log(`local ${meta.clientType} left: ${meta.name}`);
+        this.onChange();
+      },
+    };
+  }
+
   /** Disconnects a phone that was removed. */
   kick(did: string): void {
     for (const p of [...this.peers]) if (p.did === did) p.peer.close();
   }
 
   connectedDevices(): Array<{ did: string; name: string; via: string }> {
-    return [...this.peers].map((p) => ({ did: p.did, name: p.name, via: p.peer.link.kind }));
+    return [...this.peers]
+      .filter((p) => p.clientType === 'phone')
+      .map((p) => ({ did: p.did, name: p.name, via: p.peer.link?.kind ?? 'relay' }));
+  }
+
+  connectedClients(): Array<{ id: string; type: PeerClientType; name: string; connectedAt: number; via: string }> {
+    return [...this.peers].map((p) => ({
+      id: p.did,
+      type: p.clientType,
+      name: p.name,
+      connectedAt: p.connectedAt,
+      via: p.peer.link?.kind ?? 'local-ws',
+    }));
   }
 
   openSessions(): Array<{ id: string; cwd: string; running: boolean; peers: number; title?: string }> {
@@ -399,6 +467,10 @@ export class RemoteHost {
   // ───────────────────────── requests ─────────────────────────
 
   private async handle(ctx: PeerCtx, m: string, p: any): Promise<any> {
+    if (ctx.trusted && this.opts.onLocalRpc) {
+      const local = await this.opts.onLocalRpc(ctx, m, p);
+      if (local.handled) return local.result;
+    }
     switch (m) {
       case 'hello': {
         ctx.profile = { name: typeof p.name === 'string' ? plainLine(p.name, 60) : undefined, memory: p.memory === true };
@@ -515,6 +587,15 @@ export class RemoteHost {
       case 'media.resolve': return s.worker.call('mediaResolve', { paths: Array.isArray(p.paths) ? p.paths : [] });
       case 'file.get': return s.worker.call('file', { id: String(p.id ?? ''), offset: Number(p.offset ?? 0), len: Number(p.len ?? 1024 * 1024) }, 120_000);
       case 'session.snapshot': return { ...(await s.worker.call('snapshot', { limit: p.limit })), seq: s.seq };
+      case 'session.replay': {
+        const fromSeq = Number(p.fromSeq ?? 0);
+        if (!Number.isFinite(fromSeq) || fromSeq < 0) return { events: [], resetRequired: true, currentSeq: s.seq };
+        if (fromSeq >= s.seq) return { events: [], resetRequired: false, currentSeq: s.seq };
+        if (s.history.length === 0 || s.history[0].n > fromSeq + 1) {
+          return { events: [], resetRequired: true, currentSeq: s.seq };
+        }
+        return { events: s.history.filter((x) => x.n > fromSeq), resetRequired: false, currentSeq: s.seq };
+      }
       case 'commands.list': return s.worker.call('commands');
       case 'session.expand': return s.worker.call('expand', { line: String(p.line ?? '') });
       case 'perm.answer': return s.worker.call('perm', { id: p.id, answer: String(p.answer) });
@@ -537,6 +618,7 @@ export class RemoteHost {
 
   /** Asks the person at a terminal; anything but a "yes" fails the phone's request with a sentence it can show. */
   private async guard(ctx: PeerCtx, r: Omit<ConfirmRequest, 'from'>): Promise<void> {
+    if (ctx.trusted) return;
     // What the phone chose is shown on a terminal (a provider's name, an address, a command): text, never escapes.
     const question: ConfirmRequest = { kind: r.kind, title: clean(r.title), lines: r.lines.map((l) => clean(l)), from: clean(ctx.name, 60) };
     const answer = await this.onConfirmRequest(question);
@@ -609,7 +691,7 @@ export class RemoteHost {
   attachTerminal(worker: TerminalWorker): void {
     const { id, cwd, title } = worker.meta;
     const old = this.byId(id);
-    const s: OpenSession = { worker, id, cwd, seq: old?.seq ?? 0, peers: old?.peers ?? new Set(), lastActive: Date.now(), used: true, pending: new Set(), terminal: true, batch: null, flush: null, state: null };
+    const s: OpenSession = { worker, id, cwd, seq: old?.seq ?? 0, history: old?.history ?? [], peers: old?.peers ?? new Set(), lastActive: Date.now(), used: true, pending: new Set(), terminal: true, batch: null, flush: null, state: null };
     if (old) { this.sessions.delete(old); old.worker.onExit = () => {}; void old.worker.call('close').catch(() => null); setTimeout(() => old.worker.kill(), 500).unref(); }
     worker.onEvent = (e) => this.onSessionEvent(s, e);
     worker.onExit = () => {
@@ -635,7 +717,7 @@ export class RemoteHost {
 
   private async spawn(cwd: string, sessionId?: string, plan?: boolean): Promise<OpenSession> {
     const worker = await this.workerFactory(cwd);
-    const s: OpenSession = { worker, id: '', cwd, seq: 0, peers: new Set(), lastActive: Date.now(), used: !!sessionId, pending: new Set(), batch: null, flush: null, state: null };
+    const s: OpenSession = { worker, id: '', cwd, seq: 0, history: [], peers: new Set(), lastActive: Date.now(), used: !!sessionId, pending: new Set(), batch: null, flush: null, state: null };
     worker.onEvent = (e) => this.onSessionEvent(s, e);
     worker.onRpc = (method, params) => this.onWorkerRpc(s, method, params);
     worker.onExit = () => {
@@ -681,7 +763,7 @@ export class RemoteHost {
       if (e.id && e.id !== s.id) s.id = e.id;
       if (changedTitle || s.state?.running !== e.running) { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     }
-    if (e.e === 'reset' && e.id) { s.id = e.id; s.seq = 0; clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
+    if (e.e === 'reset' && e.id) { s.id = e.id; s.seq = 0; s.history = []; clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     if (e.e === 'turn_end') { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     this.send(s, e);
   }
@@ -696,11 +778,18 @@ export class RemoteHost {
 
   private send(s: OpenSession, e: RtEvent): void {
     const n = ++s.seq;
+    s.history.push({ n, e });
+    if (s.history.length > EVENT_HISTORY_MAX) s.history.shift();
     for (const ctx of s.peers) ctx.peer.send({ k: 'ev', s: s.id, n, e });
   }
 
   private broadcastGlobal(e: RtEvent): void {
     for (const ctx of this.peers) ctx.peer.send({ k: 'g', e });
+  }
+
+  /** Broadcasts a global event exclusively to trusted local clients (`cli`, `desktop`). */
+  broadcastLocal(e: RtEvent): void {
+    for (const ctx of this.peers) if (ctx.trusted) ctx.peer.send({ k: 'g', e });
   }
 
   private async onWorkerRpc(s: OpenSession, method: string, params: any): Promise<any> {
