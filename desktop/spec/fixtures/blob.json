@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "type": "Blob",
+  "id": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "size": 184320,
+  "mime": "image/jpeg",
+  "role": "primary",
+  "encoding": "binary",
+  "chunkSizeBytes": 1048576,
+  "deviceLocal": {
+    "cachePath": "/home/example/.devx/blobs/01/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "presentLocally": true,
+    "pinnedOffline": true
+  },
+  "createdAt": 1765000390000
+}

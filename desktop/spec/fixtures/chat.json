@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 1,
+  "type": "Chat",
+  "id": "01941f2a-1000-7000-8000-000000000001",
+  "legacyId": "sess_1765000000000_ab12c",
+  "kind": "agent",
+  "title": "Разбор архитектуры модулей Rust",
+  "titleFinal": true,
+  "spaceKind": "project",
+  "spaceId": "01941f2a-2000-7000-8000-000000000001",
+  "spaceName": "Synthetic Workspace",
+  "model": {
+    "providerId": "01941f2a-9000-7000-8000-000000000001",
+    "modelId": "example-coder-v2"
+  },
+  "selectedChildren": {
+    "root": "01941f2a-1100-7000-8000-000000000001",
+    "01941f2a-1100-7000-8000-000000000001": "01941f2a-1100-7000-8000-000000000003"
+  },
+  "pinned": true,
+  "archived": false,
+  "locked": false,
+  "temporary": false,
+  "libraryFileIds": [
+    "01941f2a-6000-7000-8000-000000000001"
+  ],
+  "compactionSummary": {
+    "text": "Пользователь обсуждает разделение workspace на core и sync модули.",
+    "upToMessageId": "01941f2a-1100-7000-8000-000000000001",
+    "tokensBefore": 18400,
+    "tokensAfter": 1250,
+    "messageCount": 14,
+    "durationSeconds": 4
+  },
+  "agent": {
+    "mode": "normal",
+    "planMode": false,
+    "yolo": false,
+    "extra": false,
+    "status": "idle",
+    "effort": {
+      "supported": true,
+      "levels": ["low", "normal", "high"],
+      "level": "normal",
+      "alwaysOn": false
+    },
+    "costUsd": 0.0142,
+    "costEstimated": false,
+    "ctxUsed": 4820,
+    "ctxLimit": 128000,
+    "mcp": {
+      "pendingCount": 0,
+      "activeServers": ["example_docs"]
+    },
+    "deviceLocal": {
+      "deviceId": "dev-desktop-linux-01",
+      "cwd": "/home/example/projects/synthetic-workspace",
+      "workspaceDir": "/home/example/.devx/workspace/01941f2a-1000-7000-8000-000000000001",
+      "trusted": true,
+      "terminalAttached": true,
+      "queuedCount": 0,
+      "journalGen": 2,
+      "checkpoints": [
+        {
+          "sha": "1111111111111111111111111111111111111111",
+          "root": "/home/example/projects/synthetic-workspace",
+          "messageId": "01941f2a-1100-7000-8000-000000000001",
+          "createdAt": 1765000395000
+        }
+      ],
+      "backgroundTasks": [
+        {
+          "id": "bg_1",
+          "label": "vite dev",
+          "command": "npm run dev",
+          "cwd": "/home/example/projects/synthetic-workspace",
+          "pid": 14250,
+          "status": "running",
+          "exitCode": null,
+          "startedAt": 1765000100000,
+          "endedAt": null,
+          "outputChars": 1280
+        }
+      ],
+      "pendingApproval": null
+    }
+  },
+  "createdAt": 1765000000000,
+  "updatedAt": 1765000420000,
+  "deletedAt": null,
+  "trashExpiresAt": null,
+  "syncRev": 12,
+  "originDeviceId": "dev-desktop-linux-01"
+}

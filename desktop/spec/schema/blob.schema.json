@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/blob.schema.json",
+  "title": "Blob",
+  "description": "Content-addressed immutable binary or UTF-8 payload synced chunked over E2E channel.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Blob" },
+    "id": { "$ref": "common.schema.json#/$defs/Sha256Ref" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "size": { "type": "integer", "minimum": 0 },
+    "mime": { "type": "string", "minLength": 1 },
+    "role": { "type": "string", "enum": ["primary", "original", "thumbnail", "extracted_text", "card_image", "skill_asset"] },
+    "encoding": { "type": "string", "enum": ["binary", "utf8"] },
+    "chunkSizeBytes": { "type": "integer", "minimum": 1024, "maximum": 4194304 },
+    "deviceLocal": {
+      "type": "object",
+      "properties": {
+        "cachePath": { "type": ["string", "null"] },
+        "presentLocally": { "type": "boolean" },
+        "pinnedOffline": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "sha256",
+    "size",
+    "mime",
+    "role",
+    "encoding",
+    "createdAt"
+  ],
+  "additionalProperties": false
+}

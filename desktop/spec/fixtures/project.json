@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "type": "Project",
+  "id": "01941f2a-2000-7000-8000-000000000001",
+  "legacyId": "a1b2c3d4",
+  "name": "Synthetic Workspace",
+  "sortOrder": 0,
+  "description": "Синтетический проект для демонстрации кросс-платформенной модели.",
+  "instructions": "Отвечай кратко. Следуй strict TypeScript и Rust error handling.",
+  "look": {
+    "icon": "code",
+    "colorArgb": 4285307880
+  },
+  "useNotes": true,
+  "defaultModel": {
+    "providerId": "01941f2a-9000-7000-8000-000000000001",
+    "modelId": "example-coder-v2"
+  },
+  "defaultReasoning": "normal",
+  "sourceIds": [
+    "01941f2a-3000-7000-8000-000000000001"
+  ],
+  "disabledSourceIds": [],
+  "memorySummary": {
+    "text": "## Архитектура\n- Используется Tauri 2 + React.\n- Общая папка `~/.devx`.",
+    "updatedAt": 1765000100000,
+    "stale": false,
+    "manual": false,
+    "prevText": "",
+    "changesSeen": true
+  },
+  "archived": false,
+  "pinned": true,
+  "deviceLocal": {
+    "localPathsByDevice": {
+      "dev-desktop-linux-01": "/home/example/projects/synthetic-workspace"
+    },
+    "trusted": true,
+    "codebaseMap": true,
+    "activePlanMarkdown": "# Plan\n\n1. Create schemas\n2. Validate fixtures",
+    "activePlanUpdatedAt": 1765000200000
+  },
+  "createdAt": 1764900000000,
+  "updatedAt": 1765000200000,
+  "deletedAt": null,
+  "trashExpiresAt": null,
+  "syncRev": 4
+}

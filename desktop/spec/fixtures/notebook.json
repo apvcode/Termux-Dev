@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "type": "Notebook",
+  "id": "01941f2a-2500-7000-8000-000000000001",
+  "legacyId": "nb77aa11",
+  "kind": "study",
+  "name": "Линейная алгебра",
+  "sortOrder": 1,
+  "description": "Подготовка к экзамену по линейной алгебре.",
+  "instructions": "Объясняй через геометрическую интуицию и давай контрольные вопросы.",
+  "goal": "Сдать коллоквиум по собственным значениям и SVD",
+  "deadlineEpochDay": 20460,
+  "look": {
+    "icon": "school",
+    "colorArgb": 4285513614
+  },
+  "useNotes": true,
+  "defaultModel": null,
+  "defaultReasoning": "high",
+  "cheatsheet": "# Шпаргалка\n\n$$A v = \\lambda v$$",
+  "sourceIds": [
+    "01941f2a-3000-7000-8000-000000000002"
+  ],
+  "disabledSourceIds": [],
+  "studyPlan": {
+    "updatedAt": 1765000300000,
+    "lessons": [
+      {
+        "id": "l1",
+        "title": "Собственные векторы и значения",
+        "status": "done",
+        "note": "Разобрано характеристическое уравнение",
+        "doneEpochDay": 20426
+      },
+      {
+        "id": "l2",
+        "title": "Сингулярное разложение (SVD)",
+        "status": "doing",
+        "note": "Остались геометрические примеры",
+        "doneEpochDay": null
+      }
+    ],
+    "studyLog": {
+      "actionsByEpochDay": {
+        "20426": 5,
+        "20427": 3
+      },
+      "minutesByEpochDay": {
+        "20426": 45,
+        "20427": 25
+      }
+    },
+    "exams": [
+      {
+        "at": 1764990000000,
+        "title": "Мини-тест: Спектр матрицы",
+        "correct": 4,
+        "total": 5,
+        "weakTopics": ["Жорданова форма"]
+      }
+    ]
+  },
+  "memorySummary": null,
+  "archived": false,
+  "pinned": false,
+  "createdAt": 1764950000000,
+  "updatedAt": 1765000300000,
+  "deletedAt": null,
+  "trashExpiresAt": null,
+  "syncRev": 7
+}

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/message.schema.json",
+  "title": "Message",
+  "description": "Canonical Message node in a branching Chat tree, unifying Android Msg and CLI Message.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Message" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "chatId": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "parentId": {
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/UuidV7" }, { "type": "null" }],
+      "description": "Parent Message UUIDv7, or null for root messages of the chat."
+    },
+    "activeChildId": {
+      "oneOf": [{ "$ref": "common.schema.json#/$defs/UuidV7" }, { "type": "null" }],
+      "description": "Optional node-level pointer to the currently active child branch; synchronized with Chat.selectedChildren."
+    },
+    "role": { "type": "string", "enum": ["system", "user", "assistant", "tool"] },
+    "content": { "type": "string" },
+    "blocks": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/ContentBlock" }
+    },
+    "attachmentIds": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/UuidV7" }
+    },
+    "mentions": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/MentionRef" }
+    },
+    "reasoning": {
+      "type": ["object", "null"],
+      "properties": {
+        "text": { "type": "string" },
+        "durationSeconds": { "type": "number", "minimum": 0 },
+        "stats": { "type": "string" },
+        "thinkingBlocks": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/ThinkingBlock" }
+        }
+      },
+      "required": ["text"],
+      "additionalProperties": false
+    },
+    "toolCalls": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/ToolCall" }
+    },
+    "toolCallId": { "type": ["string", "null"] },
+    "toolName": { "type": ["string", "null"] },
+    "steps": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/ToolActivity" }
+    },
+    "sources": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/SourceCitation" }
+    },
+    "usage": { "oneOf": [{ "$ref": "common.schema.json#/$defs/TokenUsage" }, { "type": "null" }] },
+    "status": {
+      "type": "string",
+      "enum": ["complete", "inflight", "stopped", "error"]
+    },
+    "errorKind": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ErrorKind" }, { "type": "null" }] },
+    "errorDetail": { "type": ["string", "null"] },
+    "deviceLocal": {
+      "type": "object",
+      "description": "Device-local git checkpoint reference for /undo and /rewind.",
+      "properties": {
+        "checkpointSha": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
+        "repoRoot": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "deletedAt": { "type": ["integer", "null"], "minimum": 0 },
+    "syncRev": { "type": "integer", "minimum": 0 }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "chatId",
+    "parentId",
+    "role",
+    "content",
+    "status",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

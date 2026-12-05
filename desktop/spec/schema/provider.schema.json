@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/provider.schema.json",
+  "title": "Provider",
+  "description": "Canonical Provider entity unifying Android Provider/CustomModel/Secrets and CLI providers.json/customProviders/apiKeys/contextLimits/prices.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Provider" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "slug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Catalog or custom slug (e.g. 'openai', 'deepseek', 'custom-my-gateway')."
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "kind": { "type": "string", "enum": ["openai", "anthropic"] },
+    "isCustom": { "type": "boolean" },
+    "baseUrl": { "type": "string", "minLength": 1 },
+    "apiFormatOverride": { "type": ["string", "null"], "enum": ["openai", "anthropic", null] },
+    "apiKeyRef": { "$ref": "#/$defs/ApiKeyRef" },
+    "listedModels": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "anthropicModels": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "customModels": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ModelSettings" }
+    },
+    "modelOverrides": {
+      "type": "object",
+      "description": "Per-model settings overrides keyed by modelId.",
+      "additionalProperties": { "$ref": "#/$defs/ModelSettings" }
+    },
+    "reasoningInfo": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/ReasoningData" }
+    },
+    "modelsUpdatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "deletedAt": { "type": ["integer", "null"], "minimum": 0 }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "slug",
+    "name",
+    "kind",
+    "isCustom",
+    "baseUrl",
+    "apiKeyRef",
+    "listedModels",
+    "anthropicModels",
+    "customModels",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "ApiKeyRef": {
+      "type": "object",
+      "description": "Reference to an API key stored outside plaintext sync payloads (Android Keystore, OS keychain, or encrypted vault).",
+      "properties": {
+        "secretId": { "type": "string", "minLength": 1 },
+        "storageBackend": {
+          "type": "string",
+          "enum": ["android_keystore", "os_keychain", "devxrc_local", "env_var", "none"]
+        },
+        "envVar": { "type": ["string", "null"] },
+        "hasKey": { "type": "boolean" },
+        "keyHint": { "type": ["string", "null"], "description": "Masked hint like 'sk-a...9f2c' or 'no key'." },
+        "syncableViaVault": { "type": "boolean" }
+      },
+      "required": ["secretId", "storageBackend", "hasKey", "syncableViaVault"],
+      "additionalProperties": false
+    },
+    "ModelSettings": {
+      "type": "object",
+      "description": "Custom model definition and per-model overrides (context window, limits, temperature, pricing, reasoning).",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string" },
+        "kindOverride": { "type": ["string", "null"], "enum": ["openai", "anthropic", null] },
+        "contextTokens": { "type": ["integer", "null"], "minimum": 1024 },
+        "maxOutputTokens": { "type": ["integer", "null"], "minimum": 1 },
+        "temperature": { "type": ["number", "null"], "minimum": 0, "maximum": 2 },
+        "reasoningEffort": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ReasoningLevel" }, { "type": "null" }] },
+        "reasoningProfile": {
+          "type": ["object", "null"],
+          "properties": {
+            "levels": {
+              "type": "array",
+              "items": { "$ref": "common.schema.json#/$defs/ReasoningLevel" }
+            },
+            "param": { "type": "string", "minLength": 1 },
+            "values": {
+              "type": "object",
+              "additionalProperties": { "type": ["string", "number", "boolean"] }
+            }
+          },
+          "required": ["levels", "param", "values"],
+          "additionalProperties": false
+        },
+        "pricesPerMillionTokens": {
+          "type": ["object", "null"],
+          "properties": {
+            "input": { "type": "number", "minimum": 0 },
+            "output": { "type": "number", "minimum": 0 },
+            "cacheRead": { "type": ["number", "null"], "minimum": 0 },
+            "cacheWrite": { "type": ["number", "null"], "minimum": 0 }
+          },
+          "required": ["input", "output"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    },
+    "ReasoningData": {
+      "type": "object",
+      "properties": {
+        "source": { "type": "string", "enum": ["endpoint", "catalog", "rules", "profile"] },
+        "none": { "type": "boolean" },
+        "efforts": { "type": "array", "items": { "type": "string" } },
+        "toggle": { "type": "boolean" },
+        "hasBudget": { "type": "boolean" },
+        "budgetMin": { "type": ["integer", "null"], "minimum": 0 },
+        "budgetMax": { "type": ["integer", "null"], "minimum": 0 },
+        "mandatory": { "type": "boolean" }
+      },
+      "required": ["source"],
+      "additionalProperties": false
+    }
+  }
+}

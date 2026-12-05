@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/chat.schema.json",
+  "title": "Chat",
+  "description": "Canonical Chat entity unifying Android tree conversations, Desktop chats, and CLI/devx-serve agent sessions via kind ('chat' | 'agent').",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Chat" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "legacyId": { "type": ["string", "null"] },
+    "kind": {
+      "type": "string",
+      "enum": ["chat", "agent"],
+      "description": "Active mode of this conversation; switching between chat and agent mutates kind without creating a separate entity."
+    },
+    "title": { "type": "string", "maxLength": 200 },
+    "titleFinal": { "type": "boolean" },
+    "spaceKind": { "type": ["string", "null"], "enum": ["project", "ideas", "study", null] },
+    "spaceId": { "type": ["string", "null"] },
+    "spaceName": { "type": ["string", "null"] },
+    "model": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ModelRef" }, { "type": "null" }] },
+    "selectedChildren": {
+      "type": "object",
+      "description": "Maps 'root' or parent Message UUIDv7 to the active child Message UUIDv7 in the visible branch.",
+      "additionalProperties": { "$ref": "common.schema.json#/$defs/UuidV7" }
+    },
+    "pinned": { "type": "boolean" },
+    "archived": { "type": "boolean" },
+    "locked": { "type": "boolean" },
+    "temporary": { "type": "boolean", "description": "Ephemeral chat: never persisted or synced." },
+    "libraryFileIds": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/UuidV7" }
+    },
+    "compactionSummary": {
+      "type": ["object", "null"],
+      "properties": {
+        "text": { "type": "string" },
+        "upToMessageId": { "type": ["string", "null"] },
+        "tokensBefore": { "type": "integer", "minimum": 0 },
+        "tokensAfter": { "type": "integer", "minimum": 0 },
+        "messageCount": { "type": "integer", "minimum": 0 },
+        "durationSeconds": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["text"],
+      "additionalProperties": false
+    },
+    "agent": {
+      "oneOf": [{ "$ref": "#/$defs/AgentState" }, { "type": "null" }],
+      "description": "Optional agent runtime/session metadata populated when kind === 'agent' (or preserved when toggling back to 'chat')."
+    },
+    "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "deletedAt": { "type": ["integer", "null"], "minimum": 0 },
+    "trashExpiresAt": { "type": ["integer", "null"], "minimum": 0 },
+    "syncRev": { "type": "integer", "minimum": 0 },
+    "originDeviceId": { "type": "string" }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "kind",
+    "title",
+    "titleFinal",
+    "selectedChildren",
+    "pinned",
+    "archived",
+    "locked",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "AgentState": {
+      "type": "object",
+      "description": "Agent-mode state embedded inside Chat when kind === 'agent'.",
+      "properties": {
+        "mode": { "type": "string", "enum": ["normal", "plan", "yolo", "extra"] },
+        "planMode": { "type": "boolean" },
+        "yolo": { "type": "boolean" },
+        "extra": { "type": "boolean" },
+        "status": {
+          "type": "string",
+          "enum": ["idle", "running", "waiting_approval", "waiting_question", "waiting_plan", "closed"]
+        },
+        "effort": {
+          "type": ["object", "null"],
+          "properties": {
+            "supported": { "type": "boolean" },
+            "levels": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/ReasoningLevel" } },
+            "level": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ReasoningLevel" }, { "type": "null" }] },
+            "alwaysOn": { "type": "boolean" }
+          },
+          "required": ["supported", "levels", "level", "alwaysOn"],
+          "additionalProperties": false
+        },
+        "costUsd": { "type": "number", "minimum": 0 },
+        "costEstimated": { "type": "boolean" },
+        "ctxUsed": { "type": "integer", "minimum": 0 },
+        "ctxLimit": { "type": "integer", "minimum": 0 },
+        "mcp": {
+          "type": "object",
+          "properties": {
+            "pendingCount": { "type": "integer", "minimum": 0 },
+            "activeServers": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["pendingCount"],
+          "additionalProperties": false
+        },
+        "deviceLocal": {
+          "type": "object",
+          "description": "Runtime fields valid only on the host device running devx serve / CLI (not synced in durable store).",
+          "properties": {
+            "deviceId": { "type": "string", "minLength": 1 },
+            "cwd": { "type": ["string", "null"] },
+            "workspaceDir": { "type": ["string", "null"] },
+            "trusted": { "type": "boolean" },
+            "terminalAttached": { "type": "boolean" },
+            "queuedCount": { "type": "integer", "minimum": 0 },
+            "journalGen": { "type": "integer", "minimum": 0 },
+            "checkpoints": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+                  "root": { "type": "string" },
+                  "messageId": { "$ref": "common.schema.json#/$defs/UuidV7" },
+                  "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" }
+                },
+                "required": ["sha", "root", "createdAt"],
+                "additionalProperties": false
+              }
+            },
+            "backgroundTasks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "label": { "type": "string" },
+                  "command": { "type": "string" },
+                  "cwd": { "type": "string" },
+                  "pid": { "type": ["integer", "null"] },
+                  "status": { "type": "string", "enum": ["running", "exited", "failed", "stopped"] },
+                  "exitCode": { "type": ["integer", "null"] },
+                  "startedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+                  "endedAt": { "type": ["integer", "null"], "minimum": 0 },
+                  "outputChars": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["id", "label", "command", "cwd", "status", "startedAt"],
+                "additionalProperties": false
+              }
+            },
+            "pendingApproval": {
+              "type": ["object", "null"],
+              "properties": {
+                "id": { "type": "string" },
+                "title": { "type": "string" },
+                "lines": { "type": "array", "items": { "type": "string" } },
+                "notes": { "type": "array", "items": { "type": "string" } },
+                "danger": { "type": "boolean" },
+                "canSession": { "type": "boolean" },
+                "canAlways": { "type": "boolean" },
+                "timeoutMs": { "type": "integer", "minimum": 0 }
+              },
+              "required": ["id", "title", "lines", "danger"],
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["mode", "planMode", "status"],
+      "additionalProperties": false
+    }
+  }
+}

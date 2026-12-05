@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "type": "Settings",
+  "id": "01941f2a-b000-7000-8000-000000000001",
+  "syncable": {
+    "nickname": "Alex Example",
+    "language": "ru",
+    "theme": "black",
+    "themeSchedule": {
+      "enabled": false,
+      "dayTheme": "light",
+      "nightTheme": "black",
+      "nightFromMinutes": 1320,
+      "nightToMinutes": 420
+    },
+    "thinkingGlow": true,
+    "blur": true,
+    "activeModel": {
+      "providerId": "01941f2a-9000-7000-8000-000000000001",
+      "modelId": "example-coder-v2"
+    },
+    "summaryModel": null,
+    "voiceModel": null,
+    "effortByModel": {
+      "example-coder-v2": "normal",
+      "example-reasoner-r1": "high"
+    },
+    "personaId": "01941f2a-8000-7000-8000-000000000001",
+    "memoryEnabled": true,
+    "remoteMemoryEnabled": false,
+    "webSearch": {
+      "enabled": true,
+      "provider": "auto",
+      "customUrl": null
+    },
+    "toolsEnabled": {
+      "workTools": true,
+      "terminal": true,
+      "phoneTools": true,
+      "shopTools": true,
+      "twoGis": true,
+      "galleryTools": true,
+      "notificationTools": true
+    },
+    "maxPhotosPerMessage": 10,
+    "disabledSkillNames": [],
+    "voice": {
+      "language": "ru-RU",
+      "rate": 1.05,
+      "engine": "phone",
+      "voiceName": "",
+      "cloudProvider": "",
+      "cloudVoice": "",
+      "cloudModel": "",
+      "sttEngine": "phone",
+      "sttProvider": "",
+      "sttModel": "",
+      "sttKeepAudio": false,
+      "assistantMuted": false,
+      "handsFree": true
+    },
+    "notifications": {
+      "approvals": true,
+      "questions": true,
+      "done": true,
+      "failed": true
+    },
+    "mcpHttpServers": [
+      {
+        "id": "mcp00001",
+        "slug": "example_docs",
+        "name": "Example Docs MCP",
+        "url": "https://mcp.example.invalid/mcp",
+        "enabled": true,
+        "readOnly": true,
+        "alwaysAllowedTools": ["search_docs"]
+      }
+    ]
+  },
+  "deviceLocal": {
+    "deviceId": "dev-desktop-linux-01",
+    "onboarded": true,
+    "ui": {
+      "banner": "clean",
+      "pureBlackTheme": true,
+      "diffColors": true,
+      "promptHistoryFuzzy": true
+    },
+    "agentLimits": {
+      "maxContextTokens": 128000,
+      "maxIterations": 50,
+      "maxCostPerSessionUsd": 5.0,
+      "requestTimeoutSeconds": 300,
+      "dataSaverLimitMB": null,
+      "codebaseMap": true,
+      "checkUpdates": true
+    },
+    "permissions": {
+      "trustedProjects": {
+        "/home/example/projects/synthetic-workspace": true
+      },
+      "trustedMcpHashes": {},
+      "bashAllowlist": ["git status", "npm test"],
+      "allowedTools": [],
+      "hooks": {}
+    },
+    "appLock": {
+      "enabled": false,
+      "biometric": false,
+      "timeoutSeconds": 60,
+      "scope": "both"
+    },
+    "remoteHost": {
+      "name": "example-workstation",
+      "port": 47821,
+      "relay": true,
+      "brokers": [0, 1],
+      "startIn": "/home/example/projects",
+      "autostart": true,
+      "keepAlive": true
+    },
+    "localMcpStdioServers": {
+      "filesystem": {
+        "command": "npx",
+        "args": ["-y", "@example/mcp-fs", "/home/example/projects"],
+        "env": {},
+        "disabled": false,
+        "lazy": false
+      }
+    },
+    "folderUris": {
+      "androidFolderUri": null,
+      "autoBackupFolderUri": null
+    }
+  },
+  "updatedAt": 1765000420000
+}

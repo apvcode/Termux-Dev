@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/skill.schema.json",
+  "title": "Skill",
+  "description": "Canonical Skill entity unifying Android SkillStore (SKILL.md + assets) and CLI CustomCommandManager (.devx/commands/*.md).",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Skill" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "slug": { "type": "string", "pattern": "^[a-z0-9_-]{1,64}$" },
+    "description": { "type": "string", "minLength": 1, "maxLength": 500 },
+    "slashCommand": { "type": ["string", "null"], "pattern": "^/[a-z0-9_-]+$" },
+    "builtin": { "type": "boolean" },
+    "enabled": { "type": "boolean" },
+    "scope": { "type": "string", "enum": ["builtin", "user", "project"] },
+    "projectId": { "oneOf": [{ "$ref": "common.schema.json#/$defs/UuidV7" }, { "type": "null" }] },
+    "instructionsMarkdown": { "type": "string" },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "relativePath": { "type": "string", "minLength": 1 },
+          "mime": { "type": "string", "minLength": 1 },
+          "size": { "type": "integer", "minimum": 0 },
+          "blobHash": { "$ref": "common.schema.json#/$defs/Sha256Ref" }
+        },
+        "required": ["relativePath", "mime", "size", "blobHash"],
+        "additionalProperties": false
+      }
+    },
+    "deviceLocal": {
+      "type": "object",
+      "properties": {
+        "sourcePath": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    },
+    "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "deletedAt": { "type": ["integer", "null"], "minimum": 0 }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "name",
+    "slug",
+    "description",
+    "builtin",
+    "enabled",
+    "scope",
+    "instructionsMarkdown",
+    "files",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

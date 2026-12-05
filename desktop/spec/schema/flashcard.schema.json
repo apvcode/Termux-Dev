@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/flashcard.schema.json",
+  "title": "Flashcard",
+  "description": "Canonical Flashcard entity with SM-2 SRS scheduling state (synced across phone and desktop).",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Flashcard" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "legacyId": { "type": ["string", "null"] },
+    "notebookId": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "front": { "type": "string", "minLength": 1, "maxLength": 400 },
+    "back": { "type": "string", "minLength": 1, "maxLength": 1200 },
+    "topic": { "type": "string", "maxLength": 40 },
+    "imageBlobHash": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Sha256Ref" }, { "type": "null" }] },
+    "legacyImageName": { "type": ["string", "null"] },
+    "srs": {
+      "type": "object",
+      "description": "SM-2 spaced repetition state matching Android Flashcard.kt.",
+      "properties": {
+        "algorithm": { "const": "sm2" },
+        "dueAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+        "intervalDays": { "type": "integer", "minimum": 0, "maximum": 365 },
+        "easeFactor": { "type": "number", "minimum": 1.3, "maximum": 3.0 },
+        "reps": { "type": "integer", "minimum": 0 },
+        "lapses": { "type": "integer", "minimum": 0 },
+        "lastReviewedAt": { "type": ["integer", "null"], "minimum": 0 },
+        "lastRating": { "type": ["string", "null"], "enum": ["again", "hard", "good", "easy", null] }
+      },
+      "required": ["algorithm", "dueAt", "intervalDays", "easeFactor", "reps", "lapses"],
+      "additionalProperties": false
+    },
+    "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "deletedAt": { "type": ["integer", "null"], "minimum": 0 }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "notebookId",
+    "front",
+    "back",
+    "topic",
+    "srs",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

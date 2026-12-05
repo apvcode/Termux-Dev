@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/library-file.schema.json",
+  "title": "LibraryFile",
+  "description": "Canonical LibraryFile entity combining Android LibraryEntry (derived index) and LibraryMeta (persisted summary & firstSeen).",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "LibraryFile" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "legacyId": { "type": ["string", "null"] },
+    "name": { "type": "string", "minLength": 1 },
+    "mime": { "type": "string", "minLength": 1 },
+    "realMime": { "type": "string", "minLength": 1 },
+    "size": { "type": "integer", "minimum": 0 },
+    "kind": {
+      "type": "string",
+      "enum": ["image", "pdf", "word", "sheet", "slides", "text", "code", "video", "site", "other"]
+    },
+    "origin": { "type": "string", "enum": ["sent", "made", "source"] },
+    "blobHash": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Sha256Ref" }, { "type": "null" }] },
+    "originalBlobHash": { "oneOf": [{ "$ref": "common.schema.json#/$defs/Sha256Ref" }, { "type": "null" }] },
+    "attachmentId": { "oneOf": [{ "$ref": "common.schema.json#/$defs/UuidV7" }, { "type": "null" }] },
+    "url": { "type": ["string", "null"] },
+    "summary": { "type": "string" },
+    "summaryState": { "type": "string", "enum": ["ready", "pending", "failed", "none"] },
+    "uses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "chatId": { "$ref": "common.schema.json#/$defs/UuidV7" },
+          "chatTitle": { "type": "string" },
+          "messageId": { "$ref": "common.schema.json#/$defs/UuidV7" },
+          "at": { "$ref": "common.schema.json#/$defs/TimestampMs" }
+        },
+        "required": ["chatId", "chatTitle", "messageId", "at"],
+        "additionalProperties": false
+      }
+    },
+    "spaceIds": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/UuidV7" }
+    },
+    "firstSeenAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "deletedAt": { "type": ["integer", "null"], "minimum": 0 }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "name",
+    "mime",
+    "size",
+    "kind",
+    "origin",
+    "summary",
+    "uses",
+    "spaceIds",
+    "firstSeenAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

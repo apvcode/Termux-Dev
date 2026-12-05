@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "type": "TrashItem",
+  "id": "01941f2a-c000-7000-8000-000000000001",
+  "targetKind": "chat",
+  "targetId": "01941f2a-1000-7000-8000-000000000099",
+  "title": "Устаревший черновик промптов",
+  "chatCount": 0,
+  "keepBlobHashes": [
+    "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  ],
+  "keepDays": 30,
+  "deletedAt": 1765000000000,
+  "expiresAt": 1767592000000,
+  "originDeviceId": "dev-android-01"
+}

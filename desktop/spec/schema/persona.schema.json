@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/persona.schema.json",
+  "title": "Persona",
+  "description": "Canonical Persona entity storing assistant name, style preset, 13 behavioral traits (0|1|2), and custom instructions.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Persona" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "assistantName": { "type": "string", "maxLength": 30 },
+    "stylePreset": {
+      "type": ["string", "null"],
+      "enum": ["default", "concise", "detailed", "friendly", "pro", "blunt", "mentor", "expert", "playful", "custom", null]
+    },
+    "traits": {
+      "type": "object",
+      "description": "13 fine traits across Answers, Tone, and Manner; 1 = neutral default.",
+      "properties": {
+        "length": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "approach": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "expertise": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "examples": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "structure": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "warmth": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "enthusiasm": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "formality": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "humor": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "emoji": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "directness": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "opinions": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "questions": { "type": "integer", "minimum": 0, "maximum": 2 }
+      },
+      "required": [
+        "length", "approach", "expertise", "examples", "structure",
+        "warmth", "enthusiasm", "formality", "humor", "emoji",
+        "directness", "opinions", "questions"
+      ],
+      "additionalProperties": false
+    },
+    "customInstructions": { "type": "string", "maxLength": 1500 },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "assistantName",
+    "traits",
+    "customInstructions",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "type": "Message",
+  "id": "01941f2a-1100-7000-8000-000000000003",
+  "chatId": "01941f2a-1000-7000-8000-000000000001",
+  "parentId": "01941f2a-1100-7000-8000-000000000001",
+  "activeChildId": null,
+  "role": "assistant",
+  "content": "Рекомендую выделить sync-протокол в отдельный crate `devx-sync`.\n\n```devx-file\n01941f2a-6000-7000-8000-000000000001\n```",
+  "blocks": [
+    {
+      "kind": "text",
+      "markdown": "Рекомендую выделить sync-протокол в отдельный crate `devx-sync`."
+    },
+    {
+      "kind": "file",
+      "fileId": "01941f2a-6000-7000-8000-000000000001"
+    }
+  ],
+  "attachmentIds": [
+    "01941f2a-1200-7000-8000-000000000001"
+  ],
+  "mentions": [
+    {
+      "kind": "project",
+      "targetId": "01941f2a-2000-7000-8000-000000000001",
+      "label": "Synthetic Workspace"
+    }
+  ],
+  "reasoning": {
+    "text": "Сравниваю монолитную и модульную структуру для Tauri 2 + CLI.",
+    "durationSeconds": 3.4,
+    "stats": "142 tokens",
+    "thinkingBlocks": [
+      {
+        "type": "thinking",
+        "thinking": "Evaluating crate boundaries between core and desktop.",
+        "signature": "sig_synthetic_0001"
+      }
+    ]
+  },
+  "toolCalls": [
+    {
+      "id": "call_synth_01",
+      "name": "read_file",
+      "arguments": {
+        "path": "Cargo.toml"
+      },
+      "argsError": null
+    }
+  ],
+  "toolCallId": null,
+  "toolName": null,
+  "steps": [
+    {
+      "kind": "read",
+      "detail": "Cargo.toml",
+      "note": "42 lines",
+      "at": 18
+    }
+  ],
+  "sources": [
+    {
+      "url": "https://example.invalid/docs/tauri-architecture",
+      "title": "Synthetic Architecture Guide",
+      "opened": true
+    }
+  ],
+  "usage": {
+    "tokensIn": 1240,
+    "tokensOut": 380,
+    "contextTokens": 4820,
+    "cacheReadTokens": 800,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 142,
+    "tokensEstimated": false,
+    "costUsd": 0.0031,
+    "costEstimated": false
+  },
+  "status": "complete",
+  "errorKind": null,
+  "errorDetail": null,
+  "deviceLocal": {
+    "checkpointSha": "1111111111111111111111111111111111111111",
+    "repoRoot": "/home/example/projects/synthetic-workspace"
+  },
+  "createdAt": 1765000405000,
+  "updatedAt": 1765000420000,
+  "deletedAt": null,
+  "syncRev": 3
+}

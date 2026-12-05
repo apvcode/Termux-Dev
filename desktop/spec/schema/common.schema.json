@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/common.schema.json",
+  "title": "DevX Canonical Common Definitions",
+  "description": "Shared primitives, identifiers, sync metadata, blocks, and model references for DevX canonical data model.",
+  "$defs": {
+    "UuidV7": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "RFC 9562 UUIDv7 (48-bit Unix ms timestamp + random/monotonic bits), lowercase hex with hyphens."
+    },
+    "EntityId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "Canonical entity identifier (UUIDv7)."
+    },
+    "Sha256Ref": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Content-addressed SHA-256 digest URI."
+    },
+    "TimestampMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix timestamp in milliseconds."
+    },
+    "EpochDay": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Days since 1970-01-01 (UTC / LocalDate.toEpochDay)."
+    },
+    "SchemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "SyncMeta": {
+      "type": "object",
+      "properties": {
+        "updatedAt": { "$ref": "#/$defs/TimestampMs" },
+        "deletedAt": { "type": ["integer", "null"], "minimum": 0 },
+        "trashExpiresAt": { "type": ["integer", "null"], "minimum": 0 },
+        "syncRev": { "type": "integer", "minimum": 0 },
+        "originDeviceId": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["updatedAt"],
+      "additionalProperties": false
+    },
+    "ModelRef": {
+      "type": "object",
+      "properties": {
+        "providerId": { "type": "string", "minLength": 1 },
+        "modelId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["providerId", "modelId"],
+      "additionalProperties": false
+    },
+    "ReasoningLevel": {
+      "type": "string",
+      "enum": ["off", "low", "normal", "high", "xhigh", "max"]
+    },
+    "ErrorKind": {
+      "type": "string",
+      "enum": [
+        "no_internet",
+        "timeout",
+        "invalid_key",
+        "rate_limit",
+        "quota",
+        "provider_down",
+        "bad_request",
+        "no_model",
+        "no_provider",
+        "interrupted",
+        "unknown"
+      ]
+    },
+    "ToolCall": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "arguments": {},
+        "argsError": { "type": ["string", "null"] }
+      },
+      "required": ["id", "name", "arguments"],
+      "additionalProperties": false
+    },
+    "ToolActivity": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["search", "read", "file", "memory", "history", "skill", "mcp", "phone", "bash", "code", "other"]
+        },
+        "detail": { "type": "string" },
+        "note": { "type": "string" },
+        "at": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["kind", "detail"],
+      "additionalProperties": false
+    },
+    "SourceCitation": {
+      "type": "object",
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "opened": { "type": "boolean" }
+      },
+      "required": ["url", "title", "opened"],
+      "additionalProperties": false
+    },
+    "ThinkingBlock": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "thinking" },
+            "thinking": { "type": "string" },
+            "signature": { "type": "string" }
+          },
+          "required": ["type", "thinking", "signature"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "redacted_thinking" },
+            "data": { "type": "string" }
+          },
+          "required": ["type", "data"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ContentBlock": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["text", "code", "svg", "file", "ui", "map", "image", "chart", "rich", "replies", "approval"]
+        },
+        "markdown": { "type": "string" },
+        "language": { "type": "string" },
+        "code": { "type": "string" },
+        "caption": { "type": "string" },
+        "svg": { "type": "string" },
+        "fileId": { "type": "string" },
+        "richKind": { "type": "string" },
+        "json": { "type": "string" },
+        "command": { "type": "string" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "MentionRef": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["project", "notebook", "file", "task"] },
+        "targetId": { "type": "string", "minLength": 1 },
+        "label": { "type": "string" }
+      },
+      "required": ["kind", "targetId"],
+      "additionalProperties": false
+    },
+    "TokenUsage": {
+      "type": "object",
+      "properties": {
+        "tokensIn": { "type": "integer", "minimum": 0 },
+        "tokensOut": { "type": "integer", "minimum": 0 },
+        "contextTokens": { "type": "integer", "minimum": 0 },
+        "cacheReadTokens": { "type": "integer", "minimum": 0 },
+        "cacheWriteTokens": { "type": "integer", "minimum": 0 },
+        "reasoningTokens": { "type": "integer", "minimum": 0 },
+        "tokensEstimated": { "type": "boolean" },
+        "costUsd": { "type": "number", "minimum": 0 },
+        "costEstimated": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "SpaceLook": {
+      "type": "object",
+      "properties": {
+        "icon": { "type": "string", "minLength": 1 },
+        "colorArgb": { "type": "integer" }
+      },
+      "required": ["icon", "colorArgb"],
+      "additionalProperties": false
+    }
+  }
+}

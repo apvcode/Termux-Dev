@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/notebook.schema.json",
+  "title": "Notebook",
+  "description": "Canonical Notebook entity for Ideas ('ideas') and Study ('study') notebooks from Android ProjectInfo.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Notebook" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "legacyId": { "type": ["string", "null"] },
+    "kind": { "type": "string", "enum": ["ideas", "study"] },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "sortOrder": { "type": "integer", "minimum": 0 },
+    "description": { "type": "string" },
+    "instructions": { "type": "string" },
+    "goal": { "type": "string" },
+    "deadlineEpochDay": { "type": ["integer", "null"], "minimum": 0 },
+    "look": { "$ref": "common.schema.json#/$defs/SpaceLook" },
+    "useNotes": { "type": "boolean" },
+    "defaultModel": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ModelRef" }, { "type": "null" }] },
+    "defaultReasoning": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ReasoningLevel" }, { "type": "null" }] },
+    "cheatsheet": { "type": "string", "description": "Living Markdown + LaTeX cheatsheet." },
+    "sourceIds": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/UuidV7" }
+    },
+    "disabledSourceIds": {
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/UuidV7" }
+    },
+    "studyPlan": {
+      "type": ["object", "null"],
+      "properties": {
+        "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+        "lessons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "title": { "type": "string", "minLength": 1 },
+              "status": { "type": "string", "enum": ["todo", "doing", "done"] },
+              "note": { "type": "string" },
+              "doneEpochDay": { "type": ["integer", "null"], "minimum": 0 }
+            },
+            "required": ["id", "title", "status"],
+            "additionalProperties": false
+          }
+        },
+        "studyLog": {
+          "type": "object",
+          "properties": {
+            "actionsByEpochDay": {
+              "type": "object",
+              "additionalProperties": { "type": "integer", "minimum": 0 }
+            },
+            "minutesByEpochDay": {
+              "type": "object",
+              "additionalProperties": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "required": ["actionsByEpochDay", "minutesByEpochDay"],
+          "additionalProperties": false
+        },
+        "exams": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "at": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+              "title": { "type": "string" },
+              "correct": { "type": "integer", "minimum": 0 },
+              "total": { "type": "integer", "minimum": 0 },
+              "weakTopics": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["at", "title", "correct", "total", "weakTopics"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["updatedAt", "lessons", "studyLog", "exams"],
+      "additionalProperties": false
+    },
+    "memorySummary": {
+      "type": ["object", "null"],
+      "properties": {
+        "text": { "type": "string" },
+        "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+        "stale": { "type": "boolean" },
+        "manual": { "type": "boolean" },
+        "prevText": { "type": "string" },
+        "changesSeen": { "type": "boolean" }
+      },
+      "required": ["text", "updatedAt"],
+      "additionalProperties": false
+    },
+    "archived": { "type": "boolean" },
+    "pinned": { "type": "boolean" },
+    "createdAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" },
+    "deletedAt": { "type": ["integer", "null"], "minimum": 0 },
+    "trashExpiresAt": { "type": ["integer", "null"], "minimum": 0 },
+    "syncRev": { "type": "integer", "minimum": 0 }
+  },
+  "required": [
+    "schemaVersion",
+    "type",
+    "id",
+    "kind",
+    "name",
+    "look",
+    "useNotes",
+    "archived",
+    "pinned",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devx.local/spec/schema/settings.schema.json",
+  "title": "Settings",
+  "description": "Canonical Settings entity partitioned into syncable preferences and device-local configuration.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/SchemaVersion" },
+    "type": { "const": "Settings" },
+    "id": { "$ref": "common.schema.json#/$defs/UuidV7" },
+    "syncable": {
+      "type": "object",
+      "description": "User preferences synchronized across Phone and Desktop.",
+      "properties": {
+        "nickname": { "type": "string", "maxLength": 64 },
+        "language": {
+          "type": "string",
+          "enum": ["system", "en", "ru", "de", "es", "fr", "ja", "pt", "uk", "zh"]
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["system", "black", "gray", "light", "midnight", "forest", "dusk", "ember", "ocean", "paper", "sakura", "mint"]
+        },
+        "themeSchedule": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "dayTheme": { "type": "string" },
+            "nightTheme": { "type": "string" },
+            "nightFromMinutes": { "type": "integer", "minimum": 0, "maximum": 1439 },
+            "nightToMinutes": { "type": "integer", "minimum": 0, "maximum": 1439 }
+          },
+          "required": ["enabled", "dayTheme", "nightTheme", "nightFromMinutes", "nightToMinutes"],
+          "additionalProperties": false
+        },
+        "thinkingGlow": { "type": "boolean" },
+        "blur": { "type": "boolean" },
+        "activeModel": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ModelRef" }, { "type": "null" }] },
+        "summaryModel": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ModelRef" }, { "type": "null" }] },
+        "voiceModel": { "oneOf": [{ "$ref": "common.schema.json#/$defs/ModelRef" }, { "type": "null" }] },
+        "effortByModel": {
+          "type": "object",
+          "additionalProperties": { "$ref": "common.schema.json#/$defs/ReasoningLevel" }
+        },
+        "personaId": { "oneOf": [{ "$ref": "common.schema.json#/$defs/UuidV7" }, { "type": "null" }] },
+        "memoryEnabled": { "type": "boolean" },
+        "remoteMemoryEnabled": { "type": "boolean" },
+        "webSearch": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "provider": { "type": "string", "enum": ["auto", "brave", "tavily", "serper", "deepseek", "exa", "custom"] },
+            "customUrl": { "type": ["string", "null"] }
+          },
+          "required": ["enabled", "provider"],
+          "additionalProperties": false
+        },
+        "toolsEnabled": {
+          "type": "object",
+          "properties": {
+            "workTools": { "type": "boolean" },
+            "terminal": { "type": "boolean" },
+            "phoneTools": { "type": "boolean" },
+            "shopTools": { "type": "boolean" },
+            "twoGis": { "type": "boolean" },
+            "galleryTools": { "type": "boolean" },
+            "notificationTools": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "maxPhotosPerMessage": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "disabledSkillNames": { "type": "array", "items": { "type": "string" } },
+        "voice": {
+          "type": "object",
+          "properties": {
+            "language": { "type": "string" },
+            "rate": { "type": "number", "minimum": 0.7, "maximum": 1.5 },
+            "engine": { "type": "string", "enum": ["phone", "cloud"] },
+            "voiceName": { "type": "string" },
+            "cloudProvider": { "type": "string" },
+            "cloudVoice": { "type": "string" },
+            "cloudModel": { "type": "string" },
+            "sttEngine": { "type": "string", "enum": ["phone", "cloud"] },
+            "sttProvider": { "type": "string" },
+            "sttModel": { "type": "string" },
+            "sttKeepAudio": { "type": "boolean" },
+            "assistantMuted": { "type": "boolean" },
+            "handsFree": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "notifications": {
+          "type": "object",
+          "properties": {
+            "approvals": { "type": "boolean" },
+            "questions": { "type": "boolean" },
+            "done": { "type": "boolean" },
+            "failed": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "mcpHttpServers": {
+          "type": "array",
+          "description": "Remote HTTP MCP server definitions (tokens stored via ApiKeyRef, never here).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "slug": { "type": "string", "minLength": 1 },
+              "name": { "type": "string", "minLength": 1 },
+              "url": { "type": "string", "minLength": 1 },
+              "enabled": { "type": "boolean" },
+              "readOnly": { "type": "boolean" },
+              "alwaysAllowedTools": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["id", "slug", "name", "url", "enabled"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["language", "theme", "memoryEnabled"],
+      "additionalProperties": false
+    },
+    "deviceLocal": {
+      "type": "object",
+      "description": "Settings that remain strictly local to one device and are never synced.",
+      "properties": {
+        "deviceId": { "type": "string", "minLength": 1 },
+        "onboarded": { "type": "boolean" },
+        "ui": {
+          "type": "object",
+          "properties": {
+            "banner": { "type": "string", "enum": ["clean", "full", "minimal", "off"] },
+            "pureBlackTheme": { "type": "boolean" },
+            "diffColors": { "type": "boolean" },
+            "promptHistoryFuzzy": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "agentLimits": {
+          "type": "object",
+          "properties": {
+            "maxContextTokens": { "type": "integer", "minimum": 1024 },
+            "maxIterations": { "type": "integer", "minimum": 1 },
+            "maxCostPerSessionUsd": { "type": "number", "minimum": 0 },
+            "requestTimeoutSeconds": { "type": "integer", "minimum": 0 },
+            "dataSaverLimitMB": { "type": ["number", "null"], "minimum": 0 },
+            "codebaseMap": { "type": "boolean" },
+            "checkUpdates": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "trustedProjects": { "type": "object", "additionalProperties": { "type": "boolean" } },
+            "trustedMcpHashes": { "type": "object", "additionalProperties": { "type": "string" } },
+            "bashAllowlist": { "type": "array", "items": { "type": "string" } },
+            "allowedTools": { "type": "array", "items": { "type": "string" } },
+            "hooks": { "type": "object" }
+          },
+          "additionalProperties": false
+        },
+        "appLock": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "biometric": { "type": "boolean" },
+            "timeoutSeconds": { "type": "integer", "minimum": 0 },
+            "scope": { "type": "string", "enum": ["chats", "app", "both"] }
+          },
+          "additionalProperties": false
+        },
+        "remoteHost": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string" },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "relay": { "type": "boolean" },
+            "brokers": { "type": "array", "items": { "type": "integer" } },
+            "startIn": { "type": ["string", "null"] },
+            "autostart": { "type": "boolean" },
+            "keepAlive": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "localMcpStdioServers": {
+          "type": "object",
+          "description": "Local CLI/Desktop stdio MCP servers (command/args/env).",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "command": { "type": "string" },
+              "args": { "type": "array", "items": { "type": "string" } },
+              "env": { "type": "object", "additionalProperties": { "type": "string" } },
+              "disabled": { "type": "boolean" },
+              "lazy": { "type": "boolean" }
+            },
+            "required": ["command"],
+            "additionalProperties": false
+          }
+        },
+        "folderUris": {
+          "type": "object",
+          "properties": {
+            "androidFolderUri": { "type": ["string", "null"] },
+            "autoBackupFolderUri": { "type": ["string", "null"] }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["deviceId"],
+      "additionalProperties": false
+    },
+    "updatedAt": { "$ref": "common.schema.json#/$defs/TimestampMs" }
+  },
+  "required": ["schemaVersion", "type", "id", "syncable", "deviceLocal", "updatedAt"],
+  "additionalProperties": false
+}

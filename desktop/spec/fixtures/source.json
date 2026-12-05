@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "type": "Source",
+  "id": "01941f2a-3000-7000-8000-000000000002",
+  "spaceKind": "study",
+  "spaceId": "01941f2a-2500-7000-8000-000000000001",
+  "kind": "pdf",
+  "title": "lectures-svd-notes.pdf",
+  "mime": "application/pdf",
+  "size": 1048576,
+  "url": null,
+  "attachmentId": "01941f2a-1200-7000-8000-000000000002",
+  "blobHash": "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "originalBlobHash": null,
+  "enabled": true,
+  "summary": "Конспект лекций по сингулярному разложению матриц и малоранговой аппроксимации.",
+  "opened": true,
+  "createdAt": 1764960000000,
+  "updatedAt": 1764960500000,
+  "deletedAt": null
+}

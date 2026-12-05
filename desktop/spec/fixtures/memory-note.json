@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "type": "MemoryNote",
+  "id": "01941f2a-7000-7000-8000-000000000001",
+  "shortId": "a7k2m",
+  "scope": "project",
+  "spaceId": "01941f2a-2000-7000-8000-000000000001",
+  "text": "В проекте Synthetic Workspace используются Tauri 2, React (Vite + TypeScript) и строгий lint без implicit any.",
+  "expiresAt": null,
+  "createdAt": 1764980000000,
+  "updatedAt": 1764980000000,
+  "deletedAt": null
+}

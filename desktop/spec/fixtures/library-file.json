@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "type": "LibraryFile",
+  "id": "01941f2a-6000-7000-8000-000000000001",
+  "legacyId": "art:7c1f9a02b311",
+  "name": "sync-architecture.md",
+  "mime": "text/plain",
+  "realMime": "text/markdown",
+  "size": 4210,
+  "kind": "code",
+  "origin": "made",
+  "blobHash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "originalBlobHash": null,
+  "attachmentId": null,
+  "url": null,
+  "summary": "Синтетический обзор протокола синхронизации телефон ↔ ПК.",
+  "summaryState": "ready",
+  "uses": [
+    {
+      "chatId": "01941f2a-1000-7000-8000-000000000001",
+      "chatTitle": "Разбор архитектуры модулей Rust",
+      "messageId": "01941f2a-1100-7000-8000-000000000003",
+      "at": 1765000420000
+    }
+  ],
+  "spaceIds": [
+    "01941f2a-2000-7000-8000-000000000001"
+  ],
+  "firstSeenAt": 1765000420000,
+  "updatedAt": 1765000425000,
+  "deletedAt": null
+}

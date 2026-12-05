@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "type": "Flashcard",
+  "id": "01941f2a-4000-7000-8000-000000000001",
+  "legacyId": "cm3abc0",
+  "notebookId": "01941f2a-2500-7000-8000-000000000001",
+  "front": "Как выглядит сингулярное разложение (SVD) произвольной матрицы A?",
+  "back": "A = U Σ V^T, где U и V — ортогональные матрицы, а Σ — диагональная матрица с неотрицательными сингулярными числами.",
+  "topic": "SVD",
+  "imageBlobHash": null,
+  "legacyImageName": null,
+  "srs": {
+    "algorithm": "sm2",
+    "dueAt": 1765086400000,
+    "intervalDays": 3,
+    "easeFactor": 2.5,
+    "reps": 2,
+    "lapses": 0,
+    "lastReviewedAt": 1764827200000,
+    "lastRating": "good"
+  },
+  "createdAt": 1764700000000,
+  "updatedAt": 1764827200000,
+  "deletedAt": null
+}

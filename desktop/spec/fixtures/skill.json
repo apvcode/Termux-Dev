@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "type": "Skill",
+  "id": "01941f2a-7500-7000-8000-000000000001",
+  "name": "rust-audit",
+  "slug": "rust-audit",
+  "description": "Проверка Rust-крейтов на unwrap, блокирующие вызовы в async и обработку ошибок.",
+  "slashCommand": "/rust-audit",
+  "builtin": false,
+  "enabled": true,
+  "scope": "user",
+  "projectId": null,
+  "instructionsMarkdown": "---\nname: rust-audit\ndescription: \"Проверка Rust-крейтов на unwrap и async-ошибки\"\n---\n\n1. Проверь все `.unwrap()` и `.expect()` в production-коде.\n2. Убедись в отсутствии блокирующего I/O внутри async fn.",
+  "files": [
+    {
+      "relativePath": "SKILL.md",
+      "mime": "text/markdown",
+      "size": 215,
+      "blobHash": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+    }
+  ],
+  "deviceLocal": {
+    "sourcePath": "/home/example/.devx/skills/rust-audit/SKILL.md"
+  },
+  "createdAt": 1764910000000,
+  "updatedAt": 1764910000000,
+  "deletedAt": null
+}

@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "type": "Provider",
+  "id": "01941f2a-9000-7000-8000-000000000001",
+  "slug": "custom-example-gateway",
+  "name": "Example Gateway",
+  "kind": "openai",
+  "isCustom": true,
+  "baseUrl": "https://api.example-llm.invalid/v1",
+  "apiFormatOverride": null,
+  "apiKeyRef": {
+    "secretId": "provider:01941f2a-9000-7000-8000-000000000001",
+    "storageBackend": "os_keychain",
+    "envVar": null,
+    "hasKey": true,
+    "keyHint": "sk-s...0000",
+    "syncableViaVault": true
+  },
+  "listedModels": [
+    "example-coder-v2",
+    "example-reasoner-r1"
+  ],
+  "anthropicModels": [
+    "example-claude-compat"
+  ],
+  "customModels": [
+    {
+      "id": "example-coder-v2",
+      "name": "Example Coder v2",
+      "kindOverride": "openai",
+      "contextTokens": 128000,
+      "maxOutputTokens": 16384,
+      "temperature": 0.2,
+      "reasoningEffort": "normal",
+      "reasoningProfile": null,
+      "pricesPerMillionTokens": {
+        "input": 0.5,
+        "output": 1.5,
+        "cacheRead": 0.1,
+        "cacheWrite": null
+      }
+    }
+  ],
+  "modelOverrides": {
+    "example-reasoner-r1": {
+      "id": "example-reasoner-r1",
+      "reasoningEffort": "high",
+      "contextTokens": 65536
+    }
+  },
+  "reasoningInfo": {
+    "example-coder-v2": {
+      "source": "endpoint",
+      "none": false,
+      "efforts": ["low", "medium", "high"],
+      "toggle": false,
+      "hasBudget": false,
+      "budgetMin": null,
+      "budgetMax": null,
+      "mandatory": false
+    }
+  },
+  "modelsUpdatedAt": 1765000000000,
+  "createdAt": 1764800000000,
+  "updatedAt": 1765000000000,
+  "deletedAt": null
+}

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "type": "Attachment",
+  "id": "01941f2a-1200-7000-8000-000000000001",
+  "kind": "image",
+  "name": "architecture-sketch.png",
+  "mime": "image/jpeg",
+  "size": 184320,
+  "blobHash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "originalBlobHash": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "thumbBlobHash": null,
+  "durationMs": 0,
+  "sourceUrl": null,
+  "ownerKind": "message",
+  "ownerId": "01941f2a-1100-7000-8000-000000000001",
+  "deviceLocal": {
+    "localPath": "/home/example/.devx/blobs/01/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "legacyFileName": "01941f2a-1200-7000-8000-000000000001.jpg",
+    "legacyOriginalName": "01941f2a-1200-7000-8000-000000000001.orig.jpg"
+  },
+  "createdAt": 1765000390000,
+  "updatedAt": 1765000390000,
+  "deletedAt": null
+}
