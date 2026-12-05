@@ -25,6 +25,7 @@ import { LANGUAGES, LangId, stringsFor } from '../../i18n';
 import { PALETTES, ThemeId } from '../../styles/themes';
 import type { ProviderInfo } from '../../stores/agentStore';
 import { MemorySection, PersonaSection, SkillsSection } from './PersonalSections';
+import { SyncSection } from './SyncSection';
 
 export type SettingsSectionId =
   | 'profile'
@@ -879,9 +880,7 @@ export function SettingsView({
                 </form>
               )}
 
-              <div className="devx-feed-notice">
-                Синхронизация чатов, блокнотов и памяти с телефоном (QR + 6-значный код, WebDAV / папка) появится на Этапе 6.
-              </div>
+              <SyncSection client={client} connected={connected} />
             </div>
           )}
 

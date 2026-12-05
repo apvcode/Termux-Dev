@@ -2819,3 +2819,50 @@ body,
   gap: 6px;
   flex-wrap: wrap;
 }
+
+
+/* ───────────────── Stage 6: Sync v1 (SAS, Pairing, Vault Status) ───────────────── */
+
+.devx-pair-box {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--devx-bg);
+  border: 1px solid var(--devx-outline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.devx-sas-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.devx-sas-digits {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  color: var(--devx-accent);
+}
+
+.devx-pair-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.devx-pair-code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--devx-card-inner);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--devx-text-secondary);
+}

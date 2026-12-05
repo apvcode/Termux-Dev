@@ -940,4 +940,43 @@ export class PersonalStore {
     this.writeLibraryRaw(next);
     return true;
   }
+
+  listStandaloneLibrary(): LibraryFileRecord[] {
+    return this.readLibraryRaw().filter((f) => !f.deletedAt);
+  }
+
+  importPersona(p: PersonaRecord): void {
+    writeAtomic(this.personaFile, JSON.stringify(p, null, 2));
+  }
+
+  importMemoryNote(note: MemoryNoteRecord): void {
+    this.ensureSafeId(note.id, 'memoryId');
+    const list = this.readMemoryRaw();
+    const idx = list.findIndex((m) => m.id === note.id);
+    if (idx >= 0) list[idx] = { ...note, deletedAt: null };
+    else list.push({ ...note, deletedAt: null });
+    this.writeMemoryRaw(list);
+  }
+
+  importSkill(skill: SkillRecord): void {
+    this.ensureSafeId(skill.id, 'skillId');
+    const store = this.readSkillsFile();
+    if (skill.builtin) {
+      store.builtinOverrides[skill.id] = Boolean(skill.enabled);
+    } else {
+      const idx = store.userSkills.findIndex((s) => s.id === skill.id);
+      if (idx >= 0) store.userSkills[idx] = { ...skill, deletedAt: null };
+      else store.userSkills.push({ ...skill, deletedAt: null });
+    }
+    this.writeSkillsFile(store);
+  }
+
+  importLibraryFile(file: LibraryFileRecord): void {
+    this.ensureSafeId(file.id, 'libraryId');
+    const list = this.readLibraryRaw();
+    const idx = list.findIndex((f) => f.id === file.id);
+    if (idx >= 0) list[idx] = { ...file, deletedAt: null };
+    else list.push({ ...file, deletedAt: null });
+    this.writeLibraryRaw(list);
+  }
 }

@@ -673,4 +673,80 @@ export class ChatStore {
     this.writeChatFile(payload);
     return created;
   }
+
+  importProject(project: ProjectRecord): void {
+    this.ensureSafeId(project.id, 'projectId');
+    const list = this.readProjectsRaw();
+    const idx = list.findIndex((p) => p.id === project.id);
+    if (idx >= 0) list[idx] = { ...project, deletedAt: null };
+    else list.push({ ...project, deletedAt: null });
+    this.writeProjectsRaw(list);
+  }
+
+  importChat(chat: ChatRecord): void {
+    this.ensureSafeId(chat.id, 'chatId');
+    const existing = this.readChatFile(chat.id);
+    if (existing) {
+      this.writeChatFile({ ...existing, chat: { ...chat, deletedAt: null } });
+    } else {
+      this.writeChatFile({
+        chat: { ...chat, deletedAt: null },
+        messages: [],
+        attachments: [],
+      });
+    }
+  }
+
+  importMessage(msg: MessageRecord, attachments: AttachmentRecord[] = []): void {
+    this.ensureSafeId(msg.chatId, 'chatId');
+    this.ensureSafeId(msg.id, 'messageId');
+    let payload = this.readChatFile(msg.chatId);
+    if (!payload) {
+      const now = msg.createdAt || Date.now();
+      payload = {
+        chat: {
+          schemaVersion: 1,
+          type: 'Chat',
+          id: msg.chatId,
+          kind: 'chat',
+          title: 'Синхронизированный чат',
+          titleFinal: false,
+          spaceKind: null,
+          spaceId: null,
+          spaceName: null,
+          model: null,
+          selectedChildren: {},
+          pinned: false,
+          archived: false,
+          locked: false,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        },
+        messages: [],
+        attachments: [],
+      };
+    }
+
+    const mIdx = payload.messages.findIndex((m) => m.id === msg.id);
+    if (mIdx >= 0) payload.messages[mIdx] = { ...msg, deletedAt: null };
+    else payload.messages.push({ ...msg, deletedAt: null });
+
+    for (const att of attachments) {
+      const aIdx = payload.attachments.findIndex((a) => a.id === att.id);
+      if (aIdx >= 0) payload.attachments[aIdx] = { ...att, deletedAt: null };
+      else payload.attachments.push({ ...att, deletedAt: null });
+    }
+    this.writeChatFile(payload);
+  }
+
+  deleteMessageBySync(chatId: string, messageId: string): boolean {
+    const payload = this.readChatFile(chatId);
+    if (!payload) return false;
+    const next = payload.messages.filter((m) => m.id !== messageId);
+    if (next.length === payload.messages.length) return false;
+    payload.messages = next;
+    this.writeChatFile(payload);
+    return true;
+  }
 }

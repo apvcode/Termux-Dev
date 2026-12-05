@@ -1,0 +1,394 @@
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { LLMProvider } from '../../src/core/types.js';
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-sync-test-'));
+process.env.DEVX_SESSIONS_DIR = path.join(work, 'sessions');
+process.env.DEVX_CONFIG_PATH = path.join(work, 'config.json');
+process.env.DEVX_MCP_PATH = path.join(work, 'mcp.json');
+
+import { RemoteStore } from '../../src/remote/store.js';
+import { CoreClient } from '../../src/serve/client.js';
+import { CoreServer } from '../../src/serve/server.js';
+import { WebDavSyncBackend } from '../../src/sync/backend.js';
+import {
+  computeSas,
+  deriveVaultKeys,
+  generateSrk,
+  openFile,
+  sealFile,
+  unwrapSrkWithPassphrase,
+  wrapSrkWithPassphrase,
+} from '../../src/sync/crypto.js';
+import { HlcClock, SyncEnvelope, formatHlc, mergeEnvelope } from '../../src/sync/hlc.js';
+
+const closers: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const c of closers.splice(0).reverse()) await c();
+});
+
+beforeAll(() => {
+  fs.writeFileSync(
+    process.env.DEVX_CONFIG_PATH!,
+    JSON.stringify({
+      provider: 'fake',
+      model: 'm1',
+      baseUrl: 'http://127.0.0.1:1/v1',
+      apiKey: 'k',
+      maxContextTokens: 50000,
+    }),
+  );
+});
+
+const until = async (check: () => boolean, ms = 3000) => {
+  for (let i = 0; i < ms / 20 && !check(); i++) await new Promise((r) => setTimeout(r, 20));
+};
+
+function makeDir(prefix: string) {
+  const dir = fs.mkdtempSync(path.join(work, prefix));
+  fs.chmodSync(dir, 0o700);
+  return dir;
+}
+
+describe('Stage 6 HLC, Merge & DXS1 Crypto', () => {
+  it('enforces HLC monotonicity, drift clamp, and per-field/per-key LWW merge', () => {
+    const devA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const devB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    const clk = new HlcClock(devA);
+    const h1 = clk.tick(1000);
+    const h2 = clk.tick(1000);
+    expect(h1 < h2).toBe(true);
+
+    const drift = clk.recv(formatHlc(5_000_000, 0, devB), 2000);
+    expect(drift.driftClamped).toBe(true);
+
+    const local: SyncEnvelope = {
+      id: 'chat-1',
+      type: 'Chat',
+      hlc: formatHlc(2000, 0, devA),
+      deviceId: devA,
+      deleted: false,
+      schemaVersion: 1,
+      payload: {
+        title: 'Local New Title',
+        pinned: false,
+        selectedChildren: { root: 'm1', m1: 'a1' },
+        _fh: {
+          title: formatHlc(3000, 0, devA),
+          pinned: formatHlc(1000, 0, devA),
+          'selectedChildren.root': formatHlc(1000, 0, devA),
+          'selectedChildren.m1': formatHlc(3000, 0, devA),
+        },
+      },
+    };
+
+    const remote: SyncEnvelope = {
+      id: 'chat-1',
+      type: 'Chat',
+      hlc: formatHlc(2500, 0, devB),
+      deviceId: devB,
+      deleted: false,
+      schemaVersion: 1,
+      payload: {
+        title: 'Remote Old Title',
+        pinned: true,
+        selectedChildren: { root: 'm1', m2: 'b2' },
+        _fh: {
+          title: formatHlc(1500, 0, devB),
+          pinned: formatHlc(2500, 0, devB),
+          'selectedChildren.root': formatHlc(1000, 0, devB),
+          'selectedChildren.m2': formatHlc(2500, 0, devB),
+        },
+      },
+    };
+
+    const merged = mergeEnvelope(local, remote);
+    expect(merged.payload?.title).toBe('Local New Title');
+    expect(merged.payload?.pinned).toBe(true);
+    expect(merged.payload?.selectedChildren).toEqual({ root: 'm1', m1: 'a1', m2: 'b2' });
+  });
+
+  it('seals/opens DXS1 files with AAD path binding and PBKDF2 recovery wrap', () => {
+    const srk = generateSrk();
+    const keys = deriveVaultKeys(srk, 1);
+    const sas = computeSas(keys.vaultId, srk);
+    expect(sas).toMatch(/^\d{3} \d{3}$/);
+
+    const sealed = sealFile({
+      key: keys.kData,
+      epoch: 1,
+      domainTag: 'rec:Chat',
+      targetPath: 'records/Chat/ab/abcdef.enc',
+      plaintext: Buffer.from('{"secret":"hello"}', 'utf8'),
+    });
+
+    const opened = openFile({
+      key: keys.kData,
+      domainTag: 'rec:Chat',
+      targetPath: 'records/Chat/ab/abcdef.enc',
+      data: sealed,
+    });
+    expect(opened.plaintext.toString('utf8')).toBe('{"secret":"hello"}');
+
+    // Moving encrypted file to another path fails AAD verification
+    expect(() =>
+      openFile({
+        key: keys.kData,
+        domainTag: 'rec:Chat',
+        targetPath: 'records/Chat/cd/other.enc',
+        data: sealed,
+      }),
+    ).toThrow();
+
+    // Fast PBKDF2 test rounds (1000 instead of 600_000 for speed)
+    const wrap = wrapSrkWithPassphrase(srk, 'my-secret-pass', 1000);
+    expect(unwrapSrkWithPassphrase(wrap, 'my-secret-pass').equals(srk)).toBe(true);
+    expect(() => unwrapSrkWithPassphrase(wrap, 'wrong-pass')).toThrow();
+  });
+});
+
+describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
+  it('syncs chats, attachments, notebooks, cards, memory, persona across 2 servers and resolves offline conflicts', async () => {
+    const mockProvider: LLMProvider = {
+      id: 'sync-mock',
+      async chat(req) {
+        const last = [...req.messages].reverse().find((m) => m.role === 'user');
+        return { content: `Echo: ${last?.content}` };
+      },
+    };
+
+    const vaultFolder = makeDir('vault-');
+    const dirA = makeDir('devA-');
+    const dirB = makeDir('devB-');
+
+    const serverA = new CoreServer({
+      devxDir: dirA,
+      store: new RemoteStore(path.join(dirA, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => mockProvider,
+    });
+    const serverB = new CoreServer({
+      devxDir: dirB,
+      store: new RemoteStore(path.join(dirB, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => mockProvider,
+    });
+
+    const infoA = await serverA.start();
+    const infoB = await serverB.start();
+    closers.push(() => serverA.stop(), () => serverB.stop());
+
+    const eventsA: any[] = [];
+    const clientA = await CoreClient.connect({ info: infoA, clientType: 'desktop', name: 'PC-A' });
+    clientA.onGlobal = (e) => eventsA.push(e);
+    const clientB = await CoreClient.connect({ info: infoB, clientType: 'desktop', name: 'PC-B' });
+    closers.push(() => clientA.close(), () => clientB.close());
+
+    expect(infoA.capabilities).toContain('sync');
+
+    // Create entities on Device A
+    const proj = await clientA.call<{ project: any }>('project.create', {
+      name: 'Synced Project',
+      instructions: 'SYNCED_PROJECT_INST',
+    });
+    const chat = await clientA.call<{ chat: any }>('chat.create', {
+      title: 'Original Chat',
+      projectId: proj.project.id,
+    });
+    const imgB64 = Buffer.from('SECRET_PNG_DATA_123').toString('base64');
+    await clientA.call('chat.send', {
+      chatId: chat.chat.id,
+      text: 'Hello across devices',
+      attachments: [{ name: 'photo.png', mime: 'image/png', dataBase64: imgB64 }],
+    });
+    await until(() => eventsA.some((e) => e.e === 'chat.stream' && e.kind === 'done'));
+
+    const nb = await clientA.call<{ notebook: any }>('notebook.create', {
+      name: 'Biology',
+      kind: 'study',
+    });
+    await clientA.call('notebook.cards.create', {
+      notebookId: nb.notebook.id,
+      front: 'ATP?',
+      back: 'Cellular energy currency',
+    });
+    await clientA.call('memory.create', { text: 'SECRET_MEMORY_FACT_XYZ' });
+    await clientA.call('persona.update', { assistantName: 'Atlas', customInstructions: 'Be crisp.' });
+
+    // Configure sync on A and push
+    await clientA.call('sync.configure', {
+      backend: { type: 'folder', path: vaultFolder },
+      deviceName: 'PC-A',
+    });
+    const pushStats = await clientA.call<{ stats: any }>('sync.now');
+    expect(pushStats.stats.pushed).toBeGreaterThanOrEqual(6);
+    expect(pushStats.stats.blobsUp).toBe(1);
+
+    // Zero-knowledge check: no plaintext strings inside encrypted vault records
+    const recRoot = path.join(vaultFolder, 'devx-sync', 'v1', 'records');
+    const chatFiles = fs.readdirSync(path.join(recRoot, 'Chat'), { recursive: true }) as string[];
+    const encSample = fs.readFileSync(
+      path.join(recRoot, 'Chat', chatFiles.find((f) => f.endsWith('.enc'))!),
+    );
+    expect(encSample.toString('utf8')).not.toContain('Original Chat');
+
+    // Pair Device B via export/import
+    const pair = await clientA.call<{ code: string; sas: string }>('sync.pair.export', {});
+    expect(pair.code.startsWith('devx-sync1:')).toBe(true);
+    expect(pair.sas).toMatch(/^\d{3} \d{3}$/);
+
+    const importRes = await clientB.call<{ stats: any }>('sync.pair.import', {
+      code: pair.code,
+      folderPath: vaultFolder,
+      deviceName: 'PC-B',
+    });
+    expect(importRes.stats.pulled).toBeGreaterThanOrEqual(6);
+    expect(importRes.stats.blobsDown).toBe(1);
+
+    // Verify all data + blob arrived on B
+    const bChat = await clientB.call<any>('chat.get', { chatId: chat.chat.id });
+    expect(bChat.chat.title).toBe('Original Chat');
+    expect(bChat.activePath).toHaveLength(2);
+    expect(bChat.attachments).toHaveLength(1);
+    const bBlob = await clientB.call<{ base64: string }>('blob.get', {
+      hash: bChat.attachments[0].blobHash,
+      mime: 'image/png',
+    });
+    expect(bBlob.base64).toBe(imgB64);
+
+    const bNbs = await clientB.call<{ notebooks: any[] }>('notebook.list');
+    expect(bNbs.notebooks).toHaveLength(1);
+    expect(bNbs.notebooks[0].cardCount).toBe(1);
+
+    const bMem = await clientB.call<{ notes: any[] }>('memory.list', {});
+    expect(bMem.notes[0].text).toBe('SECRET_MEMORY_FACT_XYZ');
+
+    const bPersona = await clientB.call<{ persona: any }>('persona.get');
+    expect(bPersona.persona.assistantName).toBe('Atlas');
+
+    // Offline conflict on same Chat: A changes title, B pins chat + 50ms later
+    await clientA.call('chat.update', { chatId: chat.chat.id, title: 'Renamed On A' });
+    await new Promise((r) => setTimeout(r, 15));
+    await clientB.call('chat.update', { chatId: chat.chat.id, pinned: true });
+
+    await clientA.call('sync.now');
+    await clientB.call('sync.now');
+    await clientA.call('sync.now');
+
+    const finalA = await clientA.call<any>('chat.get', { chatId: chat.chat.id });
+    const finalB = await clientB.call<any>('chat.get', { chatId: chat.chat.id });
+    expect(finalA.chat.title).toBe('Renamed On A');
+    expect(finalA.chat.pinned).toBe(true);
+    expect(finalB.chat.title).toBe('Renamed On A');
+    expect(finalB.chat.pinned).toBe(true);
+  });
+
+  it('supports WebDavSyncBackend MKCOL, PUT, MOVE, PROPFIND, GET, DELETE', async () => {
+    const store = new Map<string, Buffer>();
+    const dirs = new Set<string>(['/']);
+
+    const server = http.createServer(async (req, res) => {
+      const urlPath = decodeURIComponent(new URL(req.url || '/', 'http://127.0.0.1').pathname);
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+
+      if (req.method === 'MKCOL') {
+        dirs.add(urlPath.replace(/\/+$/, '') || '/');
+        res.statusCode = 201;
+        res.end();
+        return;
+      }
+      if (req.method === 'PUT') {
+        store.set(urlPath, body);
+        res.statusCode = 201;
+        res.end();
+        return;
+      }
+      if (req.method === 'MOVE') {
+        const dest = req.headers.destination as string;
+        const destPath = decodeURIComponent(new URL(dest).pathname);
+        const data = store.get(urlPath);
+        if (!data) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        store.set(destPath, data);
+        store.delete(urlPath);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+      if (req.method === 'GET') {
+        const data = store.get(urlPath);
+        if (!data) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        res.statusCode = 200;
+        res.end(data);
+        return;
+      }
+      if (req.method === 'DELETE') {
+        store.delete(urlPath);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+      if (req.method === 'PROPFIND') {
+        const cleanDir = urlPath.replace(/\/+$/, '');
+        const items = new Set<string>();
+        items.add(cleanDir);
+        for (const k of store.keys()) {
+          if (k.startsWith(cleanDir + '/')) {
+            const rest = k.slice(cleanDir.length + 1);
+            if (!rest.includes('/')) items.add(k);
+          }
+        }
+        const xml =
+          '<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">' +
+          Array.from(items)
+            .map((p) => `<D:response><D:href>${p}</D:href></D:response>`)
+            .join('') +
+          '</D:multistatus>';
+        res.statusCode = 207;
+        res.setHeader('Content-Type', 'application/xml');
+        res.end(xml);
+        return;
+      }
+      res.statusCode = 405;
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as any).port;
+    closers.push(
+      () => new Promise<void>((resolve) => server.close(() => resolve())),
+    );
+
+    const dav = new WebDavSyncBackend({
+      url: `http://127.0.0.1:${port}/dav`,
+      user: 'u',
+      password: 'p',
+      deviceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    });
+
+    const probe = await dav.test();
+    expect(probe.ok).toBe(true);
+
+    await dav.put('indices/abc/head.enc', Buffer.from('hello-dav'));
+    expect((await dav.get('indices/abc/head.enc'))?.toString('utf8')).toBe('hello-dav');
+    expect(await dav.list('indices/abc')).toEqual(['head.enc']);
+
+    await dav.delete('indices/abc/head.enc');
+    expect(await dav.get('indices/abc/head.enc')).toBeNull();
+  });
+});

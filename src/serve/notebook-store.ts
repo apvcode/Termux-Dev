@@ -712,4 +712,38 @@ export class NotebookStore {
       this.writeNotebooksRaw(list);
     }
   }
+
+  importNotebook(nb: NotebookRecord): void {
+    this.ensureSafeId(nb.id, 'notebookId');
+    const list = this.readNotebooksRaw();
+    const idx = list.findIndex((n) => n.id === nb.id);
+    if (idx >= 0) list[idx] = { ...nb, deletedAt: null };
+    else list.push({ ...nb, deletedAt: null });
+    this.writeNotebooksRaw(list);
+  }
+
+  importSource(src: SourceRecord): void {
+    this.ensureSafeId(src.spaceId, 'notebookId');
+    this.ensureSafeId(src.id, 'sourceId');
+    const list = this.listSources(src.spaceId);
+    const idx = list.findIndex((s) => s.id === src.id);
+    if (idx >= 0) list[idx] = { ...src, deletedAt: null };
+    else list.push({ ...src, deletedAt: null });
+    this.writeSources(src.spaceId, list);
+  }
+
+  importCard(card: FlashcardRecord): void {
+    this.ensureSafeId(card.notebookId, 'notebookId');
+    this.ensureSafeId(card.id, 'cardId');
+    const list = this.listCards(card.notebookId);
+    const idx = list.findIndex((c) => c.id === card.id);
+    if (idx >= 0) list[idx] = { ...card, deletedAt: null };
+    else list.push({ ...card, deletedAt: null });
+    this.writeCards(card.notebookId, list);
+  }
+
+  importConceptMap(cm: ConceptMapRecord): void {
+    this.ensureSafeId(cm.notebookId, 'notebookId');
+    writeAtomic(this.mapFile(cm.notebookId), JSON.stringify({ ...cm, deletedAt: null }, null, 2));
+  }
 }

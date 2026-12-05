@@ -1,0 +1,1004 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type { ChatStore, MessageRecord } from '../serve/chat-store.js';
+import type { NotebookStore } from '../serve/notebook-store.js';
+import type { PersonalStore } from '../serve/personal-store.js';
+import {
+  SyncBackend,
+  SyncBackendConfig,
+  createSyncBackend,
+} from './backend.js';
+import {
+  PassphraseWrap,
+  VaultKeys,
+  computeSas,
+  deriveVaultKeys,
+  generateSrk,
+  opaqueBlobId,
+  opaqueId,
+  openFile,
+  sealFile,
+  unwrapSrkWithPassphrase,
+  wrapSrkWithPassphrase,
+} from './crypto.js';
+import {
+  HlcClock,
+  RecordType,
+  SyncEnvelope,
+  mergeEnvelope,
+  normalizeDeviceId,
+} from './hlc.js';
+
+export interface SyncConfigFile {
+  enabled: boolean;
+  deviceId: string;
+  deviceName: string;
+  backend: SyncBackendConfig | null;
+  srkBase64: string;
+  epoch: number;
+  vaultId: string;
+  autoIntervalMs: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+}
+
+export interface SyncStats {
+  pulled: number;
+  pushed: number;
+  merged: number;
+  blobsUp: number;
+  blobsDown: number;
+  at: number;
+}
+
+interface SyncStateFile {
+  hlc: { pt: number; lc: number };
+  localSeq: number;
+  cursors: Record<string, number>;
+  uploadedBlobs: string[];
+  envelopes: Record<string, SyncEnvelope>;
+}
+
+interface VaultManifest {
+  formatVersion: 1;
+  vaultId: string;
+  epoch: number;
+  createdAt: number;
+  recoveryWrap?: PassphraseWrap | null;
+}
+
+interface IndexEntry {
+  type: RecordType;
+  id: string;
+  opaqueId: string;
+  hlc: string;
+  deleted: boolean;
+}
+
+interface IndexHead {
+  deviceId: string;
+  lastSeq: number;
+  updatedAt: number;
+  hlc: string;
+}
+
+interface IndexSegment {
+  deviceId: string;
+  seq: number;
+  entries: IndexEntry[];
+}
+
+export interface SyncEngineOptions {
+  devxDir: string;
+  chatStore: ChatStore;
+  notebookStore: NotebookStore;
+  personalStore: PersonalStore;
+  broadcast: (ev: any) => void;
+  log?: (line: string) => void;
+}
+
+const DEFAULT_AUTO_INTERVAL_MS = 30_000;
+
+function writeAtomic(file: string, content: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, content, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function readJsonSafe<T>(file: string, fallback: T): T {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function padSeq(seq: number): string {
+  return String(seq).padStart(6, '0');
+}
+
+function recordRelPath(type: RecordType, opId: string): string {
+  return `records/${type}/${opId.slice(0, 2)}/${opId}.enc`;
+}
+
+function blobRelPath(opBlobId: string): string {
+  return `blobs/${opBlobId.slice(0, 2)}/${opBlobId}.0.enc`;
+}
+
+export class SyncEngine {
+  readonly configFile: string;
+  readonly stateFile: string;
+  private chatStore: ChatStore;
+  private notebookStore: NotebookStore;
+  private personalStore: PersonalStore;
+  private broadcast: (ev: any) => void;
+  private log: (line: string) => void;
+
+  private syncing = false;
+  private syncPromise: Promise<SyncStats> | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private lastStats: SyncStats | null = null;
+
+  constructor(opts: SyncEngineOptions) {
+    this.configFile = path.join(opts.devxDir, 'sync-config.json');
+    this.stateFile = path.join(opts.devxDir, 'sync-state.json');
+    this.chatStore = opts.chatStore;
+    this.notebookStore = opts.notebookStore;
+    this.personalStore = opts.personalStore;
+    this.broadcast = opts.broadcast;
+    this.log = opts.log ?? (() => {});
+
+    const cfg = this.readConfig();
+    if (cfg?.enabled && cfg.backend && cfg.srkBase64) {
+      this.startTimer(cfg.autoIntervalMs);
+    }
+  }
+
+  private readConfig(): SyncConfigFile | null {
+    const raw = readJsonSafe<SyncConfigFile | null>(this.configFile, null);
+    if (!raw || typeof raw.deviceId !== 'string') return null;
+    return raw;
+  }
+
+  private writeConfig(cfg: SyncConfigFile): void {
+    writeAtomic(this.configFile, JSON.stringify(cfg, null, 2));
+  }
+
+  private readState(): SyncStateFile {
+    const raw = readJsonSafe<Partial<SyncStateFile> | null>(this.stateFile, null);
+    return {
+      hlc: raw?.hlc && typeof raw.hlc.pt === 'number' ? raw.hlc : { pt: 0, lc: 0 },
+      localSeq: Number(raw?.localSeq) || 0,
+      cursors: raw?.cursors && typeof raw.cursors === 'object' ? raw.cursors : {},
+      uploadedBlobs: Array.isArray(raw?.uploadedBlobs) ? raw!.uploadedBlobs : [],
+      envelopes: raw?.envelopes && typeof raw.envelopes === 'object' ? raw.envelopes : {},
+    };
+  }
+
+  private writeState(st: SyncStateFile): void {
+    writeAtomic(this.stateFile, JSON.stringify(st, null, 2));
+  }
+
+  private startTimer(intervalMs: number): void {
+    this.stopTimer();
+    const ms = Math.max(5_000, Number(intervalMs) || DEFAULT_AUTO_INTERVAL_MS);
+    this.timer = setInterval(() => {
+      if (!this.syncing) {
+        void this.syncNow().catch(() => {});
+      }
+    }, ms);
+    this.timer.unref();
+  }
+
+  private stopTimer(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  stop(): void {
+    this.stopTimer();
+  }
+
+  status() {
+    const cfg = this.readConfig();
+    let backendSummary: any = null;
+    if (cfg?.backend?.type === 'folder') {
+      backendSummary = { type: 'folder', path: cfg.backend.path };
+    } else if (cfg?.backend?.type === 'webdav') {
+      backendSummary = {
+        type: 'webdav',
+        url: cfg.backend.url,
+        user: cfg.backend.user || '',
+        hasPassword: Boolean(cfg.backend.password),
+      };
+    }
+    return {
+      configured: Boolean(cfg?.backend && cfg?.srkBase64),
+      enabled: Boolean(cfg?.enabled),
+      deviceId: cfg?.deviceId || null,
+      deviceName: cfg?.deviceName || os.hostname(),
+      vaultId: cfg?.vaultId || null,
+      epoch: cfg?.epoch || 1,
+      autoIntervalMs: cfg?.autoIntervalMs || DEFAULT_AUTO_INTERVAL_MS,
+      backend: backendSummary,
+      syncing: this.syncing,
+      lastSyncAt: cfg?.lastSyncAt || null,
+      lastError: cfg?.lastError || null,
+      lastStats: this.lastStats,
+    };
+  }
+
+  async testConnection(backendCfg?: SyncBackendConfig): Promise<{ ok: boolean; detail?: string }> {
+    const cfg = this.readConfig();
+    const targetBackend = backendCfg ?? cfg?.backend;
+    if (!targetBackend) return { ok: false, detail: 'Хранилище синхронизации не настроено' };
+    const devId = cfg?.deviceId || normalizeDeviceId(crypto.randomBytes(16).toString('hex'));
+    const backend = createSyncBackend(targetBackend, devId);
+    return backend.test();
+  }
+
+  async configure(opts: {
+    backend: SyncBackendConfig;
+    deviceName?: string;
+    srkBase64?: string;
+    passphrase?: string;
+    autoIntervalMs?: number;
+    enabled?: boolean;
+  }) {
+    const existing = this.readConfig();
+    const deviceId =
+      existing?.deviceId || normalizeDeviceId(crypto.randomBytes(16).toString('hex'));
+    const deviceName = (opts.deviceName || existing?.deviceName || os.hostname()).slice(0, 60);
+
+    // Preserve existing WebDAV password if left blank on re-save
+    let backendCfg: SyncBackendConfig = opts.backend;
+    if (
+      backendCfg.type === 'webdav' &&
+      !backendCfg.password &&
+      existing?.backend?.type === 'webdav' &&
+      existing.backend.url === backendCfg.url
+    ) {
+      backendCfg = { ...backendCfg, password: existing.backend.password };
+    }
+
+    const backend = createSyncBackend(backendCfg, deviceId);
+    const probe = await backend.test();
+    if (!probe.ok) {
+      throw new Error(probe.detail || 'Не удалось подключиться к хранилищу');
+    }
+
+    const existingVaultBuf = await backend.get('vault.json');
+    let srk: Buffer;
+    let epoch = 1;
+
+    if (opts.srkBase64) {
+      srk = Buffer.from(opts.srkBase64, 'base64');
+      if (srk.length !== 32) throw new Error('Invalid SRK length');
+      if (existingVaultBuf) {
+        const parsedVault = JSON.parse(existingVaultBuf.toString('utf8')) as VaultManifest;
+        epoch = Number(parsedVault.epoch) || 1;
+      }
+    } else if (existingVaultBuf) {
+      const parsedVault = JSON.parse(existingVaultBuf.toString('utf8')) as VaultManifest;
+      epoch = Number(parsedVault.epoch) || 1;
+      if (existing?.srkBase64 && existing.vaultId === parsedVault.vaultId) {
+        srk = Buffer.from(existing.srkBase64, 'base64');
+      } else if (opts.passphrase && parsedVault.recoveryWrap) {
+        srk = unwrapSrkWithPassphrase(parsedVault.recoveryWrap, opts.passphrase);
+      } else {
+        throw new Error(
+          'В этой папке/WebDAV уже есть vault. Подключитесь через код спаривания или введите пароль восстановления.',
+        );
+      }
+    } else {
+      srk = existing?.srkBase64 ? Buffer.from(existing.srkBase64, 'base64') : generateSrk();
+    }
+
+    const keys = deriveVaultKeys(srk, epoch);
+
+    if (!existingVaultBuf) {
+      const manifest: VaultManifest = {
+        formatVersion: 1,
+        vaultId: keys.vaultId,
+        epoch,
+        createdAt: Date.now(),
+        recoveryWrap: opts.passphrase ? wrapSrkWithPassphrase(srk, opts.passphrase) : null,
+      };
+      await backend.put('vault.json', Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
+    } else if (opts.passphrase) {
+      const parsedVault = JSON.parse(existingVaultBuf.toString('utf8')) as VaultManifest;
+      if (!parsedVault.recoveryWrap) {
+        parsedVault.recoveryWrap = wrapSrkWithPassphrase(srk, opts.passphrase);
+        await backend.put('vault.json', Buffer.from(JSON.stringify(parsedVault, null, 2), 'utf8'));
+      }
+    }
+
+    await this.writeDeviceProfile(backend, keys, deviceId, deviceName);
+
+    const cfg: SyncConfigFile = {
+      enabled: opts.enabled !== false,
+      deviceId,
+      deviceName,
+      backend: backendCfg,
+      srkBase64: srk.toString('base64'),
+      epoch,
+      vaultId: keys.vaultId,
+      autoIntervalMs: Math.max(5_000, Number(opts.autoIntervalMs) || DEFAULT_AUTO_INTERVAL_MS),
+      lastSyncAt: existing?.lastSyncAt || null,
+      lastError: null,
+    };
+    this.writeConfig(cfg);
+    if (cfg.enabled) this.startTimer(cfg.autoIntervalMs);
+    else this.stopTimer();
+
+    const st = this.status();
+    this.broadcast({ e: 'sync.status', status: st });
+    return st;
+  }
+
+  private async writeDeviceProfile(
+    backend: SyncBackend,
+    keys: VaultKeys,
+    deviceId: string,
+    deviceName: string,
+  ): Promise<void> {
+    const rel = `devices/${deviceId}.enc`;
+    const sealed = sealFile({
+      key: keys.kData,
+      epoch: keys.epoch,
+      domainTag: 'device',
+      targetPath: rel,
+      plaintext: Buffer.from(
+        JSON.stringify({
+          deviceId,
+          deviceName,
+          platform: process.platform,
+          epoch: keys.epoch,
+          status: 'active',
+          updatedAt: Date.now(),
+        }),
+        'utf8',
+      ),
+    });
+    await backend.put(rel, sealed);
+  }
+
+  exportPairing(opts: { includeCredentials?: boolean } = {}): {
+    code: string;
+    sas: string;
+    vaultId: string;
+    deviceName: string;
+  } {
+    const cfg = this.readConfig();
+    if (!cfg || !cfg.srkBase64 || !cfg.backend) {
+      throw new Error('Сначала настройте синхронизацию на этом устройстве');
+    }
+    const srk = Buffer.from(cfg.srkBase64, 'base64');
+    const sas = computeSas(cfg.vaultId, srk);
+    const backendPayload: any =
+      cfg.backend.type === 'webdav'
+        ? opts.includeCredentials
+          ? cfg.backend
+          : { type: 'webdav', url: cfg.backend.url, user: cfg.backend.user || '' }
+        : { type: 'folder' };
+
+    const payload = {
+      v: 1,
+      vaultId: cfg.vaultId,
+      epoch: cfg.epoch,
+      srk: cfg.srkBase64,
+      deviceName: cfg.deviceName,
+      backend: backendPayload,
+    };
+    const b64u = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    return {
+      code: `devx-sync1:${b64u}`,
+      sas,
+      vaultId: cfg.vaultId,
+      deviceName: cfg.deviceName,
+    };
+  }
+
+  async importPairing(opts: {
+    code: string;
+    folderPath?: string;
+    webdavPassword?: string;
+    deviceName?: string;
+  }) {
+    const raw = String(opts.code || '').trim();
+    if (!raw.startsWith('devx-sync1:')) {
+      throw new Error('Неверный формат кода спаривания (ожидается devx-sync1:...)');
+    }
+    const parsed = JSON.parse(Buffer.from(raw.slice('devx-sync1:'.length), 'base64url').toString('utf8'));
+    if (parsed?.v !== 1 || typeof parsed.srk !== 'string' || !parsed.backend) {
+      throw new Error('Некорректные данные кода спаривания');
+    }
+
+    let backend: SyncBackendConfig;
+    if (parsed.backend.type === 'folder') {
+      const folderPath = (opts.folderPath || '').trim();
+      if (!folderPath) throw new Error('Укажите путь к локальной папке для синхронизации');
+      backend = { type: 'folder', path: folderPath };
+    } else if (parsed.backend.type === 'webdav') {
+      backend = {
+        type: 'webdav',
+        url: String(parsed.backend.url || ''),
+        user: parsed.backend.user || undefined,
+        password: opts.webdavPassword ?? parsed.backend.password ?? undefined,
+      };
+    } else {
+      throw new Error('Неподдерживаемый тип хранилища в коде спаривания');
+    }
+
+    const st = await this.configure({
+      backend,
+      srkBase64: parsed.srk,
+      deviceName: opts.deviceName,
+      enabled: true,
+    });
+    const stats = await this.syncNow();
+    return { status: st, stats };
+  }
+
+  disable(clearConfig = false) {
+    this.stopTimer();
+    const cfg = this.readConfig();
+    if (clearConfig) {
+      try { fs.unlinkSync(this.configFile); } catch {}
+      try { fs.unlinkSync(this.stateFile); } catch {}
+    } else if (cfg) {
+      this.writeConfig({ ...cfg, enabled: false });
+    }
+    const st = this.status();
+    this.broadcast({ e: 'sync.status', status: st });
+    return st;
+  }
+
+  async syncNow(): Promise<SyncStats> {
+    if (this.syncPromise) return this.syncPromise;
+    this.syncPromise = this.runSyncCycle().finally(() => {
+      this.syncing = false;
+      this.syncPromise = null;
+    });
+    return this.syncPromise;
+  }
+
+  private collectLocalRecords(): Map<string, { type: RecordType; id: string; fields: Record<string, any> }> {
+    const out = new Map<string, { type: RecordType; id: string; fields: Record<string, any> }>();
+
+    for (const proj of this.chatStore.listProjects(true)) {
+      const { deletedAt: _d, ...rest } = proj;
+      out.set(`Project:${proj.id}`, { type: 'Project', id: proj.id, fields: rest });
+    }
+
+    for (const summary of this.chatStore.listChats({ archived: true })) {
+      const full = this.chatStore.getChatData(summary.id);
+      if (!full || full.chat.temporary) continue;
+      const { deletedAt: _cd, ...chatRest } = full.chat;
+      out.set(`Chat:${full.chat.id}`, { type: 'Chat', id: full.chat.id, fields: chatRest });
+
+      const attMap = new Map(full.attachments.map((a) => [a.id, a]));
+      for (const msg of full.messages) {
+        if (msg.status === 'inflight') continue;
+        const { deletedAt: _md, ...msgRest } = msg;
+        const inlineAtts = (msg.attachmentIds || [])
+          .map((aid) => attMap.get(aid))
+          .filter(Boolean);
+        out.set(`Message:${msg.id}`, {
+          type: 'Message',
+          id: msg.id,
+          fields: {
+            ...msgRest,
+            ...(inlineAtts.length > 0 ? { _attachments: inlineAtts } : {}),
+          },
+        });
+      }
+    }
+
+    for (const nb of this.notebookStore.listNotebooks(true)) {
+      const { deletedAt: _nd, sourceCount: _sc, cardCount: _cc, dueCount: _dc, ...nbRest } = nb;
+      out.set(`Notebook:${nb.id}`, { type: 'Notebook', id: nb.id, fields: nbRest });
+
+      for (const src of this.notebookStore.listSources(nb.id)) {
+        const { deletedAt: _sd, ...srcRest } = src;
+        out.set(`Source:${src.id}`, { type: 'Source', id: src.id, fields: srcRest });
+      }
+      for (const card of this.notebookStore.listCards(nb.id)) {
+        const { deletedAt: _fd, ...cardRest } = card;
+        out.set(`Flashcard:${card.id}`, { type: 'Flashcard', id: card.id, fields: cardRest });
+      }
+      const cm = this.notebookStore.getConceptMap(nb.id);
+      if (cm.updatedAt > 0 || cm.concepts.length > 0 || cm.links.length > 0) {
+        const { deletedAt: _cmd, ...cmRest } = cm;
+        out.set(`ConceptMap:${nb.id}`, { type: 'ConceptMap', id: nb.id, fields: cmRest });
+      }
+    }
+
+    for (const lf of this.personalStore.listStandaloneLibrary()) {
+      const { deletedAt: _ld, ...lfRest } = lf;
+      out.set(`LibraryFile:${lf.id}`, { type: 'LibraryFile', id: lf.id, fields: lfRest });
+    }
+
+    for (const mem of this.personalStore.listMemory({ includeExpired: true })) {
+      const { deletedAt: _mmd, ...memRest } = mem;
+      out.set(`MemoryNote:${mem.id}`, { type: 'MemoryNote', id: mem.id, fields: memRest });
+    }
+
+    for (const skill of this.personalStore.listSkills()) {
+      if (skill.builtin && skill.enabled) continue;
+      const { deletedAt: _skd, ...skRest } = skill;
+      out.set(`Skill:${skill.id}`, { type: 'Skill', id: skill.id, fields: skRest });
+    }
+
+    const persona = this.personalStore.getPersona();
+    if (persona.updatedAt > 0) {
+      out.set(`Persona:${persona.id}`, { type: 'Persona', id: persona.id, fields: persona });
+    }
+
+    return out;
+  }
+
+  private extractBlobHashesFromPayload(payload: Record<string, any> | null): string[] {
+    if (!payload) return [];
+    const hashes: string[] = [];
+    if (typeof payload.blobHash === 'string' && /^[0-9a-f]{64}$/.test(payload.blobHash)) {
+      hashes.push(payload.blobHash);
+    }
+    if (Array.isArray(payload._attachments)) {
+      for (const att of payload._attachments) {
+        if (typeof att?.blobHash === 'string' && /^[0-9a-f]{64}$/.test(att.blobHash)) {
+          hashes.push(att.blobHash);
+        }
+      }
+    }
+    return hashes;
+  }
+
+  private applyEnvelopeToStore(env: SyncEnvelope): void {
+    if (env.deleted || !env.payload) {
+      try {
+        switch (env.type) {
+          case 'Project':
+            this.chatStore.deleteProject(env.id);
+            break;
+          case 'Chat':
+            this.chatStore.deleteChat(env.id);
+            break;
+          case 'Message':
+            break;
+          case 'Notebook':
+            this.notebookStore.deleteNotebook(env.id);
+            break;
+          case 'LibraryFile':
+            this.personalStore.deleteLibraryFile(env.id);
+            break;
+          case 'MemoryNote':
+            this.personalStore.deleteMemory(env.id);
+            break;
+          case 'Skill':
+            if (!env.id.startsWith('builtin-')) this.personalStore.deleteSkill(env.id);
+            break;
+          default:
+            break;
+        }
+      } catch {}
+      return;
+    }
+
+    const { _fh, _attachments, ...clean } = env.payload;
+    switch (env.type) {
+      case 'Project':
+        this.chatStore.importProject(clean as any);
+        break;
+      case 'Chat':
+        this.chatStore.importChat(clean as any);
+        break;
+      case 'Message':
+        this.chatStore.importMessage(clean as MessageRecord, Array.isArray(_attachments) ? _attachments : []);
+        break;
+      case 'Notebook':
+        this.notebookStore.importNotebook(clean as any);
+        break;
+      case 'Source':
+        this.notebookStore.importSource(clean as any);
+        break;
+      case 'Flashcard':
+        this.notebookStore.importCard(clean as any);
+        break;
+      case 'ConceptMap':
+        this.notebookStore.importConceptMap(clean as any);
+        break;
+      case 'LibraryFile':
+        this.personalStore.importLibraryFile(clean as any);
+        break;
+      case 'MemoryNote':
+        this.personalStore.importMemoryNote(clean as any);
+        break;
+      case 'Skill':
+        this.personalStore.importSkill(clean as any);
+        break;
+      case 'Persona':
+        this.personalStore.importPersona(clean as any);
+        break;
+    }
+  }
+
+  private diffLocalChanges(
+    state: SyncStateFile,
+    clock: HlcClock,
+    deviceId: string,
+  ): Set<string> {
+    const dirtyKeys = new Set<string>();
+    const current = this.collectLocalRecords();
+
+    // Check additions & modifications
+    for (const [key, item] of current.entries()) {
+      const prev = state.envelopes[key];
+      if (!prev || prev.deleted || !prev.payload) {
+        const hlc = clock.tick();
+        const fh: Record<string, string> = {};
+        for (const k of Object.keys(item.fields)) {
+          if (item.type === 'Chat' && k === 'selectedChildren') {
+            for (const ck of Object.keys(item.fields.selectedChildren || {})) {
+              fh[`selectedChildren.${ck}`] = hlc;
+            }
+          } else {
+            fh[k] = hlc;
+          }
+        }
+        state.envelopes[key] = {
+          id: item.id,
+          type: item.type,
+          hlc,
+          deviceId,
+          deleted: false,
+          schemaVersion: 1,
+          payload: { ...item.fields, _fh: fh },
+        };
+        dirtyKeys.add(key);
+        continue;
+      }
+
+      const prevPayload = prev.payload;
+      const nextFh: Record<string, string> = { ...(prevPayload._fh || {}) };
+      const nextPayload: Record<string, any> = { ...item.fields };
+      let changed = false;
+      let latestHlc = prev.hlc;
+
+      for (const k of Object.keys(item.fields)) {
+        if (item.type === 'Chat' && k === 'selectedChildren') {
+          const prevSel = prevPayload.selectedChildren || {};
+          const curSel = item.fields.selectedChildren || {};
+          const selKeys = new Set([...Object.keys(prevSel), ...Object.keys(curSel)]);
+          for (const sk of selKeys) {
+            if (prevSel[sk] !== curSel[sk]) {
+              const tick = clock.tick();
+              nextFh[`selectedChildren.${sk}`] = tick;
+              latestHlc = tick;
+              changed = true;
+            }
+          }
+          continue;
+        }
+        if (JSON.stringify(prevPayload[k]) !== JSON.stringify(item.fields[k])) {
+          const tick = clock.tick();
+          nextFh[k] = tick;
+          latestHlc = tick;
+          changed = true;
+        }
+      }
+
+      // Check deleted keys inside payload
+      for (const pk of Object.keys(prevPayload)) {
+        if (pk === '_fh') continue;
+        if (!(pk in item.fields)) {
+          const tick = clock.tick();
+          nextFh[pk] = tick;
+          latestHlc = tick;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        nextPayload._fh = nextFh;
+        state.envelopes[key] = {
+          id: item.id,
+          type: item.type,
+          hlc: latestHlc,
+          deviceId,
+          deleted: false,
+          schemaVersion: 1,
+          payload: nextPayload,
+        };
+        dirtyKeys.add(key);
+      }
+    }
+
+    // Check deletions -> tombstones
+    for (const [key, prev] of Object.entries(state.envelopes)) {
+      if (prev.deleted || current.has(key)) continue;
+      const hlc = clock.tick();
+      state.envelopes[key] = {
+        id: prev.id,
+        type: prev.type,
+        hlc,
+        deviceId,
+        deleted: true,
+        deletedAt: Date.now(),
+        schemaVersion: 1,
+        payload: null,
+      };
+      dirtyKeys.add(key);
+    }
+
+    return dirtyKeys;
+  }
+
+  private async runSyncCycle(): Promise<SyncStats> {
+    const cfg = this.readConfig();
+    if (!cfg || !cfg.backend || !cfg.srkBase64) {
+      throw new Error('Синхронизация не настроена');
+    }
+
+    this.syncing = true;
+    this.broadcast({ e: 'sync.status', status: this.status() });
+
+    const srk = Buffer.from(cfg.srkBase64, 'base64');
+    const keys = deriveVaultKeys(srk, cfg.epoch || 1);
+    const backend = createSyncBackend(cfg.backend, cfg.deviceId);
+    const state = this.readState();
+    const clock = new HlcClock(cfg.deviceId, state.hlc);
+
+    let pulled = 0;
+    let pushed = 0;
+    let merged = 0;
+    let blobsUp = 0;
+    let blobsDown = 0;
+    const touchedTypes = new Set<RecordType>();
+
+    try {
+      // 1. Scan local changes first so local edits have accurate HLCs before merging remote updates
+      const dirtyKeys = this.diffLocalChanges(state, clock, cfg.deviceId);
+
+      // 2. Pull remote peer deltas
+      const peerDirs = await backend.list('indices');
+      const changedRemoteEntries = new Map<string, IndexEntry>();
+
+      for (const peerId of peerDirs) {
+        if (peerId === cfg.deviceId) continue;
+        const headPath = `indices/${peerId}/head.enc`;
+        const headBuf = await backend.get(headPath);
+        if (!headBuf) continue;
+        const headPlain = openFile({
+          key: keys.kData,
+          domainTag: 'index-head',
+          targetPath: headPath,
+          data: headBuf,
+        }).plaintext;
+        const head = JSON.parse(headPlain.toString('utf8')) as IndexHead;
+        const prevCursor = state.cursors[peerId] || 0;
+        if (head.lastSeq <= prevCursor) continue;
+
+        for (let seq = prevCursor + 1; seq <= head.lastSeq; seq++) {
+          const segPath = `indices/${peerId}/seg-${padSeq(seq)}.enc`;
+          const segBuf = await backend.get(segPath);
+          if (!segBuf) continue;
+          const segPlain = openFile({
+            key: keys.kData,
+            domainTag: 'index-seg',
+            targetPath: segPath,
+            data: segBuf,
+          }).plaintext;
+          const seg = JSON.parse(segPlain.toString('utf8')) as IndexSegment;
+          for (const entry of seg.entries || []) {
+            changedRemoteEntries.set(`${entry.type}:${entry.id}`, entry);
+          }
+        }
+        state.cursors[peerId] = head.lastSeq;
+      }
+
+      // 3. Download, merge & apply changed records from peers
+      const downloadedBlobs = new Set<string>();
+      for (const [key, entry] of changedRemoteEntries.entries()) {
+        const recPath = recordRelPath(entry.type, entry.opaqueId);
+        const recBuf = await backend.get(recPath);
+        if (!recBuf) continue;
+        const recPlain = openFile({
+          key: keys.kData,
+          domainTag: `rec:${entry.type}`,
+          targetPath: recPath,
+          data: recBuf,
+        }).plaintext;
+        const remoteEnv = JSON.parse(recPlain.toString('utf8')) as SyncEnvelope;
+        clock.recv(remoteEnv.hlc);
+
+        // Fetch missing blobs referenced by incoming record
+        for (const hash of this.extractBlobHashesFromPayload(remoteEnv.payload)) {
+          if (downloadedBlobs.has(hash) || this.chatStore.readBlob(hash)) continue;
+          const opBlob = opaqueBlobId(keys.kBlobId, hash);
+          const bPath = blobRelPath(opBlob);
+          const encBlob = await backend.get(bPath);
+          if (encBlob) {
+            const rawBlob = openFile({
+              key: keys.kBlob,
+              domainTag: `blob:${opBlob}`,
+              targetPath: bPath,
+              data: encBlob,
+            }).plaintext;
+            const actualSha = crypto.createHash('sha256').update(rawBlob).digest('hex');
+            if (actualSha !== hash) {
+              throw new Error(`Blob checksum mismatch for ${hash}`);
+            }
+            this.chatStore.saveBlob(rawBlob);
+            downloadedBlobs.add(hash);
+            if (!state.uploadedBlobs.includes(hash)) state.uploadedBlobs.push(hash);
+            blobsDown += 1;
+          }
+        }
+
+        const localEnv = state.envelopes[key];
+        if (!localEnv) {
+          state.envelopes[key] = remoteEnv;
+          this.applyEnvelopeToStore(remoteEnv);
+          touchedTypes.add(remoteEnv.type);
+          pulled += 1;
+        } else {
+          const mergedEnv = mergeEnvelope(localEnv, remoteEnv);
+          state.envelopes[key] = mergedEnv;
+          const differsFromLocal = JSON.stringify(mergedEnv) !== JSON.stringify(localEnv);
+          const differsFromRemote = JSON.stringify(mergedEnv) !== JSON.stringify(remoteEnv);
+
+          if (differsFromLocal) {
+            this.applyEnvelopeToStore(mergedEnv);
+            touchedTypes.add(mergedEnv.type);
+            pulled += 1;
+          }
+          if (dirtyKeys.has(key)) {
+            if (differsFromRemote) {
+              merged += 1;
+            } else {
+              dirtyKeys.delete(key);
+            }
+          }
+        }
+      }
+
+      // 4. Push locally created / modified / merged records & missing blobs
+      if (dirtyKeys.size > 0) {
+        const uploadedSet = new Set(state.uploadedBlobs);
+        const segEntries: IndexEntry[] = [];
+
+        for (const key of dirtyKeys) {
+          const env = state.envelopes[key];
+          if (!env) continue;
+
+          // Upload any missing blobs first
+          for (const hash of this.extractBlobHashesFromPayload(env.payload)) {
+            if (uploadedSet.has(hash)) continue;
+            const buf = this.chatStore.readBlob(hash);
+            if (!buf) continue;
+            const opBlob = opaqueBlobId(keys.kBlobId, hash);
+            const bPath = blobRelPath(opBlob);
+            const sealedBlob = sealFile({
+              key: keys.kBlob,
+              epoch: keys.epoch,
+              domainTag: `blob:${opBlob}`,
+              targetPath: bPath,
+              plaintext: buf,
+              compress: false,
+              padMultiple: 1,
+            });
+            await backend.put(bPath, sealedBlob);
+            uploadedSet.add(hash);
+            blobsUp += 1;
+          }
+
+          const opId = opaqueId(keys.kBlobId, env.type, env.id);
+          const rPath = recordRelPath(env.type, opId);
+          const sealedRec = sealFile({
+            key: keys.kData,
+            epoch: keys.epoch,
+            domainTag: `rec:${env.type}`,
+            targetPath: rPath,
+            plaintext: Buffer.from(JSON.stringify(env), 'utf8'),
+            padMultiple: 256,
+          });
+          await backend.put(rPath, sealedRec);
+
+          segEntries.push({
+            type: env.type,
+            id: env.id,
+            opaqueId: opId,
+            hlc: env.hlc,
+            deleted: env.deleted,
+          });
+          pushed += 1;
+        }
+
+        state.uploadedBlobs = Array.from(uploadedSet);
+        state.localSeq += 1;
+        const segPath = `indices/${cfg.deviceId}/seg-${padSeq(state.localSeq)}.enc`;
+        const segData: IndexSegment = {
+          deviceId: cfg.deviceId,
+          seq: state.localSeq,
+          entries: segEntries,
+        };
+        await backend.put(
+          segPath,
+          sealFile({
+            key: keys.kData,
+            epoch: keys.epoch,
+            domainTag: 'index-seg',
+            targetPath: segPath,
+            plaintext: Buffer.from(JSON.stringify(segData), 'utf8'),
+          }),
+        );
+
+        const headPath = `indices/${cfg.deviceId}/head.enc`;
+        const headData: IndexHead = {
+          deviceId: cfg.deviceId,
+          lastSeq: state.localSeq,
+          updatedAt: Date.now(),
+          hlc: clock.current(),
+        };
+        await backend.put(
+          headPath,
+          sealFile({
+            key: keys.kData,
+            epoch: keys.epoch,
+            domainTag: 'index-head',
+            targetPath: headPath,
+            plaintext: Buffer.from(JSON.stringify(headData), 'utf8'),
+          }),
+        );
+      }
+
+      const st = clock.exportState();
+      state.hlc = { pt: st.pt, lc: st.lc };
+      this.writeState(state);
+
+      const now = Date.now();
+      this.writeConfig({ ...cfg, lastSyncAt: now, lastError: null });
+
+      const stats: SyncStats = { pulled, pushed, merged, blobsUp, blobsDown, at: now };
+      this.lastStats = stats;
+
+      // Broadcast granular UI refreshes for any updated stores
+      if (touchedTypes.has('Chat') || touchedTypes.has('Message')) {
+        this.broadcast({ e: 'chat.list.updated' });
+      }
+      if (touchedTypes.has('Project')) this.broadcast({ e: 'project.list.updated' });
+      if (
+        touchedTypes.has('Notebook') ||
+        touchedTypes.has('Source') ||
+        touchedTypes.has('Flashcard') ||
+        touchedTypes.has('ConceptMap')
+      ) {
+        this.broadcast({ e: 'notebook.list.updated' });
+      }
+      if (touchedTypes.has('MemoryNote')) this.broadcast({ e: 'memory.updated' });
+      if (touchedTypes.has('Skill')) this.broadcast({ e: 'skills.updated' });
+      if (touchedTypes.has('Persona')) {
+        this.broadcast({ e: 'persona.updated', persona: this.personalStore.getPersona() });
+      }
+      if (touchedTypes.has('LibraryFile')) this.broadcast({ e: 'library.updated' });
+
+      this.broadcast({ e: 'sync.status', status: this.status() });
+      return stats;
+    } catch (err: any) {
+      const msg = String(err?.message || 'Sync failed');
+      this.log(`sync error: ${msg}`);
+      const latestCfg = this.readConfig();
+      if (latestCfg) {
+        this.writeConfig({ ...latestCfg, lastError: msg });
+      }
+      this.broadcast({ e: 'sync.status', status: this.status() });
+      throw err;
+    }
+  }
+}

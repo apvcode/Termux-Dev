@@ -11,6 +11,7 @@ import { ChatStore } from './chat-store.js';
 import { NotebookAI } from './notebook-ai.js';
 import { NotebookStore } from './notebook-store.js';
 import { PersonalStore } from './personal-store.js';
+import { SyncEngine } from '../sync/engine.js';
 import { plainLine } from '../core/plain-text.js';
 import { installCapabilities } from '../core/capabilities.js';
 import { customProviders } from '../core/custom-providers.js';
@@ -61,6 +62,7 @@ export class CoreServer {
   readonly notebookStore: NotebookStore;
   readonly notebookAI: NotebookAI;
   readonly personalStore: PersonalStore;
+  readonly syncEngine: SyncEngine;
   readonly chatEngine: ChatEngine;
 
   private requestedPort: number;
@@ -110,6 +112,14 @@ export class CoreServer {
       providerFactory: opts.chatProviderFactory,
     });
     this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
+    this.syncEngine = new SyncEngine({
+      devxDir: this.devxDir,
+      chatStore: this.chatStore,
+      notebookStore: this.notebookStore,
+      personalStore: this.personalStore,
+      broadcast: (ev) => this.host.broadcastLocal(ev),
+      log: this.log,
+    });
     this.chatEngine = new ChatEngine({
       store: this.chatStore,
       notebookStore: this.notebookStore,
@@ -136,7 +146,7 @@ export class CoreServer {
       managedBy: this.managedBy,
       devxVersion: DEVX_VERSION,
       hostId: this.host.hostId,
-      capabilities: ['agent', 'chat', 'remote'],
+      capabilities: ['agent', 'chat', 'remote', 'sync'],
     };
   }
 
@@ -193,6 +203,7 @@ export class CoreServer {
         this.pendingConfirm = null;
       }
       this.chatEngine.stopAll();
+      this.syncEngine.stop();
       for (const ws of [...this.sockets]) {
         try { ws.close(1001, 'Server stopping'); } catch {}
       }
@@ -991,6 +1002,47 @@ export class CoreServer {
         const deleted = this.personalStore.deleteLibraryFile(String(params?.id ?? ''));
         if (deleted) this.host.broadcastLocal({ e: 'library.updated' });
         return { handled: true, result: { deleted } };
+      }
+      case 'sync.status': {
+        return { handled: true, result: { status: this.syncEngine.status() } };
+      }
+      case 'sync.configure': {
+        const status = await this.syncEngine.configure({
+          backend: params?.backend,
+          deviceName: typeof params?.deviceName === 'string' ? params.deviceName : undefined,
+          srkBase64: typeof params?.srkBase64 === 'string' ? params.srkBase64 : undefined,
+          passphrase: typeof params?.passphrase === 'string' ? params.passphrase : undefined,
+          autoIntervalMs: typeof params?.autoIntervalMs === 'number' ? params.autoIntervalMs : undefined,
+          enabled: params?.enabled,
+        });
+        return { handled: true, result: { status } };
+      }
+      case 'sync.test': {
+        const res = await this.syncEngine.testConnection(params?.backend);
+        return { handled: true, result: res };
+      }
+      case 'sync.now': {
+        const stats = await this.syncEngine.syncNow();
+        return { handled: true, result: { stats, status: this.syncEngine.status() } };
+      }
+      case 'sync.pair.export': {
+        const pairing = this.syncEngine.exportPairing({
+          includeCredentials: params?.includeCredentials === true,
+        });
+        return { handled: true, result: pairing };
+      }
+      case 'sync.pair.import': {
+        const res = await this.syncEngine.importPairing({
+          code: String(params?.code ?? ''),
+          folderPath: typeof params?.folderPath === 'string' ? params.folderPath : undefined,
+          webdavPassword: typeof params?.webdavPassword === 'string' ? params.webdavPassword : undefined,
+          deviceName: typeof params?.deviceName === 'string' ? params.deviceName : undefined,
+        });
+        return { handled: true, result: res };
+      }
+      case 'sync.disable': {
+        const status = this.syncEngine.disable(params?.clearConfig === true);
+        return { handled: true, result: { status } };
       }
       default:
         return { handled: false };

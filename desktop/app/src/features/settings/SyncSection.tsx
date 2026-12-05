@@ -1,0 +1,464 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  IconCheck,
+  IconCloud,
+  IconCopy,
+  IconFolder,
+  IconKey,
+  IconLink,
+  IconQrcode,
+  IconRefresh,
+  IconTrash,
+} from '@tabler/icons-react';
+import { DesktopCoreClient } from '../../api/coreClient';
+
+interface SyncStats {
+  pulled: number;
+  pushed: number;
+  merged: number;
+  blobsUp: number;
+  blobsDown: number;
+  at: number;
+}
+
+interface SyncStatus {
+  configured: boolean;
+  enabled: boolean;
+  deviceId: string | null;
+  deviceName: string;
+  vaultId: string | null;
+  epoch: number;
+  autoIntervalMs: number;
+  backend:
+    | { type: 'folder'; path: string }
+    | { type: 'webdav'; url: string; user: string; hasPassword: boolean }
+    | null;
+  syncing: boolean;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  lastStats: SyncStats | null;
+}
+
+export function SyncSection({
+  client,
+  connected,
+}: {
+  client: DesktopCoreClient | null;
+  connected: boolean;
+}) {
+  const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [backendType, setBackendType] = useState<'folder' | 'webdav'>('folder');
+  const [folderPath, setFolderPath] = useState('');
+  const [davUrl, setDavUrl] = useState('');
+  const [davUser, setDavUser] = useState('');
+  const [davPass, setDavPass] = useState('');
+  const [deviceName, setDeviceName] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const [pairingExport, setPairingExport] = useState<{
+    code: string;
+    sas: string;
+    vaultId: string;
+  } | null>(null);
+  const [includeCreds, setIncludeCreds] = useState(false);
+  const [copiedPair, setCopiedPair] = useState(false);
+
+  const [importCode, setImportCode] = useState('');
+  const [importFolder, setImportFolder] = useState('');
+  const [importDavPass, setImportDavPass] = useState('');
+
+  const loadStatus = useCallback(async () => {
+    if (!client || !connected) return;
+    try {
+      const res = await client.call<{ status: SyncStatus }>('sync.status');
+      if (res?.status) {
+        setStatus(res.status);
+        setDeviceName(res.status.deviceName || '');
+        if (res.status.backend?.type === 'folder') {
+          setBackendType('folder');
+          setFolderPath(res.status.backend.path || '');
+        } else if (res.status.backend?.type === 'webdav') {
+          setBackendType('webdav');
+          setDavUrl(res.status.backend.url || '');
+          setDavUser(res.status.backend.user || '');
+        }
+      }
+    } catch {}
+  }, [client, connected]);
+
+  useEffect(() => {
+    void loadStatus();
+  }, [loadStatus]);
+
+  const buildBackendPayload = () => {
+    if (backendType === 'folder') {
+      return { type: 'folder' as const, path: folderPath.trim() };
+    }
+    return {
+      type: 'webdav' as const,
+      url: davUrl.trim(),
+      user: davUser.trim() || undefined,
+      password: davPass || undefined,
+    };
+  };
+
+  const testBackend = async () => {
+    if (!client) return;
+    setBusy(true);
+    setNotice(null);
+    setErr(null);
+    try {
+      const res = await client.call<{ ok: boolean; detail?: string }>('sync.test', {
+        backend: buildBackendPayload(),
+      });
+      if (res.ok) setNotice(`Подключение успешно (${res.detail || 'OK'})`);
+      else setErr(res.detail || 'Проверка не пройдена');
+    } catch (error: any) {
+      setErr(error?.message || 'Ошибка проверки подключения');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveAndEnable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!client) return;
+    setBusy(true);
+    setNotice(null);
+    setErr(null);
+    try {
+      const res = await client.call<{ status: SyncStatus }>('sync.configure', {
+        backend: buildBackendPayload(),
+        deviceName: deviceName.trim() || undefined,
+        passphrase: passphrase || undefined,
+        enabled: true,
+      });
+      setStatus(res.status);
+      setNotice('Хранилище синхронизации настроено (E2EE DXS1).');
+      const synced = await client.call<{ stats: SyncStats; status: SyncStatus }>('sync.now', {}, 60_000);
+      setStatus(synced.status);
+      setNotice(
+        `Синхронизация завершена: получено ${synced.stats.pulled}, отправлено ${synced.stats.pushed}.`,
+      );
+    } catch (error: any) {
+      setErr(error?.message || 'Не удалось настроить синхронизацию');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runSyncNow = async () => {
+    if (!client) return;
+    setBusy(true);
+    setNotice(null);
+    setErr(null);
+    try {
+      const res = await client.call<{ stats: SyncStats; status: SyncStatus }>('sync.now', {}, 60_000);
+      setStatus(res.status);
+      setNotice(
+        `Готово: получено ${res.stats.pulled}, отправлено ${res.stats.pushed}, объединено ${res.stats.merged}.`,
+      );
+    } catch (error: any) {
+      setErr(error?.message || 'Ошибка синхронизации');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const generatePairing = async () => {
+    if (!client) return;
+    setErr(null);
+    try {
+      const res = await client.call<{ code: string; sas: string; vaultId: string }>(
+        'sync.pair.export',
+        { includeCredentials: includeCreds },
+      );
+      setPairingExport(res);
+    } catch (error: any) {
+      setErr(error?.message || 'Не удалось создать код спаривания');
+    }
+  };
+
+  const acceptPairing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!client || !importCode.trim()) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const res = await client.call<{ status: SyncStatus; stats: SyncStats }>(
+        'sync.pair.import',
+        {
+          code: importCode.trim(),
+          folderPath: importFolder.trim() || undefined,
+          webdavPassword: importDavPass || undefined,
+          deviceName: deviceName.trim() || undefined,
+        },
+        60_000,
+      );
+      setStatus(res.status);
+      setImportCode('');
+      setNotice(
+        `Устройство подключено! Получено записей: ${res.stats.pulled}, блобов: ${res.stats.blobsDown}.`,
+      );
+    } catch (error: any) {
+      setErr(error?.message || 'Не удалось подключиться по коду');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disableSync = async () => {
+    if (!client) return;
+    try {
+      const res = await client.call<{ status: SyncStatus }>('sync.disable', { clearConfig: false });
+      setStatus(res.status);
+      setNotice('Автосинхронизация выключена.');
+    } catch {}
+  };
+
+  return (
+    <div className="devx-personal-stack">
+      <div className="devx-android-section-label">Сквозная синхронизация v1 (E2EE)</div>
+
+      <div className="devx-android-group">
+        <div className="devx-android-static-row devx-memory-row">
+          <div>
+            <div className="devx-android-row-title">
+              {status?.configured
+                ? status.enabled
+                  ? 'Синхронизация активна'
+                  : 'Синхронизация на паузе'
+                : 'Хранилище не настроено'}
+            </div>
+            <div className="devx-session-meta">
+              {status?.vaultId ? `Vault: ${status.vaultId.slice(0, 12)}… · Эпоха ${status.epoch}` : 'Без своего сервера: WebDAV или локальная папка (Syncthing)'}
+              {status?.lastSyncAt
+                ? ` · Последний синк: ${new Date(status.lastSyncAt).toLocaleTimeString()}`
+                : ''}
+            </div>
+            {status?.lastError && <div className="devx-inline-error">{status.lastError}</div>}
+          </div>
+
+          <div className="devx-nb-actions-row">
+            {status?.configured && (
+              <>
+                <button
+                  type="button"
+                  className="devx-btn-primary"
+                  disabled={!connected || busy || status.syncing}
+                  onClick={() => void runSyncNow()}
+                >
+                  <IconRefresh size={14} />
+                  <span>{busy || status.syncing ? 'Синк…' : 'Синхронизировать'}</span>
+                </button>
+                {status.enabled && (
+                  <button
+                    type="button"
+                    className="devx-ghost-pill"
+                    onClick={() => void disableSync()}
+                    title="Приостановить"
+                  >
+                    <IconTrash size={14} />
+                    <span>Пауза</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <form className="devx-android-group devx-skill-form" onSubmit={(e) => void saveAndEnable(e)}>
+        <div className="devx-nb-actions-row">
+          <button
+            type="button"
+            className={`devx-chip-toggle ${backendType === 'folder' ? 'active' : ''}`}
+            onClick={() => setBackendType('folder')}
+          >
+            <IconFolder size={14} />
+            <span>Локальная папка / Syncthing</span>
+          </button>
+          <button
+            type="button"
+            className={`devx-chip-toggle ${backendType === 'webdav' ? 'active' : ''}`}
+            onClick={() => setBackendType('webdav')}
+          >
+            <IconCloud size={14} />
+            <span>WebDAV / Nextcloud</span>
+          </button>
+        </div>
+
+        <input
+          type="text"
+          className="devx-input"
+          placeholder="Имя этого ПК (для журнала устройств)"
+          value={deviceName}
+          onChange={(e) => setDeviceName(e.target.value)}
+        />
+
+        {backendType === 'folder' ? (
+          <input
+            type="text"
+            className="devx-input"
+            placeholder="/home/user/Sync/DevXVault"
+            value={folderPath}
+            onChange={(e) => setFolderPath(e.target.value)}
+          />
+        ) : (
+          <>
+            <input
+              type="url"
+              className="devx-input"
+              placeholder="https://cloud.example.com/remote.php/dav/files/user/DevX"
+              value={davUrl}
+              onChange={(e) => setDavUrl(e.target.value)}
+            />
+            <div className="devx-nb-card-inputs">
+              <input
+                type="text"
+                className="devx-input"
+                placeholder="Логин"
+                value={davUser}
+                onChange={(e) => setDavUser(e.target.value)}
+              />
+              <input
+                type="password"
+                className="devx-input"
+                placeholder={
+                  status?.backend?.type === 'webdav' && status.backend.hasPassword
+                    ? '•••••••• (сохранён)'
+                    : 'Пароль / App Password'
+                }
+                value={davPass}
+                onChange={(e) => setDavPass(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        <input
+          type="password"
+          className="devx-input"
+          placeholder="Пароль восстановления Recovery Passphrase (необязательно)"
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+        />
+
+        <div className="devx-nb-form-foot">
+          <button
+            type="button"
+            className="devx-ghost-pill"
+            disabled={!connected || busy}
+            onClick={() => void testBackend()}
+          >
+            Проверить
+          </button>
+          <button type="submit" className="devx-btn-primary" disabled={!connected || busy}>
+            Сохранить и включить
+          </button>
+        </div>
+      </form>
+
+      <div className="devx-android-section-label">Спаривание устройств (Код + 6 цифр SAS)</div>
+
+      <div className="devx-android-group devx-skill-form">
+        <div className="devx-nb-cards-bar">
+          <div className="devx-session-meta">
+            Подключите телефон или другой ПК с тем же корневым ключом (SRK).
+          </div>
+          <div className="devx-nb-actions-row">
+            <label className="devx-nb-switch">
+              <input
+                type="checkbox"
+                checked={includeCreds}
+                onChange={(e) => setIncludeCreds(e.target.checked)}
+              />
+              <span>Включить пароль WebDAV</span>
+            </label>
+            <button
+              type="button"
+              className="devx-ghost-pill"
+              disabled={!status?.configured}
+              onClick={() => void generatePairing()}
+            >
+              <IconQrcode size={15} />
+              <span>Создать код спаривания</span>
+            </button>
+          </div>
+        </div>
+
+        {pairingExport && (
+          <div className="devx-pair-box">
+            <div className="devx-sas-row">
+              <IconKey size={16} />
+              <span>Код сверки SAS:</span>
+              <strong className="devx-sas-digits">{pairingExport.sas}</strong>
+            </div>
+            <div className="devx-pair-code-row">
+              <code className="devx-pair-code">{pairingExport.code}</code>
+              <button
+                type="button"
+                className="devx-ghost-pill"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(pairingExport.code);
+                  setCopiedPair(true);
+                  window.setTimeout(() => setCopiedPair(false), 1500);
+                }}
+              >
+                {copiedPair ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                <span>{copiedPair ? 'Скопировано' : 'Копировать'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="devx-android-divider" />
+
+        <form className="devx-personal-stack" onSubmit={(e) => void acceptPairing(e)}>
+          <div className="devx-android-row-title">Подключиться к существующему vault</div>
+          <input
+            type="text"
+            className="devx-input"
+            placeholder="Вставьте devx-sync1:..."
+            value={importCode}
+            onChange={(e) => setImportCode(e.target.value)}
+          />
+          <div className="devx-nb-card-inputs">
+            <input
+              type="text"
+              className="devx-input"
+              placeholder="Локальная папка (если синхронизация через папку)"
+              value={importFolder}
+              onChange={(e) => setImportFolder(e.target.value)}
+            />
+            <input
+              type="password"
+              className="devx-input"
+              placeholder="Пароль WebDAV (если не включён в код)"
+              value={importDavPass}
+              onChange={(e) => setImportDavPass(e.target.value)}
+            />
+          </div>
+          <div className="devx-nb-form-foot">
+            <button
+              type="submit"
+              className="devx-btn-primary"
+              disabled={!connected || busy || !importCode.trim()}
+            >
+              <IconLink size={14} />
+              <span>Подключить и синхронизировать</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {notice && <div className="devx-feed-notice">{notice}</div>}
+      {err && <div className="devx-inline-error">{err}</div>}
+    </div>
+  );
+}
