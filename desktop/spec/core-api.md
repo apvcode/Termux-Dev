@@ -865,6 +865,7 @@ export interface Settings {
   - `confirm-request` (`{ e: 'confirm-request', id, kind, title, lines, from }`) и `confirm-done` (`{ e: 'confirm-done', id, ok }`) — перенесены из `control.ts` в основной WS-протокол для `desktop` и `cli`.
   - `sync.pairRequest` (`{ e: 'sync.pairRequest', did, name, sas, via }`).
   - `serve.stopping` (`{ e: 'serve.stopping', reason }`).
+  - `provider.changed` (`{ e: 'provider.changed', id, by: deviceId, fields }`) — уведомление Desktop UI при автоматическом применении изменений `Provider` по каналу синхронизации с телефона.
   - `chat.created` / `chat.updated` / `chat.deleted`, `project.updated` / `project.deleted`, `notebook.updated` / `notebook.deleted`, `notebook.source.status`, `memory.updated`, `skill.updated` / `skill.deleted`, `persona.updated`, `library.deleted`, `settings.updated`.
 
 ---

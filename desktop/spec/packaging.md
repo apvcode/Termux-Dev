@@ -169,8 +169,8 @@ sudo apt-get install -y \
 **Критическая проблема общего репозитория:**
 В `apvcode/Termux-Dev` уже публикуются релизы CLI с тегами `v2.x.x`. Если в `tauri.conf.json` указать стандартный URL GitHub `https://github.com/apvcode/Termux-Dev/releases/latest/download/latest.json`, то **любой новый CLI-релиз `v2.1.6` переключит GitHub-указатель `/releases/latest` на себя**, где нет `latest.json`, и автообновление Desktop сломается.
 
-**Решение:**
-- Публиковать релиз Desktop как GitHub Release под тегом `desktop-vX.Y.Z`, но при каждом релизе Desktop **дополнительно обновлять фиксированный служебный тег/релиз `desktop-latest`** (либо загружать единый `latest.json` в релиз `desktop-latest` с прямыми URL на ассеты в `desktop-vX.Y.Z`, либо хостить `latest.json` на GitHub Pages ветки `gh-pages`).
+**Выбранное решение:**
+- Публиковать релиз Desktop как GitHub Release под тегом `desktop-vX.Y.Z`, и при каждом релизе Desktop **обновлять фиксированный служебный релиз `desktop-latest`** в `apvcode/Termux-Dev`, загружая в него единый `latest.json` с прямыми URL на ассеты в `desktop-vX.Y.Z` (варианты с `gh-pages` и отдельным репозиторием-витриной отклонены как избыточные).
 - В `desktop/src-tauri/tauri.conf.json`:
   ```json
   {
@@ -292,9 +292,7 @@ package() {
    - Примечание: установка через CLI (`devx app install` с `fetch` в Node.js) не добавляет Zone.Identifier (MotW), в отличие от скачивания через браузер, поэтому пользователь, ставящий приложение через `devx app install`, не сталкивается с блокировкой браузерного MotW на самом установщике (хотя Windows Defender SmartScreen при первом запуске неизвестного `.exe` всё равно может проверять репутацию бинарника).
    - **Важный плюс Portable `node.exe`:** сам sidecar-рантайм `node.exe` уже подписан OpenJS Foundation, поэтому внутренние вызовы sidecar не вызовут подозрений у SmartScreen/AV.
 2. **Этап 8 (релизная полировка — внедрение подписи кода):**
-   - Локальные `.pfx`-сертификаты с exportable-ключом больше не выдаются стандартными УЦ (требуется HSM / облачная подпись). Актуальные варианты для Tauri:
-     - **SignPath Foundation** (*рекомендуется для open-source, у `devx` лицензия MIT*): бесплатная облачная HSM-подпись для OSS-проектов через GitHub Actions (`signpath/github-action-submit-signing-request`). Минус: в UAC отображается издатель *SignPath Foundation*.
-     - **Azure Trusted Signing** (ранее Artifact Signing): низкая подписка (~$9.99/мес), показывает имя собственной организации/разработчика, простая интеграция через `azure/trusted-signing-action` или `signCommand` в `tauri.conf.json`. Ограничение: строгая верификация личности/юрлица (для компаний часто требуют от 3 лет истории, для индивидуальных разработчиков доступ зависит от региона).
+   - **Выбранный вариант:** **SignPath Foundation** (бесплатная облачная HSM-подпись для OSS-проектов с лицензией MIT через GitHub Actions `signpath/github-action-submit-signing-request`; в UAC отображается издатель *SignPath Foundation*). Платный *Azure Trusted Signing* на текущем этапе отклонён.
    - **Обязательное правило пайплайна подписи:** собирать без бандла (`tauri build --no-bundle`), подписывать `devx-desktop.exe` (при необходимости — и внешние бинарники), затем собирать `.msi`/NSIS-установщик и подписывать сам итоговый установщик.
 
 ### 4.2. Linux: Wayland, WebKitGTK, NVIDIA и системные зависимости
