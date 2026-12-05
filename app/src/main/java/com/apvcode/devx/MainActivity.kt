@@ -138,8 +138,12 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         // The app is closed for good: the voice stops with it (a sample or an answer must not go on playing).
         if (isFinishing) com.apvcode.devx.assist.VoiceWarm.speaker(applicationContext).stop()
+        permissionDone?.invoke(false)
         permissionDone = null
-        if (PermissionBridge.owner === this) PermissionBridge.asker = null
+        if (PermissionBridge.owner === this) {
+            PermissionBridge.asker = null
+            PermissionBridge.owner = null
+        }
         // The app is closed (not turned, not sent to the background): nothing of it goes on working.
         if (isFinishing) {
             RemoteLink.disconnect(this)

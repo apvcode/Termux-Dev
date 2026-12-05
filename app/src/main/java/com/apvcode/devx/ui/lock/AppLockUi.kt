@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -236,7 +237,11 @@ fun PinPanel(
         if (celebrate) { glyph.animateTo(openTo, tween(560, easing = FastOutSlowInEasing)); delay(340) } else delay(120)
         onDone()
     }
-    LaunchedEffect(externalSuccess) { if (externalSuccess > 0 && !busy) finish() }
+    var handledExternal by remember { mutableIntStateOf(externalSuccess) }
+    LaunchedEffect(externalSuccess) {
+        if (externalSuccess > handledExternal && !busy) finish()
+        handledExternal = externalSuccess
+    }
     // The keypad stays shut after too many wrong codes; the seconds count down.
     LaunchedEffect(shutFor > 0) { while (shutFor > 0) { delay(1000); shutFor -= 1; if (shutFor > 0) message = resources.getString(R.string.lock_shut, shutFor) } ; if (message != null && shutFor == 0 && tone == Tone.Normal) message = null }
 
@@ -295,12 +300,26 @@ fun PinPanel(
     }
 }
 
+private class BiometricRef(var signal: android.os.CancellationSignal? = null)
+
 /** The fingerprint or the face, if the person turned it on and the phone has it: a function to call, or null. */
 @Composable
 private fun rememberBiometric(title: String, other: String, onOk: () -> Unit): (() -> Unit)? {
     val context = LocalContext.current
     if (!AppLock.biometric || !Biometrics.available(context)) return null
-    return remember(title) { { Biometrics.prompt(context, title, other, onOk, {}); Unit } }
+    val ref = remember { BiometricRef() }
+    DisposableEffect(ref) {
+        onDispose {
+            ref.signal?.cancel()
+            ref.signal = null
+        }
+    }
+    return remember(title, ref) {
+        {
+            ref.signal?.cancel()
+            ref.signal = Biometrics.prompt(context, title, other, onOk, {})
+        }
+    }
 }
 
 // ───────────────────────── the lock of the app ─────────────────────────
@@ -311,6 +330,7 @@ fun AppLockOverlay(ready: Boolean = true) {
     val context = LocalContext.current
     BackHandler(enabled = AppLock.locked && ready) { (context as? Activity)?.moveTaskToBack(true) }
     var signal by remember { mutableIntStateOf(0) }
+    LaunchedEffect(AppLock.locked) { if (!AppLock.locked) signal = 0 }
     val biometric = rememberBiometric(stringResource(R.string.lock_app_title), stringResource(R.string.lock_use_code)) { signal++ }
     LaunchedEffect(AppLock.locked, ready, biometric != null) {
         if (AppLock.locked && ready && biometric != null) { delay(620); biometric() }
@@ -363,6 +383,7 @@ private sealed interface Mode {
     data object Create : Mode
     data object VerifyToDisable : Mode
     data object VerifyToChange : Mode
+    data class VerifyToChangeScope(val target: LockScope) : Mode
     data object Change : Mode
     data object Done : Mode
 }
@@ -383,10 +404,17 @@ fun AppLockScreen(onBack: () -> Unit) {
             label = "applock-page",
         ) { current ->
             when (current) {
-                Mode.Main -> LockSettings(onBack, onTurnOn = { mode = Mode.Create }, onTurnOff = { mode = Mode.VerifyToDisable }, onChange = { mode = Mode.VerifyToChange })
+                Mode.Main -> LockSettings(
+                    onBack,
+                    onTurnOn = { mode = Mode.Create },
+                    onTurnOff = { mode = Mode.VerifyToDisable },
+                    onChange = { mode = Mode.VerifyToChange },
+                    onScope = { target -> if (target != AppLock.scope) mode = Mode.VerifyToChangeScope(target) },
+                )
                 Mode.Create, Mode.Change -> CreateCode(changing = current == Mode.Change, onCancel = { mode = Mode.Main }, onDone = { mode = if (current == Mode.Create) Mode.Done else Mode.Main })
                 Mode.VerifyToDisable -> VerifyPage(stringResource(R.string.lock_enter_to_off), onCancel = { mode = Mode.Main }, onDone = { AppLock.disable(); mode = Mode.Main })
                 Mode.VerifyToChange -> VerifyPage(stringResource(R.string.lock_enter_to_change), onCancel = { mode = Mode.Main }, onDone = { mode = Mode.Change })
+                is Mode.VerifyToChangeScope -> VerifyPage(stringResource(R.string.lock_enter_code), onCancel = { mode = Mode.Main }, onDone = { AppLock.chooseScope(current.target); mode = Mode.Main })
                 Mode.Done -> LockEnabled { mode = Mode.Main }
             }
         }
@@ -455,7 +483,7 @@ private fun LockEnabled(onBack: () -> Unit) {
 }
 
 @Composable
-private fun LockSettings(onBack: () -> Unit, onTurnOn: () -> Unit, onTurnOff: () -> Unit, onChange: () -> Unit) {
+private fun LockSettings(onBack: () -> Unit, onTurnOn: () -> Unit, onTurnOff: () -> Unit, onChange: () -> Unit, onScope: (LockScope) -> Unit) {
     val context = LocalContext.current
     var timeoutDialog by remember { mutableStateOf(false) }
     val breathe by rememberInfiniteTransition(label = "breathe").animateFloat(0f, 1f, infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breathe")
@@ -476,7 +504,7 @@ private fun LockSettings(onBack: () -> Unit, onTurnOn: () -> Unit, onTurnOff: ()
             AnimatedVisibility(AppLock.enabled, enter = fadeIn(tween(260)) + scaleIn(spring(dampingRatio = 0.8f, stiffness = 300f), initialScale = 0.96f), exit = fadeOut(tween(160))) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.lock_scope_title), style = DevxType.Section, color = DevxColors.TextSecondary, modifier = Modifier.padding(start = 6.dp))
-                    ScopePicker()
+                    ScopePicker(onScope)
                     Text(
                         stringResource(when (AppLock.scope) { LockScope.Chats -> R.string.lock_scope_chats_hint; LockScope.App -> R.string.lock_scope_app_hint; LockScope.Both -> R.string.lock_scope_both_hint }),
                         style = DevxType.Caption, color = DevxColors.TextSecondary, modifier = Modifier.padding(horizontal = 8.dp).animateContentSize(),
@@ -513,7 +541,7 @@ private fun LockSettings(onBack: () -> Unit, onTurnOn: () -> Unit, onTurnOff: ()
 
 /** Three choices in one pill with a thumb that slides to the chosen one: only chats, the app at the door, or both. */
 @Composable
-private fun ScopePicker() {
+private fun ScopePicker(onSelect: (LockScope) -> Unit) {
     val options = listOf(LockScope.Chats to R.string.lock_scope_chats, LockScope.App to R.string.lock_scope_app, LockScope.Both to R.string.lock_scope_both)
     val selected = options.indexOfFirst { it.first == AppLock.scope }.coerceAtLeast(0)
     BoxWithConstraints(Modifier.fillMaxWidth().clip(CircleShape).background(DevxColors.Card).padding(4.dp)) {
@@ -523,7 +551,7 @@ private fun ScopePicker() {
         Row {
             options.forEachIndexed { i, (value, label) ->
                 val ink by animateColorAsState(if (i == selected) DevxColors.OnAccent else DevxColors.TextSecondary, tween(200), label = "scope-ink")
-                Box(Modifier.size(width = w, height = 44.dp).clip(CircleShape).pressable(scaleTo = 0.96f, haptic = false) { AppLock.chooseScope(value) }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = w, height = 44.dp).clip(CircleShape).pressable(scaleTo = 0.96f, haptic = false) { onSelect(value) }, contentAlignment = Alignment.Center) {
                     Text(stringResource(label), style = DevxType.Body.copy(fontSize = 14.sp), color = ink, maxLines = 1, textAlign = TextAlign.Center)
                 }
             }

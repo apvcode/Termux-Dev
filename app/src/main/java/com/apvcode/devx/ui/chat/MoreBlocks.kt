@@ -61,6 +61,7 @@ import coil3.compose.AsyncImage
 import com.apvcode.devx.R
 import com.apvcode.devx.data.AppStores
 import com.apvcode.devx.data.StoreApp
+import com.apvcode.devx.data.readUpTo
 import com.apvcode.devx.model.Block
 import com.apvcode.devx.ui.components.pressable
 import com.apvcode.devx.ui.theme.DevxColors
@@ -155,8 +156,12 @@ fun WeatherBlock(json: String, modifier: Modifier = Modifier) {
         if (o == null) { failed = true; return@LaunchedEffect }
         val now = o.optJSONObject("now")
         if (now != null) {
+            val temp = now.optDouble("temp").takeIf { it.isFinite() }?.roundToInt()
+            if (temp == null) { failed = true; return@LaunchedEffect }
+            val feels = if (now.has("feels")) now.optDouble("feels").takeIf { it.isFinite() }?.roundToInt() else null
+            val wind = if (now.has("wind")) now.optDouble("wind").takeIf { it.isFinite() }?.roundToInt() else null
             val days = o.optJSONArray("days")?.let { a -> (0 until minOf(a.length(), 7)).mapNotNull { a.optJSONObject(it) }.map { d -> Day(d.optString("label"), if (d.has("min")) d.optInt("min") else null, if (d.has("max")) d.optInt("max") else null, d.optInt("code", -1), if (d.has("rain")) d.optInt("rain") else null) } }.orEmpty()
-            forecast = Forecast(o.str("place"), now.optDouble("temp").roundToInt(), if (now.has("feels")) now.optDouble("feels").roundToInt() else null, now.optInt("code", -1), if (now.has("wind")) now.optDouble("wind").roundToInt() else null, days)
+            forecast = Forecast(o.str("place"), temp, feels, now.optInt("code", -1), wind, days)
         } else if (o.has("lat") && o.has("lon")) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -463,7 +468,7 @@ fun LinkBlock(json: String, modifier: Modifier = Modifier) {
             runCatching {
                 web.newCall(Request.Builder().url(url).header("User-Agent", UA).header("Accept", "text/html").build()).execute().use { r ->
                     if (!r.isSuccessful || r.header("Content-Type")?.contains("html", true) == false) return@use null
-                    val html = r.body?.byteStream()?.readNBytes(400_000)?.toString(Charsets.UTF_8).orEmpty()
+                    val html = r.body?.byteStream()?.readUpTo(400_000)?.toString(Charsets.UTF_8).orEmpty()
                     val doc = Jsoup.parse(html, url)
                     fun meta(vararg names: String) = names.firstNotNullOfOrNull { n -> doc.selectFirst("meta[property=$n], meta[name=$n]")?.attr("content")?.takeIf { it.isNotBlank() } }
                     Preview(meta("og:title", "twitter:title") ?: doc.title(), (meta("og:description", "description", "twitter:description") ?: "").take(220), meta("og:image", "twitter:image")?.let { doc.select("meta[property=og:image]").firstOrNull()?.absUrl("content")?.takeIf { u -> u.startsWith("https://") } ?: it.takeIf { u -> u.startsWith("https://") } }, Uri.parse(url).host.orEmpty())
@@ -491,10 +496,10 @@ fun LinkBlock(json: String, modifier: Modifier = Modifier) {
 
 // ───────────────────────── mermaid ─────────────────────────
 
+@Volatile
 private var mermaidScript: String? = null
 
-private fun mermaidPage(context: Context, code: String): String {
-    val script = mermaidScript ?: context.assets.open("mermaid.min.js").bufferedReader().use { it.readText() }.also { mermaidScript = it }
+private fun mermaidPage(script: String, code: String): String {
     val escaped = JSONObject.quote(code)
     return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; font-src data:\">" +
@@ -511,29 +516,46 @@ private fun mermaidPage(context: Context, code: String): String {
 @Composable
 fun MermaidBlock(code: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var heightDp by remember(code) { mutableStateOf(220) }
-    var failed by remember(code) { mutableStateOf(false) }
+    var script by remember { mutableStateOf(mermaidScript) }
+    var heightDp by remember { mutableStateOf(220) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (script == null) {
+            script = withContext(Dispatchers.IO) {
+                runCatching {
+                    mermaidScript ?: context.assets.open("mermaid.min.js").bufferedReader().use { it.readText() }.also { mermaidScript = it }
+                }.getOrNull()
+            }
+        }
+    }
+    LaunchedEffect(code) {
+        heightDp = 220
+        failed = false
+    }
     if (failed) { CodeView("mermaid", code, modifier); return }
-    Box(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF101010)).border(1.dp, DevxColors.Outline, RoundedCornerShape(20.dp))) {
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = false
-                    settings.apply { javaScriptEnabled = true; domStorageEnabled = false; allowFileAccess = false; allowContentAccess = false; blockNetworkLoads = true }
-                    addJavascriptInterface(object {
-                        @JavascriptInterface fun height(px: Int) { post { heightDp = (px / ctx.resources.displayMetrics.density).toInt().coerceIn(80, 900) + 8 } }
-                        @JavascriptInterface fun failed() { post { failed = true } }
-                    }, "DevxBridge")
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) = true
+    val loadedScript = script
+    Box(modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color(0xFF101010)).border(1.dp, DevxColors.Outline, RoundedCornerShape(20.dp)).height(heightDp.dp)) {
+        if (loadedScript != null) {
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        isVerticalScrollBarEnabled = false; isHorizontalScrollBarEnabled = false
+                        settings.apply { javaScriptEnabled = true; domStorageEnabled = false; allowFileAccess = false; allowContentAccess = false; blockNetworkLoads = true }
+                        addJavascriptInterface(object {
+                            @JavascriptInterface fun height(px: Int) { post { heightDp = (px / ctx.resources.displayMetrics.density).toInt().coerceIn(80, 900) + 8 } }
+                            @JavascriptInterface fun failed() { post { failed = true } }
+                        }, "DevxBridge")
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) = true
+                        }
                     }
-                }
-            },
-            update = { web -> if (web.tag != code) { web.tag = code; web.loadDataWithBaseURL("about:blank", mermaidPage(context, code), "text/html", "utf-8", null) } },
-            onRelease = { it.stopLoading(); it.removeJavascriptInterface("DevxBridge"); it.destroy() },
-            modifier = Modifier.fillMaxWidth().height(heightDp.dp),
-        )
+                },
+                update = { web -> if (web.tag != code) { web.tag = code; web.loadDataWithBaseURL("about:blank", mermaidPage(loadedScript, code), "text/html", "utf-8", null) } },
+                onRelease = { it.stopLoading(); it.removeJavascriptInterface("DevxBridge"); it.destroy() },
+                modifier = Modifier.fillMaxWidth().height(heightDp.dp),
+            )
+        }
     }
 }
 

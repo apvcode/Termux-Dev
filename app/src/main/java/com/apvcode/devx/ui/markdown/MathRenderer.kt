@@ -46,7 +46,7 @@ object MathRenderer {
         val drawable = JLatexMathDrawable.builder(latex).textSize(sizePx).color(colorArgb).padding(0).build()
         val w = drawable.intrinsicWidth
         val h = drawable.intrinsicHeight
-        if (w <= 0 || h <= 0) {
+        if (w <= 0 || h <= 0 || w > MAX_DIM || h > MAX_DIM || w.toLong() * h > MAX_PIXELS) {
             null
         } else {
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -59,5 +59,10 @@ object MathRenderer {
         null
     } catch (e: LinkageError) {
         null
+    } catch (e: OutOfMemoryError) {
+        null
     }
+
+    private const val MAX_DIM = 4096
+    private const val MAX_PIXELS = 8_000_000L
 }

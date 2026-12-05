@@ -40,26 +40,34 @@ object MemoryRefresh {
         }
     }
 
-    fun run(context: Context) {
+    fun run(context: Context, onInitialStepDone: (() -> Unit)? = null) {
         val app = context.applicationContext
-        // The twice-a-day wake-up also takes the weekly copy when it is due.
-        Thread { runCatching { AutoBackup.runIfDue(app) } }.start()
-        if (!Prefs.memory) return
-        GenerationService.start(app)
         scope.launch {
-            val user = "memory-${System.nanoTime()}"
-            val vm = SharedChat.acquire(app as? Application ?: app.applicationContext as Application, user)
+            val backupJob = launch(Dispatchers.IO) { runCatching { AutoBackup.runIfDue(app) } }
             try {
-                withTimeoutOrNull(60_000) { androidx.compose.runtime.snapshotFlow { vm.loaded }.first { it } } ?: return@launch
-                vm.refreshStaleSummaries()
-                // Until they are written (a few minutes at most).
-                withTimeoutOrNull(4 * 60_000L) {
-                    delay(1_500)
-                    while (vm.summarizingAny) delay(500)
+                if (!Prefs.memory) {
+                    withTimeoutOrNull(8_000L) { backupJob.join() }
+                    return@launch
+                }
+                GenerationService.start(app)
+                val user = "memory-${System.nanoTime()}"
+                val vm = SharedChat.acquire(app as? Application ?: app.applicationContext as Application, user)
+                try {
+                    withTimeoutOrNull(60_000) { androidx.compose.runtime.snapshotFlow { vm.loaded }.first { it } } ?: return@launch
+                    vm.refreshStaleSummaries()
+                    withTimeoutOrNull(8_000L) { backupJob.join() }
+                    onInitialStepDone?.invoke()
+                    // Until they are written (a few minutes at most).
+                    withTimeoutOrNull(4 * 60_000L) {
+                        delay(1_500)
+                        while (vm.summarizingAny) delay(500)
+                    }
+                } finally {
+                    SharedChat.release(user)
+                    if (SharedChat.idle && !vm.busy) GenerationService.stop(app)
                 }
             } finally {
-                SharedChat.release(user)
-                if (SharedChat.idle && !vm.busy) GenerationService.stop(app)
+                onInitialStepDone?.invoke()
             }
         }
     }
@@ -71,7 +79,16 @@ class MemoryRefreshReceiver : BroadcastReceiver() {
         Prefs.init(app)
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> MemoryRefresh.schedule(app)
-            else -> MemoryRefresh.run(app)
+            else -> {
+                val pending = goAsync()
+                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                fun done() {
+                    if (finished.compareAndSet(false, true)) runCatching { pending.finish() }
+                }
+                MemoryRefresh.run(app) { done() }
+                // Never hold goAsync() past 8.5s to avoid BroadcastReceiver ANR on Android.
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ done() }, 8_500L)
+            }
         }
     }
 }

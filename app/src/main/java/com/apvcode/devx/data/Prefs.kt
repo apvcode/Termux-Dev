@@ -141,6 +141,15 @@ object Prefs {
     var summaryModel by mutableStateOf<ModelRef?>(null)
         private set
 
+    var notifApprovals by mutableStateOf(true)
+        private set
+    var notifQuestions by mutableStateOf(true)
+        private set
+    var notifDone by mutableStateOf(true)
+        private set
+    var notifFailed by mutableStateOf(true)
+        private set
+
     fun init(context: Context) {
         if (store != null) return
         val p = context.applicationContext.getSharedPreferences(PrefFiles.APP, Context.MODE_PRIVATE)
@@ -191,6 +200,10 @@ object Prefs {
         val provider = p.getString("summaryProvider", null)
         val model = p.getString("summaryModel", null)
         summaryModel = if (provider != null && model != null) ModelRef(provider, model) else null
+        notifApprovals = p.getBoolean("notifApprovals", true)
+        notifQuestions = p.getBoolean("notifQuestions", true)
+        notifDone = p.getBoolean("notifDone", true)
+        notifFailed = p.getBoolean("notifFailed", true)
     }
 
     fun saveSummaryModel(ref: ModelRef?) {
@@ -393,4 +406,9 @@ object Prefs {
         language = value
         store?.edit()?.putString("language", value.name)?.commit()
     }
+
+    fun saveNotifApprovals(on: Boolean) { notifApprovals = on; store?.edit()?.putBoolean("notifApprovals", on)?.apply() }
+    fun saveNotifQuestions(on: Boolean) { notifQuestions = on; store?.edit()?.putBoolean("notifQuestions", on)?.apply() }
+    fun saveNotifDone(on: Boolean) { notifDone = on; store?.edit()?.putBoolean("notifDone", on)?.apply() }
+    fun saveNotifFailed(on: Boolean) { notifFailed = on; store?.edit()?.putBoolean("notifFailed", on)?.apply() }
 }

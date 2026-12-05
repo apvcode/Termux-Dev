@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 
 /** The assistant's way to make, list, change, run and delete scheduled tasks ("every morning send me the news about AI"). */
 class TaskTools(private val context: Context) {
@@ -75,8 +76,9 @@ class TaskTools(private val context: Context) {
     }
 
     private fun describe(t: ScheduledTask): String {
+        val time = String.format(Locale.US, "%02d:%02d", t.hour, t.minute)
         val next = if (t.enabled) Tasks.nextRun(t)?.let { " next " + Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDateTime().toString().replace('T', ' ').take(16) } else null
-        return "#${t.id} \"${t.title}\" at %02d:%02d ${Tasks.daysText(t.days)}, model ${t.model?.model ?: "default"}, ${if (t.enabled) "on" else "off"}${next ?: ""}".format()
+        return "#${t.id} \"${t.title}\" at $time ${Tasks.daysText(t.days)}, model ${t.model?.model ?: "default"}, ${if (t.enabled) "on" else "off"}${next ?: ""}"
     }
 
     /** A model's name (as the person says it: the id, or the name typed in for a custom model) to the provider and model it belongs to. */

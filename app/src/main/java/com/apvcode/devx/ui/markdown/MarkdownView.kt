@@ -32,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -153,9 +154,10 @@ fun MarkdownText(rawMarkdown: String, modifier: Modifier = Modifier, animate: Bo
                 val start = offsets[i]
                 val end = start + block.revealLength() + FADE_CHARS
                 androidx.compose.runtime.key(i) {
+                    val endState = rememberUpdatedState(end)
                     // A block that has been shown whole stops following the animation: otherwise every paragraph of a long
                     // answer would be drawn again with every frame, and the longer the answer the worse it would lag.
-                    val finished by remember { derivedStateOf { reveal.value >= end } }
+                    val finished by remember { derivedStateOf { reveal.value >= endState.value } }
                     val follow: () -> Float = if (finished) ALL else { { reveal.value - start } }
                     Box(Modifier.padding(top = gap)) { BlockView(block, item.math, follow) }
                 }
@@ -209,7 +211,7 @@ private fun headingStyle(level: Int): TextStyle = DevxType.Reply.copy(
 private fun RichText(rich: Rich, math: List<MathSpan>, style: TextStyle, local: () -> Float, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
     val color = DevxColors.TextPrimary.toArgb()
-    val inline = remember(rich, density.density) {
+    val inline = remember(rich, density.density, color) {
         val px = with(density) { style.fontSize.toPx() }
         rich.mathIds.distinct().associate { id -> "m$id" to inlineMath(math[id], px, density, color) }
     }
@@ -347,7 +349,7 @@ private fun MathBlockView(span: MathSpan) {
     val density = LocalDensity.current
     val color = DevxColors.TextPrimary.toArgb()
     val px = with(density) { 22.sp.toPx() }
-    val rendered = remember(span.latex, px) { MathRenderer.render(span.latex, px, color) }
+    val rendered = remember(span.latex, px, color) { MathRenderer.render(span.latex, px, color) }
     val shape = RoundedCornerShape(14.dp)
     val frame = Modifier.fillMaxWidth().clip(shape).background(DevxColors.CardInner.copy(alpha = 0.55f)).padding(horizontal = 12.dp, vertical = 10.dp)
     if (rendered != null) {

@@ -217,6 +217,7 @@ class Toolbox(
     private fun readPdf(a: Attachment, first: Int, last: Int): ToolOutcome {
         if (a.kind != AttachmentKind.Pdf) return ToolOutcome("${a.name} is not a PDF. Use read_text for text files.")
         val total = pdfPageCount(a) ?: return ToolOutcome("The PDF could not be opened.")
+        if (total <= 0) return ToolOutcome("${a.name} has no pages.")
         val from = first.coerceIn(1, total)
         val to = last.coerceIn(from, minOf(total, from + 9))
         val out = StringBuilder("Pages $from to $to of $total of ${a.name}:\n")
@@ -242,8 +243,10 @@ class Toolbox(
         if (a.kind != AttachmentKind.Pdf) return ToolOutcome("${a.name} is not a PDF.")
         ParcelFileDescriptor.open(store.fileOf(a), ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
             PdfRenderer(fd).use { renderer ->
+                if (renderer.pageCount <= 0) return ToolOutcome("${a.name} has no pages.")
                 val index = (page - 1).coerceIn(0, renderer.pageCount - 1)
                 renderer.openPage(index).use { p ->
+                    if (p.width <= 0 || p.height <= 0) return ToolOutcome("Page ${index + 1} of ${a.name} has invalid dimensions.")
                     val scale = 1400f / p.width
                     val bitmap = Bitmap.createBitmap(1400, (p.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                     Canvas(bitmap).drawColor(Color.WHITE)

@@ -35,7 +35,11 @@ import android.annotation.SuppressLint
 import android.os.SystemClock
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import okhttp3.Dns
+import java.io.ByteArrayInputStream
 import java.net.URI
+import java.net.UnknownHostException
 
 /**
  * Looking things up on the internet without any API key.
@@ -50,10 +54,25 @@ class WebTools(context: Context) {
     private val lock = Mutex()
     private var browser: WebView? = null
 
+    private val publicDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val lower = hostname.lowercase()
+            if (lower == "localhost" || lower.endsWith(".local") || lower.endsWith(".internal") || lower.endsWith(".localhost")) {
+                throw UnknownHostException("Blocked non-public host: $hostname")
+            }
+            val addrs = Dns.SYSTEM.lookup(hostname)
+            if (addrs.any { !isPublicAddress(it) }) {
+                throw UnknownHostException("Blocked non-public IP for $hostname")
+            }
+            return addrs
+        }
+    }
+
     private val http = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
+        .dns(publicDns)
         .build()
 
     fun definitions(): List<WireTool> = listOf(
@@ -360,7 +379,7 @@ class WebTools(context: Context) {
             val type = response.header("Content-Type").orEmpty().lowercase()
             val finalUrl = response.request.url.toString()
             val body = response.body ?: return null
-            val bytes = body.byteStream().readNBytes(MAX_DOWNLOAD)
+            val bytes = body.byteStream().readUpTo(MAX_DOWNLOAD)
             return when {
                 "pdf" in type || finalUrl.substringBefore('?').endsWith(".pdf", ignoreCase = true) -> pdfPage(bytes, finalUrl)
                 "html" in type || type.isEmpty() -> {
@@ -418,6 +437,17 @@ class WebTools(context: Context) {
                 web.settings.userAgentString = userAgent
                 var loadedAt = 0L
                 web.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val target = request?.url?.toString() ?: return true
+                        return !isPublicSync(target)
+                    }
+
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        val target = request?.url?.toString() ?: return null
+                        if (target.startsWith("data:") || target.startsWith("blob:") || target == "about:blank") return null
+                        return if (isPublicSync(target)) null else WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    }
+
                     override fun onPageFinished(view: WebView?, finished: String?) {
                         if (finished != null && finished != "about:blank" && loadedAt == 0L) loadedAt = SystemClock.uptimeMillis()
                     }
@@ -472,18 +502,21 @@ class WebTools(context: Context) {
     // ---------- what may be opened ----------
 
     /** Only public web pages: never the phone's own network, never a local address. */
-    private suspend fun isPublic(url: String): Boolean = withContext(Dispatchers.IO) {
-        val parsed = runCatching { URI(url) }.getOrNull() ?: return@withContext false
-        if (parsed.scheme != "http" && parsed.scheme != "https") return@withContext false
-        val host = parsed.host?.lowercase() ?: return@withContext false
-        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost")) return@withContext false
-        runCatching {
-            InetAddress.getAllByName(host).none { a ->
-                a.isAnyLocalAddress || a.isLoopbackAddress || a.isLinkLocalAddress || a.isSiteLocalAddress || a.isMulticastAddress ||
-                    (a.address.size == 16 && (a.address[0].toInt() and 0xfe) == 0xfc)
-            }
+    private suspend fun isPublic(url: String): Boolean = withContext(Dispatchers.IO) { isPublicSync(url) }
+
+    private fun isPublicSync(url: String): Boolean {
+        val parsed = runCatching { URI(url) }.getOrNull() ?: return false
+        if (parsed.scheme != "http" && parsed.scheme != "https") return false
+        val host = parsed.host?.lowercase() ?: return false
+        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost")) return false
+        return runCatching {
+            InetAddress.getAllByName(host).let { it.isNotEmpty() && it.all(::isPublicAddress) }
         }.logged("webtools").getOrDefault(false)
     }
+
+    private fun isPublicAddress(a: InetAddress): Boolean =
+        !(a.isAnyLocalAddress || a.isLoopbackAddress || a.isLinkLocalAddress || a.isSiteLocalAddress || a.isMulticastAddress ||
+            (a.address.size == 16 && (a.address[0].toInt() and 0xfe) == 0xfc))
 
     private fun hostOf(url: String): String = runCatching { URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
 

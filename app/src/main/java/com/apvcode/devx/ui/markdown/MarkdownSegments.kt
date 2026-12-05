@@ -20,7 +20,12 @@ object MarkdownSegments {
         var inMath = false
         var previousBlank = false
         var seenText = false
-        for (line in text.lineSequence()) {
+        var pos = 0
+        while (pos < text.length) {
+            val nl = text.indexOf('\n', pos)
+            val lineEnd = if (nl >= 0) nl else text.length
+            val rawEnd = if (lineEnd > pos && text[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+            val line = text.substring(pos, rawEnd)
             val trimmed = line.trimStart()
             val blank = trimmed.isEmpty()
             // A cut falls before this line: the one before it was blank, and this one starts something new and plain.
@@ -35,7 +40,9 @@ object MarkdownSegments {
             if (!inFence && Regex("\\$\\$").findAll(line).count() % 2 == 1) inMath = !inMath
             if (!blank) seenText = true
             previousBlank = blank
-            offset += line.length + 1
+            val nextPos = if (nl >= 0) nl + 1 else text.length
+            offset = nextPos
+            pos = nextPos
         }
         if (start < text.length) pieces += text.substring(start)
         return pieces.ifEmpty { listOf(text) }

@@ -120,10 +120,10 @@ class RemoteService : Service() {
         val e = ev.event
         when (e.optString("e")) {
             "state" -> titles[ev.session] = e.optString("title")
-            "perm" -> notify(hostId, conn, ev.session, getString(R.string.remote_notif_perm, e.optString("title")), e.optJSONArray("lines")?.optString(0).orEmpty(), urgent = true)
-            "ask" -> notify(hostId, conn, ev.session, getString(R.string.remote_notif_ask), e.optJSONArray("questions")?.optJSONObject(0)?.optString("question").orEmpty(), urgent = true)
-            "plan" -> notify(hostId, conn, ev.session, getString(R.string.remote_plan_ready), e.optString("summary"), urgent = true)
-            "turn_end" -> if (!e.optBoolean("aborted")) notify(hostId, conn, ev.session, getString(R.string.remote_notif_done), "", urgent = false)
+            "perm" -> if (Prefs.notifApprovals) notify(hostId, conn, ev.session, getString(R.string.remote_notif_perm, e.optString("title")), e.optJSONArray("lines")?.optString(0).orEmpty(), urgent = true)
+            "ask" -> if (Prefs.notifQuestions) notify(hostId, conn, ev.session, getString(R.string.remote_notif_ask), e.optJSONArray("questions")?.optJSONObject(0)?.optString("question").orEmpty(), urgent = true)
+            "plan" -> if (Prefs.notifQuestions) notify(hostId, conn, ev.session, getString(R.string.remote_plan_ready), e.optString("summary"), urgent = true)
+            "turn_end" -> if (!e.optBoolean("aborted") && Prefs.notifDone) notify(hostId, conn, ev.session, getString(R.string.remote_notif_done), "", urgent = false)
             "perm_done", "ask_done", "plan_done" -> NotificationManagerCompat.from(this).cancel(("r" + ev.session).hashCode())
         }
     }

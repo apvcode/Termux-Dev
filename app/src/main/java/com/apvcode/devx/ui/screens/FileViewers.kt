@@ -47,10 +47,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.apvcode.devx.R
+import com.apvcode.devx.data.readUpTo
 import com.apvcode.devx.ui.components.CircleIconButton
 import com.apvcode.devx.ui.theme.DevxColors
 import com.apvcode.devx.ui.theme.DevxType
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -87,7 +90,7 @@ fun TextFileViewer(file: File, name: String, onClose: () -> Unit, modifier: Modi
     val lines by produceState<List<String>?>(null, file) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                file.inputStream().use { it.readNBytes(MAX_READ) }.toString(Charsets.UTF_8).lines().map { it.take(MAX_LINE) }
+                file.inputStream().use { it.readUpTo(MAX_READ) }.toString(Charsets.UTF_8).lines().map { it.take(MAX_LINE) }
             }.getOrNull()
         }
     }
@@ -143,7 +146,7 @@ fun PdfViewer(file: File, name: String, onClose: () -> Unit, modifier: Modifier 
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(doc.pages) { index ->
-                        val page by produceState<Bitmap?>(null, index, widthPx) { value = doc.render(index, widthPx) }
+                        val page by produceState<Bitmap?>(null, doc, index, widthPx) { value = doc.render(index, widthPx) }
                         val bitmap = page
                         Box(
                             Modifier.fillMaxWidth().aspectRatio(bitmap?.let { it.width.toFloat() / it.height } ?: 0.707f).clip(RoundedCornerShape(6.dp)).background(Color.White),
@@ -162,13 +165,17 @@ private class PdfDoc(file: File) {
     private val fd: ParcelFileDescriptor? = runCatching { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
     private val renderer: PdfRenderer? = fd?.let { runCatching { PdfRenderer(it) }.getOrNull() }
     private val turn = Mutex()
+    @Volatile private var closed = false
     val pages: Int = renderer?.pageCount ?: 0
 
     suspend fun render(index: Int, width: Int): Bitmap? = withContext(Dispatchers.IO) {
+        if (closed) return@withContext null
         val r = renderer ?: return@withContext null
         turn.withLock {
+            if (closed) return@withLock null
             runCatching {
                 r.openPage(index).use { p ->
+                    if (p.width <= 0 || p.height <= 0) return@use null
                     val height = (width.toFloat() * p.height / p.width).toInt().coerceAtLeast(1)
                     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                     bitmap.eraseColor(AndroidColor.WHITE)
@@ -180,8 +187,8 @@ private class PdfDoc(file: File) {
     }
 
     fun close() {
-        // Wait for a page that is being drawn: closing under it would crash.
-        kotlinx.coroutines.runBlocking {
+        closed = true
+        CoroutineScope(Dispatchers.IO).launch {
             turn.withLock {
                 runCatching { renderer?.close() }
                 runCatching { fd?.close() }

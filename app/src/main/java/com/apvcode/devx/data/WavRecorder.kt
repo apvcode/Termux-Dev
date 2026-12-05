@@ -81,9 +81,19 @@ class WavRecorder(private val onLevel: (Float) -> Unit) {
         thread = Thread({
             val r = record ?: return@Thread
             var total = 0
+            var zeroReads = 0
             while (running) {
                 val read = runCatching { r.read(chunk, 0, chunk.size) }.getOrDefault(-1)
-                if (read <= 0) continue
+                if (read < 0) {
+                    running = false
+                    break
+                }
+                if (read == 0) {
+                    if (++zeroReads > 50) { running = false; break }
+                    Thread.sleep(20)
+                    continue
+                }
+                zeroReads = 0
                 synchronized(pcm) { pcm.write(chunk, 0, read) }
                 total += read
                 seconds = total / (rate * 2)

@@ -103,7 +103,16 @@ class CloudPlayer(private val context: Context, private val host: Host) {
                     while (queue.isNotEmpty()) { val rest = queue.removeFirst(); rest.audio.cancel(); host.fallback(rest.text, reason) }
                     return
                 }
-                play(audio)
+                val playResult = runCatching { play(audio) }
+                if (playResult.isFailure) {
+                    val err = playResult.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    val reason = err?.message?.takeIf { it.isNotBlank() } ?: "playback failed"
+                    ErrorLog.warn("cloudvoice", "cloud playback failed ($reason); the phone's voice takes over", err)
+                    host.fallback(item.text, reason)
+                    while (queue.isNotEmpty()) { val rest = queue.removeFirst(); rest.audio.cancel(); host.fallback(rest.text, reason) }
+                    return
+                }
             }
         } finally {
             host.speaking(false)
@@ -120,7 +129,12 @@ class CloudPlayer(private val context: Context, private val host: Host) {
             try {
                 mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 mp.setDataSource(file.path)
-                suspendCancellableCoroutine { cont -> mp.setOnPreparedListener { if (cont.isActive) cont.resume(Unit) }; mp.setOnErrorListener { _, _, _ -> if (cont.isActive) cont.resume(Unit); true }; mp.prepareAsync() }
+                val prepared = suspendCancellableCoroutine<Boolean> { cont ->
+                    mp.setOnPreparedListener { if (cont.isActive) cont.resume(true) }
+                    mp.setOnErrorListener { _, _, _ -> if (cont.isActive) cont.resume(false); true }
+                    mp.prepareAsync()
+                }
+                if (!prepared) throw IllegalStateException("MediaPlayer prepare failed")
                 // Gemini speaks at one speed; the person's speed setting is applied while playing.
                 if (audio.extension == "wav") runCatching { mp.playbackParams = mp.playbackParams.setSpeed(Prefs.voiceRate.coerceIn(0.5f, 2f)) }
                 val ended = suspendCancellableCoroutine<Unit> { cont ->

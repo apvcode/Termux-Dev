@@ -13,7 +13,14 @@ object Biometrics {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         val manager = context.getSystemService(BiometricManager::class.java) ?: return false
         // A phone that refuses to answer (no permission, a broken service) simply has no fingerprint for us: the code is always there.
-        return runCatching { manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS }.getOrDefault(false)
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+            }
+        }.getOrDefault(false)
     }
 
     /** Shows the dialog; [onOk] when it is the right finger or face, [onOther] when the person chose the code instead or gave up. */
@@ -23,8 +30,10 @@ object Biometrics {
         val signal = CancellationSignal()
         val builder = BiometricPrompt.Builder(context)
             .setTitle(title)
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
             .setNegativeButton(other, executor) { _, _ -> onOther() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+        }
         runCatching { builder.build().authenticate(signal, executor, object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) { onOk() }
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) { onOther() }

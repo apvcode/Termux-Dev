@@ -148,6 +148,7 @@ class GenerationService : Service() {
 
         /** "It waits for your answer" with the buttons, for when the app is not on screen: the assistant is about to use a server. */
         fun announceApproval(context: Context, chatId: String, title: String, request: ToolApproval) {
+            if (!com.apvcode.devx.data.Prefs.notifApprovals) return
             runCatching {
                 ensureChannels(context)
                 val manager = NotificationManagerCompat.from(context)
@@ -183,6 +184,7 @@ class GenerationService : Service() {
 
         /** "The answer is ready", for when the app is not on screen. */
         fun announceAnswer(context: Context, chatId: String, title: String, preview: String) {
+            if (!com.apvcode.devx.data.Prefs.notifDone) return
             runCatching {
                 ensureChannels(context)
                 val manager = NotificationManagerCompat.from(context)

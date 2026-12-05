@@ -147,4 +147,61 @@ class ApiTest {
         assertFalse(shouldProbeFormats(p("https://api.anthropic.com", ProviderKind.Anthropic)))
         assertFalse(shouldProbeFormats(p("https://gw.example.com/custom/path/v1")))
     }
+
+    @Test fun openAiNullIdAndNullIndexDoNotDropToolArguments() = runBlocking {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":null,\"id\":\"call_1\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\"}}]}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":null,\"function\":{\"arguments\":\"\\\"cat\\\"}\"}}]}}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ),
+        )
+        val pieces = Api().stream(provider(ProviderKind.OpenAI), "KEY", "gpt-4o", "", listOf(WireMessage("user", "hi"))).toList()
+        val call = pieces.filterIsInstance<Piece.ToolCall>().single()
+        assertEquals("call_1", call.id)
+        assertEquals("search", call.name)
+        assertEquals("{\"q\":\"cat\"}", call.arguments)
+    }
+
+    @Test fun openAiDuplicateReasoningFieldsEmitOnce() = runBlocking {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\",\"reasoning\":\"think\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ),
+        )
+        val pieces = Api().stream(provider(ProviderKind.OpenAI), "KEY", "deepseek-r1", "", listOf(WireMessage("user", "hi"))).toList()
+        assertEquals("think", pieces.filterIsInstance<Piece.Reasoning>().joinToString("") { it.text })
+    }
+
+    @Test fun anthropicSignatureDeltaAppendsChunks() = runBlocking {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n" +
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step\"}}\n\n" +
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-\"}}\n\n" +
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"part2\"}}\n\n" +
+                    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            ),
+        )
+        val pieces = Api().stream(provider(ProviderKind.Anthropic), "KEY", "claude-x", "", listOf(WireMessage("user", "hi"))).toList()
+        val block = pieces.filterIsInstance<Piece.ThinkingBlock>().single()
+        assertEquals("step", block.text)
+        assertEquals("sig-part2", block.signature)
+    }
+
+    @Test fun thoughtSummaryFilterHandlesSplitOpeningAsterisks() = runBlocking {
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"*\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"*Planning** Checking.\\n\\nFinal answer.\"}}]}\n\n" +
+                    "data: [DONE]\n\n",
+            ),
+        )
+        val pieces = Api().stream(provider(ProviderKind.OpenAI), "KEY", "gemini-2.5-pro", "", listOf(WireMessage("user", "hi"))).toList()
+        assertEquals("Final answer.", pieces.filterIsInstance<Piece.Text>().joinToString("") { it.text })
+        assertTrue(pieces.filterIsInstance<Piece.Reasoning>().joinToString("") { it.text }.contains("Planning"))
+    }
 }

@@ -68,14 +68,16 @@ class MemoryStore(dir: File, notesName: String = "memory.json", summaryName: Str
             val s = runCatching { JSONObject(summaryFile.takeIf { it.exists() }?.readText() ?: "{}") }.logged("memory").getOrDefault(JSONObject())
             Loaded(list, s.optString("text"), s.optLong("at"), s.optBoolean("stale"), s.optBoolean("manual"), s.optString("prev"), s.optBoolean("seen", true))
         }
-        notes.clear()
-        notes.addAll(loaded)
-        summary = text
-        summaryAt = at
-        summaryStale = stale
-        summaryManual = manual
-        summaryPrev = prev
-        changesSeen = seen
+        synchronized(this) {
+            notes.clear()
+            notes.addAll(loaded)
+            summary = text
+            summaryAt = at
+            summaryStale = stale
+            summaryManual = manual
+            summaryPrev = prev
+            changesSeen = seen
+        }
     }
 
     private data class Loaded(val notes: List<MemoryNote>, val text: String, val at: Long, val stale: Boolean, val manual: Boolean, val prev: String, val seen: Boolean)
@@ -108,8 +110,10 @@ class MemoryStore(dir: File, notesName: String = "memory.json", summaryName: Str
         val text = clean(raw)
         if (text.isEmpty()) return Result.Failed("The note is empty.")
         val old = find(idOrPrefix) ?: return Result.Failed("No note has the id \"$idOrPrefix\". Use memory_list to see the notes.")
+        val idx = notes.indexOf(old)
+        if (idx < 0) return Result.Failed("No note has the id \"$idOrPrefix\". Use memory_list to see the notes.")
         val note = old.copy(text = text, updatedAt = now)
-        notes[notes.indexOf(old)] = note
+        notes[idx] = note
         changed()
         return Result.Changed(note, old.text)
     }
@@ -208,6 +212,7 @@ class MemoryStore(dir: File, notesName: String = "memory.json", summaryName: Str
     }
 
     /** The project this belongs to is gone: so are its notes. */
+    @Synchronized
     fun destroy() {
         notes.clear()
         summary = ""

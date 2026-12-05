@@ -78,8 +78,12 @@ class AccessTools(private val context: Context, private val openPage: suspend (I
     // ---------- the gallery ----------
 
     private suspend fun allowedGallery(): Boolean {
+        if (Build.VERSION.SDK_INT >= 34 && PermissionBridge.has(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) {
+            return true
+        }
         val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-        return PermissionBridge.ensure(context, permission)
+        if (PermissionBridge.ensure(context, permission)) return true
+        return Build.VERSION.SDK_INT >= 34 && PermissionBridge.has(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
     }
 
     private suspend fun listPhotos(args: JSONObject, act: (String) -> Unit): ToolOutcome {
@@ -122,24 +126,31 @@ class AccessTools(private val context: Context, private val openPage: suspend (I
         if (ids.isEmpty()) return ToolOutcome("Give ids from list_photos.")
         val side = args.optInt("size", 1024).coerceIn(256, 2048)
         act(ids.joinToString(", ") { "#$it" })
-        val images = withContext(Dispatchers.IO) {
+        val decoded = withContext(Dispatchers.IO) {
             ids.mapNotNull { id ->
                 runCatching {
                     val uri = Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id.toString())
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
                     var sample = 1
                     while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= side) sample *= 2
                     val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: return@runCatching null
-                    val scale = side.toFloat() / maxOf(bitmap.width, bitmap.height)
-                    val shown = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
-                    val bytes = ByteArrayOutputStream().also { shown.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
-                    WireImage("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    var shown: Bitmap? = null
+                    try {
+                        val scale = side.toFloat() / maxOf(bitmap.width, bitmap.height)
+                        shown = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
+                        val bytes = ByteArrayOutputStream().also { shown.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+                        id to WireImage("image/jpeg", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    } finally {
+                        if (shown != null && shown !== bitmap) shown.recycle()
+                        bitmap.recycle()
+                    }
                 }.logged("accesstools").getOrNull()
             }
         }
-        if (images.isEmpty()) return ToolOutcome("Those photos could not be opened.")
-        return ToolOutcome("${images.size} photo(s) follow, in the order of the numbers: " + ids.joinToString(", ") { "#$it" } + ".", images)
+        if (decoded.isEmpty()) return ToolOutcome("Those photos could not be opened.")
+        return ToolOutcome("${decoded.size} photo(s) follow, in the order of the numbers: " + decoded.joinToString(", ") { "#${it.first}" } + ".", decoded.map { it.second })
     }
 
     // ---------- notifications ----------

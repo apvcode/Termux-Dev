@@ -14,6 +14,7 @@ import java.util.UUID
  */
 class Workspace(context: Context) {
     private val root = File(context.filesDir, "workspace")
+    private val attachmentsRoot = File(context.filesDir, "attachments").toPath().toAbsolutePath().normalize()
 
     fun dirOf(chatId: String): File = File(root, chatId).apply { mkdirs() }
 
@@ -42,11 +43,34 @@ class Workspace(context: Context) {
     }
 
     /** A path as the model wrote it, inside the chat's folder; null if it points anywhere else. */
-    fun resolve(chatId: String, relative: String): File? {
+    fun resolve(chatId: String, relative: String, writable: Boolean = false): File? {
         val base = dirOf(chatId).toPath().toAbsolutePath().normalize()
         val cleaned = relative.trim().removePrefix("./").ifEmpty { "." }
         val target = base.resolve(cleaned).normalize()
-        return if (target.startsWith(base)) target.toFile() else null
+        if (!target.startsWith(base)) return null
+
+        val baseReal = runCatching { base.toRealPath() }.getOrNull() ?: return null
+        val uploadsBase = base.resolve("uploads")
+        // Symlinks inside uploads/ created by syncUploads() point to AttachmentStore originals and are read-only sources.
+        if (!writable && target.startsWith(uploadsBase) && target != uploadsBase && Files.isSymbolicLink(target)) {
+            val linkReal = runCatching { target.toRealPath() }.getOrNull() ?: return null
+            val attachReal = runCatching { attachmentsRoot.toRealPath() }.getOrNull()
+            return if (linkReal.startsWith(baseReal) || (attachReal != null && linkReal.startsWith(attachReal))) target.toFile() else null
+        }
+        // Check that no existing directory or symlink component on the path resolves outside baseReal.
+        var probe: java.nio.file.Path? = target
+        while (probe != null && !Files.exists(probe, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            probe = if (probe == base) null else probe.parent
+        }
+        if (probe != null) {
+            if (Files.isSymbolicLink(probe)) {
+                val linkReal = runCatching { probe.toRealPath() }.getOrNull() ?: return null
+                if (!linkReal.startsWith(baseReal)) return null
+            }
+            val probeReal = runCatching { probe.toRealPath() }.getOrNull() ?: return null
+            if (!probeReal.startsWith(baseReal)) return null
+        }
+        return target.toFile()
     }
 
     fun relative(chatId: String, file: File): String =

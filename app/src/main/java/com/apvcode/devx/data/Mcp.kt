@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,6 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -203,7 +205,10 @@ class McpSession(private val http: OkHttpClient, private val url: String, privat
             val line = source.readUtf8Line() ?: break
             when {
                 line.isEmpty() -> flush()?.let { return it }
-                line.startsWith("data:") -> data.append(line.removePrefix("data:").removePrefix(" "))
+                line.startsWith("data:") -> {
+                    if (data.isNotEmpty()) data.append('\n')
+                    data.append(line.removePrefix("data:").removePrefix(" "))
+                }
             }
         }
         flush()?.let { return it }
@@ -225,7 +230,8 @@ class McpSession(private val http: OkHttpClient, private val url: String, privat
 class McpStore(private val context: Context, private val secrets: Secrets, private val scope: CoroutineScope) {
     val servers = mutableStateListOf<McpServer>()
     private val file = File(context.filesDir, "mcp_servers.json")
-    private val sessions = HashMap<String, McpSession>()
+    private val sessions = ConcurrentHashMap<String, McpSession>()
+    private val connectJobs = ConcurrentHashMap<String, Job>()
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -294,6 +300,7 @@ class McpStore(private val context: Context, private val secrets: Secrets, priva
     }
 
     fun remove(server: McpServer) {
+        connectJobs.remove(server.id)?.cancel()
         sessions.remove(server.id)
         secrets.remove("mcp:${server.id}")
         servers.remove(server)
@@ -304,6 +311,7 @@ class McpStore(private val context: Context, private val secrets: Secrets, priva
         server.enabled = on
         save()
         if (on) connect(server) else {
+            connectJobs.remove(server.id)?.cancel()
             sessions.remove(server.id)
             server.status = McpStatus.Off
             server.tools = emptyList()
@@ -331,17 +339,22 @@ class McpStore(private val context: Context, private val secrets: Secrets, priva
 
     /** Starts the session and reads the tools; the state of the server follows the outcome. */
     fun connect(server: McpServer) {
+        connectJobs.remove(server.id)?.cancel()
         server.status = McpStatus.Connecting
         server.error = null
         if (GithubRest.isRest(server.url)) {
             // GitHub itself: checked with its ordinary API; the assistant gets one tool that sends requests to it.
-            scope.launch(Dispatchers.IO) {
+            connectJobs[server.id] = scope.launch(Dispatchers.IO) {
                 try {
                     val token = tokenOf(server.id) ?: throw McpException("Give a token.")
-                    server.serverName = github.check(server.url, token)
+                    val name = github.check(server.url, token)
+                    if (!server.enabled || server !in servers) return@launch
+                    server.serverName = name
                     server.tools = listOf(McpToolInfo(GithubRest_TOOL, "GitHub API as " + server.serverName, JSONObject(), false))
                     server.status = McpStatus.Connected
                 } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (!server.enabled || server !in servers) return@launch
                     server.status = McpStatus.Failed
                     server.error = e.message ?: e.javaClass.simpleName
                     server.tools = emptyList()
@@ -349,16 +362,19 @@ class McpStore(private val context: Context, private val secrets: Secrets, priva
             }
             return
         }
-        scope.launch(Dispatchers.IO) {
+        connectJobs[server.id] = scope.launch(Dispatchers.IO) {
             if (isLocalApp(server)) wakeLocal()
             val session = McpSession(http, server.url, headersOf(server.id))
             try {
                 val tools = session.connect()
+                if (!server.enabled || server !in servers) return@launch
                 sessions[server.id] = session
                 server.tools = tools
                 server.serverName = session.serverName
                 server.status = McpStatus.Connected
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!server.enabled || server !in servers) return@launch
                 server.status = McpStatus.Failed
                 server.error = explain(server, e)
                 server.tools = emptyList()

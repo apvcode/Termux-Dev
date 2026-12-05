@@ -63,11 +63,12 @@ object Backup {
                     .toString().toByteArray(),
             )
             zip.closeEntry()
-            filesDir.walkTopDown().filter { it.isFile }.forEach { f ->
+            filesDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.forEach { f ->
                 val relative = f.relativeTo(filesDir).invariantSeparatorsPath
                 if (skip(relative) || relative.substringBefore('/') in leaveOut) return@forEach
+                val input = runCatching { f.inputStream() }.getOrNull() ?: return@forEach
                 zip.putNextEntry(ZipEntry("files/$relative"))
-                f.inputStream().use { it.copyTo(zip) }
+                input.use { it.copyTo(zip) }
                 zip.closeEntry()
                 count++
             }

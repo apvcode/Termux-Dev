@@ -282,7 +282,7 @@ class AttachmentStore(private val context: Context) {
                 }
             }
 
-            val head = resolver.openInputStream(uri)?.use { it.readNBytes(MAX_TEXT + 1) } ?: return@withContext null
+            val head = resolver.openInputStream(uri)?.use { it.readUpTo(MAX_TEXT + 1) } ?: return@withContext null
             val looksLikeText = mime.startsWith("text/") || extension in TEXT_EXTENSIONS ||
                 mime == "application/json" || mime == "application/xml" ||
                 (head.isNotEmpty() && head.take(8192).none { it.toInt() == 0 })

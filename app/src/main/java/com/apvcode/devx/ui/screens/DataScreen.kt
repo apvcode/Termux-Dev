@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -103,7 +104,7 @@ fun DataScreen(vm: ChatViewModel, onBack: () -> Unit, onAppLock: () -> Unit, onT
     fun say(res: Int) = Toast.makeText(appContext, res, Toast.LENGTH_LONG).show()
     // The password of the backup being made (null: without the keys), and the dialog that asks for it.
     var exportAsk by remember { mutableStateOf(false) }
-    var exportPassword by remember { mutableStateOf<String?>(null) }
+    var exportPassword by rememberSaveable { mutableStateOf<String?>(null) }
     val makeBackup = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val password = exportPassword
         exportPassword = null

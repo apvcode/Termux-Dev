@@ -254,4 +254,18 @@ class BackupPreviewTest {
         try { Backup.inspect(dir, dir, ByteArrayInputStream(zip.toByteArray())) } catch (e: IllegalArgumentException) { refused = true }
         assertTrue(refused)
     }
+
+    @Test
+    fun temporaryAtomicFilesAreSkippedOnExport() {
+        val files = tmp.newFolder("tmp-files")
+        val prefs = tmp.newFolder("tmp-prefs")
+        java.io.File(files, "memory.json").writeText("[]")
+        java.io.File(files, "memory.json.tmp").writeText("partial")
+        val zip = ByteArrayOutputStream()
+        assertEquals(1, Backup.export(files, prefs, zip, "2.7.0"))
+        val files2 = tmp.newFolder("tmp-files2")
+        val prefs2 = tmp.newFolder("tmp-prefs2")
+        assertEquals(1, Backup.restore(files2, prefs2, ByteArrayInputStream(zip.toByteArray())))
+        assertFalse(java.io.File(files2, "memory.json.tmp").exists())
+    }
 }

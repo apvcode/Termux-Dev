@@ -379,20 +379,16 @@ fun AssistantScreen(vm: ChatViewModel, onBack: () -> Unit) {
 
 @Composable
 fun NotificationsScreen(onBack: () -> Unit) {
-    var approvals by remember { mutableStateOf(true) }
-    var questions by remember { mutableStateOf(true) }
-    var done by remember { mutableStateOf(true) }
-    var failed by remember { mutableStateOf(true) }
     ScreenScaffold(stringResource(R.string.settings_notifications), onBack) {
         item {
             SettingsGroup {
-                SettingsSwitchRow(stringResource(R.string.notif_approvals), stringResource(R.string.notif_approvals_hint), approvals) { approvals = it }
+                SettingsSwitchRow(stringResource(R.string.notif_approvals), stringResource(R.string.notif_approvals_hint), Prefs.notifApprovals) { Prefs.saveNotifApprovals(it) }
                 SettingsDivider()
-                SettingsSwitchRow(stringResource(R.string.notif_questions), stringResource(R.string.notif_questions_hint), questions) { questions = it }
+                SettingsSwitchRow(stringResource(R.string.notif_questions), stringResource(R.string.notif_questions_hint), Prefs.notifQuestions) { Prefs.saveNotifQuestions(it) }
                 SettingsDivider()
-                SettingsSwitchRow(stringResource(R.string.notif_done), stringResource(R.string.notif_done_hint), done) { done = it }
+                SettingsSwitchRow(stringResource(R.string.notif_done), stringResource(R.string.notif_done_hint), Prefs.notifDone) { Prefs.saveNotifDone(it) }
                 SettingsDivider()
-                SettingsSwitchRow(stringResource(R.string.notif_failed), stringResource(R.string.notif_failed_hint), failed) { failed = it }
+                SettingsSwitchRow(stringResource(R.string.notif_failed), stringResource(R.string.notif_failed_hint), Prefs.notifFailed) { Prefs.saveNotifFailed(it) }
             }
         }
     }
@@ -537,29 +533,29 @@ private fun SearchServiceRows(context: Context) {
         onClick = { choice = true },
     )
     if (!free) {
+        if (provider.needsUrl) {
+            SettingsDivider()
+            SettingsRow(
+                title = stringResource(R.string.settings_search_address),
+                subtitle = if (url.isBlank()) stringResource(R.string.settings_search_url_none) else url,
+                value = if (url.isBlank()) stringResource(R.string.settings_search_add_url) else stringResource(R.string.settings_search_change),
+                showChevron = true,
+                titleColor = if (url.isNotBlank()) DevxColors.TextPrimary else DevxColors.Warning,
+                onClick = { urlDialog = true },
+            )
+        }
         SettingsDivider()
         SettingsRow(
-            title = when {
-                provider.needsUrl -> stringResource(R.string.settings_search_address)
-                provider.needsKey -> stringResource(R.string.settings_search_key)
-                else -> stringResource(R.string.settings_search_key_optional)
-            },
+            title = if (provider.needsKey) stringResource(R.string.settings_search_key) else stringResource(R.string.settings_search_key_optional),
             subtitle = when {
-                provider.needsUrl && url.isBlank() -> stringResource(R.string.settings_search_url_none)
                 !hasKey && !provider.needsKey -> stringResource(R.string.settings_search_key_not_needed)
                 !hasKey -> stringResource(R.string.settings_search_key_none)
                 else -> stringResource(R.string.settings_search_key_set)
             },
-            value = when {
-                provider.needsUrl && url.isBlank() -> stringResource(R.string.settings_search_add_url)
-                !hasKey -> stringResource(R.string.settings_search_add_key)
-                else -> stringResource(R.string.settings_search_change)
-            },
+            value = if (!hasKey) stringResource(R.string.settings_search_add_key) else stringResource(R.string.settings_search_change),
             showChevron = true,
-            titleColor = if (ready) DevxColors.TextPrimary else DevxColors.Warning,
-            onClick = {
-                if (provider.needsUrl && url.isBlank()) urlDialog = true else keyDialog = true
-            },
+            titleColor = if (ready || !provider.needsKey) DevxColors.TextPrimary else DevxColors.Warning,
+            onClick = { keyDialog = true },
         )
     }
 

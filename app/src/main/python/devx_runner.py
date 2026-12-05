@@ -10,44 +10,70 @@ import urllib.request
 import zipfile
 
 _worker = None
+_run_lock = threading.Lock()
+
+
+class _LockedStream:
+    """Thread-safe StringIO wrapper so a timed-out background thread cannot corrupt output."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._buf = io.StringIO()
+
+    def write(self, s):
+        with self._lock:
+            return self._buf.write(s)
+
+    def flush(self):
+        with self._lock:
+            self._buf.flush()
+
+    def getvalue(self):
+        with self._lock:
+            return self._buf.getvalue()
 
 
 def run(code, cwd, timeout, libs):
     """Runs `code` in a thread in the folder `cwd`; returns everything it printed (and the error, if any)."""
     global _worker
-    os.makedirs(cwd, exist_ok=True)
-    os.makedirs(libs, exist_ok=True)
-    if libs not in sys.path:
-        sys.path.insert(0, libs)
-    out = io.StringIO()
-    done = threading.Event()
+    with _run_lock:
+        os.makedirs(cwd, exist_ok=True)
+        os.makedirs(libs, exist_ok=True)
+        if libs not in sys.path:
+            sys.path.insert(0, libs)
+        out = _LockedStream()
+        done = threading.Event()
 
-    def target():
-        old = sys.stdout, sys.stderr
-        sys.stdout = sys.stderr = out
-        previous = os.getcwd()
-        try:
-            os.chdir(cwd)
-            exec(compile(code, "<python>", "exec"), {"__name__": "__main__"})
-        except SystemExit:
-            pass
-        except BaseException:
-            traceback.print_exc()
-        finally:
-            sys.stdout, sys.stderr = old
+        def target():
+            old = sys.stdout, sys.stderr
+            sys.stdout = sys.stderr = out
+            previous = os.getcwd()
             try:
-                os.chdir(previous)
-            except Exception:
+                os.chdir(cwd)
+                exec(compile(code, "<python>", "exec"), {"__name__": "__main__"})
+            except SystemExit:
                 pass
-            done.set()
+            except BaseException:
+                traceback.print_exc()
+            finally:
+                sys.stdout, sys.stderr = old
+                try:
+                    os.chdir(previous)
+                except Exception:
+                    pass
+                done.set()
 
-    _worker = threading.Thread(target=target, daemon=True)
-    _worker.start()
-    if not done.wait(timeout):
-        interrupt()
-        done.wait(3)
-        out.write("\n[stopped: it took longer than %d seconds]\n" % timeout)
-    return out.getvalue()
+        _worker = threading.Thread(target=target, daemon=True)
+        _worker.start()
+        timed_out = False
+        if not done.wait(timeout):
+            timed_out = True
+            interrupt()
+            done.wait(3)
+        text = out.getvalue()
+        if timed_out:
+            text += "\n[stopped: it took longer than %d seconds]\n" % timeout
+        return text
 
 
 def interrupt():

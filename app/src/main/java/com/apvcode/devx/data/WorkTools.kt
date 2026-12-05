@@ -43,6 +43,7 @@ import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -167,7 +168,7 @@ class WorkTools(
 
     suspend fun run(name: String, args: JSONObject, chatId: String, report: ToolReport): ToolOutcome {
         val dir = workspace.dirOf(chatId)
-        fun path(key: String): File? = workspace.resolve(chatId, args.optString(key))
+        fun path(key: String, writable: Boolean = false): File? = workspace.resolve(chatId, args.optString(key), writable = writable)
         fun bad(key: String) = ToolOutcome("The path \"${args.optString(key)}\" is outside your working folder.")
         return when (name) {
             "shell" -> {
@@ -194,17 +195,17 @@ class WorkTools(
                 when (name) {
                     "create_file" -> createFile(args.optString("name"), args.optString("content"), dir, report)
                     "attach_file" -> attach(path("path") ?: return@withContext bad("path"), args.optString("title"), report)
-                    "write_file" -> writeFile(path("path") ?: return@withContext bad("path"), args.optString("content"))
+                    "write_file" -> writeFile(path("path", writable = true) ?: return@withContext bad("path"), args.optString("content"))
                     "read_file" -> readFile(path("path") ?: return@withContext bad("path"), args.optInt("offset", 0), args.optInt("length", 12_000))
                     "list_dir" -> listDir(path("path") ?: return@withContext bad("path"), dir)
                     "archive_list" -> archiveList(path("path") ?: return@withContext bad("path"))
                     "archive_extract" -> {
                         val archive = path("path") ?: return@withContext bad("path")
-                        val dest = if (args.optString("dest").isBlank()) File(archive.parentFile, archive.name.substringBefore('.')) else workspace.resolve(chatId, args.optString("dest")) ?: return@withContext bad("dest")
+                        val dest = if (args.optString("dest").isBlank()) File(archive.parentFile, archive.name.substringBefore('.')) else workspace.resolve(chatId, args.optString("dest"), writable = true) ?: return@withContext bad("dest")
                         archiveExtract(archive, dest, dir)
                     }
                     "archive_create" -> {
-                        val output = path("output") ?: return@withContext bad("output")
+                        val output = path("output", writable = true) ?: return@withContext bad("output")
                         val list = args.optJSONArray("paths") ?: JSONArray()
                         val inputs = (0 until list.length()).map { workspace.resolve(chatId, list.getString(it)) ?: return@withContext ToolOutcome("The path \"${list.getString(it)}\" is outside your working folder.") }
                         archiveCreate(output, inputs, dir)
@@ -212,11 +213,11 @@ class WorkTools(
                     "apk_info" -> apkInfo(path("path") ?: return@withContext bad("path"))
                     "apk_unpack" -> {
                         val apk = path("path") ?: return@withContext bad("path")
-                        val dest = if (args.optString("dest").isBlank()) File(apk.parentFile, apk.nameWithoutExtension) else workspace.resolve(chatId, args.optString("dest")) ?: return@withContext bad("dest")
+                        val dest = if (args.optString("dest").isBlank()) File(apk.parentFile, apk.nameWithoutExtension) else workspace.resolve(chatId, args.optString("dest"), writable = true) ?: return@withContext bad("dest")
                         apkUnpack(apk, dest, dir)
                     }
-                    "apk_pack" -> apkPack(path("dir") ?: return@withContext bad("dir"), path("output") ?: return@withContext bad("output"), dir)
-                    "image_edit" -> imageEdit(path("input") ?: return@withContext bad("input"), path("output") ?: return@withContext bad("output"), args, dir)
+                    "apk_pack" -> apkPack(path("dir") ?: return@withContext bad("dir"), path("output", writable = true) ?: return@withContext bad("output"), dir)
+                    "image_edit" -> imageEdit(path("input") ?: return@withContext bad("input"), path("output", writable = true) ?: return@withContext bad("output"), args, dir)
                     else -> ToolOutcome("Unknown tool: $name")
                 }
             }
@@ -254,7 +255,7 @@ class WorkTools(
 
     private fun readFile(file: File, offset: Int, length: Int): ToolOutcome {
         if (!file.isFile) return ToolOutcome("There is no such file: ${file.name}.")
-        val head = file.inputStream().use { it.readNBytes(MAX_READ_BYTES) }
+        val head = file.inputStream().use { it.readUpTo(MAX_READ_BYTES) }
         if (head.take(4096).any { it.toInt() == 0 }) return ToolOutcome("${file.name} is a binary file (${file.length()} bytes), not text.")
         val text = String(head, Charsets.UTF_8)
         val start = offset.coerceIn(0, text.length)
@@ -370,10 +371,20 @@ class WorkTools(
                     entry.size = bytes.size.toLong()
                     entry.compressedSize = bytes.size.toLong()
                     entry.crc = CRC32().also { it.update(bytes) }.value
-                    // The data must start at a multiple of 4: pad with an extra field of the right length.
+                    // resources.arsc requires 4-byte alignment; native .so libraries require page alignment (4096 bytes).
+                    val align = if (name.endsWith(".so")) 4096L else 4L
                     val headerEnd = count.written + 30 + name.toByteArray().size
-                    val missing = ((4 - headerEnd % 4) % 4).toInt()
-                    if (missing > 0) entry.extra = ByteArray(4 + missing).also { it[0] = 0x35; it[1] = 0xD9.toByte(); it[2] = missing.toByte() }
+                    val missing = ((align - headerEnd % align) % align).toInt()
+                    if (missing > 0) {
+                        // ZIP extra field header is 4 bytes (2-byte ID + 2-byte length); fill with zeros if <= 65535.
+                        val pad = if (missing >= 4) missing - 4 else (missing + align.toInt() - 4)
+                        entry.extra = ByteArray(4 + pad).also {
+                            it[0] = 0x35
+                            it[1] = 0xD9.toByte()
+                            it[2] = (pad and 0xff).toByte()
+                            it[3] = ((pad ushr 8) and 0xff).toByte()
+                        }
+                    }
                 }
                 zip.putNextEntry(entry)
                 zip.write(bytes)
@@ -397,7 +408,12 @@ class WorkTools(
             certFile.writeBytes(cert)
         }
         val key = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
-        val cert = factory.generateCertificate(certFile.inputStream()) as X509Certificate
+        var cert = certFile.inputStream().use { factory.generateCertificate(it) as X509Certificate }
+        // Regenerate if a previous build emitted an already-expired UTCTime certificate (e.g. 2050+ encoded as 1950+).
+        if (cert.notAfter.before(Date())) {
+            val publicKey = cert.publicKey
+            cert = factory.generateCertificate(selfSigned(KeyPair(publicKey, key)).also { certFile.writeBytes(it) }.inputStream()) as X509Certificate
+        }
         return key to cert
     }
 
@@ -414,7 +430,16 @@ class WorkTools(
         }
         val sha256Rsa = der(0x30, der(0x06, byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0x86.toByte(), 0xF7.toByte(), 0x0D, 0x01, 0x01, 0x0B)), der(0x05))
         val name = der(0x30, der(0x31, der(0x30, der(0x06, byteArrayOf(0x55, 0x04, 0x03)), der(0x0C, "Devx".toByteArray()))))
-        fun time(c: Calendar): ByteArray = der(0x17, SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(c.time).toByteArray())
+        // RFC 5280 §4.1.2.5: years < 2050 use UTCTime (0x17); years >= 2050 must use GeneralizedTime (0x18).
+        fun time(c: Calendar): ByteArray {
+            val utc = TimeZone.getTimeZone("UTC")
+            val cal = (c.clone() as Calendar).apply { timeZone = utc }
+            return if (cal.get(Calendar.YEAR) >= 2050) {
+                der(0x18, SimpleDateFormat("yyyyMMddHHmmss'Z'", Locale.US).apply { timeZone = utc }.format(cal.time).toByteArray())
+            } else {
+                der(0x17, SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US).apply { timeZone = utc }.format(cal.time).toByteArray())
+            }
+        }
         val start = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
         val end = Calendar.getInstance().apply { add(Calendar.YEAR, 25) }
         val serial = der(0x02, BigInteger.valueOf(System.currentTimeMillis()).toByteArray())
@@ -439,73 +464,82 @@ class WorkTools(
         while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 6000) sample *= 2
         var bitmap = BitmapFactory.decodeFile(input.path, BitmapFactory.Options().apply { inSampleSize = sample })
             ?: return@runCatching ToolOutcome("The picture could not be decoded.")
-
-        // Turn upright by what the camera wrote, so that later steps work on what the person sees.
-        val orientation = runCatching { ExifInterface(input.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }.getOrNull()
-        val upright = Matrix()
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> upright.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> upright.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> upright.postRotate(270f)
-        }
-        if (!upright.isIdentity) bitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, upright, true)
-
-        args.optJSONObject("crop")?.let { c ->
-            val x = c.optInt("x", 0).coerceIn(0, bitmap.width - 1)
-            val y = c.optInt("y", 0).coerceIn(0, bitmap.height - 1)
-            val w = c.optInt("width", bitmap.width - x).coerceIn(1, bitmap.width - x)
-            val h = c.optInt("height", bitmap.height - y).coerceIn(1, bitmap.height - y)
-            bitmap = Bitmap.createBitmap(bitmap, x, y, w, h)
-        }
-        val turn = args.optInt("rotate", 0)
-        val flip = args.optString("flip")
-        if (turn % 360 != 0 || flip.isNotEmpty()) {
-            val m = Matrix()
-            if (turn % 360 != 0) m.postRotate(turn.toFloat())
-            if (flip.startsWith("h")) m.postScale(-1f, 1f)
-            if (flip.startsWith("v")) m.postScale(1f, -1f)
-            bitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
-        }
-        if (args.optBoolean("grayscale", false)) {
-            val grey = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
-            val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) }
-            Canvas(grey).drawBitmap(bitmap, 0f, 0f, paint)
-            bitmap = grey
-        }
-        val wantW = args.optInt("width", 0)
-        val wantH = args.optInt("height", 0)
-        if (wantW > 0 || wantH > 0) {
-            val mode = args.optString("mode", "fit")
-            val sw = bitmap.width.toFloat()
-            val sh = bitmap.height.toFloat()
-            val (nw, nh) = when {
-                wantW > 0 && wantH > 0 && mode == "stretch" -> wantW to wantH
-                wantW > 0 && wantH > 0 && mode == "fill" -> maxOf(wantW / sw, wantH / sh).let { (sw * it).toInt() to (sh * it).toInt() }
-                wantW > 0 && wantH > 0 -> minOf(wantW / sw, wantH / sh).let { (sw * it).toInt() to (sh * it).toInt() }
-                wantW > 0 -> wantW to (sh * wantW / sw).toInt()
-                else -> (sw * wantH / sh).toInt() to wantH
-            }
-            bitmap = Bitmap.createScaledBitmap(bitmap, nw.coerceIn(1, 12_000), nh.coerceIn(1, 12_000), true)
-            if (wantW > 0 && wantH > 0 && mode == "fill") {
-                bitmap = Bitmap.createBitmap(bitmap, ((bitmap.width - wantW) / 2).coerceAtLeast(0), ((bitmap.height - wantH) / 2).coerceAtLeast(0), minOf(wantW, bitmap.width), minOf(wantH, bitmap.height))
+        fun swapBitmap(next: Bitmap) {
+            if (next !== bitmap) {
+                bitmap.recycle()
+                bitmap = next
             }
         }
+        try {
+            // Turn upright by what the camera wrote, so that later steps work on what the person sees.
+            val orientation = runCatching { ExifInterface(input.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }.getOrNull()
+            val upright = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> upright.postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> upright.postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> upright.postRotate(270f)
+            }
+            if (!upright.isIdentity) swapBitmap(Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, upright, true))
 
-        output.parentFile?.mkdirs()
-        val quality = args.optInt("quality", 90).coerceIn(1, 100)
-        val format = when (output.extension.lowercase()) {
-            "png" -> Bitmap.CompressFormat.PNG
-            "webp" -> if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
-            else -> Bitmap.CompressFormat.JPEG
+            args.optJSONObject("crop")?.let { c ->
+                val x = c.optInt("x", 0).coerceIn(0, bitmap.width - 1)
+                val y = c.optInt("y", 0).coerceIn(0, bitmap.height - 1)
+                val w = c.optInt("width", bitmap.width - x).coerceIn(1, bitmap.width - x)
+                val h = c.optInt("height", bitmap.height - y).coerceIn(1, bitmap.height - y)
+                swapBitmap(Bitmap.createBitmap(bitmap, x, y, w, h))
+            }
+            val turn = args.optInt("rotate", 0)
+            val flip = args.optString("flip")
+            if (turn % 360 != 0 || flip.isNotEmpty()) {
+                val m = Matrix()
+                if (turn % 360 != 0) m.postRotate(turn.toFloat())
+                if (flip.startsWith("h")) m.postScale(-1f, 1f)
+                if (flip.startsWith("v")) m.postScale(1f, -1f)
+                swapBitmap(Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true))
+            }
+            if (args.optBoolean("grayscale", false)) {
+                val grey = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+                val paint = Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) }
+                Canvas(grey).drawBitmap(bitmap, 0f, 0f, paint)
+                swapBitmap(grey)
+            }
+            val wantW = args.optInt("width", 0)
+            val wantH = args.optInt("height", 0)
+            if (wantW > 0 || wantH > 0) {
+                val mode = args.optString("mode", "fit")
+                val sw = bitmap.width.toFloat()
+                val sh = bitmap.height.toFloat()
+                val (nw, nh) = when {
+                    wantW > 0 && wantH > 0 && mode == "stretch" -> wantW to wantH
+                    wantW > 0 && wantH > 0 && mode == "fill" -> maxOf(wantW / sw, wantH / sh).let { (sw * it).toInt() to (sh * it).toInt() }
+                    wantW > 0 && wantH > 0 -> minOf(wantW / sw, wantH / sh).let { (sw * it).toInt() to (sh * it).toInt() }
+                    wantW > 0 -> wantW to (sh * wantW / sw).toInt()
+                    else -> (sw * wantH / sh).toInt() to wantH
+                }
+                swapBitmap(Bitmap.createScaledBitmap(bitmap, nw.coerceIn(1, 12_000), nh.coerceIn(1, 12_000), true))
+                if (wantW > 0 && wantH > 0 && mode == "fill") {
+                    swapBitmap(Bitmap.createBitmap(bitmap, ((bitmap.width - wantW) / 2).coerceAtLeast(0), ((bitmap.height - wantH) / 2).coerceAtLeast(0), minOf(wantW, bitmap.width), minOf(wantH, bitmap.height)))
+                }
+            }
+
+            output.parentFile?.mkdirs()
+            val quality = args.optInt("quality", 90).coerceIn(1, 100)
+            val format = when (output.extension.lowercase()) {
+                "png" -> Bitmap.CompressFormat.PNG
+                "webp" -> if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+                else -> Bitmap.CompressFormat.JPEG
+            }
+            // A picture with see-through parts saved as JPEG would get black there: put it on white.
+            if (format == Bitmap.CompressFormat.JPEG && bitmap.hasAlpha()) {
+                val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+                Canvas(flat).apply { drawColor(Color.WHITE); drawBitmap(bitmap, 0f, 0f, null) }
+                swapBitmap(flat)
+            }
+            FileOutputStream(output).use { bitmap.compress(format, quality, it) }
+            ToolOutcome("Saved ${rel(output, root)}: ${bitmap.width}x${bitmap.height}, ${output.length()} bytes.")
+        } finally {
+            bitmap.recycle()
         }
-        // A picture with see-through parts saved as JPEG would get black there: put it on white.
-        if (format == Bitmap.CompressFormat.JPEG && bitmap.hasAlpha()) {
-            val flat = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
-            Canvas(flat).apply { drawColor(Color.WHITE); drawBitmap(bitmap, 0f, 0f, null) }
-            bitmap = flat
-        }
-        FileOutputStream(output).use { bitmap.compress(format, quality, it) }
-        ToolOutcome("Saved ${rel(output, root)}: ${bitmap.width}x${bitmap.height}, ${output.length()} bytes.")
     }.logged("worktools").getOrElse { ToolOutcome("Could not edit the picture: ${it.message}") }
 
     // ---------- the terminal ----------

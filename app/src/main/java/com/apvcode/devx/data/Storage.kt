@@ -24,8 +24,10 @@ class Secrets(context: Context) {
     }
 
     fun get(id: String): String? {
-        val packed = prefs.getString(id, null)?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return null
+        val raw = prefs.getString(id, null) ?: return null
         return runCatching {
+            val packed = Base64.decode(raw, Base64.NO_WRAP)
+            if (packed.size <= IV_SIZE) return@runCatching null
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, packed, 0, IV_SIZE))
             String(cipher.doFinal(packed, IV_SIZE, packed.size - IV_SIZE))

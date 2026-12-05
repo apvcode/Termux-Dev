@@ -79,4 +79,11 @@ class MarkdownSegmentsTest {
         val b = MarkdownSegments.split(base + " keeps growing and growing")
         assertEquals(a.dropLast(1), b.dropLast(1))
     }
+
+    @Test fun crlfLineEndingsDoNotCorruptSplitIndices() {
+        val text = "# Title\r\n\r\n$filler\r\n\r\n$filler\r\n\r\nLast words here."
+        val pieces = MarkdownSegments.split(text)
+        assertTrue(pieces.size >= 3)
+        checkSame(text)
+    }
 }

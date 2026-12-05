@@ -422,7 +422,7 @@ class Api {
     /** What is being assembled while a stream runs: the tool calls (their arguments come in fragments) and Anthropic thinking blocks. */
     private class PendingCall(var id: String = "", var name: String = "", val args: StringBuilder = StringBuilder())
 
-    private class PendingThinking(val text: StringBuilder = StringBuilder(), var signature: String = "", var redacted: String? = null)
+    private class PendingThinking(val text: StringBuilder = StringBuilder(), val signature: StringBuilder = StringBuilder(), var redacted: String? = null)
 
     private class StreamState {
         var usageIn = 0
@@ -456,20 +456,24 @@ class Api {
                 for (field in listOf("reasoning_content", "reasoning", "thinking")) {
                     if (delta.has(field) && !delta.isNull(field)) {
                         val text = delta.optString(field)
-                        if (text.isNotEmpty()) out += Piece.Reasoning(text)
+                        if (text.isNotEmpty()) {
+                            out += Piece.Reasoning(text)
+                            break
+                        }
                     }
                 }
                 if (delta.has("content") && !delta.isNull("content")) out += splitter.feed(delta.optString("content"))
                 delta.optJSONArray("tool_calls")?.let { calls ->
                     for (n in 0 until calls.length()) {
                         val tc = calls.optJSONObject(n) ?: continue
+                        val tcId = if (tc.has("id") && !tc.isNull("id")) tc.optString("id") else ""
                         val index = when {
-                            tc.has("index") -> tc.optInt("index")
-                            tc.optString("id").isNotEmpty() -> state.calls.size
+                            tc.has("index") && !tc.isNull("index") -> tc.optInt("index")
+                            tcId.isNotEmpty() -> state.calls.size
                             else -> (state.calls.size - 1).coerceAtLeast(0)
                         }
                         val pending = state.calls.getOrPut(index) { PendingCall() }
-                        tc.optString("id").takeIf { it.isNotEmpty() && it != "null" }?.let { pending.id = it }
+                        if (tcId.isNotEmpty()) pending.id = tcId
                         tc.optJSONObject("function")?.let { fn ->
                             fn.optString("name").takeIf { it.isNotEmpty() && it != "null" }?.let { pending.name = it }
                             if (fn.has("arguments") && !fn.isNull("arguments")) pending.args.append(fn.optString("arguments"))
@@ -511,7 +515,7 @@ class Api {
                                 listOf(Piece.Reasoning(delta.optString("thinking")))
                             }
                             "signature_delta" -> {
-                                state.thinking[index]?.signature = delta.optString("signature")
+                                state.thinking[index]?.signature?.append(delta.optString("signature"))
                                 emptyList()
                             }
                             "input_json_delta" -> {
@@ -523,7 +527,7 @@ class Api {
                     }
                     "content_block_stop" -> {
                         val done = state.thinking.remove(index)
-                        if (done != null) listOf(Piece.ThinkingBlock(done.text.toString(), done.signature, done.redacted)) else emptyList()
+                        if (done != null) listOf(Piece.ThinkingBlock(done.text.toString(), done.signature.toString(), done.redacted)) else emptyList()
                     }
                     else -> emptyList()
                 }
@@ -661,6 +665,7 @@ class ThoughtSummaryFilter {
         while (looking) {
             val start = buffer.indexOfFirst { !it.isWhitespace() }
             if (start < 0) return out
+            if (buffer.length - start == 1 && buffer[start] == '*') return out
             if (!buffer.startsWith("**", start)) return release(out)
             val end = buffer.indexOf("\n\n", start)
             if (end < 0) return out // the paragraph is not finished: wait, it may still turn out to be the answer

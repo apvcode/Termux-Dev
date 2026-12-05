@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.mutableStateMapOf
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import com.apvcode.devx.model.Role
 
@@ -73,7 +74,7 @@ class LibraryMeta(context: Context) {
     val states = mutableStateMapOf<String, String>()
 
     /** When each file was first seen. */
-    private val firstSeen = HashMap<String, Long>()
+    private val firstSeen = ConcurrentHashMap<String, Long>()
 
     init {
         attempt("library") {
