@@ -23,8 +23,17 @@ object MathExtract {
     private val inlineCode = Regex("`+[^`\\n]+?`+")
     private val displayDollar = Regex("(?s)\\$\\$(.+?)\\$\\$")
     private val displayBracket = Regex("(?s)\\\\\\[(.+?)\\\\\\]")
+    private val bareEnv = Regex("(?s)\\\\begin\\{(align\\*?|aligned|equation\\*?|gather\\*?|multline\\*?|cases|dcases|rcases|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|array|split|eqnarray\\*?)\\}.*?\\\\end\\{\\1\\}")
     private val inlineParen = Regex("(?s)\\\\\\((.+?)\\\\\\)")
     private val inlineDollar = Regex("(?<![\\\\$\\d])\\$(?![\\s$])([^$\\n]+?)(?<!\\s)\\$(?![\\d$])")
+    private val inlineDollarSpaced = Regex("(?<![\\\\$\\d])\\$\\s+([^$\\n]+?)\\s+\\$(?![\\d$])")
+
+    private fun looksLikeMath(inner: String): Boolean {
+        val s = inner.trim()
+        if (s.isEmpty()) return false
+        if (s.length == 1 && (s[0] in 'A'..'Z' || s[0] in 'a'..'z' || s[0] in 'Α'..'Ω' || s[0] in 'α'..'ω')) return true
+        return s.any { it in "\\^_=+-*/<>{}()" }
+    }
 
     fun extract(source: String): Extracted {
         if ('$' !in source && '\\' !in source) return Extracted(source, emptyList())
@@ -43,8 +52,21 @@ object MathExtract {
         }
         text = cut(text, displayDollar, true)
         text = cut(text, displayBracket, true)
+        text = bareEnv.replace(text) {
+            math += MathSpan(it.value.trim(), true)
+            "$OPEN${math.size - 1}$CLOSE"
+        }
         text = cut(text, inlineParen, false)
         text = cut(text, inlineDollar, false)
+        text = inlineDollarSpaced.replace(text) { m ->
+            val inner = m.groupValues[1].trim()
+            if (looksLikeMath(inner)) {
+                math += MathSpan(inner, false)
+                "$OPEN${math.size - 1}$CLOSE"
+            } else {
+                m.value
+            }
+        }
 
         text = Regex("$CODE_OPEN(\\d+)$CODE_CLOSE").replace(text) { code[it.groupValues[1].toInt()] }
         return Extracted(text, math)

@@ -58,4 +58,53 @@ class MathCleanTest {
         assertEquals("", MathClean.clean("   "))
         assertEquals("", MathClean.clean("$$$$"))
     }
+
+    @Test
+    fun `paired left and right with dot are preserved while unmatched ones are stripped`() {
+        val system = "\\left\\{\\begin{cases} x + y = 5 \\\\ x - y = 1 \\end{cases}\\right."
+        val cleaned = MathClean.clean(system)
+        assertTrue(cleaned.contains("\\left\\{"))
+        assertTrue(cleaned.contains("\\right."))
+
+        val broken = MathClean.clean("\\left( x + y")
+        assertFalse(broken.contains("\\left"))
+        assertEquals("( x + y", broken)
+    }
+
+    @Test
+    fun `unsupported environments and commands map cleanly to jlatexmath equivalents`() {
+        val align = MathClean.clean("\\begin{align*} a &= 1 \\\\ b &= 2 \\end{align*}")
+        assertEquals("\\begin{aligned} a &= 1 \\\\ b &= 2 \\end{aligned}", align)
+
+        val dcases = MathClean.clean("\\begin{dcases} x \\ge 0 \\\\ x < 0 \\end{dcases}")
+        assertEquals("\\begin{cases} x \\ge 0 \\\\ x < 0 \\end{cases}", dcases)
+
+        val cmds = MathClean.clean("x \\leqslant y \\implies y \\geqslant x \\iff \\bm{v} = \\operatorname{rot}(A) + \\cancel{0}")
+        assertTrue(cmds.contains("\\le"))
+        assertTrue(cmds.contains("\\Rightarrow"))
+        assertTrue(cmds.contains("\\ge"))
+        assertTrue(cmds.contains("\\Leftrightarrow"))
+        assertTrue(cmds.contains("\\mathbf{v}"))
+        assertTrue(cmds.contains("\\mathrm{rot}"))
+        assertFalse(cmds.contains("\\cancel"))
+
+        val chem = MathClean.clean("\\ce{2H2 + O2 -> 2H2O}")
+        assertTrue(chem.contains("\\mathrm{"))
+        assertTrue(chem.contains("H_{2}"))
+        assertTrue(chem.contains("\\to"))
+    }
+
+    @Test
+    fun `bare cyrillic phrases are wrapped once and unicode powers fractions become latex`() {
+        assertEquals("F_{\\text{трения}} = \\mu N", MathClean.clean("F_{трения} = μ N"))
+        assertEquals("\\text{сила} = m a", MathClean.clean("\\text{сила} = m a"))
+        assertEquals("x^2 + y^3 = \\frac{1}{2}", MathClean.clean("x² + y³ = ½"))
+    }
+
+    @Test
+    fun `top level line breaks wrap in aligned and unbalanced braces are repaired`() {
+        assertEquals("\\begin{aligned} x = 1 \\\\ y = 2 \\end{aligned}", MathClean.clean("x = 1 \\\\ y = 2"))
+        assertEquals("\\frac{a}{b}", MathClean.clean("\\frac{a}{b"))
+        assertEquals("\\frac{a}{b}", MathClean.clean("\\frac{a}{b}}"))
+    }
 }

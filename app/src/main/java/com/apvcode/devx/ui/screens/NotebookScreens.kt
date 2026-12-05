@@ -31,6 +31,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,12 +61,19 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalClipboardManager
+import com.apvcode.devx.data.displayName
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -128,20 +136,42 @@ import com.apvcode.devx.ui.chat.ThinkingSparkle
 
 // ───────────────────────── a new notebook ─────────────────────────
 
+private class SpaceTemplate(
+    val labelRes: Int,
+    val kind: String,
+    val icon: String,
+    val color: Long,
+    val instrRes: Int,
+)
+
+private val SPACE_TEMPLATES = listOf(
+    SpaceTemplate(R.string.tpl_exam, ProjectInfo.KIND_STUDY, "school", 0xFF6C9BE8L, R.string.tpl_exam_instr),
+    SpaceTemplate(R.string.tpl_language, ProjectInfo.KIND_STUDY, "language", 0xFF6FBF8EL, R.string.tpl_language_instr),
+    SpaceTemplate(R.string.tpl_notes, ProjectInfo.KIND_STUDY, "book", 0xFFA48BE0L, R.string.tpl_notes_instr),
+    SpaceTemplate(R.string.tpl_research, ProjectInfo.KIND_IDEAS, "bulb", 0xFFE8A05CL, R.string.tpl_research_instr),
+    SpaceTemplate(R.string.tpl_code, ProjectInfo.KIND_PROJECT, "code", 0xFF5FB3C4L, R.string.tpl_code_instr),
+)
+
 /**
  * Making a notebook: what it is about, and what it is for. One question that changes with the choice, a big quiet field to answer it,
- * and two cards: organise ideas (chats grouped by topic, your own sources) or learn (a goal, lessons, progress).
+ * ready-made templates, and cards: organise ideas, learn, or project.
  */
 @Composable
 fun NotebookNewScreen(vm: ChatViewModel, onClose: () -> Unit, onCreated: (String, Boolean) -> Unit) {
     var name by remember { mutableStateOf("") }
     var study by remember { mutableStateOf(false) }
+    var chosenKind by remember { mutableStateOf(ProjectInfo.KIND_IDEAS) }
+    var chosenIcon by remember { mutableStateOf("bulb") }
+    var chosenColor by remember { mutableStateOf(ProjectColorFor(false)) }
+    var chosenInstr by remember { mutableStateOf("") }
+    var selectedTpl by remember { mutableStateOf<Int?>(null) }
+    val context = LocalContext.current
     val focus = remember { FocusRequester() }
     var taken by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(250); runCatching { focus.requestFocus() } }
     BackHandler(onBack = onClose)
     Box(Modifier.fillMaxSize().background(DevxColors.Bg).statusBarsPadding().imePadding().navigationBarsPadding()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(Modifier.padding(top = 12.dp)) { CircleIconButton(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.cd_back), onClose) }
             Icon(DevxIcons.Notebook, null, tint = DevxColors.TextPrimary, modifier = Modifier.size(30.dp))
             AnimatedContent(
@@ -155,21 +185,54 @@ fun NotebookNewScreen(vm: ChatViewModel, onClose: () -> Unit, onCreated: (String
                 value = name,
                 onValueChange = { name = it.take(60); taken = false },
                 singleLine = true,
-                textStyle = DevxType.Large.copy(fontSize = 38.sp, lineHeight = 46.sp, color = DevxColors.TextPrimary),
+                textStyle = DevxType.Large.copy(fontSize = 36.sp, lineHeight = 44.sp, color = DevxColors.TextPrimary),
                 cursorBrush = SolidColor(DevxColors.Accent),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
                 decorationBox = { inner ->
                     Box {
-                        if (name.isEmpty()) Text(stringResource(R.string.notebook_name_hint), style = DevxType.Large.copy(fontSize = 38.sp, lineHeight = 46.sp), color = DevxColors.TextDisabled.copy(alpha = 0.7f))
+                        if (name.isEmpty()) Text(stringResource(R.string.notebook_name_hint), style = DevxType.Large.copy(fontSize = 36.sp, lineHeight = 44.sp), color = DevxColors.TextDisabled.copy(alpha = 0.7f))
                         inner()
                     }
                 },
             )
             if (taken) Text(stringResource(R.string.notebook_name_taken), style = DevxType.Caption, color = DevxColors.Warning)
+            // Quick templates row
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.tpl_title), style = DevxType.Caption, color = DevxColors.TextSecondary)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SPACE_TEMPLATES.forEachIndexed { idx, tpl ->
+                        val active = selectedTpl == idx
+                        val tplColor = Color(tpl.color)
+                        Row(
+                            Modifier.pressable(scaleTo = 0.95f) {
+                                selectedTpl = idx
+                                chosenKind = tpl.kind
+                                study = tpl.kind == ProjectInfo.KIND_STUDY
+                                chosenIcon = tpl.icon
+                                chosenColor = tpl.color
+                                chosenInstr = context.getString(tpl.instrRes)
+                            }
+                                .clip(CircleShape)
+                                .background(if (active) tplColor.copy(alpha = 0.22f) else DevxColors.Card)
+                                .border(1.dp, if (active) tplColor else DevxColors.Outline, CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(projectIcon(tpl.icon), null, tint = if (active) tplColor else DevxColors.TextSecondary, modifier = Modifier.size(15.dp))
+                            Text(stringResource(tpl.labelRes), style = DevxType.Caption, color = if (active) DevxColors.TextPrimary else DevxColors.TextSecondary)
+                        }
+                    }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                KindCard(R.string.notebook_kind_ideas, R.string.notebook_kind_ideas_hint, "bulb", !study, { study = false }, Modifier.weight(1f))
-                KindCard(R.string.notebook_kind_study, R.string.notebook_kind_study_hint, "school", study, { study = true }, Modifier.weight(1f))
+                KindCard(R.string.notebook_kind_ideas, R.string.notebook_kind_ideas_hint, "bulb", !study && chosenKind != ProjectInfo.KIND_PROJECT, {
+                    selectedTpl = null; study = false; chosenKind = ProjectInfo.KIND_IDEAS; chosenIcon = "bulb"; chosenColor = ProjectColorFor(false)
+                }, Modifier.weight(1f))
+                KindCard(R.string.notebook_kind_study, R.string.notebook_kind_study_hint, "school", study, {
+                    selectedTpl = null; study = true; chosenKind = ProjectInfo.KIND_STUDY; chosenIcon = "school"; chosenColor = ProjectColorFor(true)
+                }, Modifier.weight(1f))
             }
             Spacer(Modifier.weight(1f))
             PillButton(
@@ -177,8 +240,12 @@ fun NotebookNewScreen(vm: ChatViewModel, onClose: () -> Unit, onCreated: (String
                 enabled = name.isNotBlank(),
                 modifier = Modifier.padding(bottom = 16.dp),
                 onClick = {
-                    val ok = vm.createProject(name, icon = if (study) "school" else "bulb", color = ProjectColorFor(study), kind = if (study) ProjectInfo.KIND_STUDY else ProjectInfo.KIND_IDEAS)
-                    if (ok) onCreated(name.trim(), study) else taken = true
+                    val trimmed = name.trim()
+                    val ok = vm.createProject(trimmed, icon = chosenIcon, color = chosenColor, kind = chosenKind)
+                    if (ok) {
+                        if (chosenInstr.isNotBlank()) vm.setProjectInstructions(trimmed, chosenInstr)
+                        onCreated(trimmed, study)
+                    } else taken = true
                 },
             )
         }
@@ -238,11 +305,21 @@ fun SourcesScreen(vm: ChatViewModel, name: String, onBack: () -> Unit, onOpen: (
     val scope = rememberCoroutineScope()
     var addOpen by remember { mutableStateOf(false) }
     var siteOpen by remember { mutableStateOf(false) }
+    var noteOpen by remember { mutableStateOf(false) }
     var cameraOpen by remember { mutableStateOf(false) }
     var aboutSource by remember { mutableStateOf<Attachment?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { vm.addSources(name, it) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.addSources(name, it) }
     BackHandler(enabled = cameraOpen) { cameraOpen = false }
+
+    val filteredSources = remember(info.sources.toList(), searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) info.sources.toList()
+        else info.sources.filter { a ->
+            a.name.lowercase().contains(q) || vm.libraryMeta.summaries[a.id].orEmpty().lowercase().contains(q)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(DevxColors.Bg)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -258,6 +335,23 @@ fun SourcesScreen(vm: ChatViewModel, name: String, onBack: () -> Unit, onOpen: (
                     Icon(Icons.Outlined.Add, stringResource(R.string.notebook_add_source), tint = Color.White, modifier = Modifier.size(26.dp))
                 }
             }
+            if (info.sources.size >= 4) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(CircleShape).background(DevxColors.Card).border(1.dp, DevxColors.Outline, CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Search, null, tint = DevxColors.TextSecondary, modifier = Modifier.size(18.dp))
+                    BasicTextField(
+                        value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
+                        textStyle = DevxType.Body.copy(color = DevxColors.TextPrimary, fontSize = 14.sp),
+                        cursorBrush = SolidColor(DevxColors.Accent),
+                        modifier = Modifier.weight(1f),
+                        decorationBox = { inner -> Box { if (searchQuery.isEmpty()) Text(stringResource(R.string.sources_search_hint), style = DevxType.Body.copy(fontSize = 14.sp), color = DevxColors.TextDisabled); inner() } },
+                    )
+                }
+            }
             if (info.sources.isEmpty()) {
                 Column(Modifier.weight(1f).fillMaxWidth().padding(40.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(64.dp).clip(CircleShape).background(DevxColors.Card), contentAlignment = Alignment.Center) {
@@ -266,12 +360,23 @@ fun SourcesScreen(vm: ChatViewModel, name: String, onBack: () -> Unit, onOpen: (
                     Text(stringResource(R.string.notebook_sources_empty), style = DevxType.Body, color = DevxColors.TextSecondary, textAlign = TextAlign.Center)
                 }
             } else {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(info.sources.toList(), key = { _, a -> a.id }) { i, a ->
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 40.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    itemsIndexed(filteredSources, key = { _, a -> a.id }) { i, a ->
+                        val enabled = a.id !in info.disabledSources
                         SourceRow(
-                            a, vm, delayMs = (i * 45).coerceAtMost(360), modifier = Modifier.animateItem(),
+                            a, vm, enabled = enabled, delayMs = (i * 45).coerceAtMost(360), modifier = Modifier.animateItem(),
                             onOpen = { onOpen(a) }, onAbout = { aboutSource = a },
-                            onDescribeAgain = { vm.summarizeFile(a, force = true) }, onRemove = { vm.removeSource(name, a.id) },
+                            onToggleEnabled = { vm.toggleSourceEnabled(name, a.id) },
+                            onDescribeAgain = { vm.summarizeFile(a, force = true) },
+                            onRefreshSite = if (a.url.isBlank()) null else {
+                                {
+                                    scope.launch {
+                                        val ok = vm.refreshSiteSource(name, a.id)
+                                        Toast.makeText(context, if (ok) R.string.source_refreshed else R.string.source_refresh_failed, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onRemove = { vm.removeSource(name, a.id) },
                         )
                     }
                 }
@@ -291,7 +396,32 @@ fun SourcesScreen(vm: ChatViewModel, name: String, onBack: () -> Unit, onOpen: (
                 SheetRow(DevxIcons.Camera, R.string.src_camera) { addOpen = false; cameraOpen = true }
                 SheetRow(DevxIcons.Photo, R.string.src_gallery) { addOpen = false; gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
                 SheetRow(DevxIcons.Paperclip, R.string.src_files) { addOpen = false; files.launch(arrayOf("*/*")) }
+                SheetRow(Icons.Outlined.Description, R.string.src_text_note) { addOpen = false; noteOpen = true }
                 SheetRow(Icons.Outlined.Link, R.string.src_site) { addOpen = false; siteOpen = true }
+            }
+        }
+    }
+    if (noteOpen) {
+        var noteTitle by remember { mutableStateOf("") }
+        var noteBody by remember { mutableStateOf("") }
+        val clipboard = LocalClipboardManager.current
+        DevxDialog(stringResource(R.string.src_text_note), onDismiss = { noteOpen = false }) {
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                DevxTextField(stringResource(R.string.src_note_title), noteTitle, { noteTitle = it.take(80) }, singleLine = true)
+                DevxTextField(stringResource(R.string.src_note_body), noteBody, { noteBody = it }, singleLine = false, minLines = 5)
+                PillButton(stringResource(R.string.src_paste_clipboard), filled = false, onClick = {
+                    val clip = clipboard.getText()?.text.orEmpty()
+                    if (clip.isNotBlank()) {
+                        noteBody = if (noteBody.isBlank()) clip else noteBody + "\n" + clip
+                        if (noteTitle.isBlank()) noteTitle = clip.lineSequence().firstOrNull()?.trim()?.take(40).orEmpty()
+                    }
+                })
+                PillButton(stringResource(R.string.dialog_save), enabled = noteBody.isNotBlank(), onClick = {
+                    val title = noteTitle.trim().ifBlank { noteBody.trim().lineSequence().first().take(40).ifBlank { "Note" } }
+                    vm.addQuickTextSource(name, title, noteBody)
+                    noteOpen = false
+                })
+                PillButton(stringResource(R.string.dialog_cancel), filled = false, onClick = { noteOpen = false })
             }
         }
     }
@@ -357,8 +487,8 @@ private fun SheetRow(icon: ImageVector, label: Int, onClick: () -> Unit) {
 /** One source: its picture or icon, its name, and a line about what it is (a light sweeps over the line while it is being read). */
 @Composable
 private fun SourceRow(
-    a: Attachment, vm: ChatViewModel, delayMs: Int, modifier: Modifier,
-    onOpen: () -> Unit, onAbout: () -> Unit, onDescribeAgain: () -> Unit, onRemove: () -> Unit,
+    a: Attachment, vm: ChatViewModel, enabled: Boolean, delayMs: Int, modifier: Modifier,
+    onOpen: () -> Unit, onAbout: () -> Unit, onToggleEnabled: () -> Unit, onDescribeAgain: () -> Unit, onRefreshSite: (() -> Unit)?, onRemove: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val press = remember { PressState() }
@@ -370,22 +500,26 @@ private fun SourceRow(
         Box(Modifier.pressAnchor(press)) {
             Row(
                 Modifier.fillMaxWidth()
+                    .alpha(if (enabled) 1f else 0.48f)
                     .pressable(scaleTo = 0.98f, haptic = false, onLongClick = { menu = true }, onClick = onOpen)
                     .clip(shape).background(DevxColors.Card).padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SourceThumb(a, vm)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(a.name, style = DevxType.BodyStrong, color = DevxColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     when {
+                        !enabled -> Text(stringResource(R.string.source_disabled_hint), style = DevxType.Caption, color = DevxColors.TextDisabled)
                         summary != null -> Text(summary, style = DevxType.Caption, color = DevxColors.TextSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         state == "failed" -> Text(stringResource(R.string.source_failed), style = DevxType.Caption, color = DevxColors.TextDisabled)
                         else -> Shimmer()
                     }
                 }
+                Switch(checked = enabled, onCheckedChange = { onToggleEnabled() })
             }
             PopupMenu(expanded = menu, onDismiss = { menu = false }, offset = press.menuOffset()) {
                 MenuRow(DevxIcons.Eye, stringResource(R.string.source_open)) { menu = false; onOpen() }
+                if (onRefreshSite != null) MenuRow(Icons.Outlined.Refresh, stringResource(R.string.source_refresh_site)) { menu = false; onRefreshSite() }
                 MenuRow(DevxIcons.Refresh, stringResource(R.string.source_describe_again)) { menu = false; onDescribeAgain() }
                 MenuRow(DevxIcons.ChatOff, stringResource(R.string.source_remove), danger = true) { menu = false; onRemove() }
             }
@@ -427,14 +561,87 @@ fun NotebookSettingsScreen(vm: ChatViewModel, name: String, onBack: () -> Unit, 
     val info = vm.projectInfo[name]
     if (info == null) { LaunchedEffect(Unit) { onBack() }; return }
     var goalDialog by remember { mutableStateOf(false) }
+    var modelDialog by remember { mutableStateOf(false) }
     var text by remember(name) { mutableStateOf(info.instructions) }
+    val tokenStats = remember(info.sources.size, info.disabledSources.size, info.instructions, info.cheatsheet, info.memory.notes.size) {
+        vm.estimateSpaceTokens(name)
+    }
     if (goalDialog) GoalDialog(info.goal, { goalDialog = false }) { vm.setNotebookGoal(name, it) }
+    if (modelDialog) {
+        val options = remember(vm.providers.toList()) {
+            vm.providers.flatMap { p ->
+                p.models.map { m -> "${p.id}:$m" to "${p.displayName(m)} · ${p.name}" }
+            }
+        }
+        DevxDialog(stringResource(R.string.space_default_model), onDismiss = { modelDialog = false }) {
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val isGlobal = info.defaultModel.isBlank()
+                Row(
+                    Modifier.fillMaxWidth().pressable(scaleTo = 0.98f) { vm.setProjectModel(name, "", info.defaultReasoning); modelDialog = false }
+                        .clip(RoundedCornerShape(14.dp)).background(if (isGlobal) DevxColors.Accent.copy(alpha = 0.18f) else DevxColors.Card)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.space_model_global), style = DevxType.BodyStrong, color = if (isGlobal) DevxColors.Accent else DevxColors.TextPrimary)
+                }
+                options.forEach { (key, label) ->
+                    val selected = info.defaultModel == key
+                    Row(
+                        Modifier.fillMaxWidth().pressable(scaleTo = 0.98f) { vm.setProjectModel(name, key, info.defaultReasoning); modelDialog = false }
+                            .clip(RoundedCornerShape(14.dp)).background(if (selected) DevxColors.Accent.copy(alpha = 0.18f) else DevxColors.Card)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, style = DevxType.Body, color = if (selected) DevxColors.Accent else DevxColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                PillButton(stringResource(R.string.dialog_cancel), filled = false, onClick = { modelDialog = false })
+            }
+        }
+    }
+    val modelLabel = remember(info.defaultModel, vm.providers.toList()) {
+        if (info.defaultModel.isBlank()) null
+        else {
+            val sep = info.defaultModel.indexOf(':')
+            if (sep > 0) {
+                val pid = info.defaultModel.substring(0, sep)
+                val mid = info.defaultModel.substring(sep + 1)
+                vm.providers.firstOrNull { it.id == pid }?.displayName(mid) ?: mid
+            } else info.defaultModel
+        }
+    }
     Column(Modifier.fillMaxSize().background(DevxColors.Bg).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             CircleIconButton(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.cd_back), onBack, Modifier.align(Alignment.CenterStart))
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(stringResource(R.string.notebook_settings), style = DevxType.Large.copy(fontSize = 32.sp, lineHeight = 38.sp), color = DevxColors.TextPrimary)
+            // Space kind switcher
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.space_kind_label), style = DevxType.Caption, color = DevxColors.TextSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val kinds = listOf(
+                        ProjectInfo.KIND_PROJECT to R.string.nb_kind_project,
+                        ProjectInfo.KIND_IDEAS to R.string.nb_kind_ideas,
+                        ProjectInfo.KIND_STUDY to R.string.nb_kind_study,
+                    )
+                    kinds.forEach { (k, labelRes) ->
+                        val active = info.kind == k
+                        Text(
+                            stringResource(labelRes),
+                            style = DevxType.Caption.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                            color = if (active) Color.Black else DevxColors.TextPrimary,
+                            modifier = Modifier.weight(1f)
+                                .pressable(scaleTo = 0.96f) { vm.setProjectKind(name, k) }
+                                .clip(CircleShape)
+                                .background(if (active) DevxColors.Accent else DevxColors.Card)
+                                .border(1.dp, if (active) Color.Transparent else DevxColors.Outline, CircleShape)
+                                .padding(vertical = 9.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
             SettingsSwitchRow(
                 title = stringResource(R.string.notebook_use_notes),
                 subtitle = stringResource(R.string.notebook_use_notes_hint),
@@ -444,7 +651,46 @@ fun NotebookSettingsScreen(vm: ChatViewModel, name: String, onBack: () -> Unit, 
             if (info.isStudy) {
                 SettingsRow(title = stringResource(R.string.notebook_goal), value = info.goal.ifBlank { stringResource(R.string.settings_twogis_key_none) }, showChevron = true, onClick = { goalDialog = true })
             }
-            SettingsRow(title = stringResource(R.string.notebook_sources), value = "${info.sources.size}", showChevron = true, onClick = onSources)
+            SettingsRow(title = stringResource(R.string.notebook_sources), value = "${info.activeSources.size}/${info.sources.size}", showChevron = true, onClick = onSources)
+            SettingsRow(title = stringResource(R.string.space_default_model), value = modelLabel ?: stringResource(R.string.space_model_global), showChevron = true, onClick = { modelDialog = true })
+            // Per-space reasoning effort
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.space_reasoning_label), style = DevxType.Caption, color = DevxColors.TextSecondary)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val levels = listOf(
+                        "" to R.string.space_model_global,
+                        "off" to R.string.reasoning_off,
+                        "low" to R.string.reasoning_low,
+                        "normal" to R.string.reasoning_medium,
+                        "high" to R.string.reasoning_high,
+                    )
+                    levels.forEach { (key, labelRes) ->
+                        val active = info.defaultReasoning == key
+                        Text(
+                            stringResource(labelRes),
+                            style = DevxType.Caption,
+                            color = if (active) Color.Black else DevxColors.TextPrimary,
+                            modifier = Modifier
+                                .pressable(scaleTo = 0.95f) { vm.setProjectModel(name, info.defaultModel, key) }
+                                .clip(CircleShape)
+                                .background(if (active) DevxColors.Accent else DevxColors.Card)
+                                .border(1.dp, if (active) Color.Transparent else DevxColors.Outline, CircleShape)
+                                .padding(horizontal = 13.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+            // Context usage meter
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(DevxColors.Card).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(stringResource(R.string.space_context_title), style = DevxType.Caption, color = DevxColors.TextSecondary)
+                Text(
+                    stringResource(R.string.space_context_summary, tokenStats.third, tokenStats.first, tokenStats.second),
+                    style = DevxType.BodyStrong.copy(fontSize = 14.sp), color = DevxColors.TextPrimary,
+                )
+            }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.project_instructions), style = DevxType.BodyStrong, color = DevxColors.TextPrimary)
                 Text(stringResource(R.string.notebook_instructions_hint), style = DevxType.Caption, color = DevxColors.TextSecondary)

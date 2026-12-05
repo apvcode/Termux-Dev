@@ -5,3 +5,6 @@
 # apksig encodes certificates and signatures with an ASN.1 encoder that finds fields by their annotations.
 -keep class com.android.apksig.** { *; }
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+# JLatexMath looks up macro/environment handlers (e.g. cases, aligned, matrix) via reflection by name.
+-keep class org.scilab.forge.jlatexmath.** { *; }
+-keep class ru.noties.jlatexmath.** { *; }

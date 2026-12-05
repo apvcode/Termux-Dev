@@ -104,7 +104,11 @@ private val web = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build
 private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 Devx"
 
 @Composable
-fun RichBlock(block: Block.Rich, modifier: Modifier = Modifier) {
+fun RichBlock(
+    block: Block.Rich,
+    modifier: Modifier = Modifier,
+    onSaveCard: ((front: String, back: String) -> Boolean)? = null,
+) {
     when (block.kind) {
         "weather" -> WeatherBlock(block.json, modifier)
         "timer" -> TimerBlock(block.json, modifier)
@@ -115,6 +119,19 @@ fun RichBlock(block: Block.Rich, modifier: Modifier = Modifier) {
         "mermaid" -> MermaidBlock(block.json, modifier)
         "apps" -> AppsBlock(block.json, modifier)
         "shop" -> ShopBlock(block.json, modifier)
+        "column" -> ColumnMathBlock(block.json, modifier)
+        "morpheme" -> MorphemeBlock(block.json, modifier)
+        "callout" -> CalloutBlock(block.json, modifier)
+        "steps" -> StepsBlock(block.json, modifier)
+        "given" -> GivenBlock(block.json, modifier)
+        "numberline" -> NumberLineBlock(block.json, modifier)
+        "element" -> ElementBlock(block.json, modifier)
+        "flashcard" -> FlashcardBlock(block.json, modifier, onSaveCard)
+        "timeline" -> TimelineBlock(block.json, modifier)
+        "compare" -> CompareBlock(block.json, modifier)
+        "bars" -> BarsBlock(block.json, modifier)
+        "collapse" -> CollapseBlock(block.json, modifier)
+        "quote" -> QuoteBlock(block.json, modifier)
     }
 }
 

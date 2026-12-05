@@ -5,7 +5,10 @@ import com.apvcode.devx.data.RequestBudget
 import com.apvcode.devx.data.SpaceBook
 import com.apvcode.devx.data.branchPosition
 import com.apvcode.devx.data.addContinuation
+import com.apvcode.devx.data.addRewrite
 import com.apvcode.devx.data.continuationNote
+import com.apvcode.devx.data.customOf
+import com.apvcode.devx.data.Rewrite
 import com.apvcode.devx.data.SpaceRules
 import com.apvcode.devx.data.attempt
 import com.apvcode.devx.data.Artifact
@@ -183,6 +186,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         { name, ids -> withContext(Dispatchers.Main) { ids.forEach { removeSource(name, it) } } },
         { name, id, a -> withContext(Dispatchers.Main) { editSource(name, id, a) } },
         { name, title, text -> withContext(Dispatchers.Main) { addTextSource(name, title, text) } },
+        { name, query, limit -> withContext(Dispatchers.IO) { searchProjectSources(name, query, limit) } },
+        { name, mode, text -> updateProjectCheatsheet(name, mode, text) },
     ), shopTools)
 
     /** A file the assistant handed over, by its id (null if it is gone). */
@@ -264,8 +269,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     /** The model new chats start with: the one chosen last. */
     private var defaultModel by mutableStateOf<ModelRef?>(null)
 
-    /** The model of the open chat (every chat keeps its own); a new chat shows the default one. */
-    val model: ModelRef? get() = current?.model ?: defaultModel
+    /** The model of the open chat (every chat keeps its own); a new chat falls back to the space's default model or the global one. */
+    val model: ModelRef? get() = current?.model ?: spaceModelRef(draftProject) ?: defaultModel
+
+    fun spaceModelRef(spaceName: String?): ModelRef? {
+        val raw = spaceName?.let { projectInfo[it]?.defaultModel }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val sep = raw.indexOf(':')
+        if (sep <= 0 || sep >= raw.lastIndex) return null
+        val pid = raw.substring(0, sep)
+        val mid = raw.substring(sep + 1)
+        val provider = providers.firstOrNull { it.id == pid && mid in it.models } ?: return null
+        return ModelRef(provider.id, mid)
+    }
 
     /** chat id -> id of the assistant message that is being written right now. */
     private val streaming = mutableStateMapOf<String, String>()
@@ -389,7 +404,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun levelFor(ref: ModelRef?): Level? {
         ref ?: return null
         val caps = capsFor(ref) ?: return null
-        return Level.fromKey(efforts[ref.model.lowercase()])?.takeIf { it in caps.levels }
+        val spaceName = current?.project ?: draftProject
+        val spaceKey = spaceName?.let { projectInfo[it]?.defaultReasoning }?.takeIf { it.isNotBlank() }
+        val rawKey = spaceKey ?: efforts[ref.model.lowercase()]
+        return Level.fromKey(rawKey)?.takeIf { it in caps.levels }
     }
 
     /** The level in force: the saved choice, but only if this model still offers it. */
@@ -632,14 +650,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         // What is sent is read once and described, for the library and for the assistant.
         attachments.forEach { summarizeFile(it) }
         val chat = current ?: Chat(newId(), (trimmed.ifEmpty { attachments.first().name }).take(40), null, now()).also {
-            // A talk with the voice assistant may use a quicker model of its own.
-            it.model = (if (voiceMode) Prefs.voiceModel else null) ?: defaultModel
+            val proj = draftProject?.takeIf { p -> !temporary && p in projects }
+            // A talk with the voice assistant may use a quicker model of its own; otherwise use the space default if configured.
+            it.model = (if (voiceMode) Prefs.voiceModel else null) ?: spaceModelRef(proj) ?: defaultModel
             it.temporary = temporary
-            it.project = draftProject?.takeIf { p -> !temporary && p in projects }
+            it.project = proj
             chatStates += it
             currentId = it.id
         }
-        if (chat.model == null) chat.model = defaultModel
+        if (chat.model == null) chat.model = spaceModelRef(chat.project) ?: defaultModel
         draftProject = null
         val user = Msg(newId(), chat.activePath().lastOrNull()?.id, Role.User, trimmed, now(), attachments = attachments, mentions = mentionsIn(trimmed).ifEmpty { if (voiceMode) com.apvcode.devx.ui.chat.spokenNames(trimmed, projects).filter { it in projectInfo } else emptyList() })
         draftAttachments.clear()
@@ -697,11 +716,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Another answer to the same question; the old one stays as an alternative. */
-    fun regenerate(assistant: Msg) {
+    fun regenerate(assistant: Msg, rewrite: Rewrite? = null) {
         val chat = current ?: return
         if (generating) return
         val user = chat.messages.firstOrNull { it.id == assistant.parentId } ?: return
-        generate(chat, user)
+        // A rewrite needs the old answer's words; without any, it is simply asked again.
+        val previous = assistant.text.takeIf { rewrite != null && it.isNotBlank() }?.let { com.apvcode.devx.data.SpaceBook.withoutFileCards(it) }
+        generate(chat, user, rewrite = if (previous != null) rewrite else null, previous = previous)
     }
 
     /** Try a failed answer again: the failed one is dropped. */
@@ -1018,8 +1039,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val said = c.activePath().lastOrNull { it.role == Role.Assistant && it.text.isNotBlank() }?.text.orEmpty().replace(Regex("\\s+"), " ").trim().take(160)
                 NotebookPrompt.ChatLine(c.title, said)
             }
-        val sources = info.sources.map { a -> NotebookPrompt.SourceLine(a.name, com.apvcode.devx.data.libKindOf(a.name, a.mime, a.kind, a.url), libraryMeta.summaries[a.id].orEmpty(), a.url) }
-        return NotebookPrompt.build(name, info.isStudy, info.goal, sources, others, info.useNotes, info.plan, info.deadline)
+        val sources = info.activeSources.map { a -> NotebookPrompt.SourceLine(a.name, com.apvcode.devx.data.libKindOf(a.name, a.mime, a.kind, a.url), libraryMeta.summaries[a.id].orEmpty(), a.url) }
+        return NotebookPrompt.build(name, info.isStudy, info.goal, sources, others, info.useNotes, info.plan, info.deadline, info.isNotebook, info.cheatsheet)
     }
 
     /** The assistant takes a file of the library into a chat: the file tools can read it from now on. False if it was there already. */
@@ -1121,11 +1142,169 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     var cardDraft by mutableStateOf<Pair<String, String>?>(null)
 
     /** A card the person wrote (or picked from a message) goes to the study notebook's cards. False when it is empty, there is one with the same question, or the notebook is full. */
-    fun addCard(name: String, front: String, back: String, image: String = ""): Boolean {
+    fun addCard(name: String, front: String, back: String, image: String = "", topic: String = ""): Boolean {
         val plan = projectInfo[name]?.plan ?: return false
-        val added = plan.addDrafts(listOf(CardDraft(front, back, "", image)), dueAt = System.currentTimeMillis()) > 0
+        val added = plan.addDrafts(listOf(CardDraft(front, back, topic, image)), dueAt = System.currentTimeMillis()) > 0
         if (added) saveProjects()
         return added
+    }
+
+    fun editCard(name: String, cardId: String, front: String, back: String, topic: String): Boolean {
+        val plan = projectInfo[name]?.plan ?: return false
+        val ok = plan.editCard(cardId, front, back, topic)
+        if (ok) saveProjects()
+        return ok
+    }
+
+    fun removeCard(name: String, cardId: String): Boolean {
+        val plan = projectInfo[name]?.plan ?: return false
+        val ok = plan.removeCard(cardId)
+        if (ok) saveProjects()
+        return ok
+    }
+
+    /** Adds a card proposed inline in chat to the current study notebook (or first study notebook). Returns notebook name if saved. */
+    fun addCardFromChat(front: String, back: String, topic: String = ""): String? {
+        val targetName = current?.project?.takeIf { projectInfo[it]?.isStudy == true }
+            ?: projects.firstOrNull { projectInfo[it]?.isStudy == true }
+            ?: return null
+        return if (addCard(targetName, front, back, topic = topic)) targetName else null
+    }
+
+    fun setProjectKind(name: String, kind: String) {
+        val info = projectInfo[name] ?: return
+        if (kind in setOf(ProjectInfo.KIND_PROJECT, ProjectInfo.KIND_IDEAS, ProjectInfo.KIND_STUDY) && info.kind != kind) {
+            info.kind = kind
+            saveProjects()
+        }
+    }
+
+    fun setProjectModel(name: String, modelKey: String, reasoning: String) {
+        val info = projectInfo[name] ?: return
+        info.defaultModel = modelKey.trim()
+        info.defaultReasoning = reasoning.trim()
+        saveProjects()
+    }
+
+    fun toggleSourceEnabled(name: String, sourceId: String) {
+        val info = projectInfo[name] ?: return
+        if (sourceId in info.disabledSources) info.disabledSources.remove(sourceId)
+        else info.disabledSources.add(sourceId)
+        saveProjects()
+    }
+
+    fun addQuickTextSource(name: String, title: String, text: String) {
+        if (title.isBlank() || text.isBlank()) return
+        viewModelScope.launch {
+            addTextSource(name, title, text)
+        }
+    }
+
+    suspend fun refreshSiteSource(name: String, sourceId: String): Boolean {
+        val info = projectInfo[name] ?: return false
+        val idx = info.sources.indexOfFirst { it.id == sourceId }
+        if (idx < 0) return false
+        val src = info.sources[idx]
+        if (src.url.isBlank()) return false
+        val page = runCatching { webTools.readPage(src.url) }.logged("chatviewmodel").getOrNull() ?: return false
+        val title = page.title.ifBlank { src.name.removeSuffix(".txt") }.take(80)
+        val body = "$title\n${src.url}\n\n${page.text.take(200_000)}"
+        val bytes = withContext(Dispatchers.IO) {
+            val f = attachmentStore.fileOf(src)
+            f.writeText(body)
+            f.length()
+        }
+        sourceText.remove(src.id)
+        val updated = src.copy(size = bytes)
+        info.sources[idx] = updated
+        saveProjects()
+        summarizeFile(updated, force = true)
+        return true
+    }
+
+    fun setCheatsheet(name: String, text: String) {
+        val info = projectInfo[name] ?: return
+        info.cheatsheet = text.take(20_000)
+        saveProjects()
+    }
+
+    private fun updateProjectCheatsheet(name: String, mode: String, text: String): String {
+        val info = projectInfo[name] ?: return "There is no such space."
+        val clean = text.trim()
+        if (clean.isEmpty()) return "Nothing to write."
+        info.cheatsheet = if (mode == "replace") {
+            clean.take(20_000)
+        } else {
+            val prev = info.cheatsheet.trim()
+            if (prev.isEmpty()) clean.take(20_000) else (prev + "\n\n" + clean).take(20_000)
+        }
+        saveProjects()
+        return "Cheatsheet updated (${info.cheatsheet.length} chars). It is shown on the space's page."
+    }
+
+    fun recordFocusMinutes(name: String, minutes: Int) {
+        val info = projectInfo[name] ?: return
+        if (minutes <= 0) return
+        info.plan.log.recordMinutes(minutes)
+        saveProjects()
+    }
+
+    private fun searchProjectSources(project: String, query: String, limit: Int): String {
+        val info = projectInfo[project] ?: return "There is no such space."
+        val active = info.activeSources
+        if (active.isEmpty()) return "There are no enabled sources in this space."
+        val texts = active.map { a -> a.name to plainTextOf(a) }
+        return NotebookTools.searchSourcesText(texts, query, limit)
+    }
+
+    /** Returns rough token estimates: Triple(activeSourcesTokens, memoryAndInstructionsTokens, totalTokens). */
+    fun estimateSpaceTokens(name: String): Triple<Int, Int, Int> {
+        val info = projectInfo[name] ?: return Triple(0, 0, 0)
+        val srcTokens = info.activeSources.sumOf { a ->
+            when {
+                a.kind == AttachmentKind.Image -> com.apvcode.devx.data.Tokens.IMAGE
+                a.kind == AttachmentKind.Pdf -> com.apvcode.devx.data.Tokens.DOCUMENT
+                else -> com.apvcode.devx.data.Tokens.of(libraryMeta.summaries[a.id].orEmpty()) + (a.size / 4).toInt().coerceAtMost(4000)
+            }
+        }
+        val memTokens = com.apvcode.devx.data.Tokens.of(info.instructions, info.memory.summary, info.cheatsheet) +
+            info.memory.notes.sumOf { com.apvcode.devx.data.Tokens.of(it.text) }
+        return Triple(srcTokens, memTokens, srcTokens + memTokens)
+    }
+
+    fun exportNotebookPackage(name: String, out: java.io.OutputStream): Int {
+        val info = projectInfo[name] ?: return 0
+        return com.apvcode.devx.data.NotebookPackage.exportZip(name, info, { attachmentStore.fileOf(it) }, out)
+    }
+
+    suspend fun importNotebookPackage(uri: Uri): String? {
+        val parsed = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { com.apvcode.devx.data.NotebookPackage.importZip(it) }
+            }.logged("chatviewmodel").getOrNull()
+        } ?: return null
+        val unique = SpaceRules.uniqueName(parsed.name) { it in projects }
+        if (!createProject(unique, parsed.description, parsed.icon, parsed.color, parsed.kind)) return null
+        val info = projectInfo[unique] ?: return null
+        info.instructions = parsed.instructions
+        info.goal = parsed.goal
+        info.deadline = parsed.deadline
+        info.cheatsheet = parsed.cheatsheet
+        info.plan.lessons.addAll(parsed.plan.lessons)
+        info.plan.cards.addAll(parsed.plan.cards)
+        info.plan.concepts.addAll(parsed.plan.concepts)
+        info.plan.links.addAll(parsed.plan.links)
+        for (src in parsed.textSources) {
+            val saved = withContext(Dispatchers.IO) {
+                attachmentStore.saveText(uniqueSourceName(info, src.name), src.text.take(200_000))
+            }
+            val att = if (src.url.isNotBlank()) saved.copy(url = src.url) else saved
+            info.sources += att
+            libraryMeta.seen(att.id, System.currentTimeMillis())
+            summarizeFile(att)
+        }
+        saveProjects()
+        return unique
     }
 
     /** A string of the app in its language with values put in (for a prompt sent from a screen). */
@@ -1567,7 +1746,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- generation ----------
 
-    private fun generate(chat: Chat, user: Msg, resume: Msg? = null) {
+    private fun generate(chat: Chat, user: Msg, resume: Msg? = null, rewrite: Rewrite? = null, previous: String? = null) {
         val assistant = resume ?: Msg(newId(), user.id, Role.Assistant, "", now())
         if (resume == null) {
             chat.messages += assistant
@@ -1636,7 +1815,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // the web when the person has allowed it. Without any tool this is the plain request it always was.
                 val files = filesOf(chat, user)
                 // Memory is for the chats that are kept: a temporary chat neither reads it nor writes to it.
-                val memoryOn = Prefs.memory && !chat.temporary
+                val memoryOn = Prefs.memory && !chat.temporary && rewrite != Rewrite.Impersonal
                 val projectName = chat.project?.takeIf { !chat.temporary && it in projectInfo }
                 val project = projectName?.let { projectInfo[it] }
                 // By voice the request is kept small (a small request is answered sooner): the phone, the web, the memory and the servers of
@@ -1653,9 +1832,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (Prefs.phoneTools) PhoneTools.promptSection(Prefs.twoGis && !secrets.get(MapTools.KEY_ID).isNullOrBlank()) else null,
                     mentions = mentionSection(chat, user, memoryOn),
                 ) else SystemPrompt.forUser(
-                    Prefs.nickname,
+                    if (rewrite == Rewrite.Impersonal) "" else Prefs.nickname,
                     if (memoryOn) memory.forPrompt(hint = user.text) else null,
-                    project?.let { SystemPrompt.ProjectContext(projectName!!, it.description, it.instructions, if (memoryOn) it.memory.forPrompt(hint = user.text) else null, if (memoryOn) it.memory.summary else null, if (it.isNotebook) notebookPrompt(chat, projectName!!, it) else null) },
+                    project?.let { SystemPrompt.ProjectContext(projectName!!, it.description, it.instructions, if (memoryOn) it.memory.forPrompt(hint = user.text) else null, if (memoryOn) it.memory.summary else null, notebookPrompt(chat, projectName!!, it)) },
                     if (skillsOn) skills.forPrompt() else null,
                     ref.model,
                     if (memoryOn) memory.summary else null,
@@ -1673,8 +1852,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     if (partial.isNotEmpty()) messages += WireMessage("assistant", partial)
                     messages.addContinuation(continuationNote(assistant))
                 }
+                if (resume == null && rewrite != null && previous != null) messages.addRewrite(previous, rewrite)
                 var system = systemNow()
-                var params = reasoningParams
+                val customSpec = provider.customOf(ref.model)
+                var params = if (customSpec?.maxTokens != null || customSpec?.temperature != null) {
+                    (reasoningParams?.let { org.json.JSONObject(it.toString()) } ?: org.json.JSONObject()).apply {
+                        customSpec.maxTokens?.let { if (!has("max_tokens")) put("max_tokens", it) }
+                        customSpec.temperature?.let { put("temperature", it) }
+                    }
+                } else reasoningParams
                 val report = object : ToolReport {
                     override fun allowed(serverId: String) = serverId in (mcpAllowed[chat.id] ?: emptySet())
 
@@ -1976,10 +2162,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun filesOf(chat: Chat, upTo: Msg): List<Attachment> {
         val path = chat.activePath()
         val end = path.indexOfFirst { it.id == upTo.id }.let { if (it < 0) path.size - 1 else it }
-        // What was attached in the chat, what the notebook it is in was given, and what was taken from the library for it.
-        val sources = chat.project?.let { projectInfo[it]?.sources }.orEmpty()
+        // What was attached in the chat, what the space it is in has enabled, and what was taken from the library for it.
+        val sources = chat.project?.let { projectInfo[it]?.activeSources }.orEmpty()
         // And the sources of the notebooks and projects pointed at with @ in this conversation.
-        val pointed = mentionedIn(chat, upTo).flatMap { projectInfo[it]?.sources.orEmpty() }
+        val pointed = mentionedIn(chat, upTo).flatMap { projectInfo[it]?.activeSources.orEmpty() }
         return (path.take(end + 1).filter { it.role == Role.User }.flatMap { it.attachments }.filter { !it.isQuote } + sources + pointed + chat.libraryFiles).distinctBy { it.id }
     }
 
@@ -2000,7 +2186,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val system = SystemPrompt.forUser(
             Prefs.nickname,
             if (memoryOn) memory.forPrompt(hint = upTo.text) else null,
-            project?.let { SystemPrompt.ProjectContext(projectName!!, it.description, it.instructions, if (memoryOn) it.memory.forPrompt(hint = upTo.text) else null, if (memoryOn) it.memory.summary else null, if (it.isNotebook) notebookPrompt(chat, projectName!!, it) else null) },
+            project?.let { SystemPrompt.ProjectContext(projectName!!, it.description, it.instructions, if (memoryOn) it.memory.forPrompt(hint = upTo.text) else null, if (memoryOn) it.memory.summary else null, notebookPrompt(chat, projectName!!, it)) },
             if (skillsOn) skills.forPrompt() else null,
             null,
             if (memoryOn) memory.summary else null,

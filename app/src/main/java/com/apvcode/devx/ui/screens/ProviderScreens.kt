@@ -32,6 +32,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.apvcode.devx.R
 import com.apvcode.devx.data.CustomModel
+import com.apvcode.devx.data.ModelLimits
+import com.apvcode.devx.data.customOf
+import com.apvcode.devx.data.displayName
 import com.apvcode.devx.data.ErrorKind
 import com.apvcode.devx.data.Provider
 import com.apvcode.devx.data.ProviderKind
@@ -240,15 +243,27 @@ fun ProviderEditScreen(vm: ChatViewModel, providerId: String?, onBack: () -> Uni
             if (listed.isEmpty() && custom.isEmpty()) {
                 item { EmptyNote(stringResource(R.string.provider_models_empty)) }
             } else if (listed.isNotEmpty()) {
-                items(listed, key = { it }) { model ->
-                    Text(
-                        model,
-                        style = DevxType.Body,
-                        color = DevxColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    )
+                item {
+                    SettingsGroup {
+                        listed.forEachIndexed { i, model ->
+                            if (i > 0) SettingsDivider()
+                            val override = existing.customOf(model)
+                            val limit = ModelLimits.of(existing, model)
+                            val ctxLabel = (if (limit.approximate) "~" else "") + formatTokens(limit.tokens)
+                            SettingsRow(
+                                title = existing.displayName(model),
+                                subtitle = buildString {
+                                    if (override?.name?.isNotBlank() == true) append(model).append(" · ")
+                                    append(stringResource(R.string.provider_model_context_value, ctxLabel))
+                                    override?.maxTokens?.let { append(" · max ").append(formatTokens(it)) }
+                                    override?.temperature?.let { append(" · t=").append(it) }
+                                    override?.kind?.let { append(" · ").append(stringResource(if (it == ProviderKind.Anthropic) R.string.model_format_anthropic else R.string.model_format_openai)) }
+                                },
+                                showChevron = true,
+                                onClick = { editing = override ?: CustomModel(name = "", id = model) },
+                            )
+                        }
+                    }
                 }
             }
             item {
@@ -267,8 +282,10 @@ fun ProviderEditScreen(vm: ChatViewModel, providerId: String?, onBack: () -> Uni
     }
     val model = editing
     if (existing != null && model != null) {
+        val isListed = model.id.isNotEmpty() && model.id in existing.listedModels
         CustomModelDialog(
             model = model,
+            isListed = isListed,
             onSave = { vm.saveCustomModel(existing.id, it); editing = null },
             onDelete = if (model.id.isNotEmpty() && existing.customModels.any { it.id == model.id }) {
                 { vm.removeCustomModel(existing.id, model.id); editing = null }
@@ -298,15 +315,22 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
  * [onDelete] is given when the model is already saved.
  */
 @Composable
-private fun CustomModelDialog(model: CustomModel, onSave: (CustomModel) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
+private fun CustomModelDialog(model: CustomModel, isListed: Boolean, onSave: (CustomModel) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(model.name) }
     var id by remember { mutableStateOf(model.id) }
     var context by remember { mutableStateOf(model.context?.toString().orEmpty()) }
+    var maxTokens by remember { mutableStateOf(model.maxTokens?.toString().orEmpty()) }
+    var temperature by remember { mutableStateOf(model.temperature?.toString().orEmpty()) }
     var kind by remember { mutableStateOf(model.kind) }
     var pickKind by remember { mutableStateOf(false) }
-    // The id may not be empty; the context, when given, is a whole number of tokens.
+    // The id may not be empty; the context and maxTokens, when given, are whole positive numbers.
     val contextTokens = context.trim().toIntOrNull()
-    val ready = id.isNotBlank() && (context.isBlank() || (contextTokens != null && contextTokens > 0))
+    val maxOutTokens = maxTokens.trim().toIntOrNull()
+    val tempValue = temperature.trim().replace(',', '.').toDoubleOrNull()
+    val ready = id.isNotBlank() &&
+        (context.isBlank() || (contextTokens != null && contextTokens > 0)) &&
+        (maxTokens.isBlank() || (maxOutTokens != null && maxOutTokens > 0)) &&
+        (temperature.isBlank() || (tempValue != null && tempValue in 0.0..2.0))
     if (pickKind) {
         ChoiceDialog(
             title = stringResource(R.string.provider_model_format),
@@ -320,14 +344,22 @@ private fun CustomModelDialog(model: CustomModel, onSave: (CustomModel) -> Unit,
             onDismiss = { pickKind = false },
         )
     }
-    DevxDialog(stringResource(if (onDelete != null) R.string.provider_model_edit else R.string.provider_model_add), onDismiss) {
+    DevxDialog(stringResource(if (onDelete != null || isListed) R.string.provider_model_edit else R.string.provider_model_add), onDismiss) {
         Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             DevxTextField(stringResource(R.string.provider_model_name), name, { name = it }, placeholder = stringResource(R.string.provider_model_name_hint))
-            DevxTextField(stringResource(R.string.provider_model_id), id, { id = it.trim() }, placeholder = stringResource(R.string.provider_model_id_hint))
+            DevxTextField(stringResource(R.string.provider_model_id), id, { if (!isListed) id = it.trim() }, placeholder = stringResource(R.string.provider_model_id_hint))
             Text(stringResource(R.string.provider_model_id_note), style = DevxType.Caption, color = DevxColors.TextSecondary, modifier = Modifier.padding(start = 6.dp))
             DevxTextField(
                 stringResource(R.string.provider_model_context), context, { context = it.filter { c -> c.isDigit() } },
                 placeholder = stringResource(R.string.provider_model_context_hint), keyboardType = KeyboardType.Number,
+            )
+            DevxTextField(
+                stringResource(R.string.provider_model_max_tokens), maxTokens, { maxTokens = it.filter { c -> c.isDigit() } },
+                placeholder = stringResource(R.string.provider_model_max_tokens_hint), keyboardType = KeyboardType.Number,
+            )
+            DevxTextField(
+                stringResource(R.string.provider_model_temperature), temperature, { temperature = it.filter { c -> c.isDigit() || c == '.' || c == ',' } },
+                placeholder = stringResource(R.string.provider_model_temperature_hint), keyboardType = KeyboardType.Decimal,
             )
             SettingsGroup {
                 SettingsRow(
@@ -343,10 +375,10 @@ private fun CustomModelDialog(model: CustomModel, onSave: (CustomModel) -> Unit,
                 )
             }
             PillButton(stringResource(R.string.provider_save), enabled = ready, modifier = Modifier.fillMaxWidth(), onClick = {
-                onSave(CustomModel(name = name.trim(), id = id.trim(), context = contextTokens, kind = kind))
+                onSave(CustomModel(name = name.trim(), id = id.trim(), context = contextTokens, kind = kind, maxTokens = maxOutTokens, temperature = tempValue))
             })
             if (onDelete != null) {
-                PillButton(stringResource(R.string.provider_model_delete), filled = false, modifier = Modifier.fillMaxWidth(), onClick = onDelete)
+                PillButton(stringResource(if (isListed) R.string.provider_model_reset else R.string.provider_model_delete), filled = false, modifier = Modifier.fillMaxWidth(), onClick = onDelete)
             }
         }
     }

@@ -131,7 +131,7 @@ class Toolbox(
         if (out.isNotEmpty()) out += tool(
             "guide",
             "The exact format of the rich elements you can put in your answer. Call it before you use one for the first time in a conversation, and follow it.",
-            schema("topic" to str("cards (forms and quizzes), pictures (svg and mermaid), or blocks (map, image, chart, weather, timer, checklist, table, contact, link, apps, shop)."), required = listOf("topic")),
+            schema("topic" to str("cards (forms and quizzes), pictures (svg and mermaid), study (column, given, numberline, element, morpheme, callout, steps, flashcard), or blocks (map, image, chart, timeline, compare, bars, collapse, quote, weather, timer, checklist, table, contact, link, apps, shop)."), required = listOf("topic")),
         )
         return out
     }

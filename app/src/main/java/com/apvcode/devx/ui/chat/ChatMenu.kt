@@ -60,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -101,6 +102,7 @@ import com.apvcode.devx.ui.components.glass
 import com.apvcode.devx.ui.components.pressable
 import com.apvcode.devx.ui.theme.DevxColors
 import com.apvcode.devx.ui.theme.DevxType
+import kotlinx.coroutines.delay
 import java.io.File
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.layout.PaddingValues
@@ -132,17 +134,23 @@ class ChatMenuActions(
 @Composable
 fun ChatMenuButton(chat: Chat, vm: ChatViewModel, actions: ChatMenuActions) {
     var open by remember { mutableStateOf(false) }
+    var page by remember { mutableIntStateOf(0) }
+    // Kept across opening and closing, so the menu neither grows when it opens nor shrinks while it closes.
+    var estimate by remember(chat.id) { mutableStateOf<ContextUse?>(null) }
+    // Counted ahead in the background, so it is already there on the first frame of the menu.
+    LaunchedEffect(chat.id, chat.messages.size, chat.model) {
+        delay(400)
+        runCatching { vm.contextUse(chat) }.getOrNull()?.let { estimate = it }
+    }
+    // Refreshed when the menu opens; never cleared when it closes.
+    LaunchedEffect(open) { if (open) runCatching { vm.contextUse(chat) }.getOrNull()?.let { estimate = it } }
     Box {
         Box(
-            Modifier.size(width = 44.dp, height = 42.dp).pressable { open = true },
+            Modifier.size(width = 44.dp, height = 42.dp).pressable { page = 0; open = true },
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Outlined.MoreVert, stringResource(R.string.cd_more), tint = DevxColors.TextPrimary, modifier = Modifier.size(22.dp))
         }
-        var page by remember(open) { mutableIntStateOf(0) }
-        // Counted in the background when the menu opens: it reads what the next request would carry, by kind.
-        var estimate by remember(open) { mutableStateOf<ContextUse?>(null) }
-        LaunchedEffect(open) { if (open) estimate = runCatching { vm.contextUse(chat) }.getOrNull() }
         PopupMenu(expanded = open, onDismiss = { open = false }, offset = DpOffset((-4).dp, 0.dp)) {
             AnimatedContent(
                 targetState = page,
@@ -155,7 +163,7 @@ fun ChatMenuButton(chat: Chat, vm: ChatViewModel, actions: ChatMenuActions) {
                 },
                 label = "chat-actions-page",
             ) { shown ->
-                Column {
+                Column(Modifier.width(280.dp)) {
                     if (shown == 0) {
                         // The name of this chat in full (it wraps instead of being cut), animated while the model is still writing it.
                         AnimatedChatTitle(
@@ -188,20 +196,19 @@ fun ChatMenuButton(chat: Chat, vm: ChatViewModel, actions: ChatMenuActions) {
                             // The place of the bar is kept from the first frame (the estimate comes a moment later), so the menu does not jump.
                             ContextMeter(used, limit, estimated = used != null && used != countedTokens)
                             // What fills the window, so the number is not a mystery: the prompt, the tools, the conversation, the pictures.
-                            estimate?.let { parts ->
-                                if (parts.total > 0) {
-                                    Text(
-                                        stringResource(
-                                            R.string.menu_context_parts,
-                                            tokenLabel(parts.system), tokenLabel(parts.tools), tokenLabel(parts.chat),
-                                            if (parts.pictures > 0) tokenLabel(parts.pictures) else "—",
-                                        ),
-                                        style = DevxType.Caption,
-                                        color = DevxColors.TextDisabled,
-                                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp),
-                                    )
-                                }
-                            }
+                            val parts = estimate?.takeIf { it.total > 0 }
+                            Text(
+                                stringResource(
+                                    R.string.menu_context_parts,
+                                    if (parts != null) tokenLabel(parts.system) else "—",
+                                    if (parts != null) tokenLabel(parts.tools) else "—",
+                                    if (parts != null) tokenLabel(parts.chat) else "—",
+                                    if (parts != null && parts.pictures > 0) tokenLabel(parts.pictures) else "—",
+                                ),
+                                style = DevxType.Caption,
+                                color = DevxColors.TextDisabled,
+                                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 2.dp).alpha(if (parts != null) 1f else 0f),
+                            )
                             // A window guessed by the model's name (or by the default) can be far from the maker's number: say so.
                             if (limit.approximate) {
                                 Text(

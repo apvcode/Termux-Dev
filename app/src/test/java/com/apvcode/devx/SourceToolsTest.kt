@@ -35,8 +35,9 @@ class SourceToolsTest {
         assertTrue("cards_add" !in n) // cards are for study notebooks only
     }
 
-    @Test fun aProjectGetsNoneOfThem() {
+    @Test fun aProjectGetsSourceToolsWithoutStudyTools() {
         val n = names(inStudy = false, inNotebook = false)
-        assertTrue("study_graph" !in n && "source_add_text" !in n && "source_remove" !in n)
+        assertTrue("study_graph" !in n && "cards_add" !in n)
+        assertTrue("source_add_text" in n && "source_remove" in n && "sources_search" in n && "cheatsheet_update" in n)
     }
 }

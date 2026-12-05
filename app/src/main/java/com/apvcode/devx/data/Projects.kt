@@ -54,8 +54,23 @@ class ProjectInfo(
     /** Put away: it is not in the lists of the side panel (a finished notebook, an old project), but nothing is deleted. */
     var archived by mutableStateOf(false)
 
+    /** Sources temporarily excluded from context without deleting them. */
+    val disabledSources = mutableStateListOf<String>()
+
+    /** Optional per-space default model key ("providerId:modelId"); empty = global default. */
+    var defaultModel by mutableStateOf("")
+
+    /** Optional per-space thinking/reasoning level ("off", "low", "medium", "high"); empty = global default. */
+    var defaultReasoning by mutableStateOf("")
+
+    /** Living study/reference cheatsheet (Markdown + LaTeX), editable by user or AI. */
+    var cheatsheet by mutableStateOf("")
+
     /** Files, photos and pages the person added to the notebook itself (not to one chat). */
     val sources = mutableStateListOf<Attachment>().also { it.addAll(sources) }
+
+    /** Sources currently enabled for prompts and search. */
+    val activeSources: List<Attachment> get() = sources.filter { it.id !in disabledSources }
 
     val isStudy: Boolean get() = kind == KIND_STUDY
 
@@ -173,11 +188,20 @@ class Pace(val daysLeft: Int, val lessonsLeft: Int) {
  */
 class StudyLog {
     val days = mutableStateMapOf<Int, Int>()
+    /** Focused study minutes recorded per day number (e.g., from Pomodoro timer). */
+    val minutes = mutableStateMapOf<Int, Int>()
 
     fun record(day: Int = today(), n: Int = 1) {
         days[day] = (days[day] ?: 0) + n
         // Only the last four months are kept.
         days.keys.filter { it < day - 120 }.forEach { days.remove(it) }
+    }
+
+    fun recordMinutes(mins: Int, day: Int = today()) {
+        val m = mins.coerceAtLeast(1)
+        minutes[day] = (minutes[day] ?: 0) + m
+        if ((days[day] ?: 0) == 0) record(day, 1)
+        minutes.keys.filter { it < day - 120 }.forEach { minutes.remove(it) }
     }
 
     /** Days in a row up to [today]; a day not yet studied does not break it (there is still time), but a missed yesterday does. */
@@ -191,13 +215,36 @@ class StudyLog {
     /** The last seven days, oldest first, ending with [today]. */
     fun week(today: Int = today()): List<Int> = (today - 6..today).map { days[it] ?: 0 }
 
-    val isEmpty: Boolean get() = days.isEmpty()
+    /** Daily combined activity scores for the last [count] days, oldest first, ending with [today]. */
+    fun month(count: Int = 28, today: Int = today()): List<Int> =
+        (today - count + 1..today).map { d -> (days[d] ?: 0) + ((minutes[d] ?: 0) / 5) }
 
-    fun toJson(): JSONObject = JSONObject().also { o -> days.forEach { (d, n) -> o.put(d.toString(), n) } }
+    /** Total focused minutes in the last [daysBack] days, today included. */
+    fun totalMinutes(daysBack: Int = 30, today: Int = today()): Int =
+        minutes.entries.sumOf { (d, m) -> if (d > today - daysBack && d <= today) m else 0 }
+
+    val isEmpty: Boolean get() = days.isEmpty() && minutes.isEmpty()
+
+    fun toJson(): JSONObject = JSONObject().also { o ->
+        days.forEach { (d, n) -> o.put(d.toString(), n) }
+        if (minutes.isNotEmpty()) {
+            o.put("mins", JSONObject().also { m -> minutes.forEach { (d, mins) -> m.put(d.toString(), mins) } })
+        }
+    }
 
     companion object {
         fun today(): Int = LocalDate.now().toEpochDay().toInt()
-        fun fromJson(o: JSONObject?): StudyLog = StudyLog().also { l -> o?.keys()?.forEach { k -> k.toIntOrNull()?.let { d -> l.days[d] = o.optInt(k) } } }
+        fun fromJson(o: JSONObject?): StudyLog = StudyLog().also { l ->
+            o?.keys()?.forEach { k ->
+                if (k == "mins") {
+                    o.optJSONObject("mins")?.let { m ->
+                        m.keys().forEach { mk -> mk.toIntOrNull()?.let { d -> l.minutes[d] = m.optInt(mk) } }
+                    }
+                } else {
+                    k.toIntOrNull()?.let { d -> l.days[d] = o.optInt(k) }
+                }
+            }
+        }
     }
 }
 
@@ -337,6 +384,33 @@ class StudyPlan {
         }
         return addDrafts(fresh, now, dueAt = now)
     }
+
+    /** Updates an existing card's front, back and topic while keeping its SM-2 schedule. */
+    fun editCard(id: String, front: String, back: String, topic: String): Boolean {
+        val idx = cards.indexOfFirst { it.id == id }
+        if (idx < 0) return false
+        val f = front.trim().take(400)
+        val b = back.trim().take(1200)
+        if (f.isEmpty() || b.isEmpty()) return false
+        val old = cards[idx]
+        cards[idx] = Flashcard(
+            old.id, f, b, old.due, old.interval, old.ease, old.reps,
+            topic.trim().take(40), old.lapses, old.image,
+        )
+        updatedAt = System.currentTimeMillis()
+        return true
+    }
+
+    /** Removes a card by id. */
+    fun removeCard(id: String): Boolean {
+        val removed = cards.removeAll { it.id == id }
+        if (removed) updatedAt = System.currentTimeMillis()
+        return removed
+    }
+
+    /** Cards that have been forgotten at least once, most lapsed / hardest first. */
+    fun mistakes(): List<Flashcard> =
+        cards.filter { it.lapses > 0 }.sortedWith(compareByDescending<Flashcard> { it.lapses }.thenBy { it.ease })
 
     /** Writes down an exam, with the topics that went badly. */
     fun addExam(title: String, correct: Int, total: Int, weak: List<String>, now: Long = System.currentTimeMillis()): ExamResult {
@@ -517,7 +591,18 @@ class ProjectStore(private val context: Context) {
             sources = o?.optJSONArray("sources")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::attachmentFromJson) } } ?: emptyList(),
             plan = StudyPlan.fromJson(o?.optJSONObject("plan")),
             deadline = o?.optLong("deadline") ?: 0L,
-        ).also { it.archived = o?.optBoolean("archived") ?: false }
+        ).also { p ->
+            p.archived = o?.optBoolean("archived") ?: false
+            p.defaultModel = o?.optString("defaultModel").orEmpty()
+            p.defaultReasoning = o?.optString("defaultReasoning").orEmpty()
+            p.cheatsheet = o?.optString("cheatsheet").orEmpty()
+            o?.optJSONArray("disabledSources")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val s = a.optString(i)
+                    if (s.isNotBlank()) p.disabledSources += s
+                }
+            }
+        }
     }
 
     /** The saved details. A file that cannot be read is put aside (not overwritten by the next save), so nothing is lost for good. */
@@ -564,6 +649,8 @@ class ProjectStore(private val context: Context) {
     fun encode(p: ProjectInfo): JSONObject =
         JSONObject().put("id", p.id).put("description", p.description).put("instructions", p.instructions)
             .put("icon", p.icon).put("color", p.color).put("kind", p.kind).put("nb", p.isNotebook).put("goal", p.goal).put("deadline", p.deadline).put("useNotes", p.useNotes).put("archived", p.archived)
+            .put("defaultModel", p.defaultModel).put("defaultReasoning", p.defaultReasoning).put("cheatsheet", p.cheatsheet)
+            .put("disabledSources", JSONArray(p.disabledSources))
             .put("sources", JSONArray().also { a -> p.sources.forEach { a.put(it.toJson()) } })
             .put("plan", p.plan.toJson())
 

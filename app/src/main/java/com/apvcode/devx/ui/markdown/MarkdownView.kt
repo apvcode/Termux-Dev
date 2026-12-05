@@ -3,10 +3,15 @@ package com.apvcode.devx.ui.markdown
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -33,11 +38,20 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.geometry.Size
@@ -210,35 +224,318 @@ private fun headingStyle(level: Int): TextStyle = DevxType.Reply.copy(
 @Composable
 private fun RichText(rich: Rich, math: List<MathSpan>, style: TextStyle, local: () -> Float, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
-    val color = DevxColors.TextPrimary.toArgb()
-    val inline = remember(rich, density.density, color) {
+    val textPrimary = DevxColors.TextPrimary
+    val color = textPrimary.toArgb()
+    val light = DevxColors.palette.light
+    val accent = DevxColors.Accent
+    val cardColor = DevxColors.Card
+    val cardInnerColor = DevxColors.CardInner
+    val outlineColor = DevxColors.Outline
+    val textMeasurer = rememberTextMeasurer()
+    val inline = remember(rich, density.density, color, light, accent, outlineColor) {
         val px = with(density) { style.fontSize.toPx() }
-        rich.mathIds.distinct().associate { id -> "m$id" to inlineMath(math[id], px, density, color) }
+        buildMap {
+            rich.mathIds.distinct().forEach { id -> put("m$id", inlineMath(math[id], px, density, color)) }
+            rich.rubies.forEach { ruby ->
+                put(ruby.id, inlineRuby(ruby, style, density, textMeasurer, light, accent, textPrimary))
+            }
+            rich.swatches.forEach { sw ->
+                put(sw.id, inlineSwatch(sw, outlineColor))
+            }
+        }
     }
     val holder = remember { LayoutHolder() }
     val length = rich.text.length
-    val fadePx = with(density) { (if (style.fontSize.isSp) style.fontSize.toPx() else 16.sp.toPx()) * 5f }
     val fade = LocalRevealFade.current
-    val accent = DevxColors.Accent
-    val text = remember(rich, accent) { withCodeStyle(rich.text, accent) }
+    val text = remember(rich, accent, light, textPrimary) { withInlineStyles(rich.text, accent, light, textPrimary) }
     val codeRanges = remember(rich) { rich.text.getStringAnnotations(CODE_TAG, 0, length).map { it.start until it.end } }
+    val decorSpans = remember(rich) {
+        rich.text.getStringAnnotations(DECOR_TAG, 0, length).mapNotNull { ann ->
+            if (ann.end <= ann.start) null else decodeDecor(ann.item, ann.start until ann.end)
+        }
+    }
+    val hasInteractive = remember(decorSpans) {
+        decorSpans.any { it.kind == DecorKind.SPOILER || it.kind == DecorKind.BLANK }
+    }
+    val revealedSpoilers = remember(rich) { mutableStateMapOf<Int, Boolean>() }
     val chipRadius = with(density) { 5.dp.toPx() }
+
+    var m = modifier
+    if (codeRanges.isNotEmpty()) {
+        m = m.codeChips(codeRanges, accent.copy(alpha = 0.14f), chipRadius, local, holder)
+    }
+    if (decorSpans.any { it.kind == DecorKind.HIGHLIGHT || it.kind == DecorKind.BADGE || it.kind == DecorKind.KBD }) {
+        m = m.decorBackground(decorSpans, light, accent, textPrimary, cardInnerColor, outlineColor, local, holder)
+    }
+    m = m.revealing(length, { fade.floatValue }, local, holder)
+    if (decorSpans.any { it.kind != DecorKind.HIGHLIGHT && it.kind != DecorKind.BADGE && it.kind != DecorKind.KBD }) {
+        m = m.decorForeground(decorSpans, revealedSpoilers, light, accent, textPrimary, cardColor, cardInnerColor, outlineColor, local, holder)
+    }
+    if (hasInteractive) {
+        m = m.pointerInput(decorSpans) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                val layout = holder.layout ?: return@awaitEachGesture
+                val pos = layout.getOffsetForPosition(up.position)
+                val hit = decorSpans.firstOrNull {
+                    (it.kind == DecorKind.SPOILER || it.kind == DecorKind.BLANK) && pos in it.range
+                }
+                if (hit != null) {
+                    up.consume()
+                    revealedSpoilers[hit.id] = !(revealedSpoilers[hit.id] ?: false)
+                }
+            }
+        }
+    }
+
     Text(
-        text, style = style, color = DevxColors.TextPrimary, inlineContent = inline,
+        text, style = style, color = textPrimary, inlineContent = inline,
         onTextLayout = { holder.layout = it },
-        modifier = (if (codeRanges.isEmpty()) modifier else modifier.codeChips(codeRanges, accent.copy(alpha = 0.14f), chipRadius, local, holder))
-            .revealing(length, { fade.floatValue }, local, holder),
+        modifier = m,
     )
 }
 
-/** Inline code: the accent colour as ink (the chip behind it is drawn by [codeChips]), so it reads on any theme, light or dark. */
-private fun withCodeStyle(source: AnnotatedString, accent: Color): AnnotatedString {
-    val marks = source.getStringAnnotations(CODE_TAG, 0, source.length)
-    if (marks.isEmpty()) return source
-    val look = SpanStyle(color = accent, fontSize = 0.92f.em)
+private fun inlineRuby(
+    ruby: RubySpan,
+    style: TextStyle,
+    density: Density,
+    measurer: TextMeasurer,
+    light: Boolean,
+    accent: Color,
+    textPrimary: Color,
+): InlineTextContent {
+    val noteStyle = DevxType.Caption.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Medium)
+    val wordMeasured = measurer.measure(ruby.word, style = style)
+    val noteMeasured = measurer.measure(ruby.note, style = noteStyle)
+    val padPx = with(density) { 4.dp.toPx() }
+    val w = with(density) { (maxOf(wordMeasured.size.width, noteMeasured.size.width) + padPx).toSp() }
+    val h = with(density) { (wordMeasured.size.height + noteMeasured.size.height + 2.dp.toPx()).toSp() }
+    val noteColor = decorColor(ruby.colorKey, light, accent, textPrimary.copy(alpha = 0.72f))
+    return InlineTextContent(Placeholder(w, h, PlaceholderVerticalAlign.TextBottom)) {
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Bottom,
+        ) {
+            Text(ruby.note, style = noteStyle, color = noteColor, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
+            Text(ruby.word, style = style, color = textPrimary, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
+private fun inlineSwatch(sw: SwatchSpan, outlineColor: Color): InlineTextContent =
+    InlineTextContent(Placeholder(12.sp, 12.sp, PlaceholderVerticalAlign.TextCenter)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(0.5.dp)
+                .clip(CircleShape)
+                .background(Color(sw.colorArgb))
+                .border(BorderStroke(1.dp, outlineColor.copy(alpha = 0.8f)), CircleShape),
+        )
+    }
+
+/** Inline code and inline semantic text colours (`<c>`, `<badge>`, `<acc>`), following the active theme. */
+private fun withInlineStyles(source: AnnotatedString, accent: Color, light: Boolean, textPrimary: Color): AnnotatedString {
+    val codeMarks = source.getStringAnnotations(CODE_TAG, 0, source.length)
+    val colorMarks = source.getStringAnnotations(COLOR_TAG, 0, source.length)
+    if (codeMarks.isEmpty() && colorMarks.isEmpty()) return source
+    val codeLook = SpanStyle(color = accent, fontSize = 0.92f.em)
     return buildAnnotatedString {
         append(source)
-        marks.forEach { addStyle(look, it.start, it.end) }
+        codeMarks.forEach { addStyle(codeLook, it.start, it.end) }
+        colorMarks.forEach { ann ->
+            addStyle(SpanStyle(color = decorColor(ann.item, light, accent, textPrimary)), ann.start, ann.end)
+        }
+    }
+}
+
+/** Highlight markers, pill badges, and 3D keyboard keycaps drawn cleanly behind each line segment. */
+private fun Modifier.decorBackground(
+    spans: List<DecorSpan>,
+    light: Boolean,
+    accent: Color,
+    textPrimary: Color,
+    cardInner: Color,
+    outlineColor: Color,
+    shown: () -> Float,
+    holder: LayoutHolder,
+): Modifier = drawBehind {
+    val layout = holder.layout ?: return@drawBehind
+    val textLen = layout.layoutInput.text.length
+    val limit = shown()
+    val visLimit = if (limit >= textLen) textLen else limit.toInt()
+    val radius = 5.dp.toPx()
+    val borderStroke = 1.dp.toPx()
+
+    for (span in spans) {
+        if (span.kind != DecorKind.HIGHLIGHT && span.kind != DecorKind.BADGE && span.kind != DecorKind.KBD) continue
+        val r = span.range
+        if (r.last < r.first || r.first >= visLimit || r.last >= textLen) continue
+        val base = decorColor(span.colorKey, light, accent, textPrimary)
+        val fill = base.copy(alpha = if (span.kind == DecorKind.HIGHLIGHT) (if (light) 0.26f else 0.24f) else (if (light) 0.14f else 0.18f))
+        val border = base.copy(alpha = if (light) 0.35f else 0.40f)
+
+        for (line in layout.getLineForOffset(r.first)..layout.getLineForOffset(r.last)) {
+            val from = maxOf(r.first, layout.getLineStart(line))
+            val to = minOf(r.last + 1, visLimit, layout.getLineEnd(line, visibleEnd = true))
+            if (to <= from) continue
+            val left = layout.getHorizontalPosition(from, true)
+            val right = layout.getHorizontalPosition(to, true)
+            val top = layout.getLineTop(line)
+            val bottom = layout.getLineBottom(line)
+            val inset = (bottom - top) * (if (span.kind == DecorKind.KBD) 0.08f else 0.10f)
+            val rectTopLeft = Offset(minOf(left, right), top + inset)
+            val rectSize = Size(kotlin.math.abs(right - left), (bottom - top - 2 * inset).coerceAtLeast(1f))
+            if (span.kind == DecorKind.KBD) {
+                val lip = 2.dp.toPx()
+                val kbdRadius = 6.dp.toPx()
+                drawRoundRect(
+                    outlineColor.copy(alpha = if (light) 0.55f else 0.9f),
+                    Offset(rectTopLeft.x, rectTopLeft.y + lip),
+                    rectSize,
+                    CornerRadius(kbdRadius, kbdRadius),
+                )
+                drawRoundRect(cardInner, rectTopLeft, rectSize, CornerRadius(kbdRadius, kbdRadius))
+                drawRoundRect(
+                    outlineColor.copy(alpha = 0.85f),
+                    rectTopLeft,
+                    rectSize,
+                    CornerRadius(kbdRadius, kbdRadius),
+                    style = Stroke(width = borderStroke),
+                )
+            } else {
+                drawRoundRect(fill, rectTopLeft, rectSize, CornerRadius(radius, radius))
+                if (span.kind == DecorKind.BADGE) {
+                    drawRoundRect(border, rectTopLeft, rectSize, CornerRadius(radius, radius), style = Stroke(width = borderStroke))
+                }
+            }
+        }
+    }
+}
+
+/** Syntax underlines (solid, double, dashed, dash-dot, wavy), fill-in-the-blanks, and interactive spoiler covers drawn over text. */
+private fun Modifier.decorForeground(
+    spans: List<DecorSpan>,
+    revealedSpoilers: Map<Int, Boolean>,
+    light: Boolean,
+    accent: Color,
+    textPrimary: Color,
+    cardColor: Color,
+    cardInner: Color,
+    outlineColor: Color,
+    shown: () -> Float,
+    holder: LayoutHolder,
+): Modifier = drawWithContent {
+    drawContent()
+    val layout = holder.layout ?: return@drawWithContent
+    val textLen = layout.layoutInput.text.length
+    val limit = shown()
+    val visLimit = if (limit >= textLen) textLen else limit.toInt()
+    val strokeW = 1.6.dp.toPx()
+    val doubleStrokeW = 1.25.dp.toPx()
+    val dashedEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.5.dp.toPx()), 0f)
+    val dashDotEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 3.dp.toPx(), 1.8.dp.toPx(), 3.dp.toPx()), 0f)
+    val spoilerRadius = 6.dp.toPx()
+
+    for (span in spans) {
+        if (span.kind == DecorKind.HIGHLIGHT || span.kind == DecorKind.BADGE || span.kind == DecorKind.KBD) continue
+        if (span.kind == DecorKind.SPOILER && revealedSpoilers[span.id] == true) continue
+        val r = span.range
+        if (r.last < r.first || r.first >= visLimit || r.last >= textLen) continue
+        val ink = decorColor(span.colorKey, light, accent, textPrimary)
+
+        for (line in layout.getLineForOffset(r.first)..layout.getLineForOffset(r.last)) {
+            val from = maxOf(r.first, layout.getLineStart(line))
+            val to = minOf(r.last + 1, visLimit, layout.getLineEnd(line, visibleEnd = true))
+            if (to <= from) continue
+            val left = minOf(layout.getHorizontalPosition(from, true), layout.getHorizontalPosition(to, true))
+            val right = maxOf(layout.getHorizontalPosition(from, true), layout.getHorizontalPosition(to, true))
+            if (right - left <= 1f) continue
+            val top = layout.getLineTop(line)
+            val bottom = layout.getLineBottom(line)
+            val baseline = layout.getLineBaseline(line)
+
+            when (span.kind) {
+                DecorKind.UNDERLINE_SOLID -> {
+                    val y = (baseline + 2.2.dp.toPx()).coerceAtMost(bottom - 0.8.dp.toPx())
+                    drawLine(ink, Offset(left, y), Offset(right, y), strokeWidth = strokeW, cap = StrokeCap.Round)
+                }
+                DecorKind.UNDERLINE_DOUBLE -> {
+                    val y1 = (baseline + 1.0.dp.toPx()).coerceAtMost(bottom - 3.2.dp.toPx())
+                    val y2 = (y1 + 2.5.dp.toPx()).coerceAtMost(bottom - 0.5.dp.toPx())
+                    drawLine(ink, Offset(left, y1), Offset(right, y1), strokeWidth = doubleStrokeW, cap = StrokeCap.Round)
+                    drawLine(ink, Offset(left, y2), Offset(right, y2), strokeWidth = doubleStrokeW, cap = StrokeCap.Round)
+                }
+                DecorKind.UNDERLINE_DASHED -> {
+                    val y = (baseline + 2.2.dp.toPx()).coerceAtMost(bottom - 0.8.dp.toPx())
+                    drawLine(ink, Offset(left, y), Offset(right, y), strokeWidth = strokeW, cap = StrokeCap.Round, pathEffect = dashedEffect)
+                }
+                DecorKind.UNDERLINE_DASHDOT -> {
+                    val y = (baseline + 2.2.dp.toPx()).coerceAtMost(bottom - 0.8.dp.toPx())
+                    drawLine(ink, Offset(left, y), Offset(right, y), strokeWidth = strokeW, cap = StrokeCap.Round, pathEffect = dashDotEffect)
+                }
+                DecorKind.UNDERLINE_WAVY -> {
+                    val wy = (baseline + 2.2.dp.toPx()).coerceAtMost(bottom - 1.5.dp.toPx())
+                    val amp = 1.35.dp.toPx()
+                    val halfWave = 3.2.dp.toPx()
+                    val path = Path().apply {
+                        moveTo(left, wy)
+                        var x = left
+                        var up = true
+                        while (x < right) {
+                            val next = minOf(x + halfWave, right)
+                            val mid = (x + next) * 0.5f
+                            val scale = (next - x) / halfWave
+                            quadraticTo(mid, wy + (if (up) -amp else amp) * scale, next, wy)
+                            x = next
+                            up = !up
+                        }
+                    }
+                    drawPath(path, ink, style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round))
+                }
+                DecorKind.BLANK -> {
+                    val y = (baseline + 2.2.dp.toPx()).coerceAtMost(bottom - 0.8.dp.toPx())
+                    if (revealedSpoilers[span.id] != true) {
+                        val inset = (bottom - top) * 0.08f
+                        val boxTop = top + inset
+                        val boxH = (bottom - top - 2 * inset).coerceAtLeast(4f)
+                        drawRoundRect(
+                            cardInner,
+                            Offset(left - 1.dp.toPx(), boxTop),
+                            Size(right - left + 2.dp.toPx(), boxH),
+                            CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                        )
+                        drawLine(accent, Offset(left, y), Offset(right, y), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                    } else {
+                        drawLine(ink.copy(alpha = 0.7f), Offset(left, y), Offset(right, y), strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                }
+                DecorKind.SPOILER -> {
+                    val inset = (bottom - top) * 0.08f
+                    val boxTop = top + inset
+                    val boxH = (bottom - top - 2 * inset).coerceAtLeast(4f)
+                    val tl = Offset(left - 1.dp.toPx(), boxTop)
+                    val sz = Size(right - left + 2.dp.toPx(), boxH)
+                    drawRoundRect(cardColor, tl, sz, CornerRadius(spoilerRadius, spoilerRadius))
+                    drawRoundRect(outlineColor.copy(alpha = 0.7f), tl, sz, CornerRadius(spoilerRadius, spoilerRadius), style = Stroke(width = 1.dp.toPx()))
+                    // Subtle noise dots so the covered word clearly looks interactive/tap-to-reveal.
+                    val dotColor = textPrimary.copy(alpha = 0.24f)
+                    val step = 5.5.dp.toPx()
+                    val dotR = 0.85.dp.toPx()
+                    var dx = tl.x + step * 0.7f
+                    var rowIdx = 0
+                    while (dx < tl.x + sz.width - step * 0.5f) {
+                        val dy = boxTop + boxH * (if (rowIdx % 2 == 0) 0.38f else 0.64f)
+                        drawCircle(dotColor, dotR, Offset(dx, dy))
+                        dx += step
+                        rowIdx++
+                    }
+                }
+                else -> Unit
+            }
+        }
     }
 }
 
@@ -330,19 +627,19 @@ private fun inlineMath(span: MathSpan, fontPx: Float, density: Density, color: I
     val words = if (rendered == null) MathClean.plain(span.latex) else ""
     val width = rendered?.let { with(density) { it.width.toSp() } } ?: (words.length.coerceAtLeast(3) * 8).sp
     val height = rendered?.let { with(density) { it.height.toSp() } } ?: 22.sp
+    val fallbackSize = with(density) { fontPx.toSp() }
     return InlineTextContent(Placeholder(width, height, PlaceholderVerticalAlign.TextCenter)) {
         if (rendered != null) {
             Image(rendered.bitmap, span.latex, Modifier.fillMaxSize())
         } else {
-            Text(words, style = DevxType.Reply.copy(fontSize = (fontPx / density.density).sp), color = DevxColors.TextPrimary, maxLines = 1)
+            Text(words, style = DevxType.Reply.copy(fontSize = fallbackSize), color = DevxColors.TextPrimary, maxLines = 1)
         }
     }
 }
 
 /**
- * A formula on a line of its own. The picture never runs off the right edge: one wider than the screen is drawn smaller to fit
- * it. A formula the renderer cannot draw is shown as readable text inside the same frame, and that text wraps — nothing is cut
- * off and nothing has to be scrolled sideways.
+ * A formula on a line of its own. Wide formulas shrink slightly first (down to 0.78×) and scroll horizontally if still wider
+ * than the screen so they stay readable. A formula the renderer cannot draw is shown as readable text inside the same frame.
  */
 @Composable
 private fun MathBlockView(span: MathSpan) {
@@ -356,14 +653,27 @@ private fun MathBlockView(span: MathSpan) {
         BoxWithConstraints(frame, contentAlignment = Alignment.Center) {
             val natural = with(density) { rendered.width.toDp() }
             val naturalHeight = with(density) { rendered.height.toDp() }
-            // Smaller only when it does not fit: a formula that fits is drawn in its own size.
-            val scale = if (natural > maxWidth) maxWidth / natural else 1f
-            Image(
-                rendered.bitmap,
-                span.latex,
-                contentScale = ContentScale.FillBounds,
-                modifier = Modifier.size(natural * scale, naturalHeight * scale),
-            )
+            // Smaller only down to a readable minimum; anything wider scrolls cleanly sideways.
+            val scale = if (natural > maxWidth) (maxWidth / natural).coerceAtLeast(0.78f) else 1f
+            val drawnW = natural * scale
+            val drawnH = naturalHeight * scale
+            if (drawnW > maxWidth) {
+                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    Image(
+                        rendered.bitmap,
+                        span.latex,
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.size(drawnW, drawnH),
+                    )
+                }
+            } else {
+                Image(
+                    rendered.bitmap,
+                    span.latex,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier.size(drawnW, drawnH),
+                )
+            }
         }
     } else {
         // No picture: the formula as text that can be selected and copied, in a frame of its own.

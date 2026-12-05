@@ -10,6 +10,9 @@ import com.apvcode.devx.model.Block
 private val RICH_TAGS = mapOf(
     "devx-weather" to "weather", "devx-timer" to "timer", "devx-checklist" to "checklist", "devx-table" to "table",
     "devx-contact" to "contact", "devx-apps" to "apps", "devx-shop" to "shop", "devx-link" to "link", "mermaid" to "mermaid", "devx-mermaid" to "mermaid",
+    "devx-column" to "column", "devx-morpheme" to "morpheme", "devx-callout" to "callout", "devx-steps" to "steps",
+    "devx-given" to "given", "devx-numberline" to "numberline", "devx-element" to "element", "devx-flashcard" to "flashcard",
+    "devx-timeline" to "timeline", "devx-compare" to "compare", "devx-bars" to "bars", "devx-collapse" to "collapse", "devx-quote" to "quote",
 )
 
 fun parseBlocks(text: String): List<Block> {
@@ -61,20 +64,29 @@ fun parseBlocks(text: String): List<Block> {
                 body.append(lines[j])
                 j++
             }
-            flushProse()
             val content = body.toString()
-            blocks += when {
-                info == "devx-card" -> if (closed) Block.Ui(content) else Block.Building
-                info == "svg" && closed && "<svg" in content -> Block.Svg("", content)
-                info == "devx-map" -> if (closed) Block.Map(content) else Block.Building
-                info == "devx-image" -> if (closed) Block.Image(content) else Block.Building
-                info == "devx-chart" -> if (closed) Block.Chart(content) else Block.Building
-                info in RICH_TAGS -> if (closed) Block.Rich(RICH_TAGS.getValue(info), content) else Block.Building
-                info == "devx-reply" -> if (closed) Block.Replies(content) else Block.Building
-                info == "devx-file" && closed -> Block.File(content.trim())
-                info == "devx-file" -> Block.Building
-                info == "svg" && !closed -> Block.Building
-                else -> Block.Code(info, content)
+            if (info == "latex" || info == "math" || info == "tex") {
+                if (closed) {
+                    prose.append("$$\n").append(content.trim()).append("\n$$\n")
+                } else {
+                    flushProse()
+                    blocks += Block.Building
+                }
+            } else {
+                flushProse()
+                blocks += when {
+                    info == "devx-card" -> if (closed) Block.Ui(content) else Block.Building
+                    info == "svg" && closed && "<svg" in content -> Block.Svg("", content)
+                    info == "devx-map" -> if (closed) Block.Map(content) else Block.Building
+                    info == "devx-image" -> if (closed) Block.Image(content) else Block.Building
+                    info == "devx-chart" -> if (closed) Block.Chart(content) else Block.Building
+                    info in RICH_TAGS -> if (closed) Block.Rich(RICH_TAGS.getValue(info), content) else Block.Building
+                    info == "devx-reply" -> if (closed) Block.Replies(content) else Block.Building
+                    info == "devx-file" && closed -> Block.File(content.trim())
+                    info == "devx-file" -> Block.Building
+                    info == "svg" && !closed -> Block.Building
+                    else -> Block.Code(info, content)
+                }
             }
             i = if (closed) j + 1 else lines.size
         } else {

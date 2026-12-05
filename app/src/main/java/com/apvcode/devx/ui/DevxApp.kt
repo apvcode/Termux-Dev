@@ -548,6 +548,8 @@ private fun MainApp(vm: ChatViewModel, requestedChat: String?, onChatHandled: ()
                         onNewChat = { vm.newChat(projectName); screen = Screen.Chat },
                         onCards = { screen = Screen.Cards },
                         onGraph = { screen = Screen.Graph },
+                        onOpenSource = { a -> overlay = Overlay.Viewer(vm.attachmentFile(a), a.name, if (a.original.isNotEmpty()) ArtifactStore.mimeOf(a.name) else a.mime, a.url) },
+                        onOpenSpace = { target -> projectName = target; screen = Screen.Project },
                         onAsk = { text -> vm.newChat(projectName); screen = Screen.Chat; vm.send(text) },
                     ) else LaunchedEffect(Unit) { screen = Screen.Chat }
                     Screen.Graph -> com.apvcode.devx.ui.screens.GraphScreen(

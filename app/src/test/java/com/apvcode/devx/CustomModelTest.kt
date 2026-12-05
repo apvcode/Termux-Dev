@@ -5,6 +5,7 @@ import com.apvcode.devx.data.ModelLimits
 import com.apvcode.devx.data.Provider
 import com.apvcode.devx.data.ProviderKind
 import com.apvcode.devx.data.LimitSource
+import com.apvcode.devx.data.customOf
 import com.apvcode.devx.data.displayName
 import com.apvcode.devx.data.formatOf
 import com.apvcode.devx.data.providerFromJson
@@ -80,5 +81,18 @@ class CustomModelTest {
         assertEquals(ProviderKind.OpenAI, formatOf(provider, "deepseek-flash"))
         val anthropic = provider.copy(kind = ProviderKind.Anthropic)
         assertEquals(ProviderKind.Anthropic, formatOf(anthropic, "deepseek-flash"))
+    }
+
+    @Test fun maxTokensAndTemperatureSurviveSavingAndReading() {
+        val withExtras = Provider(
+            id = "p1", name = "Test", kind = ProviderKind.OpenAI, baseUrl = "https://example.com/v1",
+            listedModels = listOf("gpt-x"),
+            customModels = listOf(CustomModel(name = "GPT-X", id = "gpt-x", context = 1_000_000, maxTokens = 16_384, temperature = 0.7)),
+        )
+        val back = providerFromJson(withExtras.toJson())
+        val custom = back.customOf("gpt-x")
+        assertEquals(1_000_000, custom?.context)
+        assertEquals(16_384, custom?.maxTokens)
+        assertEquals(0.7, custom?.temperature ?: -1.0, 0.0001)
     }
 }

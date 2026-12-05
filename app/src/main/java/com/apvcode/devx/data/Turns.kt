@@ -25,3 +25,27 @@ fun MutableList<WireMessage>.addContinuation(note: String) {
         this += WireMessage("user", note)
     }
 }
+
+/** How the person asked to redo an answer (the menu under the regenerate button). */
+enum class Rewrite { Longer, Shorter, Simpler, Formal, Casual, Impersonal }
+
+/** What the model is told when it has to redo [Rewrite] its previous answer. */
+fun rewriteNote(r: Rewrite): String {
+    val how = when (r) {
+        Rewrite.Longer -> "Make it longer and more detailed: expand the explanations, add useful details and examples."
+        Rewrite.Shorter -> "Make it shorter and more concise: keep only the essentials, drop repetition and filler."
+        Rewrite.Simpler -> "Make it simpler and easier to understand: plain words, short sentences, explain any jargon."
+        Rewrite.Formal -> "Use a more formal, professional tone."
+        Rewrite.Casual -> "Use a more casual, friendly, conversational tone."
+        Rewrite.Impersonal -> "Do not personalize it: do not address the person by name, do not use anything you know about them from memory or earlier in the conversation, and remove mentions of specific people (names). Keep it general."
+    }
+    return "(The person asked you to redo your previous answer. $how Keep the same language and the facts that were right. " +
+        "Reply with only the new answer: do not mention this request or that it is a rewrite.)"
+}
+
+/** The previous answer as the model's own turn, then the request to redo it (turns alternate). */
+fun MutableList<WireMessage>.addRewrite(previous: String, r: Rewrite) {
+    val text = previous.trim()
+    if (text.isNotEmpty()) this += WireMessage("assistant", text)
+    addContinuation(rewriteNote(r))
+}

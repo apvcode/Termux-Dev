@@ -55,6 +55,9 @@ class SpaceBook(
         made.kind = info.kind
         made.goal = info.goal
         made.useNotes = info.useNotes
+        made.defaultModel = info.defaultModel
+        made.defaultReasoning = info.defaultReasoning
+        made.cheatsheet = info.cheatsheet
         made.sources.addAll(info.sources)
         names += copy
         infos[copy] = made

@@ -23,6 +23,10 @@ data class CustomModel(
     val context: Int? = null,
     /** null: the format is found by the rules. */
     val kind: ProviderKind? = null,
+    /** Optional max output tokens override; null: provider/app default. */
+    val maxTokens: Int? = null,
+    /** Optional sampling temperature override; null: provider default. */
+    val temperature: Double? = null,
 )
 
 enum class ProviderKind { OpenAI, Anthropic }
@@ -252,6 +256,8 @@ private fun CustomModel.toJson(): JSONObject = JSONObject()
     .put("name", name).put("id", id)
     .put("context", context ?: JSONObject.NULL)
     .put("kind", kind?.name ?: JSONObject.NULL)
+    .put("maxTokens", maxTokens ?: JSONObject.NULL)
+    .put("temperature", temperature ?: JSONObject.NULL)
 
 private fun customModelFromJson(o: JSONObject): CustomModel? {
     val id = o.optString("id").trim()
@@ -261,6 +267,8 @@ private fun customModelFromJson(o: JSONObject): CustomModel? {
         id = id,
         context = if (o.isNull("context")) null else o.optInt("context").takeIf { it > 0 },
         kind = o.optString("kind").takeIf { it.isNotBlank() }?.let { k -> runCatching { ProviderKind.valueOf(k) }.getOrNull() },
+        maxTokens = if (o.isNull("maxTokens")) null else o.optInt("maxTokens").takeIf { it > 0 },
+        temperature = if (o.isNull("temperature")) null else o.optDouble("temperature").takeIf { it.isFinite() && it >= 0.0 },
     )
 }
 

@@ -25,10 +25,14 @@ class NotebookTools(
     private val editSource: suspend (project: String, id: String, JSONObject) -> String = { _, _, _ -> "Not available." },
     /** Keeps a text as a new source (a note, a summary, a table the assistant wrote); gives words for the model. */
     private val addText: suspend (project: String, title: String, text: String) -> String = { _, _, _ -> "Not available." },
+    /** Searches across all active text/document sources of a space at once. */
+    private val searchSources: suspend (project: String, query: String, limit: Int) -> String = { _, _, _ -> "Not available." },
+    /** Updates the space's living cheatsheet / formula sheet (append or replace). */
+    private val updateCheatsheet: (project: String, mode: String, text: String) -> String = { _, _, _ -> "Not available." },
 ) {
     val libraryNames = setOf("library_search", "library_use")
     val studyNames = setOf("study_plan", "study_progress", "cards_add", "cards_due", "cards_review", "study_remind", "study_today", "study_exam", "study_graph")
-    val names = libraryNames + studyNames + setOf("project_update", "source_add_sites", "source_remove", "source_edit", "source_add_text", "space_create")
+    val names = libraryNames + studyNames + setOf("project_update", "source_add_sites", "source_remove", "source_edit", "source_add_text", "sources_search", "cheatsheet_update", "space_create")
 
     /** Offered in an ordinary chat: after the person has decided what to learn or work on, make a place for it. */
     fun createDefinition(): WireTool = tool(
@@ -64,15 +68,69 @@ class NotebookTools(
                 ),
             ),
         )
-        if (inNotebook) add(
-            tool(
-                "source_add_sites",
-                "Add web pages to this notebook as sources: their visible text is kept and described, and you can read them later with the file tools. Use it after searching the web, with the best pages (reliable, on the topic, readable).",
-                JSONObject().put("type", "object")
-                    .put("properties", JSONObject().put("urls", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "Full addresses, 1 to 10.")))
-                    .put("required", JSONArray(listOf("urls"))),
-            ),
-        )
+        if (inSpace) {
+            add(
+                tool(
+                    "source_add_sites",
+                    "Add web pages to this space as sources: their visible text is kept and described, and you can read them later with the file tools or sources_search. Use it after searching the web, with the best pages (reliable, on the topic, readable).",
+                    JSONObject().put("type", "object")
+                        .put("properties", JSONObject().put("urls", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "Full addresses, 1 to 10.")))
+                        .put("required", JSONArray(listOf("urls"))),
+                ),
+            )
+            add(
+                tool(
+                    "sources_search",
+                    "Search across all enabled sources (texts, notes, saved pages, PDFs, Office docs) of this space at once and get the most relevant excerpts. Much faster and lighter than opening each file one by one.",
+                    schema(
+                        "query" to str("Keywords or question to look for across the sources."),
+                        "limit" to int("Maximum number of excerpts to return (default 5, max 12)."),
+                        required = listOf("query"),
+                    ),
+                ),
+            )
+            add(
+                tool(
+                    "cheatsheet_update",
+                    "Append to or replace this space's living cheatsheet (key formulas, rules, commands, glossary, reference notes shown on its page in Markdown + LaTeX).",
+                    schema(
+                        "mode" to str("append (add a section or lines) or replace (rewrite the whole cheatsheet)."),
+                        "text" to str("Markdown content to append or set."),
+                        required = listOf("text"),
+                    ),
+                ),
+            )
+            add(
+                tool(
+                    "source_add_text",
+                    "Keep a text of your own as a source of this space: a note, a summary, an outline, a table, what was worked out in the chat. It is saved as a text file that you can read and change later (source_edit), and the person sees it among the sources. Use it when the person asks to save, keep or add something to the sources, not for every answer.",
+                    schema("title" to str("A short name for it (a file name without the ending is fine)."), "text" to str("The whole text, up to about 200 000 characters."), required = listOf("title", "text")),
+                ),
+            )
+            add(
+                tool(
+                    "source_remove",
+                    "Take sources out of this space (the person asks to remove, delete or drop a file, photo, page or note from the sources). The person confirms first. A file that nothing else uses is deleted from the phone too.",
+                    JSONObject().put("type", "object")
+                        .put("properties", JSONObject().put("names", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "The sources to remove: each by its exact name from the list of sources (or its number in that list).")))
+                        .put("required", JSONArray(listOf("names"))),
+                ),
+            )
+            add(
+                tool(
+                    "source_edit",
+                    "Change one source of this space. Rename it (new_name), or, for a text source (a note, a text or Markdown file, a saved web page), change its text: either replace one passage (find and replace) or write all of it anew (content). Pictures, PDFs, videos and Word, Excel or PowerPoint files cannot be changed, only renamed. Read the source first when you change its text.",
+                    schema(
+                        "name" to str("The source to change: its exact name from the list of sources (or its number in that list)."),
+                        "new_name" to str("A new name, keeping the file's ending (optional)."),
+                        "find" to str("A passage of the text to replace, exactly as it is written (optional; with replace)."),
+                        "replace" to str("What takes its place (optional; may be empty to delete the passage)."),
+                        "content" to str("The whole new text, replacing the old one (optional; use find and replace for a small change)."),
+                        required = listOf("name"),
+                    ),
+                ),
+            )
+        }
         if (inNotebook) {
         add(
             tool(
@@ -91,36 +149,6 @@ class NotebookTools(
                     .put("required", JSONArray(emptyList<String>())),
             ),
         )
-            add(
-                tool(
-                    "source_add_text",
-                    "Keep a text of your own as a source of this notebook: a note, a summary, an outline, a table, what was worked out in the chat. It is saved as a text file that you can read and change later (source_edit), and the person sees it among the sources. Use it when the person asks to save, keep or add something to the sources, not for every answer.",
-                    schema("title" to str("A short name for it (a file name without the ending is fine)."), "text" to str("The whole text, up to about 200 000 characters."), required = listOf("title", "text")),
-                ),
-            )
-            add(
-                tool(
-                    "source_remove",
-                    "Take sources out of this notebook (the person asks to remove, delete or drop a file, photo, page or note from the sources). The person confirms first. A file that nothing else uses is deleted from the phone too.",
-                    JSONObject().put("type", "object")
-                        .put("properties", JSONObject().put("names", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "The sources to remove: each by its exact name from the list of sources (or its number in that list).")))
-                        .put("required", JSONArray(listOf("names"))),
-                ),
-            )
-            add(
-                tool(
-                    "source_edit",
-                    "Change one source of this notebook. Rename it (new_name), or, for a text source (a note, a text or Markdown file, a saved web page), change its text: either replace one passage (find and replace) or write all of it anew (content). Pictures, PDFs, videos and Word, Excel or PowerPoint files cannot be changed, only renamed. Read the source first when you change its text.",
-                    schema(
-                        "name" to str("The source to change: its exact name from the list of sources (or its number in that list)."),
-                        "new_name" to str("A new name, keeping the file's ending (optional)."),
-                        "find" to str("A passage of the text to replace, exactly as it is written (optional; with replace)."),
-                        "replace" to str("What takes its place (optional; may be empty to delete the passage)."),
-                        "content" to str("The whole new text, replacing the old one (optional; use find and replace for a small change)."),
-                        required = listOf("name"),
-                    ),
-                ),
-            )
         }
         add(
             tool(
@@ -332,7 +360,7 @@ class NotebookTools(
                 ToolOutcome(create(chatId, args))
             }
             "source_add_sites" -> {
-                if (info == null || !info.isNotebook) return ToolOutcome("This chat is not in a notebook.")
+                if (info == null || project == null) return ToolOutcome("This chat is not in a project or notebook.")
                 val list = args.optJSONArray("urls") ?: JSONArray()
                 val urls = (0 until list.length()).map { list.optString(it).trim() }.filter { it.startsWith("http") }.take(10)
                 if (urls.isEmpty()) return ToolOutcome("Give full addresses starting with https://.")
@@ -340,10 +368,26 @@ class NotebookTools(
                 val before = info.sources.size
                 val failed = addSites(project, urls)
                 val added = info.sources.size - before
-                ToolOutcome("Added $added source(s)" + (if (failed > 0) "; $failed page(s) could not be read (paid, behind a login, or down)" else "") + ". Each is being described; they are on the notebook's page.")
+                ToolOutcome("Added $added source(s)" + (if (failed > 0) "; $failed page(s) could not be read (paid, behind a login, or down)" else "") + ". Each is being described; they are on the space's page.")
+            }
+            "sources_search" -> {
+                if (info == null || project == null) return ToolOutcome("This chat is not in a project or notebook.")
+                val query = args.optString("query").trim()
+                if (query.isEmpty()) return ToolOutcome("Give a query.")
+                val limit = args.optInt("limit", 5).coerceIn(1, 12)
+                report.activity(ToolActivity(ToolKind.Read, query.take(40)))
+                ToolOutcome(searchSources(project, query, limit))
+            }
+            "cheatsheet_update" -> {
+                if (info == null || project == null) return ToolOutcome("This chat is not in a project or notebook.")
+                val text = args.optString("text")
+                if (text.isBlank()) return ToolOutcome("Give the cheatsheet text.")
+                val mode = args.optString("mode", "append").trim().lowercase()
+                report.activity(ToolActivity(ToolKind.Memory, "cheatsheet"))
+                ToolOutcome(updateCheatsheet(project, mode, text))
             }
             "source_remove" -> {
-                if (info == null || !info.isNotebook || project == null) return ToolOutcome("This chat is not in a notebook.")
+                if (info == null || project == null) return ToolOutcome("This chat is not in a project or notebook.")
                 val list = args.optJSONArray("names") ?: JSONArray()
                 val refs = (0 until list.length()).map { list.optString(it).trim() }.filter { it.isNotEmpty() }
                 if (refs.isEmpty()) return ToolOutcome("Give the names of the sources to remove.")
@@ -361,10 +405,10 @@ class NotebookTools(
                 if (decision == ApprovalDecision.Deny) return ToolOutcome("The person declined. Nothing was removed; do not ask again unless they bring it up.")
                 removeSources(project, found.keys.toList())
                 changed()
-                ToolOutcome("Removed ${found.size}: " + found.values.joinToString(", ") { it.name } + "." + (if (problems.isNotEmpty()) " Not removed: " + problems.joinToString("; ") + "." else "") + " The notebook's page shows it now.")
+                ToolOutcome("Removed ${found.size}: " + found.values.joinToString(", ") { it.name } + "." + (if (problems.isNotEmpty()) " Not removed: " + problems.joinToString("; ") + "." else "") + " The space's page shows it now.")
             }
             "source_add_text" -> {
-                if (info == null || !info.isNotebook || project == null) return ToolOutcome("This chat is not in a notebook.")
+                if (info == null || project == null) return ToolOutcome("This chat is not in a project or notebook.")
                 val title = args.optString("title").trim()
                 val text = args.optString("text")
                 if (title.isEmpty()) return ToolOutcome("Give a name for the source.")
@@ -375,11 +419,11 @@ class NotebookTools(
                 ToolOutcome(made)
             }
             "source_edit" -> {
-                if (info == null || !info.isNotebook || project == null) return ToolOutcome("This chat is not in a notebook.")
+                if (info == null || project == null) return ToolOutcome("This chat is not in a project or notebook.")
                 val ref = args.optString("name").trim()
                 val source = when (val r = findSource(info.sources, ref)) {
                     is SourceMatch.One -> r.source
-                    is SourceMatch.None -> return ToolOutcome("There is no source \"$ref\" in this notebook.")
+                    is SourceMatch.None -> return ToolOutcome("There is no source \"$ref\" in this space.")
                     is SourceMatch.Many -> return ToolOutcome("Several sources fit \"$ref\": " + r.names.joinToString("; ") + ". Give the exact name.")
                 }
                 if (args.optString("new_name").isBlank() && !args.has("content") && args.optString("find").isEmpty()) return ToolOutcome("Give what to change: new_name, find and replace, or content.")
@@ -411,6 +455,51 @@ class NotebookTools(
                 part.isEmpty() -> SourceMatch.None
                 else -> SourceMatch.Many(part.take(6).map { it.name })
             }
+        }
+
+        /**
+         * Searches across named source texts using tokenized keyword scoring and extracts the best snippets.
+         */
+        fun searchSourcesText(sources: List<Pair<String, String>>, query: String, limit: Int = 5): String {
+            val tokens = query.trim().lowercase()
+                .split(Regex("[^\\p{L}\\p{N}_-]+"))
+                .filter { it.length >= 2 }
+                .distinct()
+            if (tokens.isEmpty()) return "Give longer keywords to search."
+            data class Hit(val name: String, val score: Int, val snippet: String)
+            val hits = ArrayList<Hit>()
+            for ((name, text) in sources) {
+                if (text.isBlank()) continue
+                val lines = text.lines()
+                var bestScore = 0
+                var bestIdx = -1
+                val nameHits = tokens.count { name.lowercase().contains(it) }
+                for (i in lines.indices) {
+                    val lower = lines[i].lowercase()
+                    if (lower.isBlank()) continue
+                    var sc = 0
+                    for (t in tokens) {
+                        if (lower.contains(t)) sc += 3
+                    }
+                    if (sc > 0 && lines[i].lowercase().contains(query.trim().lowercase())) sc += 4
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestIdx = i
+                    }
+                }
+                if (bestScore > 0 && bestIdx >= 0) {
+                    val from = (bestIdx - 1).coerceAtLeast(0)
+                    val to = (bestIdx + 2).coerceAtMost(lines.lastIndex)
+                    val excerpt = lines.subList(from, to + 1).joinToString("\n").trim().take(500)
+                    hits += Hit(name, bestScore + nameHits, excerpt)
+                } else if (nameHits > 0) {
+                    val excerpt = text.trim().take(320)
+                    hits += Hit(name, nameHits, excerpt)
+                }
+            }
+            if (hits.isEmpty()) return "Nothing matching \"$query\" found in the enabled sources."
+            val top = hits.sortedByDescending { it.score }.take(limit.coerceIn(1, 12))
+            return top.mapIndexed { i, h -> "${i + 1}. [[${h.name}]]\n${h.snippet}" }.joinToString("\n\n")
         }
 
         /** The colours of a project, by name, in the order of [ProjectLook.colors]. */

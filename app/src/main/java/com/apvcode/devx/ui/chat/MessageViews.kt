@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -101,6 +102,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import com.apvcode.devx.assist.VoiceWarm
 import com.apvcode.devx.data.Artifact
 import com.apvcode.devx.data.PendingApproval
+import com.apvcode.devx.data.Rewrite
 import kotlinx.coroutines.FlowPreview
 
 /** What a message can ask of the screen around it. */
@@ -334,7 +336,30 @@ private fun AssistantMessage(msg: Msg, vm: ChatViewModel, animate: Boolean, host
                 is Block.Image -> RevealBlock(animate) { ImageBlock(block.json) }
                 is Block.Chart -> RevealBlock(animate) { ChartBlock(block.json) }
                 is Block.Replies -> RevealBlock(animate) { RepliesBlock(block.json, host.onSend) }
-                is Block.Rich -> RevealBlock(animate) { RichBlock(block) }
+                is Block.Rich -> RevealBlock(animate) {
+                    val hasStudy = vm.projects.any { vm.projectInfo[it]?.isStudy == true }
+                    RichBlock(
+                        block,
+                        onSaveCard = if (!hasStudy) null else { f, b ->
+                            val savedTo = vm.addCardFromChat(f, b)
+                            if (savedTo != null) {
+                                android.widget.Toast.makeText(
+                                    imageContext,
+                                    imageContext.getString(R.string.card_saved_to, savedTo),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                true
+                            } else {
+                                android.widget.Toast.makeText(
+                                    imageContext,
+                                    imageContext.getString(R.string.card_exists),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
+                                false
+                            }
+                        },
+                    )
+                }
                 is Block.Approval -> ApprovalCard(block.command)
                 Block.Building -> BuildingCard()
             }
@@ -430,7 +455,22 @@ private fun AssistantActions(msg: Msg, vm: ChatViewModel, host: MessageActionsHo
             }
         }
         if (msg.error == null) {
-            ActionIcon(DevxIcons.Refresh, stringResource(R.string.cd_regenerate), enabled = !vm.generating) { vm.regenerate(msg) }
+            var regenMenu by remember { mutableStateOf(false) }
+            val regenPress = remember { PressState() }
+            Box(Modifier.pressAnchor(regenPress)) {
+                ActionIcon(DevxIcons.Refresh, stringResource(R.string.cd_regenerate), enabled = !vm.generating) { regenMenu = true }
+                PopupMenu(expanded = regenMenu, onDismiss = { regenMenu = false }, offset = regenPress.menuOffset()) {
+                    val canRewrite = msg.text.isNotBlank()
+                    fun pick(r: Rewrite?) { regenMenu = false; vm.regenerate(msg, r) }
+                    MenuRow(ImageVector.vectorResource(R.drawable.ic_c_arrows_vertical), stringResource(R.string.regen_longer), enabled = canRewrite) { pick(Rewrite.Longer) }
+                    MenuRow(ImageVector.vectorResource(R.drawable.ic_c_arrows_shrink), stringResource(R.string.regen_shorter), enabled = canRewrite) { pick(Rewrite.Shorter) }
+                    MenuRow(ImageVector.vectorResource(R.drawable.ic_c_sparkles), stringResource(R.string.regen_simpler), enabled = canRewrite) { pick(Rewrite.Simpler) }
+                    MenuRow(ImageVector.vectorResource(R.drawable.ic_c_tie), stringResource(R.string.regen_formal), enabled = canRewrite) { pick(Rewrite.Formal) }
+                    MenuRow(ImageVector.vectorResource(R.drawable.ic_c_mood_smile), stringResource(R.string.regen_casual), enabled = canRewrite) { pick(Rewrite.Casual) }
+                    MenuRow(ImageVector.vectorResource(R.drawable.ic_c_user_x), stringResource(R.string.regen_impersonal), enabled = canRewrite) { pick(Rewrite.Impersonal) }
+                    MenuRow(DevxIcons.Refresh, stringResource(R.string.regen_again)) { pick(null) }
+                }
+            }
         }
         vm.branchOf(msg)?.let { (index, count) ->
             BranchSwitcher(index, count, onPrev = { vm.switchBranch(msg, -1) }, onNext = { vm.switchBranch(msg, 1) })
