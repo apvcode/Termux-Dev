@@ -8,6 +8,7 @@ import {
   IconSearch,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { tr, trStatic, useAppLang } from '../../i18n';
 import type { ProviderInfo } from '../../stores/agentStore';
 import {
   AndroidModal,
@@ -62,7 +63,7 @@ function hostOf(url: string): string {
 }
 
 function formatTokens(n?: number | null): string {
-  if (!n || n <= 0) return 'авто';
+  if (!n || n <= 0) return trStatic('авто');
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
   if (n >= 1000) return `${Math.round(n / 1000)}k`;
   return String(n);
@@ -96,6 +97,7 @@ export function ProvidersSection({
   onNotice: (msg: string | null) => void;
 }) {
   // 'list' | { mode: 'new', preset?: AvailableProvider } | { mode: 'edit', provider: ProviderInfo }
+  const lang = useAppLang();
   const [sub, setSub] = useState<
     { kind: 'list' } | { kind: 'new'; preset?: AvailableProvider } | { kind: 'edit'; providerId: string }
   >({ kind: 'list' });
@@ -146,7 +148,7 @@ export function ProvidersSection({
         const res = await client.call<{ models: ModelItem[] }>('models.list', { provider: providerId });
         setModelsByProv((prev) => ({ ...prev, [providerId]: res.models ?? [] }));
       } catch (err: any) {
-        setModelError(err?.message ?? 'Не удалось загрузить модели');
+        setModelError(err?.message ?? tr(lang, 'Не удалось загрузить модели'));
       } finally {
         setRefreshingProv((cur) => (cur === providerId ? null : cur));
       }
@@ -200,10 +202,10 @@ export function ProvidersSection({
       if (sub.kind === 'edit') {
         void fetchModels(sub.providerId);
       }
-      onNotice('Провайдер сохранён.');
+      onNotice(tr(lang, 'Провайдер сохранён.'));
       setSub({ kind: 'list' });
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось сохранить провайдера');
+      onError(err?.message ?? tr(lang, 'Не удалось сохранить провайдера'));
     } finally {
       setSavingProv(false);
     }
@@ -214,9 +216,9 @@ export function ProvidersSection({
     try {
       await client.call('settings.patch', { patch: { provider: id } });
       await onReload();
-      onNotice('Провайдер выбран.');
+      onNotice(tr(lang, 'Провайдер выбран.'));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось выбрать провайдера');
+      onError(err?.message ?? tr(lang, 'Не удалось выбрать провайдера'));
     }
   };
 
@@ -225,10 +227,10 @@ export function ProvidersSection({
     try {
       await client.call('provider.remove', { id });
       await onReload();
-      onNotice('Провайдер удалён.');
+      onNotice(tr(lang, 'Провайдер удалён.'));
       setSub({ kind: 'list' });
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось удалить провайдера');
+      onError(err?.message ?? tr(lang, 'Не удалось удалить провайдера'));
     }
   };
 
@@ -328,9 +330,9 @@ export function ProvidersSection({
         );
         setAllOverrides(res.overrides);
         setModelDialogOpen(false);
-        onNotice('Настройки модели сохранены.');
+        onNotice(tr(lang, 'Настройки модели сохранены.'));
       } catch (err: any) {
-        onError(err?.message ?? 'Не удалось сохранить модель');
+        onError(err?.message ?? tr(lang, 'Не удалось сохранить модель'));
       }
     };
 
@@ -352,9 +354,9 @@ export function ProvidersSection({
         );
         setAllOverrides(res.overrides);
         setModelDialogOpen(false);
-        onNotice(editingListedModelId ? 'Настройки сброшены.' : 'Модель удалена.');
+        onNotice(editingListedModelId ? tr(lang, 'Настройки сброшены.') : tr(lang, 'Модель удалена.'));
       } catch (err: any) {
-        onError(err?.message ?? 'Не удалось обновить модель');
+        onError(err?.message ?? tr(lang, 'Не удалось обновить модель'));
       }
     };
 
@@ -363,24 +365,22 @@ export function ProvidersSection({
     return (
       <div className="devx-subscreen-enter">
         <SubScreenHeader
-          title={isNew ? 'Новый провайдер' : existing?.name || 'Провайдер'}
+          title={isNew ? tr(lang, 'Новый провайдер') : existing?.name || tr(lang, 'Провайдер')}
           onBack={() => setSub({ kind: 'list' })}
           right={
             existing && !existing.current ? (
               <PillButton variant="outline" onClick={() => void setActiveProvider(existing.id)}>
-                Выбрать текущим
-              </PillButton>
+                {tr(lang, 'Выбрать текущим')} </PillButton>
             ) : existing?.current ? (
               <span className="devx-pill">
-                <IconCheck size={14} stroke={2.2} /> Текущий
-              </span>
+                <IconCheck size={14} stroke={2.2} />  {tr(lang, 'Текущий')} </span>
             ) : undefined
           }
         />
 
         {isNew && !sub.preset && (
           <>
-            <div className="devx-android-sec-label">Быстрое заполнение</div>
+            <div className="devx-android-sec-label">{tr(lang, 'Быстрое заполнение')}</div>
             <div className="devx-tip-chips">
               {QUICK_PRESETS.map((qp) => (
                 <button
@@ -401,34 +401,32 @@ export function ProvidersSection({
         )}
 
         <DevxField
-          label="Название"
-          placeholder="Например: OpenRouter"
+          label={tr(lang, 'Название')}
+          placeholder={tr(lang, 'Например: OpenRouter')}
           value={nameDraft}
           readOnly={!isNew && Boolean(existing && !existing.custom)}
           onChange={setNameDraft}
         />
 
         <DevxField
-          label="Адрес"
+          label={tr(lang, 'Адрес')}
           placeholder="https://api.openai.com/v1"
           value={urlDraft}
           readOnly={!isNew}
           onChange={setUrlDraft}
         />
         <div className="devx-hint-caption" style={{ paddingLeft: 6 }}>
-          Формат определяется сам: OpenAI или Anthropic по адресу, а шлюз, который обслуживает оба, опрашивается в обоих форматах при загрузке моделей.
-        </div>
+          {tr(lang, 'Формат определяется сам: OpenAI или Anthropic по адресу, а шлюз, который обслуживает оба, опрашивается в обоих форматах при загрузке моделей.')} </div>
 
         <DevxField
-          label="Ключ API"
+          label={tr(lang, 'Ключ API')}
           type="password"
-          placeholder={existing?.hasKey ? 'Сохранён. Введите новый, чтобы заменить.' : 'sk-…'}
+          placeholder={existing?.hasKey ? tr(lang, 'Сохранён. Введите новый, чтобы заменить.') : 'sk-…'}
           value={keyDraft}
           onChange={setKeyDraft}
         />
         <div className="devx-hint-caption" style={{ paddingLeft: 6 }}>
-          Ключ хранится только на этом устройстве, локально, и уходит только этому провайдеру.
-        </div>
+          {tr(lang, 'Ключ хранится только на этом устройстве, локально, и уходит только этому провайдеру.')} </div>
 
         <PillButton
           variant="primary"
@@ -436,12 +434,12 @@ export function ProvidersSection({
           disabled={!urlDraft.trim() || savingProv}
           onClick={() => void saveProvider()}
         >
-          {savingProv ? 'Сохраняю…' : 'Сохранить'}
+          {savingProv ? tr(lang, 'Сохраняю…') : tr(lang, 'Сохранить')}
         </PillButton>
 
         {existing && (
           <>
-            <div className="devx-android-sec-label">Модели</div>
+            <div className="devx-android-sec-label">{tr(lang, 'Модели')}</div>
             <div className="devx-android-group">
               <button
                 type="button"
@@ -456,7 +454,7 @@ export function ProvidersSection({
                   )}
                   <div>
                     <div className="devx-android-row-title">
-                      {refreshingProv === existing.id ? 'Обновляю…' : 'Обновить список моделей'}
+                      {refreshingProv === existing.id ? tr(lang, 'Обновляю…') : tr(lang, 'Обновить список моделей')}
                     </div>
                     {modelError && (
                       <div className="devx-session-meta" style={{ color: 'var(--devx-danger)' }}>
@@ -471,7 +469,7 @@ export function ProvidersSection({
               </button>
               <div className="devx-android-divider" />
               <div className="devx-android-static-row">
-                <span className="devx-android-row-title">Модели</span>
+                <span className="devx-android-row-title">{tr(lang, 'Модели')}</span>
                 <span className="devx-android-row-val">
                   {listedModels.length + provEntry.customModels.length}
                 </span>
@@ -486,21 +484,21 @@ export function ProvidersSection({
                   <span className="devx-android-row-icon">
                     <IconPlus size={19} stroke={1.9} />
                   </span>
-                  <span className="devx-android-row-title">Добавить модель</span>
+                  <span className="devx-android-row-title">{tr(lang, 'Добавить модель')}</span>
                 </span>
               </button>
             </div>
 
             {provEntry.customModels.length > 0 && (
               <>
-                <div className="devx-android-sec-label">Добавленные вручную</div>
+                <div className="devx-android-sec-label">{tr(lang, 'Добавленные вручную')}</div>
                 <div className="devx-android-group">
                   {provEntry.customModels.map((cm, idx) => {
                     const parts: string[] = [cm.id || ''];
-                    if (cm.context) parts.push(`контекст ${formatTokens(cm.context)}`);
+                    if (cm.context) parts.push(tr(lang, 'контекст {0}', formatTokens(cm.context)));
                     if (cm.maxTokens) parts.push(`max ${formatTokens(cm.maxTokens)}`);
                     if (cm.temperature !== null && cm.temperature !== undefined) parts.push(`t=${cm.temperature}`);
-                    if (cm.format) parts.push(`формат ${cm.format === 'anthropic' ? 'Anthropic' : 'OpenAI'}`);
+                    if (cm.format) parts.push(tr(lang, 'формат {0}', cm.format === 'anthropic' ? 'Anthropic' : 'OpenAI'));
                     return (
                       <div key={`${cm.id}-${idx}`}>
                         {idx > 0 && <div className="devx-android-divider" />}
@@ -526,8 +524,7 @@ export function ProvidersSection({
 
             {listedModels.length === 0 && provEntry.customModels.length === 0 ? (
               <div className="devx-empty-note" style={{ padding: '24px 12px' }}>
-                Модели ещё не загружены
-              </div>
+                {tr(lang, 'Модели ещё не загружены')} </div>
             ) : listedModels.length > 0 ? (
               <div className="devx-android-group">
                 {listedModels.map((m, idx) => {
@@ -536,11 +533,11 @@ export function ProvidersSection({
                   const approx = !ov?.context && !m.context ? '~' : '';
                   const parts: string[] = [];
                   if (ov?.name) parts.push(m.id);
-                  parts.push(`контекст ${approx}${formatTokens(ctxVal)}`);
+                  parts.push(tr(lang, 'контекст {0}{1}', approx, formatTokens(ctxVal)));
                   if (ov?.maxTokens) parts.push(`max ${formatTokens(ov.maxTokens)}`);
                   if (ov?.temperature !== null && ov?.temperature !== undefined) parts.push(`t=${ov.temperature}`);
-                  if (ov?.format) parts.push(`формат ${ov.format === 'anthropic' ? 'Anthropic' : 'OpenAI'}`);
-                  else if (m.viaAnthropic) parts.push('формат Anthropic');
+                  if (ov?.format) parts.push(tr(lang, 'формат {0}', ov.format === 'anthropic' ? 'Anthropic' : 'OpenAI'));
+                  else if (m.viaAnthropic) parts.push(tr(lang, 'формат Anthropic'));
 
                   return (
                     <div key={m.id}>
@@ -570,8 +567,7 @@ export function ProvidersSection({
                   onClick={() => void removeProvider(existing.id)}
                 >
                   <span className="devx-android-row-title" style={{ color: 'var(--devx-danger)' }}>
-                    Удалить провайдера
-                  </span>
+                    {tr(lang, 'Удалить провайдера')} </span>
                 </button>
               </div>
             )}
@@ -580,41 +576,40 @@ export function ProvidersSection({
 
         <AndroidModal
           open={modelDialogOpen}
-          title={hasOverrideDelete ? 'Модель, добавленная вручную' : 'Добавить модель'}
+          title={hasOverrideDelete ? tr(lang, 'Модель, добавленная вручную') : tr(lang, 'Добавить модель')}
           onClose={() => setModelDialogOpen(false)}
           width={450}
         >
           <DevxField
-            label="Название"
-            placeholder="Например: DeepSeek Flash"
+            label={tr(lang, 'Название')}
+            placeholder={tr(lang, 'Например: DeepSeek Flash')}
             value={mName}
             onChange={setMName}
           />
           <DevxField
-            label="ID модели"
-            placeholder="Например: deepseek-flash"
+            label={tr(lang, 'ID модели')}
+            placeholder={tr(lang, 'Например: deepseek-flash')}
             value={mId}
             readOnly={Boolean(editingListedModelId)}
             onChange={setMId}
           />
           <div className="devx-hint-caption" style={{ padding: 0 }}>
-            ID — это то, что запрашивается у провайдера. Он есть в документации провайдера или в списке его моделей.
-          </div>
+            {tr(lang, 'ID — это то, что запрашивается у провайдера. Он есть в документации провайдера или в списке его моделей.')} </div>
           <DevxField
-            label="Контекстное окно (токены)"
-            placeholder="Оставьте пустым, чтобы определить по имени модели"
+            label={tr(lang, 'Контекстное окно (токены)')}
+            placeholder={tr(lang, 'Оставьте пустым, чтобы определить по имени модели')}
             value={mContext}
             onChange={(v) => setMContext(v.replace(/\D+/g, ''))}
           />
           <DevxField
-            label="Максимум токенов ответа"
-            placeholder="Оставьте пустым для значения по умолчанию"
+            label={tr(lang, 'Максимум токенов ответа')}
+            placeholder={tr(lang, 'Оставьте пустым для значения по умолчанию')}
             value={mMaxTokens}
             onChange={(v) => setMMaxTokens(v.replace(/\D+/g, ''))}
           />
           <DevxField
-            label="Температура (0–2)"
-            placeholder="Оставьте пустым для значения по умолчанию"
+            label={tr(lang, 'Температура (0–2)')}
+            placeholder={tr(lang, 'Оставьте пустым для значения по умолчанию')}
             value={mTemp}
             onChange={setMTemp}
           />
@@ -624,14 +619,14 @@ export function ProvidersSection({
               className="devx-android-row"
               onClick={() => setFormatPickerOpen(true)}
             >
-              <span className="devx-android-row-title">Формат</span>
+              <span className="devx-android-row-title">{tr(lang, 'Формат')}</span>
               <span className="devx-android-row-right">
                 <span className="devx-android-row-val">
                   {mFormat === 'auto'
-                    ? 'Определяется автоматически'
+                    ? tr(lang, 'Определяется автоматически')
                     : mFormat === 'anthropic'
-                      ? 'формат Anthropic'
-                      : 'формат OpenAI'}
+                      ? tr(lang, 'формат Anthropic')
+                      : tr(lang, 'формат OpenAI')}
                 </span>
                 <IconChevronRight size={18} stroke={1.8} />
               </span>
@@ -639,11 +634,10 @@ export function ProvidersSection({
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
             <PillButton variant="primary" fullWidth disabled={!modelValid} onClick={() => void saveModelConfig()}>
-              Сохранить
-            </PillButton>
+              {tr(lang, 'Сохранить')} </PillButton>
             {hasOverrideDelete && (
               <PillButton variant="outline" fullWidth onClick={() => void deleteModelConfig()}>
-                {editingListedModelId ? 'Сбросить настройки' : 'Удалить эту модель'}
+                {editingListedModelId ? tr(lang, 'Сбросить настройки') : tr(lang, 'Удалить эту модель')}
               </PillButton>
             )}
           </div>
@@ -651,12 +645,12 @@ export function ProvidersSection({
 
         <ChoiceModal<'auto' | 'openai' | 'anthropic'>
           open={formatPickerOpen}
-          title="Формат"
+          title={tr(lang, 'Формат')}
           selected={mFormat}
           options={[
-            { id: 'auto', label: 'Определяется автоматически' },
-            { id: 'openai', label: 'формат OpenAI' },
-            { id: 'anthropic', label: 'формат Anthropic' },
+            { id: 'auto', label: tr(lang, 'Определяется автоматически') },
+            { id: 'openai', label: tr(lang, 'формат OpenAI') },
+            { id: 'anthropic', label: tr(lang, 'формат Anthropic') },
           ]}
           onSelect={setMFormat}
           onClose={() => setFormatPickerOpen(false)}
@@ -668,12 +662,11 @@ export function ProvidersSection({
   // ── Root Providers Screen (1:1 ProviderScreens.kt)
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
-      <h2 className="devx-settings-page-title">Провайдеры</h2>
+      <h2 className="devx-settings-page-title">{tr(lang, 'Провайдеры')}</h2>
 
       {configured.length === 0 ? (
         <div className="devx-empty-note">
-          Пока нет провайдеров. Добавьте первого, чтобы начать общение.
-        </div>
+          {tr(lang, 'Пока нет провайдеров. Добавьте первого, чтобы начать общение.')} </div>
       ) : (
         <div className="devx-android-group">
           {configured.map((p, idx) => {
@@ -692,10 +685,10 @@ export function ProvidersSection({
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span className="devx-android-row-title">{p.name}</span>
-                      {p.current && <span className="devx-pill">Текущий</span>}
+                      {p.current && <span className="devx-pill">{tr(lang, 'Текущий')}</span>}
                     </div>
                     <div className="devx-session-meta" style={{ marginTop: 2 }}>
-                      {loadedModels || customCount > 0 ? `${host} · Моделей: ${totalCount}` : host}
+                      {loadedModels || customCount > 0 ? tr(lang, '{0} · Моделей: {1}', host, totalCount) : host}
                     </div>
                   </div>
                   <IconChevronRight size={19} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
@@ -712,7 +705,7 @@ export function ProvidersSection({
             <span className="devx-android-row-icon">
               <IconPlus size={20} stroke={1.9} />
             </span>
-            <span className="devx-android-row-title">Добавить провайдера</span>
+            <span className="devx-android-row-title">{tr(lang, 'Добавить провайдера')}</span>
           </span>
           <IconChevronRight size={19} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
         </button>
@@ -726,7 +719,7 @@ export function ProvidersSection({
           onClick={() => setCatalogOpen((o) => !o)}
         >
           <IconSearch size={18} stroke={1.85} />
-          <span>Каталог провайдеров ({available.length})</span>
+          <span>{tr(lang, 'Каталог провайдеров ({0})', available.length)}</span>
           <IconChevronDown
             size={18}
             stroke={1.9}
@@ -738,7 +731,7 @@ export function ProvidersSection({
             <div className="devx-android-divider" />
             <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <DevxField
-                placeholder="Поиск провайдера…"
+                placeholder={tr(lang, 'Поиск провайдера…')}
                 value={catalogQuery}
                 onChange={setCatalogQuery}
               />

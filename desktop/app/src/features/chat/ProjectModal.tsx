@@ -4,6 +4,7 @@ import { DesktopCoreClient } from '../../api/coreClient';
 import { SPACE_COLORS, SPACE_ICONS, SpaceGlyph, hexToTint } from '../../components/SpaceLook';
 import { ProjectRecord } from '../../stores/chatStore';
 import { AndroidModal, DevxField, PillButton } from '../settings/SettingsPrimitives';
+import { tr, useAppLang } from '../../i18n';
 
 interface ProjectModalProps {
   client: DesktopCoreClient;
@@ -20,6 +21,7 @@ export function ProjectModal({
   onSaved,
   onDeleted,
 }: ProjectModalProps) {
+  const lang = useAppLang();
   const [name, setName] = useState(project?.name ?? '');
   const [description, setDescription] = useState(project?.description ?? '');
   const [instructions, setInstructions] = useState(project?.instructions ?? '');
@@ -32,7 +34,7 @@ export function ProjectModal({
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setErr('Укажите название проекта');
+      setErr(tr(lang, 'Укажите название проекта'));
       return;
     }
     setBusy(true);
@@ -58,7 +60,7 @@ export function ProjectModal({
       }
       onClose();
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось сохранить проект');
+      setErr(error?.message || tr(lang, 'Не удалось сохранить проект'));
     } finally {
       setBusy(false);
     }
@@ -73,7 +75,7 @@ export function ProjectModal({
       onDeleted?.(project.id);
       onClose();
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось удалить проект');
+      setErr(error?.message || tr(lang, 'Не удалось удалить проект'));
       setBusy(false);
     }
   };
@@ -81,7 +83,7 @@ export function ProjectModal({
   return (
     <AndroidModal
       open
-      title={project ? 'Редактировать проект' : 'Новый проект'}
+      title={project ? tr(lang, 'Редактировать проект') : tr(lang, 'Новый проект')}
       onClose={onClose}
       width={540}
     >
@@ -95,40 +97,39 @@ export function ProjectModal({
           </span>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--devx-text)' }}>
-              {name.trim() || 'Новый проект'}
+              {name.trim() || tr(lang, 'Новый проект')}
             </div>
             <div style={{ fontSize: 12, color: 'var(--devx-muted)' }}>
-              Общие системные инструкции и чаты проекта
-            </div>
+              {tr(lang, 'Общие системные инструкции и чаты проекта')} </div>
           </div>
         </div>
 
         <DevxField
-          label="Название"
+          label={tr(lang, 'Название')}
           value={name}
           onChange={setName}
-          placeholder="Например: Backend API"
+          placeholder={tr(lang, 'Например: Backend API')}
           autoFocus
         />
 
         <DevxField
-          label="Описание"
+          label={tr(lang, 'Описание')}
           value={description}
           onChange={setDescription}
-          placeholder="О чём этот проект (необязательно)"
+          placeholder={tr(lang, 'О чём этот проект (необязательно)')}
         />
 
         <DevxField
-          label="Системные инструкции ИИ"
+          label={tr(lang, 'Системные инструкции ИИ')}
           value={instructions}
           onChange={setInstructions}
           multiline
           rows={4}
-          placeholder="Эти правила будут автоматически добавляться к системному промпту всех чатов проекта…"
+          placeholder={tr(lang, 'Эти правила будут автоматически добавляться к системному промпту всех чатов проекта…')}
         />
 
         <div className="devx-field-label">
-          <span>Цвет</span>
+          <span>{tr(lang, 'Цвет')}</span>
           <div className="devx-color-row">
             {SPACE_COLORS.map((c) => (
               <button
@@ -145,7 +146,7 @@ export function ProjectModal({
         </div>
 
         <div className="devx-field-label">
-          <span>Иконка</span>
+          <span>{tr(lang, 'Иконка')}</span>
           <div className="devx-icon-picker-grid">
             {SPACE_ICONS.map((entry) => {
               const Icon = entry.Icon;
@@ -154,7 +155,7 @@ export function ProjectModal({
                 <button
                   key={entry.id}
                   type="button"
-                  title={entry.label}
+                  title={tr(lang, entry.label)}
                   className={`devx-icon-pick-btn ${active ? 'active' : ''}`}
                   style={
                     active
@@ -176,7 +177,7 @@ export function ProjectModal({
           {project && onDeleted ? (
             <PillButton variant="danger" disabled={busy} onClick={() => void remove()}>
               <IconTrash size={14} />
-              <span>Удалить</span>
+              <span>{tr(lang, 'Удалить')}</span>
             </PillButton>
           ) : (
             <span />
@@ -184,10 +185,9 @@ export function ProjectModal({
 
           <div className="devx-modal-foot-right">
             <PillButton variant="ghost" onClick={onClose}>
-              Отмена
-            </PillButton>
+              {tr(lang, 'Отмена')} </PillButton>
             <PillButton type="submit" variant="primary" disabled={busy}>
-              <span>{project ? 'Сохранить' : 'Создать'}</span>
+              <span>{project ? tr(lang, 'Сохранить') : tr(lang, 'Создать')}</span>
             </PillButton>
           </div>
         </div>

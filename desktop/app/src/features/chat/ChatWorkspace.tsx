@@ -43,6 +43,7 @@ import {
   ThinkingTimelineModal,
 } from './ChatMessageParts';
 import { consumeComposerGlide, markSendFlight } from './composerFlight';
+import { tr, useAppLang } from '../../i18n';
 
 interface ChatWorkspaceProps {
   client: DesktopCoreClient;
@@ -75,6 +76,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   onStop,
   registerAddFiles,
 }: ChatComposerDockProps) {
+  const lang = useAppLang();
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
   const setModels = useAgentStore((s) => s.setModels);
@@ -122,31 +124,31 @@ const ChatComposerDock = memo(function ChatComposerDock({
   const plusSections: CommandPopoverSection[] = useMemo(
     () => [
       {
-        title: 'Добавить',
+        title: tr(lang, 'Добавить'),
         items: [
           {
             id: 'file',
-            label: 'Файл',
-            desc: 'Прикрепить файл или изображение',
+            label: tr(lang, 'Файл'),
+            desc: tr(lang, 'Прикрепить файл или изображение'),
             icon: <IconPaperclip size={15} />,
             onSelect: () => fileInputRef.current?.click(),
           },
         ],
       },
       {
-        title: 'Настройки ответа',
+        title: tr(lang, 'Настройки ответа'),
         items: [
           {
             id: 'model',
-            label: 'Модель',
-            desc: 'Выбрать модель для этого чата',
+            label: tr(lang, 'Модель'),
+            desc: tr(lang, 'Выбрать модель для этого чата'),
             icon: <IconCpu size={15} />,
             onSelect: () => setModelPickerOpen(true),
           },
         ],
       },
     ],
-    [],
+    [lang],
   );
 
   return (
@@ -183,8 +185,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
 
           <div className="devx-composer-input-wrap">
             <span className={`devx-composer-placeholder${prompt ? ' hidden' : ''}`}>
-              Спросить DevX…
-            </span>
+              {tr(lang, 'Спросить DevX…')} </span>
             <textarea
               ref={textareaRef}
               className="devx-home-textarea"
@@ -225,7 +226,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
                 data-plus-trigger="true"
                 className={`devx-circle-icon ${plusOpen ? 'active' : ''}`}
                 onClick={() => setPlusOpen((v) => !v)}
-                title="Вложения и команды (+)"
+                title={tr(lang, 'Вложения и команды (+)')}
                 aria-expanded={plusOpen}
               >
                 <IconPlus size={18} stroke={1.8} />
@@ -250,7 +251,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
                   type="button"
                   className="devx-circle-send stop"
                   onClick={onStop}
-                  title="Остановить генерацию"
+                  title={tr(lang, 'Остановить генерацию')}
                 >
                   <IconPlayerStop size={16} />
                 </button>
@@ -260,7 +261,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
                   className="devx-circle-send"
                   disabled={(!prompt.trim() && draftFiles.length === 0) || sending}
                   onClick={handleSend}
-                  title="Отправить"
+                  title={tr(lang, 'Отправить')}
                 >
                   <IconArrowUp size={18} stroke={2.2} />
                 </button>
@@ -280,6 +281,7 @@ export function ChatWorkspace({
   onRefreshLists,
   onDeleted,
 }: ChatWorkspaceProps) {
+  const lang = useAppLang();
   const activeChatId = useChatStore((s) => s.activeChatId);
   const activeChat = useChatStore((s) => s.activeChat);
   const activePath = useChatStore((s) => s.activePath);
@@ -404,7 +406,7 @@ export function ChatWorkspace({
         onRefreshLists();
         return true;
       } catch (err: any) {
-        setErrorBanner(err?.message || 'Не удалось отправить сообщение');
+        setErrorBanner(err?.message || tr(lang, 'Не удалось отправить сообщение'));
         return false;
       } finally {
         setSending(false);
@@ -465,7 +467,7 @@ export function ChatWorkspace({
       await client.call('chat.delete', { chatId: activeChatId });
       onDeleted(activeChatId);
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Не удалось удалить чат');
+      setErrorBanner(err?.message || tr(lang, 'Не удалось удалить чат'));
     }
   };
 
@@ -478,7 +480,7 @@ export function ChatWorkspace({
       });
       loadChatPayload(payload);
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Не удалось переключить ветку');
+      setErrorBanner(err?.message || tr(lang, 'Не удалось переключить ветку'));
     }
   };
 
@@ -498,7 +500,7 @@ export function ChatWorkspace({
       });
       await reloadCurrentChat();
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Не удалось отредактировать сообщение');
+      setErrorBanner(err?.message || tr(lang, 'Не удалось отредактировать сообщение'));
     }
   };
 
@@ -517,7 +519,7 @@ export function ChatWorkspace({
       });
       await reloadCurrentChat();
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Не удалось перегенерировать ответ');
+      setErrorBanner(err?.message || tr(lang, 'Не удалось перегенерировать ответ'));
     }
   };
 
@@ -558,7 +560,7 @@ export function ChatWorkspace({
           className="devx-branch-btn"
           disabled={idx <= 0}
           onClick={() => void selectBranch(msg.parentId, siblings[idx - 1])}
-          title="Предыдущая ветка"
+          title={tr(lang, 'Предыдущая ветка')}
         >
           <IconChevronLeft size={14} />
         </button>
@@ -570,7 +572,7 @@ export function ChatWorkspace({
           className="devx-branch-btn"
           disabled={idx >= siblings.length - 1}
           onClick={() => void selectBranch(msg.parentId, siblings[idx + 1])}
-          title="Следующая ветка"
+          title={tr(lang, 'Следующая ветка')}
         >
           <IconChevronRight size={14} />
         </button>
@@ -605,7 +607,7 @@ export function ChatWorkspace({
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onBlur={() => void saveTitle()}
               />
-              <button type="submit" className="devx-icon-btn" title="Сохранить">
+              <button type="submit" className="devx-icon-btn" title={tr(lang, 'Сохранить')}>
                 <IconCheck size={16} />
               </button>
             </form>
@@ -617,9 +619,9 @@ export function ChatWorkspace({
                 setTitleDraft(activeChat.title);
                 setEditingTitle(true);
               }}
-              title="Нажмите, чтобы переименовать"
+              title={tr(lang, 'Нажмите, чтобы переименовать')}
             >
-              <span className="devx-ws-title">{activeChat.title || 'Новый чат'}</span>
+              <span className="devx-ws-title">{activeChat.title || tr(lang, 'Новый чат')}</span>
               <IconEdit size={14} className="devx-muted-icon" />
             </button>
           )}
@@ -636,7 +638,7 @@ export function ChatWorkspace({
             type="button"
             className="devx-icon-btn"
             onClick={() => void togglePin()}
-            title={activeChat.pinned ? 'Открепить' : 'Закрепить'}
+            title={activeChat.pinned ? tr(lang, 'Открепить') : tr(lang, 'Закрепить')}
           >
             {activeChat.pinned ? <IconPinnedFilled size={16} /> : <IconPin size={16} />}
           </button>
@@ -644,7 +646,7 @@ export function ChatWorkspace({
             type="button"
             className="devx-icon-btn devx-danger-text"
             onClick={() => void deleteChat()}
-            title="Удалить чат"
+            title={tr(lang, 'Удалить чат')}
           >
             <IconTrash size={16} />
           </button>
@@ -656,9 +658,9 @@ export function ChatWorkspace({
       <div className="devx-feed" ref={feedRef} onScroll={handleScroll}>
         <div className="devx-feed-inner">
           {loadingChat && activePath.length === 0 ? (
-            <div className="devx-feed-empty">Загрузка чата…</div>
+            <div className="devx-feed-empty">{tr(lang, 'Загрузка чата…')}</div>
           ) : activePath.length === 0 ? (
-            <div className="devx-feed-empty">Напишите сообщение, чтобы начать диалог.</div>
+            <div className="devx-feed-empty">{tr(lang, 'Напишите сообщение, чтобы начать диалог.')}</div>
           ) : (
             activePath.map((msg, msgIdx) => {
               const isLiveMsg = Boolean(streaming && streaming.messageId === msg.id);
@@ -696,16 +698,14 @@ export function ChatWorkspace({
                               className="devx-ghost-pill"
                               onClick={() => setEditingMsgId(null)}
                             >
-                              Отмена
-                            </button>
+                              {tr(lang, 'Отмена')} </button>
                             <button
                               type="button"
                               className="devx-btn-primary"
                               disabled={!editDraft.trim() || isStreaming}
                               onClick={() => void submitEdit(msg)}
                             >
-                              Сохранить и отправить
-                            </button>
+                              {tr(lang, 'Сохранить и отправить')} </button>
                           </div>
                         </div>
                       ) : (
@@ -744,7 +744,7 @@ export function ChatWorkspace({
                     {!editingThis && (
                       <div className="devx-msg-actions user">
                         {renderBranchPager(msg)}
-                        <AnimatedCopyButton onCopy={() => handleCopy(msg.id, msg.content)} title="Копировать" />
+                        <AnimatedCopyButton onCopy={() => handleCopy(msg.id, msg.content)} title={tr(lang, 'Копировать')} />
                         <button
                           type="button"
                           className="devx-msg-act-btn"
@@ -753,7 +753,7 @@ export function ChatWorkspace({
                             setEditingMsgId(msg.id);
                             setEditDraft(msg.content);
                           }}
-                          title="Редактировать (создаст новую ветку)"
+                          title={tr(lang, 'Редактировать (создаст новую ветку)')}
                         >
                           <IconEdit size={14} />
                         </button>
@@ -790,7 +790,7 @@ export function ChatWorkspace({
                   ) : isLiveMsg && !hasThinking ? (
                     <div className="devx-working-indicator">
                       <ThinkingSparkle size={20} />
-                      <span>Думает…</span>
+                      <span>{tr(lang, 'Думает…')}</span>
                     </div>
                   ) : null}
 
@@ -821,7 +821,7 @@ export function ChatWorkspace({
                       {renderBranchPager(msg)}
                       <AnimatedCopyButton
                         onCopy={() => handleCopy(msg.id, displayContent)}
-                        title="Копировать ответ"
+                        title={tr(lang, 'Копировать ответ')}
                       />
                       <RegeneratePopupMenu
                         disabled={isStreaming}
@@ -850,7 +850,7 @@ export function ChatWorkspace({
 
           {streaming?.pendingQuestion && (
             <div className="devx-md-form devx-chat-question-card">
-              <div className="devx-md-form-title">Уточняющие вопросы</div>
+              <div className="devx-md-form-title">{tr(lang, 'Уточняющие вопросы')}</div>
               <div className="devx-md-form-fields">
                 {streaming.pendingQuestion.questions.map((q, idx) => (
                   <div key={q.id || idx} className="devx-md-form-field">
@@ -873,7 +873,7 @@ export function ChatWorkspace({
                       <input
                         type="text"
                         className="devx-input"
-                        placeholder="Свой ответ (необязательно)"
+                        placeholder={tr(lang, 'Свой ответ (необязательно)')}
                         value={questionCustom[idx] ?? ''}
                         onChange={(e) => setQuestionCustom((p) => ({ ...p, [idx]: e.target.value }))}
                       />
@@ -888,7 +888,7 @@ export function ChatWorkspace({
                   onClick={() => void submitPendingQuestions()}
                 >
                   <IconSend size={15} />
-                  <span>Отправить</span>
+                  <span>{tr(lang, 'Отправить')}</span>
                 </button>
               </div>
             </div>
@@ -910,7 +910,7 @@ export function ChatWorkspace({
             });
             await reloadCurrentChat();
           } catch (err: any) {
-            setErrorBanner(err?.message ?? 'Не удалось сменить модель чата');
+            setErrorBanner(err?.message ?? tr(lang, 'Не удалось сменить модель чата'));
           }
         }}
         isStreaming={isStreaming}

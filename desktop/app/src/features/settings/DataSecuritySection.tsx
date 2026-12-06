@@ -10,6 +10,7 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { localeFor, tr, useAppLang } from '../../i18n';
 import { useAgentStore } from '../../stores/agentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotebookStore } from '../../stores/notebookStore';
@@ -74,6 +75,7 @@ export function DataSecuritySection({
   onError: (msg: string | null) => void;
   onNotice: (msg: string | null) => void;
 }) {
+  const lang = useAppLang();
   const [sub, setSub] = useState<'root' | 'lock' | 'trash'>('root');
 
   // Security / App Lock
@@ -161,7 +163,7 @@ export function DataSecuritySection({
       setConfirmClearOpen(false);
       window.location.reload();
     } catch (err: any) {
-      const msg = err?.message ?? 'Не удалось удалить данные';
+      const msg = err?.message ?? tr(lang, 'Не удалось удалить данные');
       setClearError(msg);
       onError(msg);
     } finally {
@@ -185,9 +187,9 @@ export function DataSecuritySection({
       a.remove();
       URL.revokeObjectURL(url);
       setExportOpen(false);
-      onNotice('Копия сохранена.');
+      onNotice(tr(lang, 'Копия сохранена.'));
     } catch {
-      onError('Копию сохранить не удалось.');
+      onError(tr(lang, 'Копию сохранить не удалось.'));
     } finally {
       setExporting(false);
     }
@@ -198,12 +200,12 @@ export function DataSecuritySection({
       const raw = await file.text();
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
-        onError('Это не копия DevX или файл повреждён.');
+        onError(tr(lang, 'Это не копия DevX или файл повреждён.'));
         return;
       }
       setPendingImport(parsed);
     } catch {
-      onError('Это не копия DevX или файл повреждён.');
+      onError(tr(lang, 'Это не копия DevX или файл повреждён.'));
     }
   };
 
@@ -215,7 +217,7 @@ export function DataSecuritySection({
       setPendingImport(null);
       window.location.reload();
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось восстановить копию.');
+      onError(err?.message ?? tr(lang, 'Не удалось восстановить копию.'));
     } finally {
       setImporting(false);
     }
@@ -225,22 +227,22 @@ export function DataSecuritySection({
   if (sub === 'lock') {
     const scopeIdx = lockScope === 'chats' ? 0 : lockScope === 'app' ? 1 : 2;
     const statusText = !lockEnabled
-      ? 'Включите, чтобы ваши чаты оставались приватными.'
+      ? tr(lang, 'Включите, чтобы ваши чаты оставались приватными.')
       : lockScope === 'chats'
-        ? 'Закрытые чаты открываются по коду.'
+        ? tr(lang, 'Закрытые чаты открываются по коду.')
         : lockScope === 'app'
-          ? 'Devx открывается по коду.'
-          : 'Devx и закрытые чаты открываются по коду.';
+          ? tr(lang, 'Devx открывается по коду.')
+          : tr(lang, 'Devx и закрытые чаты открываются по коду.');
 
     return (
       <div className="devx-subscreen-enter">
-        <SubScreenHeader title="Блокировка приложения" onBack={() => setSub('root')} />
+        <SubScreenHeader title={tr(lang, 'Блокировка приложения')} onBack={() => setSub('root')} />
 
         <div className="devx-padlock-hero">
           <div className={`devx-padlock-glyph${lockEnabled ? ' locked' : ''}`}>
             <IconLock size={54} stroke={1.6} />
           </div>
-          <div style={{ fontSize: 18, fontWeight: 500 }}>Блокировка приложения</div>
+          <div style={{ fontSize: 18, fontWeight: 500 }}>{tr(lang, 'Блокировка приложения')}</div>
           <div className="devx-hint-caption" style={{ maxWidth: 400 }}>
             {statusText}
           </div>
@@ -255,7 +257,7 @@ export function DataSecuritySection({
               if (lockEnabled) {
                 setLockEnabled(false);
                 writePref('devx.lock.pin', '');
-                onNotice('Блокировка выключена.');
+                onNotice(tr(lang, 'Блокировка выключена.'));
               } else {
                 setPin1('');
                 setPin2('');
@@ -264,8 +266,8 @@ export function DataSecuritySection({
             }}
           >
             <div>
-              <div className="devx-android-row-title">Блокировка приложения</div>
-              <div className="devx-session-meta">Код при открытии приложения</div>
+              <div className="devx-android-row-title">{tr(lang, 'Блокировка приложения')}</div>
+              <div className="devx-session-meta">{tr(lang, 'Код при открытии приложения')}</div>
             </div>
             <AndroidSwitch
               checked={lockEnabled}
@@ -273,21 +275,21 @@ export function DataSecuritySection({
                 if (!next) {
                   setLockEnabled(false);
                   writePref('devx.lock.pin', '');
-                  onNotice('Блокировка выключена.');
+                  onNotice(tr(lang, 'Блокировка выключена.'));
                 } else {
                   setPin1('');
                   setPin2('');
                   setPinModalOpen(true);
                 }
               }}
-              label="Блокировка приложения"
+              label={tr(lang, 'Блокировка приложения')}
             />
           </div>
         </div>
 
         {lockEnabled && (
           <div className="devx-settings-pane-enter" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="devx-android-sec-label">Что блокировать</div>
+            <div className="devx-android-sec-label">{tr(lang, 'Что блокировать')}</div>
             <div className="devx-seg3">
               <div className="devx-seg3-thumb" style={{ transform: `translateX(${scopeIdx * 100}%)` }} />
               {(['chats', 'app', 'all'] as const).map((sc) => (
@@ -300,7 +302,7 @@ export function DataSecuritySection({
                     writePref('devx.lock.scope', sc);
                   }}
                 >
-                  {sc === 'chats' ? 'Чаты' : sc === 'app' ? 'Приложение' : 'Всё'}
+                  {sc === 'chats' ? tr(lang, 'Чаты') : sc === 'app' ? tr(lang, 'Приложение') : tr(lang, 'Всё')}
                 </button>
               ))}
             </div>
@@ -315,7 +317,7 @@ export function DataSecuritySection({
                   setPinModalOpen(true);
                 }}
               >
-                <span className="devx-android-row-title">Сменить код</span>
+                <span className="devx-android-row-title">{tr(lang, 'Сменить код')}</span>
                 <IconChevronRight size={19} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
               </button>
               <div className="devx-android-divider" />
@@ -324,31 +326,29 @@ export function DataSecuritySection({
                 className="devx-android-row"
                 onClick={() => setTimeoutOpen(true)}
               >
-                <span className="devx-android-row-title">Блокировать через</span>
+                <span className="devx-android-row-title">{tr(lang, 'Блокировать через')}</span>
                 <span className="devx-android-row-right">
-                  <span className="devx-android-row-val">{TIMEOUT_LABELS[lockTimeout]}</span>
+                  <span className="devx-android-row-val">{tr(lang, TIMEOUT_LABELS[lockTimeout])}</span>
                   <IconChevronRight size={19} stroke={1.8} />
                 </span>
               </button>
             </div>
 
             <div className="devx-hint-caption">
-              Отдельный чат можно закрыть из его меню: он открывается этим же кодом.
-            </div>
+              {tr(lang, 'Отдельный чат можно закрыть из его меню: он открывается этим же кодом.')} </div>
             <div className="devx-hint-caption">
-              Код восстановить нельзя. Если вы его забыли, поможет только сброс данных приложения.
-            </div>
+              {tr(lang, 'Код восстановить нельзя. Если вы его забыли, поможет только сброс данных приложения.')} </div>
           </div>
         )}
 
         <AndroidModal
           open={pinModalOpen}
-          title={lockEnabled ? 'Сменить код' : 'Новый 6-значный код'}
+          title={lockEnabled ? tr(lang, 'Сменить код') : tr(lang, 'Новый 6-значный код')}
           onClose={() => setPinModalOpen(false)}
           width={380}
         >
           <DevxField
-            label="Код (6 цифр)"
+            label={tr(lang, 'Код (6 цифр)')}
             type="password"
             maxChars={6}
             autoFocus
@@ -356,7 +356,7 @@ export function DataSecuritySection({
             onChange={(v) => setPin1(v.replace(/\D+/g, ''))}
           />
           <DevxField
-            label="Повторите код"
+            label={tr(lang, 'Повторите код')}
             type="password"
             maxChars={6}
             value={pin2}
@@ -370,22 +370,21 @@ export function DataSecuritySection({
               writePref('devx.lock.pin', pin1);
               setLockEnabled(true);
               setPinModalOpen(false);
-              onNotice('Код сохранён.');
+              onNotice(tr(lang, 'Код сохранён.'));
             }}
           >
-            Сохранить
-          </PillButton>
+            {tr(lang, 'Сохранить')} </PillButton>
         </AndroidModal>
 
         <ChoiceModal<LockTimeout>
           open={timeoutOpen}
-          title="Блокировать через"
+          title={tr(lang, 'Блокировать через')}
           selected={lockTimeout}
           options={[
-            { id: '0', label: 'Сразу' },
-            { id: '30', label: '30 секунд' },
-            { id: '60', label: '1 минуту' },
-            { id: '300', label: '5 минут' },
+            { id: '0', label: tr(lang, 'Сразу') },
+            { id: '30', label: tr(lang, '30 секунд') },
+            { id: '60', label: tr(lang, '1 минуту') },
+            { id: '300', label: tr(lang, '5 минут') },
           ]}
           onSelect={(v) => {
             setLockTimeout(v);
@@ -404,9 +403,9 @@ export function DataSecuritySection({
       try {
         const res = await client.call<{ items: TrashItem[] }>('data.trash.restore', { id });
         setTrashItems(res.items ?? []);
-        onNotice('Восстановлено.');
+        onNotice(tr(lang, 'Восстановлено.'));
       } catch (err: any) {
-        onError(err?.message ?? 'Не удалось восстановить');
+        onError(err?.message ?? tr(lang, 'Не удалось восстановить'));
       }
     };
 
@@ -416,7 +415,7 @@ export function DataSecuritySection({
         const res = await client.call<{ items: TrashItem[] }>('data.trash.delete', { id });
         setTrashItems(res.items ?? []);
       } catch (err: any) {
-        onError(err?.message ?? 'Не удалось удалить');
+        onError(err?.message ?? tr(lang, 'Не удалось удалить'));
       }
     };
 
@@ -426,21 +425,20 @@ export function DataSecuritySection({
         await client.call('data.trash.empty');
         setTrashItems([]);
         setEmptyTrashOpen(false);
-        onNotice('Корзина очищена.');
+        onNotice(tr(lang, 'Корзина очищена.'));
       } catch (err: any) {
-        onError(err?.message ?? 'Не удалось очистить корзину');
+        onError(err?.message ?? tr(lang, 'Не удалось очистить корзину'));
       }
     };
 
     return (
       <div className="devx-subscreen-enter">
-        <SubScreenHeader title="Корзина" onBack={() => setSub('root')} />
+        <SubScreenHeader title={tr(lang, 'Корзина')} onBack={() => setSub('root')} />
         <div className="devx-hint-caption">
-          Удалённые чаты, проекты и блокноты хранятся здесь 30 дней, их можно вернуть.
-        </div>
+          {tr(lang, 'Удалённые чаты, проекты и блокноты хранятся здесь 30 дней, их можно вернуть.')} </div>
 
         {trashItems.length === 0 ? (
-          <div className="devx-empty-note">Корзина пуста</div>
+          <div className="devx-empty-note">{tr(lang, 'Корзина пуста')}</div>
         ) : (
           <>
             <div className="devx-android-group">
@@ -450,7 +448,7 @@ export function DataSecuritySection({
                   Math.ceil((it.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)),
                 );
                 const kindLabel =
-                  it.kind === 'chat' ? 'Чат' : it.kind === 'notebook' ? 'Блокнот' : 'Проект';
+                  it.kind === 'chat' ? tr(lang, 'Чат') : it.kind === 'notebook' ? tr(lang, 'Блокнот') : tr(lang, 'Проект');
                 const Icon = it.kind === 'chat' ? IconMessageOff : IconFolderOff;
                 return (
                   <div key={`${it.kind}-${it.id}`}>
@@ -463,17 +461,15 @@ export function DataSecuritySection({
                         <div>
                           <div className="devx-android-row-title">{it.title}</div>
                           <div className="devx-session-meta">
-                            {kindLabel} · осталось дней: {daysLeft}
+                            {tr(lang, '{0} · осталось дней: {1}', kindLabel, daysLeft)}
                           </div>
                         </div>
                       </span>
                       <div style={{ display: 'flex', gap: 8 }}>
                         <PillButton variant="primary" onClick={() => void restoreItem(it.id)}>
-                          Вернуть
-                        </PillButton>
+                          {tr(lang, 'Вернуть')} </PillButton>
                         <PillButton variant="outline" onClick={() => void deleteItemForever(it.id)}>
-                          Удалить навсегда
-                        </PillButton>
+                          {tr(lang, 'Удалить навсегда')} </PillButton>
                       </div>
                     </div>
                   </div>
@@ -482,27 +478,23 @@ export function DataSecuritySection({
             </div>
 
             <PillButton variant="outline" fullWidth onClick={() => setEmptyTrashOpen(true)}>
-              Очистить корзину
-            </PillButton>
+              {tr(lang, 'Очистить корзину')} </PillButton>
           </>
         )}
 
         <AndroidModal
           open={emptyTrashOpen}
-          title="Очистить корзину"
+          title={tr(lang, 'Очистить корзину')}
           onClose={() => setEmptyTrashOpen(false)}
           width={380}
         >
           <div className="devx-hint-caption" style={{ padding: 0 }}>
-            Всё из корзины удалится навсегда вместе с файлами. Отменить нельзя.
-          </div>
+            {tr(lang, 'Всё из корзины удалится навсегда вместе с файлами. Отменить нельзя.')} </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
             <PillButton variant="danger" fullWidth onClick={() => void emptyAll()}>
-              Удалить навсегда
-            </PillButton>
+              {tr(lang, 'Удалить навсегда')} </PillButton>
             <PillButton variant="outline" fullWidth onClick={() => setEmptyTrashOpen(false)}>
-              Отмена
-            </PillButton>
+              {tr(lang, 'Отмена')} </PillButton>
           </div>
         </AndroidModal>
       </div>
@@ -525,27 +517,27 @@ export function DataSecuritySection({
 
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
-      <h2 className="devx-settings-page-title">Данные и защита</h2>
+      <h2 className="devx-settings-page-title">{tr(lang, 'Данные и защита')}</h2>
 
       {/* Безопасность */}
-      <div className="devx-android-sec-label">Безопасность</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Безопасность')}</div>
       <div className="devx-android-group">
         <button type="button" className="devx-android-row" onClick={() => setSub('lock')}>
           <span className="devx-android-row-left">
             <span className="devx-android-row-icon">
               <IconLock size={20} stroke={1.8} />
             </span>
-            <span className="devx-android-row-title">Блокировка приложения</span>
+            <span className="devx-android-row-title">{tr(lang, 'Блокировка приложения')}</span>
           </span>
           <span className="devx-android-row-right">
-            <span className="devx-android-row-val">{lockEnabled ? 'Вкл.' : 'Выкл.'}</span>
+            <span className="devx-android-row-val">{lockEnabled ? tr(lang, 'Вкл.') : tr(lang, 'Выкл.')}</span>
             <IconChevronRight size={19} stroke={1.8} />
           </span>
         </button>
       </div>
 
       {/* Автокопия */}
-      <div className="devx-android-sec-label">Автокопия</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Автокопия')}</div>
       <div className="devx-android-group">
         <div
           className="devx-android-row"
@@ -555,15 +547,15 @@ export function DataSecuritySection({
             const next = !autoBackupOn;
             setAutoBackupOn(next);
             writePref('devx.backup.auto', next ? '1' : '0');
-            onNotice(next ? 'Еженедельная автокопия включена.' : 'Автокопия выключена.');
+            onNotice(next ? tr(lang, 'Еженедельная автокопия включена.') : tr(lang, 'Автокопия выключена.'));
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Автокопия</div>
+            <div className="devx-android-row-title">{tr(lang, 'Автокопия')}</div>
             <div className="devx-session-meta">
               {autoBackupOn
-                ? 'Раз в неделю в папку ~/.devx/backups'
-                : 'Выключено: раз в неделю копия сохраняется в выбранную папку'}
+                ? tr(lang, 'Раз в неделю в папку ~/.devx/backups')
+                : tr(lang, 'Выключено: раз в неделю копия сохраняется в выбранную папку')}
             </div>
           </div>
           <AndroidSwitch
@@ -572,7 +564,7 @@ export function DataSecuritySection({
               setAutoBackupOn(next);
               writePref('devx.backup.auto', next ? '1' : '0');
             }}
-            label="Автокопия"
+            label={tr(lang, 'Автокопия')}
           />
         </div>
 
@@ -594,11 +586,11 @@ export function DataSecuritySection({
               <IconCloudUpload size={20} stroke={1.8} />
             </span>
             <div>
-              <div className="devx-android-row-title">Копия в папку WebDAV</div>
+              <div className="devx-android-row-title">{tr(lang, 'Копия в папку WebDAV')}</div>
               <div className="devx-session-meta">
                 {webDavUrl
-                  ? `Загружается на ${davHost}`
-                  : 'Nextcloud, NAS или любой сервер WebDAV: недельная копия загружается и туда'}
+                  ? tr(lang, 'Загружается на {0}', davHost)
+                  : tr(lang, 'Nextcloud, NAS или любой сервер WebDAV: недельная копия загружается и туда')}
               </div>
             </div>
           </span>
@@ -624,10 +616,9 @@ export function DataSecuritySection({
               }}
             >
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="devx-android-row-title">Ключи в еженедельной копии</div>
+                <div className="devx-android-row-title">{tr(lang, 'Ключи в еженедельной копии')}</div>
                 <div className="devx-session-meta">
-                  Закрыты паролем, который хранится в локальном хранилище этого устройства
-                </div>
+                  {tr(lang, 'Закрыты паролем, который хранится в локальном хранилище этого устройства')} </div>
               </div>
               <AndroidSwitch
                 checked={weeklyKeys}
@@ -641,7 +632,7 @@ export function DataSecuritySection({
                     setWeeklyPwdOpen(true);
                   }
                 }}
-                label="Ключи в еженедельной копии"
+                label={tr(lang, 'Ключи в еженедельной копии')}
               />
             </div>
 
@@ -658,10 +649,9 @@ export function DataSecuritySection({
               }}
             >
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="devx-android-row-title">Лёгкая еженедельная копия</div>
+                <div className="devx-android-row-title">{tr(lang, 'Лёгкая еженедельная копия')}</div>
                 <div className="devx-session-meta">
-                  Без прикреплённых фото, видео и файлов (чаты, блокноты, память и настройки остаются)
-                </div>
+                  {tr(lang, 'Без прикреплённых фото, видео и файлов (чаты, блокноты, память и настройки остаются)')} </div>
               </div>
               <AndroidSwitch
                 checked={weeklyLean}
@@ -669,7 +659,7 @@ export function DataSecuritySection({
                   setWeeklyLean(next);
                   writePref('devx.backup.weeklyLean', next ? '1' : '0');
                 }}
-                label="Лёгкая еженедельная копия"
+                label={tr(lang, 'Лёгкая еженедельная копия')}
               />
             </div>
           </>
@@ -677,7 +667,7 @@ export function DataSecuritySection({
       </div>
 
       {/* Копия вручную */}
-      <div className="devx-android-sec-label">Копия вручную</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Копия вручную')}</div>
       <div className="devx-android-group">
         <button
           type="button"
@@ -693,10 +683,9 @@ export function DataSecuritySection({
               <IconFilePlus size={20} stroke={1.8} />
             </span>
             <div>
-              <div className="devx-android-row-title">Сделать резервную копию</div>
+              <div className="devx-android-row-title">{tr(lang, 'Сделать резервную копию')}</div>
               <div className="devx-session-meta">
-                Чаты, проекты, память, навыки, настройки и (с паролем) ключи в одном файле
-              </div>
+                {tr(lang, 'Чаты, проекты, память, навыки, настройки и (с паролем) ключи в одном файле')} </div>
             </div>
           </span>
         </button>
@@ -713,26 +702,26 @@ export function DataSecuritySection({
               <IconArrowBackUp size={20} stroke={1.8} />
             </span>
             <div>
-              <div className="devx-android-row-title">Восстановить из копии</div>
-              <div className="devx-session-meta">Берёт файл, сохранённый раньше</div>
+              <div className="devx-android-row-title">{tr(lang, 'Восстановить из копии')}</div>
+              <div className="devx-session-meta">{tr(lang, 'Берёт файл, сохранённый раньше')}</div>
             </div>
           </span>
         </button>
       </div>
 
       {/* Удалённое */}
-      <div className="devx-android-sec-label">Удалённое</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Удалённое')}</div>
       <div className="devx-android-group">
         <button type="button" className="devx-android-row" onClick={() => setSub('trash')}>
           <span className="devx-android-row-left">
             <span className="devx-android-row-icon">
               <IconFolderOff size={20} stroke={1.8} />
             </span>
-            <span className="devx-android-row-title">Корзина</span>
+            <span className="devx-android-row-title">{tr(lang, 'Корзина')}</span>
           </span>
           <span className="devx-android-row-right">
             {trashItems.length > 0 && (
-              <span className="devx-android-row-val">Элементов: {trashItems.length}</span>
+              <span className="devx-android-row-val">{tr(lang, 'Элементов: {0}', trashItems.length)}</span>
             )}
             <IconChevronRight size={19} stroke={1.8} />
           </span>
@@ -740,7 +729,7 @@ export function DataSecuritySection({
       </div>
 
       {/* Полная очистка данных */}
-      <div className="devx-android-sec-label">Очистка</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Очистка')}</div>
       <div className="devx-android-group">
         <button
           type="button"
@@ -757,10 +746,10 @@ export function DataSecuritySection({
             </span>
             <div>
               <div className="devx-android-row-title" style={{ color: 'var(--devx-danger)' }}>
-                Удалить все данные
+                {tr(lang, 'Удалить все данные')}
               </div>
               <div className="devx-session-meta">
-                Удаляет абсолютно всё: чаты, проекты, блокноты, библиотеку, память, навыки, характер, сессии агента, провайдеры с API-ключами и настройки.
+                {tr(lang, 'Удаляет абсолютно всё: чаты, проекты, блокноты, библиотеку, память, навыки, характер, сессии агента, провайдеры с API-ключами и настройки.')}
               </div>
             </div>
           </span>
@@ -782,16 +771,15 @@ export function DataSecuritySection({
       {/* WebDAV Dialog */}
       <AndroidModal
         open={webDavOpen}
-        title="Копия в папку WebDAV"
+        title={tr(lang, 'Копия в папку WebDAV')}
         onClose={() => setWebDavOpen(false)}
         width={430}
       >
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          Адрес папки (https), ваш логин и пароль. Копия кладётся в эту папку, четыре новейшие остаются.
-        </div>
-        <DevxField label="Адрес папки (https://…)" autoFocus value={davUrlDraft} onChange={setDavUrlDraft} />
-        <DevxField label="Логин" value={davLoginDraft} onChange={setDavLoginDraft} />
-        <DevxField label="Пароль" type="password" value={davPassDraft} onChange={setDavPassDraft} />
+          {tr(lang, 'Адрес папки (https), ваш логин и пароль. Копия кладётся в эту папку, четыре новейшие остаются.')} </div>
+        <DevxField label={tr(lang, 'Адрес папки (https://…)')} autoFocus value={davUrlDraft} onChange={setDavUrlDraft} />
+        <DevxField label={tr(lang, 'Логин')} value={davLoginDraft} onChange={setDavLoginDraft} />
+        <DevxField label={tr(lang, 'Пароль')} type="password" value={davPassDraft} onChange={setDavPassDraft} />
         {davError && (
           <div className="devx-hint-caption" style={{ color: 'var(--devx-danger)', padding: 0 }}>
             {davError}
@@ -804,7 +792,7 @@ export function DataSecuritySection({
             onClick={() => {
               const u = davUrlDraft.trim();
               if (!u.startsWith('https://')) {
-                setDavError('Адрес должен начинаться с https:// (пароль нельзя отправлять открытым текстом).');
+                setDavError(tr(lang, 'Адрес должен начинаться с https:// (пароль нельзя отправлять открытым текстом).'));
                 return;
               }
               setWebDavUrl(u);
@@ -812,11 +800,10 @@ export function DataSecuritySection({
               writePref('devx.backup.webdav.url', u);
               writePref('devx.backup.webdav.login', davLoginDraft.trim());
               setWebDavOpen(false);
-              onNotice('Настройки WebDAV сохранены.');
+              onNotice(tr(lang, 'Настройки WebDAV сохранены.'));
             }}
           >
-            Проверить и сохранить
-          </PillButton>
+            {tr(lang, 'Проверить и сохранить')} </PillButton>
           {webDavUrl && (
             <PillButton
               variant="outline"
@@ -827,30 +814,27 @@ export function DataSecuritySection({
                 writePref('devx.backup.webdav.url', '');
                 writePref('devx.backup.webdav.login', '');
                 setWebDavOpen(false);
-                onNotice('WebDAV отключён.');
+                onNotice(tr(lang, 'WebDAV отключён.'));
               }}
             >
-              Отключить
-            </PillButton>
+              {tr(lang, 'Отключить')} </PillButton>
           )}
           <PillButton variant="outline" fullWidth onClick={() => setWebDavOpen(false)}>
-            Отмена
-          </PillButton>
+            {tr(lang, 'Отмена')} </PillButton>
         </div>
       </AndroidModal>
 
       {/* Weekly Keys Password Dialog */}
       <AndroidModal
         open={weeklyPwdOpen}
-        title="Ключи в еженедельной копии"
+        title={tr(lang, 'Ключи в еженедельной копии')}
         onClose={() => setWeeklyPwdOpen(false)}
         width={420}
       >
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          Ключи API и токены можно добавить, закрыв паролем. Не меньше 4 символов, одинаково дважды.
-        </div>
-        <DevxField label="Пароль" type="password" autoFocus value={wkPwd1} onChange={setWkPwd1} />
-        <DevxField label="Повторите пароль" type="password" value={wkPwd2} onChange={setWkPwd2} />
+          {tr(lang, 'Ключи API и токены можно добавить, закрыв паролем. Не меньше 4 символов, одинаково дважды.')} </div>
+        <DevxField label={tr(lang, 'Пароль')} type="password" autoFocus value={wkPwd1} onChange={setWkPwd1} />
+        <DevxField label={tr(lang, 'Повторите пароль')} type="password" value={wkPwd2} onChange={setWkPwd2} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <PillButton
             variant="primary"
@@ -862,26 +846,23 @@ export function DataSecuritySection({
               setWeeklyPwdOpen(false);
             }}
           >
-            Сохранить
-          </PillButton>
+            {tr(lang, 'Сохранить')} </PillButton>
           <PillButton variant="outline" fullWidth onClick={() => setWeeklyPwdOpen(false)}>
-            Отмена
-          </PillButton>
+            {tr(lang, 'Отмена')} </PillButton>
         </div>
       </AndroidModal>
 
       {/* Manual Export Modal */}
       <AndroidModal
         open={exportOpen}
-        title="Ключи и токены в файл?"
+        title={tr(lang, 'Ключи и токены в файл?')}
         onClose={() => setExportOpen(false)}
         width={430}
       >
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          Чаты, проекты, память, навыки и настройки сохраняются в файл. По желанию задайте пароль (от 4 символов, одинаково дважды).
-        </div>
-        <DevxField label="Пароль (необязательно)" type="password" value={exportPass1} onChange={setExportPass1} />
-        <DevxField label="Повторите пароль" type="password" value={exportPass2} onChange={setExportPass2} />
+          {tr(lang, 'Чаты, проекты, память, навыки и настройки сохраняются в файл. По желанию задайте пароль (от 4 символов, одинаково дважды).')} </div>
+        <DevxField label={tr(lang, 'Пароль (необязательно)')} type="password" value={exportPass1} onChange={setExportPass1} />
+        <DevxField label={tr(lang, 'Повторите пароль')} type="password" value={exportPass2} onChange={setExportPass2} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <PillButton
             variant="primary"
@@ -889,48 +870,48 @@ export function DataSecuritySection({
             disabled={exporting || exportPass1.length < 4 || exportPass1 !== exportPass2}
             onClick={() => void runExport()}
           >
-            Копия с ключами
-          </PillButton>
+            {tr(lang, 'Копия с ключами')} </PillButton>
           <PillButton
             variant="outline"
             fullWidth
             disabled={exporting || !exportPwdValid}
             onClick={() => void runExport()}
           >
-            Копия без ключей
-          </PillButton>
+            {tr(lang, 'Копия без ключей')} </PillButton>
         </div>
       </AndroidModal>
 
       {/* Manual Import Confirm Modal */}
       <AndroidModal
         open={Boolean(pendingImport)}
-        title="Восстановить из копии"
+        title={tr(lang, 'Восстановить из копии')}
         onClose={() => setPendingImport(null)}
         width={440}
       >
         {pendingImport && (
           <>
-            <div className="devx-hint-caption" style={{ padding: 0 }}>
-              Создана{' '}
-              {pendingImport.createdAt
-                ? new Date(pendingImport.createdAt).toLocaleDateString('ru-RU')
-                : 'ранее'}{' '}
-              (версия {pendingImport.version}).
-              {'\n'}Чатов: {pendingImport.chats?.length ?? 0} · проектов и блокнотов:{' '}
-              {(pendingImport.projects?.length ?? 0) + (pendingImport.notebooks?.length ?? 0)} · заметок памяти:{' '}
-              {pendingImport.memoryNotes?.length ?? 0} · навыков: {pendingImport.skills?.length ?? 0}.
+            <div className="devx-hint-caption" style={{ padding: 0, whiteSpace: 'pre-line' }}>
+              {tr(
+                lang,
+                'Создана {0} (версия {1}).\nЧатов: {2} · проектов и блокнотов: {3} · заметок памяти: {4} · навыков: {5}.',
+                pendingImport.createdAt
+                  ? new Date(pendingImport.createdAt).toLocaleDateString(localeFor(lang))
+                  : tr(lang, 'ранее'),
+                pendingImport.version,
+                pendingImport.chats?.length ?? 0,
+                (pendingImport.projects?.length ?? 0) + (pendingImport.notebooks?.length ?? 0),
+                pendingImport.memoryNotes?.length ?? 0,
+                pendingImport.skills?.length ?? 0,
+              )}
             </div>
             <div className="devx-hint-caption" style={{ padding: 0 }}>
-              Чаты, проекты, память, навыки и настройки из файла вернутся на место; одноимённые будут заменены. Приложение перезагрузится.
-            </div>
+              {tr(lang, 'Чаты, проекты, память, навыки и настройки из файла вернутся на место; одноимённые будут заменены. Приложение перезагрузится.')} </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <PillButton variant="primary" fullWidth disabled={importing} onClick={() => void confirmImport()}>
-                {importing ? 'Восстанавливаю…' : 'Восстановить из копии'}
+                {importing ? tr(lang, 'Восстанавливаю…') : tr(lang, 'Восстановить из копии')}
               </PillButton>
               <PillButton variant="outline" fullWidth onClick={() => setPendingImport(null)}>
-                Отмена
-              </PillButton>
+                {tr(lang, 'Отмена')} </PillButton>
             </div>
           </>
         )}
@@ -939,15 +920,14 @@ export function DataSecuritySection({
       {/* Clear All Data Confirm Modal */}
       <AndroidModal
         open={confirmClearOpen}
-        title="Удалить все данные"
+        title={tr(lang, 'Удалить все данные')}
         onClose={() => {
           if (!clearingAll) setConfirmClearOpen(false);
         }}
         width={420}
       >
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          Будут безвозвратно удалены все чаты, проекты, блокноты, библиотека, память, навыки, характер, сессии агента, провайдеры и API-ключи, серверы MCP и настройки синхронизации. После очистки приложение перезагрузится и откроет экран приветствия.
-        </div>
+          {tr(lang, 'Будут безвозвратно удалены все чаты, проекты, блокноты, библиотека, память, навыки, характер, сессии агента, провайдеры и API-ключи, серверы MCP и настройки синхронизации. После очистки приложение перезагрузится и откроет экран приветствия.')} </div>
         {clearError && (
           <div className="devx-hint-caption" style={{ color: 'var(--devx-danger)', padding: 0 }}>
             {clearError}
@@ -960,11 +940,10 @@ export function DataSecuritySection({
             disabled={!connected || clearingAll}
             onClick={() => void clearAllData()}
           >
-            {clearingAll ? 'Удаление…' : 'Удалить всё навсегда'}
+            {clearingAll ? tr(lang, 'Удаление…') : tr(lang, 'Удалить всё навсегда')}
           </PillButton>
           <PillButton variant="outline" fullWidth disabled={clearingAll} onClick={() => setConfirmClearOpen(false)}>
-            Отмена
-          </PillButton>
+            {tr(lang, 'Отмена')} </PillButton>
         </div>
       </AndroidModal>
     </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { IconArrowUp, IconFolder, IconHome, IconX } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { tr, useAppLang } from '../../i18n';
 
 interface DirListing {
   path: string;
@@ -21,6 +22,7 @@ export function FolderPickerModal({
   onSelect: (cwd: string) => void;
   onClose: () => void;
 }) {
+  const lang = useAppLang();
   const [listing, setListing] = useState<DirListing | null>(null);
   const [manualPath, setManualPath] = useState(initialPath ?? '');
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +36,7 @@ export function FolderPickerModal({
       setListing(res);
       setManualPath(res.path);
     } catch (err: any) {
-      setError(err?.message ?? 'Не удалось открыть папку');
+      setError(err?.message ?? tr(lang, 'Не удалось открыть папку'));
     } finally {
       setLoading(false);
     }
@@ -53,8 +55,8 @@ export function FolderPickerModal({
     <div className="devx-modal-backdrop" onClick={onClose}>
       <div className="devx-modal" onClick={(e) => e.stopPropagation()}>
         <div className="devx-modal-head">
-          <span style={{ fontWeight: 500, fontSize: 16 }}>Выбор рабочей папки проекта</span>
-          <button type="button" className="devx-icon-btn" onClick={onClose} aria-label="Закрыть">
+          <span style={{ fontWeight: 500, fontSize: 16 }}>{tr(lang, 'Выбор рабочей папки проекта')}</span>
+          <button type="button" className="devx-icon-btn" onClick={onClose} aria-label={tr(lang, 'Закрыть')}>
             <IconX size={18} />
           </button>
         </div>
@@ -74,8 +76,7 @@ export function FolderPickerModal({
             placeholder="/path/to/project"
           />
           <button type="submit" className="devx-btn" disabled={loading}>
-            Перейти
-          </button>
+            {tr(lang, 'Перейти')} </button>
         </form>
 
         {error && <div className="devx-inline-error">{error}</div>}
@@ -90,8 +91,7 @@ export function FolderPickerModal({
                 onClick={() => listing.parent && void loadDir(listing.parent)}
               >
                 <IconArrowUp size={15} />
-                Вверх
-              </button>
+                {tr(lang, 'Вверх')} </button>
               <button
                 type="button"
                 className="devx-btn"
@@ -99,13 +99,12 @@ export function FolderPickerModal({
                 onClick={() => void loadDir(listing.home)}
               >
                 <IconHome size={15} />
-                Домой
-              </button>
+                {tr(lang, 'Домой')} </button>
             </div>
 
             {listing.recent.length > 0 && (
               <div className="devx-modal-section">
-                <div className="devx-tool-label">Недавние проекты</div>
+                <div className="devx-tool-label">{tr(lang, 'Недавние проекты')}</div>
                 <div className="devx-recent-chips">
                   {listing.recent.map((r) => (
                     <button
@@ -125,8 +124,7 @@ export function FolderPickerModal({
             <div className="devx-dir-list">
               {listing.dirs.length === 0 ? (
                 <div className="devx-session-meta" style={{ padding: 12 }}>
-                  Подпапок нет
-                </div>
+                  {tr(lang, 'Подпапок нет')} </div>
               ) : (
                 listing.dirs.map((d) => (
                   <button
@@ -147,8 +145,7 @@ export function FolderPickerModal({
                 {listing.path}
               </span>
               <button type="button" className="devx-btn primary" onClick={() => onSelect(listing.path)}>
-                Открыть сессию здесь
-              </button>
+                {tr(lang, 'Открыть сессию здесь')} </button>
             </div>
           </>
         )}

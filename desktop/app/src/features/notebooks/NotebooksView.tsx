@@ -38,7 +38,8 @@ import {
   IconUpload,
   IconWorldSearch,
 } from '@tabler/icons-react';
-import { DesktopCoreClient } from '../../api/coreClient';
+import type { DesktopCoreClient } from '../../api/coreClient';
+import { tr, useAppLang , trStatic} from '../../i18n';
 import { MarkdownView } from '../../components/MarkdownView';
 import { hexToTint, SpaceGlyph } from '../../components/SpaceLook';
 import { ChatListItem } from '../../stores/chatStore';
@@ -175,7 +176,7 @@ function dayShortLabel(key: string): string {
   const [y, m, d] = key.split('-').map(Number);
   if (!y || !m || !d) return '';
   const dt = new Date(y, m - 1, d);
-  return ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'][dt.getDay()] || '';
+  return [trStatic('Вс'), trStatic('Пн'), trStatic('Вт'), trStatic('Ср'), trStatic('Чт'), trStatic('Пт'), trStatic('Сб')][dt.getDay()] || '';
 }
 
 function formatClock(sec: number): string {
@@ -204,6 +205,7 @@ export function NotebooksView({
   onStartNotebookChat,
   onOpenChat,
 }: NotebooksViewProps) {
+  const lang = useAppLang();
   const notebooks = useNotebookStore((s) => s.notebooks);
   const activeNotebookId = useNotebookStore((s) => s.activeNotebookId);
   const activeData = useNotebookStore((s) => s.activeData);
@@ -286,7 +288,7 @@ export function NotebooksView({
         setActiveData(data);
         setCheatsheetDraft(data.notebook.cheatsheet || '');
       } catch (err: any) {
-        setError(err?.message || 'Не удалось загрузить блокнот');
+        setError(err?.message || tr(lang, 'Не удалось загрузить блокнот'));
       }
     },
     [client, setActiveData, setError],
@@ -337,7 +339,7 @@ export function NotebooksView({
               .then(() => reloadNotebook(activeNotebookId))
               .catch(() => {});
           }
-          showToast(`Сессия ${pomoMinutes} мин записана в прогресс`);
+          showToast(tr(lang, 'Сессия {0} мин записана в прогресс', pomoMinutes));
           return pomoMinutes * 60;
         }
         return prev - 1;
@@ -363,9 +365,9 @@ export function NotebooksView({
         minutes: elapsedMin,
       });
       await reloadNotebook(activeNotebookId);
-      showToast(`Записано ${elapsedMin} мин обучения`);
+      showToast(tr(lang, 'Записано {0} мин обучения', elapsedMin));
     } catch {
-      showToast('Не удалось записать время', 'error');
+      showToast(tr(lang, 'Не удалось записать время'), 'error');
     }
   };
 
@@ -418,16 +420,16 @@ export function NotebooksView({
     try {
       const res = await client.call<{ notebook: NotebookRecord }>('notebook.create', {
         kind: tpl.kind,
-        name: tpl.name,
-        goal: tpl.goal,
-        description: tpl.description,
-        instructions: tpl.instructions,
+        name: tr(lang, tpl.name),
+        goal: tr(lang, tpl.goal),
+        description: tr(lang, tpl.description),
+        instructions: tr(lang, tpl.instructions),
         look: { icon: tpl.icon, color: tpl.color },
       });
       onRefreshList();
       await openNotebook(res.notebook.id);
     } catch (err: any) {
-      showToast(err?.message || 'Не удалось создать блокнот', 'error');
+      showToast(err?.message || tr(lang, 'Не удалось создать блокнот'), 'error');
     }
   };
 
@@ -438,10 +440,10 @@ export function NotebooksView({
       const pkg = JSON.parse(raw);
       const res = await client.call<{ notebook: NotebookRecord }>('notebook.import', { pkg });
       onRefreshList();
-      showToast(`Блокнот «${res.notebook.name}» импортирован`);
+      showToast(tr(lang, 'Блокнот «{0}» импортирован', res.notebook.name));
       await openNotebook(res.notebook.id);
     } catch (err: any) {
-      showToast(err?.message || 'Неверный файл .devxbook', 'error');
+      showToast(err?.message || tr(lang, 'Неверный файл .devxbook'), 'error');
     }
   };
 
@@ -458,9 +460,9 @@ export function NotebooksView({
         res.content,
         format === 'devxbook' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8',
       );
-      showToast(`Экспортировано: ${res.filename}`);
+      showToast(tr(lang, 'Экспортировано: {0}', res.filename));
     } catch (err: any) {
-      showToast(err?.message || 'Ошибка экспорта', 'error');
+      showToast(err?.message || tr(lang, 'Ошибка экспорта'), 'error');
     }
   };
 
@@ -472,7 +474,7 @@ export function NotebooksView({
       await client.call('notebook.update', { notebookId: nbId, pinned: !pinned });
       onRefreshList();
       if (activeNotebookId === nbId) await reloadNotebook(nbId);
-      showToast(!pinned ? 'Блокнот закреплён' : 'Откреплено');
+      showToast(!pinned ? tr(lang, 'Блокнот закреплён') : tr(lang, 'Откреплено'));
     } catch {}
   };
 
@@ -483,7 +485,7 @@ export function NotebooksView({
       await client.call('notebook.update', { notebookId: nbId, archived: !archived });
       onRefreshList();
       if (activeNotebookId === nbId) await reloadNotebook(nbId);
-      showToast(!archived ? 'Перемещено в архив' : 'Восстановлено из архива');
+      showToast(!archived ? tr(lang, 'Перемещено в архив') : tr(lang, 'Восстановлено из архива'));
     } catch {}
   };
 
@@ -496,9 +498,9 @@ export function NotebooksView({
         notebookId: nbId,
       });
       onRefreshList();
-      showToast(`Создана копия «${res.notebook.name}»`);
+      showToast(tr(lang, 'Создана копия «{0}»', res.notebook.name));
     } catch (err: any) {
-      showToast(err?.message || 'Не удалось дублировать', 'error');
+      showToast(err?.message || tr(lang, 'Не удалось дублировать'), 'error');
     }
   };
 
@@ -512,9 +514,9 @@ export function NotebooksView({
         clearActiveNotebook();
       }
       onRefreshList();
-      showToast('Блокнот удалён');
+      showToast(tr(lang, 'Блокнот удалён'));
     } catch (err: any) {
-      showToast(err?.message || 'Не удалось удалить', 'error');
+      showToast(err?.message || tr(lang, 'Не удалось удалить'), 'error');
     }
   };
 
@@ -528,7 +530,7 @@ export function NotebooksView({
       await client.call('notebook.source.add', {
         notebookId: activeNotebookId,
         kind: 'text',
-        title: srcTitle.trim() || 'Заметка',
+        title: srcTitle.trim() || tr(lang, 'Заметка'),
         text: srcText.trim(),
       });
       setSrcTitle('');
@@ -537,7 +539,7 @@ export function NotebooksView({
       await reloadNotebook(activeNotebookId);
       onRefreshList();
     } catch (err: any) {
-      setError(err?.message || 'Не удалось добавить заметку');
+      setError(err?.message || tr(lang, 'Не удалось добавить заметку'));
     } finally {
       setSrcBusy(false);
     }
@@ -565,7 +567,7 @@ export function NotebooksView({
       await reloadNotebook(activeNotebookId);
       onRefreshList();
     } catch (err: any) {
-      setError(err?.message || 'Не удалось загрузить веб-страницу');
+      setError(err?.message || tr(lang, 'Не удалось загрузить веб-страницу'));
     } finally {
       setSrcBusy(false);
     }
@@ -588,9 +590,9 @@ export function NotebooksView({
       }
       await reloadNotebook(activeNotebookId);
       onRefreshList();
-      showToast(`Добавлено файлов: ${drafts.length}`);
+      showToast(tr(lang, 'Добавлено файлов: {0}', drafts.length));
     } catch (err: any) {
-      setError(err?.message || 'Не удалось загрузить файл');
+      setError(err?.message || tr(lang, 'Не удалось загрузить файл'));
     } finally {
       setSrcBusy(false);
     }
@@ -643,7 +645,7 @@ export function NotebooksView({
           topic: cardTopic.trim(),
         });
         setEditingCard(null);
-        showToast('Карточка обновлена');
+        showToast(tr(lang, 'Карточка обновлена'));
       } else {
         await client.call('notebook.cards.create', {
           notebookId: activeNotebookId,
@@ -658,7 +660,7 @@ export function NotebooksView({
       await reloadNotebook(activeNotebookId);
       onRefreshList();
     } catch (err: any) {
-      setError(err?.message || 'Не удалось сохранить карточку');
+      setError(err?.message || tr(lang, 'Не удалось сохранить карточку'));
     }
   };
 
@@ -674,9 +676,9 @@ export function NotebooksView({
       );
       await reloadNotebook(activeNotebookId);
       onRefreshList();
-      showToast('Карточки созданы');
+      showToast(tr(lang, 'Карточки созданы'));
     } catch (err: any) {
-      setError(err?.message || 'Не удалось сгенерировать карточки');
+      setError(err?.message || tr(lang, 'Не удалось сгенерировать карточки'));
     } finally {
       setCardsGenerating(false);
     }
@@ -693,9 +695,9 @@ export function NotebooksView({
       setImportCardsText('');
       await reloadNotebook(activeNotebookId);
       onRefreshList();
-      showToast(`Импортировано карточек: ${res.added}`);
+      showToast(tr(lang, 'Импортировано карточек: {0}', res.added));
     } catch (err: any) {
-      showToast(err?.message || 'Не удалось импортировать карточки', 'error');
+      showToast(err?.message || tr(lang, 'Не удалось импортировать карточки'), 'error');
     }
   };
 
@@ -717,7 +719,7 @@ export function NotebooksView({
       await client.call('notebook.map.generate', { notebookId: activeNotebookId }, 60_000);
       await reloadNotebook(activeNotebookId);
     } catch (err: any) {
-      setError(err?.message || 'Не удалось построить карту понятий');
+      setError(err?.message || tr(lang, 'Не удалось построить карту понятий'));
     } finally {
       setMapGenerating(false);
     }
@@ -738,9 +740,9 @@ export function NotebooksView({
         cheatsheet: cheatsheetDraft,
       });
       await reloadNotebook(activeNotebookId);
-      showToast('Шпаргалка сохранена');
+      showToast(tr(lang, 'Шпаргалка сохранена'));
     } catch (err: any) {
-      setError(err?.message || 'Не удалось сохранить шпаргалку');
+      setError(err?.message || tr(lang, 'Не удалось сохранить шпаргалку'));
     }
   };
 
@@ -810,9 +812,9 @@ export function NotebooksView({
       setStudySettingsOpen(false);
       await reloadNotebook(activeNotebookId);
       onRefreshList();
-      showToast('Настройки блокнота сохранены');
+      showToast(tr(lang, 'Настройки блокнота сохранены'));
     } catch (err: any) {
-      showToast(err?.message || 'Не удалось сохранить настройки', 'error');
+      showToast(err?.message || tr(lang, 'Не удалось сохранить настройки'), 'error');
     }
   };
 
@@ -883,10 +885,9 @@ export function NotebooksView({
 
         <div className="devx-projects-header">
           <div>
-            <h1 className="devx-projects-title">Блокноты</h1>
+            <h1 className="devx-projects-title">{tr(lang, 'Блокноты')}</h1>
             <p className="devx-projects-sub">
-              Источники, учёба с SM-2 карточками, карта понятий, шпаргалка и чаты с ИИ по теме.
-            </p>
+              {tr(lang, 'Источники, учёба с SM-2 карточками, карта понятий, шпаргалка и чаты с ИИ по теме.')} </p>
           </div>
           <div className="devx-nb-header-btns">
             <PillButton
@@ -895,7 +896,7 @@ export function NotebooksView({
               onClick={() => importPkgInputRef.current?.click()}
             >
               <IconFileImport size={15} />
-              <span>Импорт .devxbook</span>
+              <span>{tr(lang, 'Импорт .devxbook')}</span>
             </PillButton>
             <PillButton
               variant="primary"
@@ -906,14 +907,14 @@ export function NotebooksView({
               }}
             >
               <IconPlus size={15} />
-              <span>Создать блокнот</span>
+              <span>{tr(lang, 'Создать блокнот')}</span>
             </PillButton>
           </div>
         </div>
 
         {/* Quick-create Android templates */}
         <div className="devx-nb-templates-bar">
-          <span className="devx-nb-templates-label">Шаблоны:</span>
+          <span className="devx-nb-templates-label">{tr(lang, 'Шаблоны:')}</span>
           {NB_TEMPLATES.map((tpl) => (
             <button
               key={tpl.id}
@@ -923,7 +924,7 @@ export function NotebooksView({
               onClick={() => void createFromTemplate(tpl)}
             >
               <SpaceGlyph icon={tpl.icon} size={14} color={tpl.color} />
-              <span>{tpl.label}</span>
+              <span>{tr(lang, tpl.label)}</span>
             </button>
           ))}
           <button
@@ -933,17 +934,17 @@ export function NotebooksView({
             style={{ marginLeft: 'auto' }}
           >
             <IconArchive size={14} />
-            <span>{showArchivedList ? 'Активные' : 'Архив'}</span>
+            <span>{showArchivedList ? tr(lang, 'Активные') : tr(lang, 'Архив')}</span>
           </button>
         </div>
 
         {loading ? (
-          <div className="devx-projects-empty">Загрузка блокнота…</div>
+          <div className="devx-projects-empty">{tr(lang, 'Загрузка блокнота…')}</div>
         ) : visibleNotebooks.length === 0 ? (
           <div className="devx-projects-empty">
             {showArchivedList
-              ? 'В архиве пока нет блокнотов.'
-              : 'Блокнотов пока нет. Выберите шаблон выше или создайте свой блокнот.'}
+              ? tr(lang, 'В архиве пока нет блокнотов.')
+              : tr(lang, 'Блокнотов пока нет. Выберите шаблон выше или создайте свой блокнот.')}
           </div>
         ) : (
           <div className="devx-projects-grid">
@@ -979,7 +980,7 @@ export function NotebooksView({
                         type="button"
                         className="devx-icon-btn"
                         onClick={() => setCardMenuId((cur) => (cur === nb.id ? null : nb.id))}
-                        title="Действия"
+                        title={tr(lang, 'Действия')}
                       >
                         <IconDotsVertical size={15} />
                       </button>
@@ -991,7 +992,7 @@ export function NotebooksView({
                             onClick={() => void togglePinNotebook(nb.id, nb.pinned)}
                           >
                             <IconPin size={14} />
-                            <span>{nb.pinned ? 'Открепить' : 'Закрепить'}</span>
+                            <span>{nb.pinned ? tr(lang, 'Открепить') : tr(lang, 'Закрепить')}</span>
                           </button>
                           <button
                             type="button"
@@ -1003,7 +1004,7 @@ export function NotebooksView({
                             }}
                           >
                             <IconEdit size={14} />
-                            <span>Настроить</span>
+                            <span>{tr(lang, 'Настроить')}</span>
                           </button>
                           <button
                             type="button"
@@ -1011,7 +1012,7 @@ export function NotebooksView({
                             onClick={() => void duplicateNotebook(nb.id)}
                           >
                             <IconCopy size={14} />
-                            <span>Дублировать</span>
+                            <span>{tr(lang, 'Дублировать')}</span>
                           </button>
                           <button
                             type="button"
@@ -1019,7 +1020,7 @@ export function NotebooksView({
                             onClick={() => void deleteNotebookById(nb.id)}
                           >
                             <IconTrash size={14} />
-                            <span>Удалить</span>
+                            <span>{tr(lang, 'Удалить')}</span>
                           </button>
                         </div>
                       )}
@@ -1029,18 +1030,18 @@ export function NotebooksView({
                     <div className="devx-project-card-desc">{nb.goal || nb.description}</div>
                   )}
                   <div className="devx-nb-card-stats">
-                    <span>{nb.kind === 'ideas' ? 'Идеи' : 'Учёба'}</span>
+                    <span>{nb.kind === 'ideas' ? tr(lang, 'Идеи') : tr(lang, 'Учёба')}</span>
                     <span>•</span>
-                    <span>Ист.: {nb.sourceCount}</span>
+                    <span>{tr(lang, 'Ист.: {0}', nb.sourceCount)}</span>
                     <span>•</span>
-                    <span>Карт.: {nb.cardCount}</span>
+                    <span>{tr(lang, 'Карт.: {0}', nb.cardCount)}</span>
                     {lessons.length > 0 && (
                       <>
                         <span>•</span>
-                        <span>Уроки: {doneLessons}/{lessons.length}</span>
+                        <span>{tr(lang, 'Уроки: {0}/{1}', doneLessons, lessons.length)}</span>
                       </>
                     )}
-                    {nb.dueCount > 0 && <span className="devx-nb-due-badge">Повтор: {nb.dueCount}</span>}
+                    {nb.dueCount > 0 && <span className="devx-nb-due-badge">{tr(lang, 'Повтор: {0}', nb.dueCount)}</span>}
                   </div>
                 </div>
               );
@@ -1130,13 +1131,13 @@ export function NotebooksView({
           }}
         >
           <IconArrowLeft size={15} />
-          <span>Все блокноты</span>
+          <span>{tr(lang, 'Все блокноты')}</span>
         </button>
 
         <div className="devx-nb-topbar-actions">
           <PillButton variant="primary" onClick={() => onStartNotebookChat(nb.id)}>
             <IconMessagePlus size={15} />
-            <span>Чат с блокнотом</span>
+            <span>{tr(lang, 'Чат с блокнотом')}</span>
           </PillButton>
         </div>
       </div>
@@ -1154,10 +1155,10 @@ export function NotebooksView({
             <div className="devx-nb-hero-title-row">
               <h1 className="devx-nb-hero-title">{nb.name}</h1>
               <span className="devx-nb-kind-badge" style={{ background: hexToTint(color, 0.18), color }}>
-                {isStudy ? 'Учёба' : 'Идеи'}
+                {isStudy ? tr(lang, 'Учёба') : tr(lang, 'Идеи')}
               </span>
               {nb.pinned && <IconPin size={14} color={color} />}
-              {nb.archived && <span className="devx-nb-kind-badge">Архив</span>}
+              {nb.archived && <span className="devx-nb-kind-badge">{tr(lang, 'Архив')}</span>}
             </div>
             {(nb.goal || nb.description) && (
               <p className="devx-nb-hero-sub">{nb.goal || nb.description}</p>
@@ -1169,7 +1170,7 @@ export function NotebooksView({
               type="button"
               className="devx-round-action"
               onClick={() => setHeroMenuOpen((v) => !v)}
-              title="Меню блокнота"
+              title={tr(lang, 'Меню блокнота')}
             >
               <IconDotsVertical size={18} />
             </button>
@@ -1181,7 +1182,7 @@ export function NotebooksView({
                   onClick={() => void togglePinNotebook(nb.id, nb.pinned)}
                 >
                   <IconPin size={14} />
-                  <span>{nb.pinned ? 'Открепить' : 'Закрепить'}</span>
+                  <span>{nb.pinned ? tr(lang, 'Открепить') : tr(lang, 'Закрепить')}</span>
                 </button>
                 <button
                   type="button"
@@ -1192,7 +1193,7 @@ export function NotebooksView({
                   }}
                 >
                   <IconMessagePlus size={14} />
-                  <span>Новый чат</span>
+                  <span>{tr(lang, 'Новый чат')}</span>
                 </button>
                 <button
                   type="button"
@@ -1204,11 +1205,11 @@ export function NotebooksView({
                   }}
                 >
                   <IconEdit size={14} />
-                  <span>Название и иконка</span>
+                  <span>{tr(lang, 'Название и иконка')}</span>
                 </button>
                 <button type="button" className="devx-nb-menu-item" onClick={openStudySettings}>
                   <IconSettings size={14} />
-                  <span>Настройки блокнота</span>
+                  <span>{tr(lang, 'Настройки блокнота')}</span>
                 </button>
                 <div className="devx-nb-menu-sep" />
                 <button
@@ -1217,7 +1218,7 @@ export function NotebooksView({
                   onClick={() => void handleExport(nb.id, 'md')}
                 >
                   <IconFileExport size={14} />
-                  <span>Экспорт .md</span>
+                  <span>{tr(lang, 'Экспорт .md')}</span>
                 </button>
                 <button
                   type="button"
@@ -1225,7 +1226,7 @@ export function NotebooksView({
                   onClick={() => void handleExport(nb.id, 'devxbook')}
                 >
                   <IconDownload size={14} />
-                  <span>Экспорт .devxbook</span>
+                  <span>{tr(lang, 'Экспорт .devxbook')}</span>
                 </button>
                 <button
                   type="button"
@@ -1236,7 +1237,7 @@ export function NotebooksView({
                   }}
                 >
                   <IconFileImport size={14} />
-                  <span>Импорт .devxbook</span>
+                  <span>{tr(lang, 'Импорт .devxbook')}</span>
                 </button>
                 <button
                   type="button"
@@ -1247,7 +1248,7 @@ export function NotebooksView({
                   }}
                 >
                   <IconCards size={14} />
-                  <span>Импорт карточек</span>
+                  <span>{tr(lang, 'Импорт карточек')}</span>
                 </button>
                 <button
                   type="button"
@@ -1255,7 +1256,7 @@ export function NotebooksView({
                   onClick={() => void handleExport(nb.id, 'anki')}
                 >
                   <IconFileExport size={14} />
-                  <span>Экспорт Anki .txt</span>
+                  <span>{tr(lang, 'Экспорт Anki .txt')}</span>
                 </button>
                 <button
                   type="button"
@@ -1263,7 +1264,7 @@ export function NotebooksView({
                   onClick={() => void handleExport(nb.id, 'csv')}
                 >
                   <IconFileExport size={14} />
-                  <span>Экспорт CSV .csv</span>
+                  <span>{tr(lang, 'Экспорт CSV .csv')}</span>
                 </button>
                 <div className="devx-nb-menu-sep" />
                 <button
@@ -1272,7 +1273,7 @@ export function NotebooksView({
                   onClick={() => void toggleArchiveNotebook(nb.id, nb.archived)}
                 >
                   <IconArchive size={14} />
-                  <span>{nb.archived ? 'Из архива' : 'В архив'}</span>
+                  <span>{nb.archived ? tr(lang, 'Из архива') : tr(lang, 'В архив')}</span>
                 </button>
                 <button
                   type="button"
@@ -1280,7 +1281,7 @@ export function NotebooksView({
                   onClick={() => void duplicateNotebook(nb.id)}
                 >
                   <IconCopy size={14} />
-                  <span>Дублировать</span>
+                  <span>{tr(lang, 'Дублировать')}</span>
                 </button>
                 <button
                   type="button"
@@ -1288,7 +1289,7 @@ export function NotebooksView({
                   onClick={() => void deleteNotebookById(nb.id)}
                 >
                   <IconTrash size={14} />
-                  <span>Удалить</span>
+                  <span>{tr(lang, 'Удалить')}</span>
                 </button>
               </div>
             )}
@@ -1299,23 +1300,23 @@ export function NotebooksView({
         <div className="devx-nb-stats-chips">
           <span className="devx-nb-stat-chip">
             <IconBook size={13} />
-            <span>Источники: {activeSources.length}</span>
+            <span>{tr(lang, 'Источники: {0}', activeSources.length)}</span>
           </span>
           <span className="devx-nb-stat-chip">
             <IconMessagePlus size={13} />
-            <span>Чаты: {nbChats.length}</span>
+            <span>{tr(lang, 'Чаты: {0}', nbChats.length)}</span>
           </span>
           <span className="devx-nb-stat-chip">
             <IconCards size={13} />
             <span>
-              Карточки: {activeCards.length}
-              {(activeData.dueCount ?? 0) > 0 ? ` (${activeData.dueCount} к повтору)` : ''}
+              {tr(lang, 'Карточки: {0}', activeCards.length)}
+              {(activeData.dueCount ?? 0) > 0 ? tr(lang, ' ({0} к повтору)', activeData.dueCount) : ''}
             </span>
           </span>
           {lessons.length > 0 && (
             <span className="devx-nb-stat-chip">
               <IconListCheck size={13} />
-              <span>Уроки: {doneLessonsCount}/{lessons.length}</span>
+              <span>{tr(lang, 'Уроки: {0}/{1}', doneLessonsCount, lessons.length)}</span>
             </span>
           )}
         </div>
@@ -1324,31 +1325,40 @@ export function NotebooksView({
         <div className="devx-nb-action-pills">
           <PillButton variant="outline" onClick={() => setTab('sources')}>
             <IconPlus size={14} />
-            <span>Источники</span>
+            <span>{tr(lang, 'Источники')}</span>
           </PillButton>
           <PillButton
             variant="outline"
             onClick={() =>
               onStartNotebookChat(
                 nb.id,
-                `Найди в интернете актуальные и авторитетные источники по теме «${nb.name}»${nb.goal ? ` (цель: ${nb.goal})` : ''}. Предложи список URL с кратким описанием и сохрани лучшие в источники блокнота.`,
+                tr(
+                  lang,
+                  'Найди в интернете актуальные и авторитетные источники по теме «{0}»{1}. Предложи список URL с кратким описанием и сохрани лучшие в источники блокнота.',
+                  nb.name,
+                  nb.goal ? tr(lang, ' (цель: {0})', nb.goal) : '',
+                ),
               )
             }
           >
             <IconWorldSearch size={14} />
-            <span>Найти источники</span>
+            <span>{tr(lang, 'Найти источники')}</span>
           </PillButton>
           <PillButton
             variant="outline"
             onClick={() =>
               onStartNotebookChat(
                 nb.id,
-                `Подготовь живой «Аудиообзор» (сценарий подкаста на двоих ведущих или развёрнутый устный разбор) по ключевым источникам и идеям блокнота «${nb.name}».`,
+                tr(
+                  lang,
+                  'Подготовь живой «Аудиообзор» (сценарий подкаста на двоих ведущих или развёрнутый устный разбор) по ключевым источникам и идеям блокнота «{0}».',
+                  nb.name,
+                ),
               )
             }
           >
             <IconMicrophone size={14} />
-            <span>Аудиообзор</span>
+            <span>{tr(lang, 'Аудиообзор')}</span>
           </PillButton>
         </div>
       </div>
@@ -1385,7 +1395,7 @@ export function NotebooksView({
 
             <div className="devx-nb-study-summary">
               <div className="devx-nb-study-head-row">
-                <span className="devx-nb-study-title">Прогресс обучения</span>
+                <span className="devx-nb-study-title">{tr(lang, 'Прогресс обучения')}</span>
                 <button
                   type="button"
                   className="devx-link-btn"
@@ -1396,30 +1406,30 @@ export function NotebooksView({
                   }}
                 >
                   <IconTarget size={13} />
-                  <span>{nb.goal ? 'Изменить цель' : 'Задать цель'}</span>
+                  <span>{nb.goal ? tr(lang, 'Изменить цель') : tr(lang, 'Задать цель')}</span>
                 </button>
               </div>
               <div className="devx-nb-study-metrics">
                 <span>
-                  <IconFlame size={14} color="#f59e0b" /> Серия: <b>{streak} дн.</b>
+                  <IconFlame size={14} color="#f59e0b" /> {tr(lang, 'Серия:')} <b>{tr(lang, '{0} дн.', streak)}</b>
                 </span>
                 <span>
-                  За неделю: <b>{totalMinutes} мин</b>
+                  {tr(lang, 'За неделю:')} <b>{tr(lang, '{0} мин', totalMinutes)}</b>
                 </span>
                 {nb.deadline && (
                   <span>
-                    <IconCalendar size={13} /> Дедлайн: <b>{nb.deadline}</b>
+                    <IconCalendar size={13} />  {tr(lang, 'Дедлайн:')} <b>{nb.deadline}</b>
                   </span>
                 )}
               </div>
             </div>
 
             {/* 7-day bar chart */}
-            <div className="devx-nb-week-chart" title="Минуты за последние 7 дней">
+            <div className="devx-nb-week-chart" title={tr(lang, 'Минуты за последние 7 дней')}>
               {weekDays.map((d) => {
                 const h = Math.max(4, Math.round((d.minutes / maxWeekMin) * 40));
                 return (
-                  <div key={d.key} className="devx-nb-week-col" title={`${d.key}: ${d.minutes} мин`}>
+                  <div key={d.key} className="devx-nb-week-col" title={tr(lang, '{0}: {1} мин', d.key, d.minutes)}>
                     <div
                       className="devx-nb-week-bar"
                       style={{
@@ -1446,7 +1456,7 @@ export function NotebooksView({
                     className={`devx-chip-toggle ${pomoMinutes === m ? 'active' : ''}`}
                     onClick={() => selectPomodoroDuration(m)}
                   >
-                    {m}м
+                    {tr(lang, '{0}м', m)}
                   </button>
                 ))}
               </div>
@@ -1455,12 +1465,12 @@ export function NotebooksView({
                 onClick={() => setPomoRunning((v) => !v)}
               >
                 {pomoRunning ? <IconPlayerPause size={14} /> : <IconPlayerPlay size={14} />}
-                <span>{pomoRunning ? 'Пауза' : 'Фокус'}</span>
+                <span>{pomoRunning ? tr(lang, 'Пауза') : tr(lang, 'Фокус')}</span>
               </PillButton>
               <button
                 type="button"
                 className="devx-icon-btn"
-                title="Зафиксировать и сбросить"
+                title={tr(lang, 'Зафиксировать и сбросить')}
                 onClick={() => void logPomodoroNow()}
               >
                 <IconPlayerStop size={15} />
@@ -1469,7 +1479,7 @@ export function NotebooksView({
 
             <label className="devx-nb-deadline-label">
               <IconCalendar size={14} />
-              <span>Дедлайн:</span>
+              <span>{tr(lang, 'Дедлайн:')}</span>
               <input
                 type="date"
                 className="devx-nb-date-input"
@@ -1494,12 +1504,12 @@ export function NotebooksView({
               onClick={() =>
                 onStartNotebookChat(
                   nb.id,
-                  'Определи мой следующий логический урок по текущему прогрессу и источникам, объясни тему понятно и дай небольшое практическое задание.',
+                  tr(lang, 'Определи мой следующий логический урок по текущему прогрессу и источникам, объясни тему понятно и дай небольшое практическое задание.'),
                 )
               }
             >
               <IconPlayerPlay size={15} color={color} />
-              <span>Следующий урок</span>
+              <span>{tr(lang, 'Следующий урок')}</span>
             </button>
             <button
               type="button"
@@ -1507,12 +1517,12 @@ export function NotebooksView({
               onClick={() =>
                 onStartNotebookChat(
                   nb.id,
-                  'Проведи интерактивный квиз из 5 вопросов по источникам этого блокнота: задавай по одному вопросу, жди мой ответ и разбирай его.',
+                  tr(lang, 'Проведи интерактивный квиз из 5 вопросов по источникам этого блокнота: задавай по одному вопросу, жди мой ответ и разбирай его.'),
                 )
               }
             >
               <IconBolt size={15} color={color} />
-              <span>Квиз</span>
+              <span>{tr(lang, 'Квиз')}</span>
             </button>
             <button
               type="button"
@@ -1520,12 +1530,12 @@ export function NotebooksView({
               onClick={() =>
                 onStartNotebookChat(
                   nb.id,
-                  'Запусти режим экзамена: задай серию строгих вопросов без подсказок, затем оцени ответы, выстави балл и запиши допущенные ошибки.',
+                  tr(lang, 'Запусти режим экзамена: задай серию строгих вопросов без подсказок, затем оцени ответы, выстави балл и запиши допущенные ошибки.'),
                 )
               }
             >
               <IconClipboardList size={15} color={color} />
-              <span>Экзамен</span>
+              <span>{tr(lang, 'Экзамен')}</span>
             </button>
             <button
               type="button"
@@ -1533,12 +1543,12 @@ export function NotebooksView({
               onClick={() =>
                 onStartNotebookChat(
                   nb.id,
-                  'Режим Фейнмана: попроси меня объяснить ключевую тему простыми словами, а затем найди пробелы и неточности в моём объяснении.',
+                  tr(lang, 'Режим Фейнмана: попроси меня объяснить ключевую тему простыми словами, а затем найди пробелы и неточности в моём объяснении.'),
                 )
               }
             >
               <IconBulb size={15} color={color} />
-              <span>Фейнман</span>
+              <span>{tr(lang, 'Фейнман')}</span>
             </button>
             <button
               type="button"
@@ -1546,12 +1556,12 @@ export function NotebooksView({
               onClick={() =>
                 onStartNotebookChat(
                   nb.id,
-                  'Вызови study_today и составь мой оптимальный план повторения и изучения на сегодня: просроченные карточки, незавершённые уроки и слабые понятия.',
+                  tr(lang, 'Вызови study_today и составь мой оптимальный план повторения и изучения на сегодня: просроченные карточки, незавершённые уроки и слабые понятия.'),
                 )
               }
             >
               <IconCalendar size={15} color={color} />
-              <span>На сегодня</span>
+              <span>{tr(lang, 'На сегодня')}</span>
             </button>
             <button
               type="button"
@@ -1559,12 +1569,12 @@ export function NotebooksView({
               onClick={() =>
                 onStartNotebookChat(
                   nb.id,
-                  'Проанализируй мои слабые места по карточкам, карте понятий и ошибкам экзамена, и проведи прицельную тренировку.',
+                  tr(lang, 'Проанализируй мои слабые места по карточкам, карте понятий и ошибкам экзамена, и проведи прицельную тренировку.'),
                 )
               }
             >
               <IconTarget size={15} color={color} />
-              <span>Слабые места</span>
+              <span>{tr(lang, 'Слабые места')}</span>
             </button>
             <button
               type="button"
@@ -1572,12 +1582,16 @@ export function NotebooksView({
               onClick={() =>
                 onStartNotebookChat(
                   nb.id,
-                  `Составь краткий план-напоминание до дедлайна${nb.deadline ? ` (${nb.deadline})` : ''}: что повторять каждый день и как распределить нагрузку.`,
+                  tr(
+                    lang,
+                    'Составь краткий план-напоминание до дедлайна{0}: что повторять каждый день и как распределить нагрузку.',
+                    nb.deadline ? ` (${nb.deadline})` : '',
+                  ),
                 )
               }
             >
               <IconListCheck size={15} color={color} />
-              <span>План / напоминание</span>
+              <span>{tr(lang, 'План / напоминание')}</span>
             </button>
           </div>
 
@@ -1589,7 +1603,7 @@ export function NotebooksView({
               onClick={() => setLessonsExpanded((v) => !v)}
             >
               <span>
-                План уроков ({doneLessonsCount}/{lessons.length})
+                {tr(lang, 'План уроков ({0}/{1})', doneLessonsCount, lessons.length)}
               </span>
               {lessonsExpanded ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
             </button>
@@ -1598,8 +1612,7 @@ export function NotebooksView({
               <div className="devx-nb-lessons-body">
                 {lessons.length === 0 ? (
                   <div className="devx-projects-empty" style={{ padding: 12 }}>
-                    Уроков пока нет. Добавьте темы ниже или попросите ИИ составить учебный план через чат.
-                  </div>
+                    {tr(lang, 'Уроков пока нет. Добавьте темы ниже или попросите ИИ составить учебный план через чат.')} </div>
                 ) : (
                   <div className="devx-nb-lessons-list">
                     {lessons.map((l) => {
@@ -1621,9 +1634,9 @@ export function NotebooksView({
                         <button
                           type="button"
                           className="devx-icon-btn"
-                          title="Изучить с ИИ"
+                          title={tr(lang, 'Изучить с ИИ')}
                           onClick={() =>
-                            onStartNotebookChat(nb.id, `Разбери подробно урок «${l.title}» по источникам блокнота.`)
+                            onStartNotebookChat(nb.id, tr(lang, 'Разбери подробно урок «{0}» по источникам блокнота.', l.title))
                           }
                         >
                           <IconMessagePlus size={14} />
@@ -1631,7 +1644,7 @@ export function NotebooksView({
                         <button
                           type="button"
                           className="devx-icon-btn danger"
-                          title="Удалить урок"
+                          title={tr(lang, 'Удалить урок')}
                           onClick={() => void deleteLesson(l.id)}
                         >
                           <IconTrash size={14} />
@@ -1646,20 +1659,20 @@ export function NotebooksView({
                   <input
                     type="text"
                     className="devx-input"
-                    placeholder="Название урока или темы…"
+                    placeholder={tr(lang, 'Название урока или темы…')}
                     value={newLessonTitle}
                     onChange={(e) => setNewLessonTitle(e.target.value)}
                   />
                   <input
                     type="text"
                     className="devx-input"
-                    placeholder="Заметка (опц.)"
+                    placeholder={tr(lang, 'Заметка (опц.)')}
                     value={newLessonNotes}
                     onChange={(e) => setNewLessonNotes(e.target.value)}
                   />
                   <PillButton type="submit" variant="outline" disabled={!newLessonTitle.trim()}>
                     <IconPlus size={14} />
-                    <span>Добавить</span>
+                    <span>{tr(lang, 'Добавить')}</span>
                   </PillButton>
                 </form>
               </div>
@@ -1675,11 +1688,11 @@ export function NotebooksView({
             <IconNote size={18} />
           </span>
           <div className="devx-nb-tool-text">
-            <div className="devx-nb-tool-title">Шпаргалка</div>
+            <div className="devx-nb-tool-title">{tr(lang, 'Шпаргалка')}</div>
             <div className="devx-nb-tool-sub">
               {nb.cheatsheet?.trim()
-                ? `${nb.cheatsheet.trim().split('\n').length} строк`
-                : 'Пусто — добавьте формулы и тезисы'}
+                ? tr(lang, '{0} строк', nb.cheatsheet.trim().split('\n').length)
+                : tr(lang, 'Пусто — добавьте формулы и тезисы')}
             </div>
           </div>
         </button>
@@ -1689,11 +1702,11 @@ export function NotebooksView({
             <IconClipboardList size={18} />
           </span>
           <div className="devx-nb-tool-text">
-            <div className="devx-nb-tool-title">Журнал ошибок</div>
+            <div className="devx-nb-tool-title">{tr(lang, 'Журнал ошибок')}</div>
             <div className="devx-nb-tool-sub">
               {lapsedCards.length + weakConcepts.length > 0
-                ? `${lapsedCards.length} сложных карт • ${weakConcepts.length} слабых понятий`
-                : 'Пока без зафиксированных ошибок'}
+                ? tr(lang, '{0} сложных карт • {1} слабых понятий', lapsedCards.length, weakConcepts.length)
+                : tr(lang, 'Пока без зафиксированных ошибок')}
             </div>
           </div>
         </button>
@@ -1707,7 +1720,7 @@ export function NotebooksView({
           onClick={() => setTab('sources')}
         >
           <IconBook size={15} />
-          <span>Источники ({activeSources.length})</span>
+          <span>{tr(lang, 'Источники ({0})', activeSources.length)}</span>
         </button>
         <button
           type="button"
@@ -1715,7 +1728,7 @@ export function NotebooksView({
           onClick={() => setTab('cards')}
         >
           <IconCards size={15} />
-          <span>Карточки ({activeCards.length})</span>
+          <span>{tr(lang, 'Карточки ({0})', activeCards.length)}</span>
           {(activeData.dueCount ?? 0) > 0 && <span className="devx-nb-tab-pill">{activeData.dueCount}</span>}
         </button>
         <button
@@ -1724,7 +1737,7 @@ export function NotebooksView({
           onClick={() => setTab('map')}
         >
           <IconNetwork size={15} />
-          <span>Карта понятий ({activeConcepts.length})</span>
+          <span>{tr(lang, 'Карта понятий ({0})', activeConcepts.length)}</span>
         </button>
         <button
           type="button"
@@ -1732,7 +1745,7 @@ export function NotebooksView({
           onClick={() => setTab('chats')}
         >
           <IconMessagePlus size={15} />
-          <span>Чаты ({nbChats.length})</span>
+          <span>{tr(lang, 'Чаты ({0})', nbChats.length)}</span>
         </button>
       </div>
 
@@ -1749,41 +1762,40 @@ export function NotebooksView({
                 onClick={() => fileInputRef.current?.click()}
               >
                 <IconUpload size={14} />
-                <span>Загрузить файл / фото</span>
+                <span>{tr(lang, 'Загрузить файл / фото')}</span>
               </PillButton>
               <PillButton
                 variant={sourceMode === 'text' ? 'primary' : 'outline'}
                 onClick={() => setSourceMode(sourceMode === 'text' ? 'none' : 'text')}
               >
                 <IconPlus size={14} />
-                <span>Текстовая заметка</span>
+                <span>{tr(lang, 'Текстовая заметка')}</span>
               </PillButton>
               <PillButton
                 variant={sourceMode === 'web' ? 'primary' : 'outline'}
                 onClick={() => setSourceMode(sourceMode === 'web' ? 'none' : 'web')}
               >
                 <IconLink size={14} />
-                <span>Веб-страница</span>
+                <span>{tr(lang, 'Веб-страница')}</span>
               </PillButton>
             </div>
 
             {sourceMode === 'text' && (
               <form className="devx-nb-box-form" onSubmit={(e) => void addTextSource(e)}>
-                <DevxField label="Заголовок заметки" value={srcTitle} onChange={setSrcTitle} placeholder="Название темы…" />
+                <DevxField label={tr(lang, 'Заголовок заметки')} value={srcTitle} onChange={setSrcTitle} placeholder={tr(lang, 'Название темы…')} />
                 <DevxField
-                  label="Текст"
+                  label={tr(lang, 'Текст')}
                   value={srcText}
                   onChange={setSrcText}
                   multiline
                   rows={5}
-                  placeholder="Вставьте конспект, выдержку или заметки…"
+                  placeholder={tr(lang, 'Вставьте конспект, выдержку или заметки…')}
                 />
                 <div className="devx-nb-form-foot">
                   <PillButton variant="ghost" onClick={() => setSourceMode('none')}>
-                    Отмена
-                  </PillButton>
+                    {tr(lang, 'Отмена')} </PillButton>
                   <PillButton type="submit" variant="primary" disabled={srcBusy}>
-                    <span>{srcBusy ? 'Сохранение…' : 'Добавить заметку'}</span>
+                    <span>{srcBusy ? tr(lang, 'Сохранение…') : tr(lang, 'Добавить заметку')}</span>
                   </PillButton>
                 </div>
               </form>
@@ -1792,13 +1804,12 @@ export function NotebooksView({
             {sourceMode === 'web' && (
               <form className="devx-nb-box-form" onSubmit={(e) => void addWebSource(e)}>
                 <DevxField label="URL" value={srcUrl} onChange={setSrcUrl} placeholder="https://…" type="text" />
-                <DevxField label="Название (опц.)" value={srcTitle} onChange={setSrcTitle} placeholder="Необязательно" />
+                <DevxField label={tr(lang, 'Название (опц.)')} value={srcTitle} onChange={setSrcTitle} placeholder={tr(lang, 'Необязательно')} />
                 <div className="devx-nb-form-foot">
                   <PillButton variant="ghost" onClick={() => setSourceMode('none')}>
-                    Отмена
-                  </PillButton>
+                    {tr(lang, 'Отмена')} </PillButton>
                   <PillButton type="submit" variant="primary" disabled={srcBusy}>
-                    <span>{srcBusy ? 'Загрузка…' : 'Сохранить ссылку'}</span>
+                    <span>{srcBusy ? tr(lang, 'Загрузка…') : tr(lang, 'Сохранить ссылку')}</span>
                   </PillButton>
                 </div>
               </form>
@@ -1806,8 +1817,7 @@ export function NotebooksView({
 
             {activeSources.length === 0 ? (
               <div className="devx-projects-empty">
-                Источников пока нет. Перетащите файлы сюда или добавьте заметку / URL — они будут использоваться в ответах ИИ, карточках и карте понятий.
-              </div>
+                {tr(lang, 'Источников пока нет. Перетащите файлы сюда или добавьте заметку / URL — они будут использоваться в ответах ИИ, карточках и карте понятий.')} </div>
             ) : (
               <div className="devx-nb-sources-list">
                 {activeSources.map((src) => (
@@ -1830,13 +1840,13 @@ export function NotebooksView({
                       <AndroidSwitch
                         checked={src.enabled}
                         onChange={() => void toggleSource(src.id, src.enabled)}
-                        label={src.enabled ? 'Включён' : 'Выключен'}
+                        label={src.enabled ? tr(lang, 'Включён') : tr(lang, 'Выключен')}
                       />
                       <button
                         type="button"
                         className="devx-icon-btn danger"
                         onClick={() => void deleteSource(src.id)}
-                        title="Удалить источник"
+                        title={tr(lang, 'Удалить источник')}
                       >
                         <IconTrash size={14} />
                       </button>
@@ -1860,22 +1870,22 @@ export function NotebooksView({
                 }}
               >
                 <IconRefresh size={14} />
-                <span>{reviewMode ? 'Закрыть повторение' : `Учить сейчас (${dueCards.length})`}</span>
+                <span>{reviewMode ? tr(lang, 'Закрыть повторение') : tr(lang, 'Учить сейчас ({0})', dueCards.length)}</span>
               </PillButton>
               <PillButton variant="outline" disabled={cardsGenerating} onClick={() => void generateCards()}>
                 <IconSparkles size={14} />
-                <span>{cardsGenerating ? 'Генерация…' : 'Сгенерировать ИИ'}</span>
+                <span>{cardsGenerating ? tr(lang, 'Генерация…') : tr(lang, 'Сгенерировать ИИ')}</span>
               </PillButton>
               <PillButton variant="outline" onClick={() => setImportCardsOpen(true)}>
                 <IconFileImport size={14} />
-                <span>Импорт</span>
+                <span>{tr(lang, 'Импорт')}</span>
               </PillButton>
             </div>
 
             {reviewMode && currentReviewCard ? (
               <div className="devx-srs-stage">
                 <div className="devx-srs-meta">
-                  <span>Осталось: {dueCards.length}</span>
+                  <span>{tr(lang, 'Осталось: {0}', dueCards.length)}</span>
                   {currentReviewCard.topic && <span className="devx-srs-topic">{currentReviewCard.topic}</span>}
                 </div>
                 <button
@@ -1883,12 +1893,12 @@ export function NotebooksView({
                   className={`devx-srs-card ${reviewFlipped ? 'flipped' : ''}`}
                   onClick={() => setReviewFlipped((v) => !v)}
                 >
-                  <div className="devx-srs-side-label">{reviewFlipped ? 'Ответ' : 'Вопрос'}</div>
+                  <div className="devx-srs-side-label">{reviewFlipped ? tr(lang, 'Ответ') : tr(lang, 'Вопрос')}</div>
                   <div className="devx-srs-side-body">
                     {reviewFlipped ? currentReviewCard.back : currentReviewCard.front}
                   </div>
                   {!reviewFlipped && (
-                    <div className="devx-srs-hint">Нажмите карточку или Space, чтобы показать ответ</div>
+                    <div className="devx-srs-hint">{tr(lang, 'Нажмите карточку или Space, чтобы показать ответ')}</div>
                   )}
                 </button>
                 {reviewFlipped && (
@@ -1898,29 +1908,25 @@ export function NotebooksView({
                       className="devx-srs-btn again"
                       onClick={() => void reviewCurrentCard(currentReviewCard.id, 'again')}
                     >
-                      1 • Снова
-                    </button>
+                      {tr(lang, '1 • Снова')} </button>
                     <button
                       type="button"
                       className="devx-srs-btn hard"
                       onClick={() => void reviewCurrentCard(currentReviewCard.id, 'hard')}
                     >
-                      2 • Трудно
-                    </button>
+                      {tr(lang, '2 • Трудно')} </button>
                     <button
                       type="button"
                       className="devx-srs-btn good"
                       onClick={() => void reviewCurrentCard(currentReviewCard.id, 'good')}
                     >
-                      3 • Хорошо
-                    </button>
+                      {tr(lang, '3 • Хорошо')} </button>
                     <button
                       type="button"
                       className="devx-srs-btn easy"
                       onClick={() => void reviewCurrentCard(currentReviewCard.id, 'easy')}
                     >
-                      4 • Легко
-                    </button>
+                      {tr(lang, '4 • Легко')} </button>
                   </div>
                 )}
               </div>
@@ -1931,27 +1937,27 @@ export function NotebooksView({
                     <input
                       type="text"
                       className="devx-input"
-                      placeholder="Вопрос (лицевая сторона)"
+                      placeholder={tr(lang, 'Вопрос (лицевая сторона)')}
                       value={cardFront}
                       onChange={(e) => setCardFront(e.target.value)}
                     />
                     <input
                       type="text"
                       className="devx-input"
-                      placeholder="Ответ (обратная сторона)"
+                      placeholder={tr(lang, 'Ответ (обратная сторона)')}
                       value={cardBack}
                       onChange={(e) => setCardBack(e.target.value)}
                     />
                     <input
                       type="text"
                       className="devx-input"
-                      placeholder="Тема (опц.)"
+                      placeholder={tr(lang, 'Тема (опц.)')}
                       value={cardTopic}
                       onChange={(e) => setCardTopic(e.target.value)}
                     />
                     <PillButton type="submit" variant="primary" disabled={!cardFront.trim() || !cardBack.trim()}>
                       <IconPlus size={14} />
-                      <span>{editingCard ? 'Сохранить' : 'Добавить'}</span>
+                      <span>{editingCard ? tr(lang, 'Сохранить') : tr(lang, 'Добавить')}</span>
                     </PillButton>
                     {editingCard && (
                       <PillButton
@@ -1963,16 +1969,14 @@ export function NotebooksView({
                           setCardTopic('');
                         }}
                       >
-                        Отмена
-                      </PillButton>
+                        {tr(lang, 'Отмена')} </PillButton>
                     )}
                   </div>
                 </form>
 
                 {activeCards.length === 0 ? (
                   <div className="devx-projects-empty">
-                    Карточек пока нет. Создайте вручную, импортируйте из TSV/CSV или нажмите «Сгенерировать ИИ».
-                  </div>
+                    {tr(lang, 'Карточек пока нет. Создайте вручную, импортируйте из TSV/CSV или нажмите «Сгенерировать ИИ».')} </div>
                 ) : (
                   <div className="devx-nb-cards-list">
                     {activeCards.map((card) => (
@@ -1982,16 +1986,16 @@ export function NotebooksView({
                           <div className="devx-nb-card-row-back">{card.back}</div>
                           <div className="devx-nb-card-row-meta">
                             {card.topic && <span>{card.topic} • </span>}
-                            <span>Интервал: {card.srs?.intervalDays ?? 0} дн.</span>
+                            <span>{tr(lang, 'Интервал: {0} дн.', card.srs?.intervalDays ?? 0)}</span>
                             {(card.srs?.dueAt ?? 0) <= Date.now() && (
-                              <span className="devx-nb-due-badge">пора повторить</span>
+                              <span className="devx-nb-due-badge">{tr(lang, 'пора повторить')}</span>
                             )}
                           </div>
                         </div>
                         <button
                           type="button"
                           className="devx-icon-btn"
-                          title="Редактировать"
+                          title={tr(lang, 'Редактировать')}
                           onClick={() => {
                             setEditingCard(card);
                             setCardFront(card.front);
@@ -2004,7 +2008,7 @@ export function NotebooksView({
                         <button
                           type="button"
                           className="devx-icon-btn danger"
-                          title="Удалить карточку"
+                          title={tr(lang, 'Удалить карточку')}
                           onClick={() => void deleteCard(card.id)}
                         >
                           <IconTrash size={14} />
@@ -2036,13 +2040,12 @@ export function NotebooksView({
             <div className="devx-nb-actions-row">
               <PillButton variant="primary" onClick={() => onStartNotebookChat(nb.id)}>
                 <IconMessagePlus size={14} />
-                <span>Новый чат в этом блокноте</span>
+                <span>{tr(lang, 'Новый чат в этом блокноте')}</span>
               </PillButton>
             </div>
             {nbChats.length === 0 ? (
               <div className="devx-projects-empty">
-                В этом блокноте пока нет чатов. Нажмите «Новый чат», чтобы обсудить источники с ИИ.
-              </div>
+                {tr(lang, 'В этом блокноте пока нет чатов. Нажмите «Новый чат», чтобы обсудить источники с ИИ.')} </div>
             ) : (
               <div className="devx-nb-sources-list">
                 {nbChats.map((c) => (
@@ -2055,9 +2058,9 @@ export function NotebooksView({
                     <div className="devx-nb-chat-item-top">
                       <span className="devx-nb-chat-item-title">
                         {c.pinned && <IconPin size={13} color={color} style={{ marginRight: 5 }} />}
-                        {c.title || 'Новый чат'}
+                        {c.title || tr(lang, 'Новый чат')}
                       </span>
-                      <span className="devx-nb-chat-item-count">{c.messageCount} сообщ.</span>
+                      <span className="devx-nb-chat-item-count">{tr(lang, '{0} сообщ.', c.messageCount)}</span>
                     </div>
                     {c.preview && <div className="devx-nb-chat-item-preview">{c.preview}</div>}
                   </button>
@@ -2087,47 +2090,47 @@ export function NotebooksView({
 
       <AndroidModal
         open={Boolean(viewingSource)}
-        title={viewingSource?.title || 'Источник'}
+        title={viewingSource?.title || tr(lang, 'Источник')}
         onClose={() => setViewingSource(null)}
         width={680}
       >
         <div className="devx-source-viewer">
-          <pre>{viewingSource?.text || '(Пусто)'}</pre>
+          <pre>{viewingSource?.text || tr(lang, '(Пусто)')}</pre>
         </div>
       </AndroidModal>
 
       <AndroidModal
         open={studySettingsOpen}
-        title="Настройки блокнота"
+        title={tr(lang, 'Настройки блокнота')}
         onClose={() => setStudySettingsOpen(false)}
         width={520}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <DevxField label="Цель обучения" value={settingsGoal} onChange={setSettingsGoal} placeholder="Например: Сдать экзамен в июне" />
+          <DevxField label={tr(lang, 'Цель обучения')} value={settingsGoal} onChange={setSettingsGoal} placeholder={tr(lang, 'Например: Сдать экзамен в июне')} />
           <DevxField
-            label="Системные инструкции ИИ"
+            label={tr(lang, 'Системные инструкции ИИ')}
             value={settingsInstructions}
             onChange={setSettingsInstructions}
             multiline
             rows={4}
-            placeholder="Правила и стиль работы ИИ по этому блокноту…"
+            placeholder={tr(lang, 'Правила и стиль работы ИИ по этому блокноту…')}
           />
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>Использовать заметки и память</div>
-              <div style={{ fontSize: 12, color: 'var(--devx-muted)' }}>Подмешивать источники и шпаргалку в чаты блокнота</div>
+              <div style={{ fontSize: 13.5, fontWeight: 500 }}>{tr(lang, 'Использовать заметки и память')}</div>
+              <div style={{ fontSize: 12, color: 'var(--devx-muted)' }}>{tr(lang, 'Подмешивать источники и шпаргалку в чаты блокнота')}</div>
             </div>
             <AndroidSwitch checked={settingsUseNotes} onChange={setSettingsUseNotes} />
           </div>
-          <DevxField label="Дедлайн (YYYY-MM-DD)" value={settingsDeadline} onChange={setSettingsDeadline} placeholder="2026-06-20" />
+          <DevxField label={tr(lang, 'Дедлайн (YYYY-MM-DD)')} value={settingsDeadline} onChange={setSettingsDeadline} placeholder="2026-06-20" />
           <div className="devx-field-label">
-            <span>Уровень рассуждений</span>
+            <span>{tr(lang, 'Уровень рассуждений')}</span>
             <div className="devx-nb-kind-row">
               {[
-                { id: '', label: 'Авто' },
-                { id: 'low', label: 'Быстро' },
-                { id: 'medium', label: 'Баланс' },
-                { id: 'high', label: 'Глубоко' },
+                { id: '', label: tr(lang, 'Авто') },
+                { id: 'low', label: tr(lang, 'Быстро') },
+                { id: 'medium', label: tr(lang, 'Баланс') },
+                { id: 'high', label: tr(lang, 'Глубоко') },
               ].map((opt) => (
                 <button
                   key={opt.id || 'auto'}
@@ -2142,22 +2145,19 @@ export function NotebooksView({
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <PillButton variant="ghost" onClick={() => setStudySettingsOpen(false)}>
-              Отмена
-            </PillButton>
+              {tr(lang, 'Отмена')} </PillButton>
             <PillButton variant="primary" onClick={() => void saveStudySettings()}>
-              Сохранить
-            </PillButton>
+              {tr(lang, 'Сохранить')} </PillButton>
           </div>
         </div>
       </AndroidModal>
 
-      <AndroidModal open={goalModalOpen} title="Цель обучения" onClose={() => setGoalModalOpen(false)} width={440}>
+      <AndroidModal open={goalModalOpen} title={tr(lang, 'Цель обучения')} onClose={() => setGoalModalOpen(false)} width={440}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <DevxField label="Цель" value={goalDraft} onChange={setGoalDraft} placeholder="Например: Разобрать 12 тем за 2 недели" autoFocus />
+          <DevxField label={tr(lang, 'Цель')} value={goalDraft} onChange={setGoalDraft} placeholder={tr(lang, 'Например: Разобрать 12 тем за 2 недели')} autoFocus />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <PillButton variant="ghost" onClick={() => setGoalModalOpen(false)}>
-              Отмена
-            </PillButton>
+              {tr(lang, 'Отмена')} </PillButton>
             <PillButton
               variant="primary"
               onClick={async () => {
@@ -2166,18 +2166,17 @@ export function NotebooksView({
                 setGoalModalOpen(false);
                 await reloadNotebook(activeNotebookId);
                 onRefreshList();
-                showToast('Цель обновлена');
+                showToast(tr(lang, 'Цель обновлена'));
               }}
             >
-              Сохранить
-            </PillButton>
+              {tr(lang, 'Сохранить')} </PillButton>
           </div>
         </div>
       </AndroidModal>
 
       <AndroidModal
         open={cheatsheetOpen}
-        title="Шпаргалка блокнота"
+        title={tr(lang, 'Шпаргалка блокнота')}
         onClose={() => setCheatsheetOpen(false)}
         width={680}
       >
@@ -2189,15 +2188,13 @@ export function NotebooksView({
                 className={`devx-chip-toggle ${!cheatsheetPreview ? 'active' : ''}`}
                 onClick={() => setCheatsheetPreview(false)}
               >
-                Редактор
-              </button>
+                {tr(lang, 'Редактор')} </button>
               <button
                 type="button"
                 className={`devx-chip-toggle ${cheatsheetPreview ? 'active' : ''}`}
                 onClick={() => setCheatsheetPreview(true)}
               >
-                Предпросмотр
-              </button>
+                {tr(lang, 'Предпросмотр')} </button>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <PillButton
@@ -2206,29 +2203,29 @@ export function NotebooksView({
                   setCheatsheetOpen(false);
                   onStartNotebookChat(
                     nb.id,
-                    'Собери или обнови шпаргалку блокнота по ключевым источникам и сохрани её с помощью cheatsheet_update.',
+                    tr(lang, 'Собери или обнови шпаргалку блокнота по ключевым источникам и сохрани её с помощью cheatsheet_update.'),
                   );
                 }}
               >
                 <IconSparkles size={14} />
-                <span>Обновить через ИИ</span>
+                <span>{tr(lang, 'Обновить через ИИ')}</span>
               </PillButton>
               <PillButton variant="primary" onClick={() => void saveCheatsheet()}>
                 <IconCheck size={14} />
-                <span>Сохранить</span>
+                <span>{tr(lang, 'Сохранить')}</span>
               </PillButton>
             </div>
           </div>
 
           {cheatsheetPreview ? (
             <div className="devx-cheatsheet-preview">
-              <MarkdownView text={cheatsheetDraft || '*Шпаргалка пока пуста. Переключитесь в Редактор или нажмите «Обновить через ИИ».*'} />
+              <MarkdownView text={cheatsheetDraft || tr(lang, '*Шпаргалка пока пуста. Переключитесь в Редактор или нажмите «Обновить через ИИ».*')} />
             </div>
           ) : (
             <textarea
               className="devx-input devx-cheatsheet-area"
               rows={14}
-              placeholder="Ключевые формулы, определения, команды и правила в Markdown…"
+              placeholder={tr(lang, 'Ключевые формулы, определения, команды и правила в Markdown…')}
               value={cheatsheetDraft}
               onChange={(e) => setCheatsheetDraft(e.target.value)}
             />
@@ -2238,33 +2235,36 @@ export function NotebooksView({
 
       <AndroidModal
         open={mistakesOpen}
-        title="Журнал ошибок и слабые места"
+        title={tr(lang, 'Журнал ошибок и слабые места')}
         onClose={() => setMistakesOpen(false)}
         width={560}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {nb.lastExam && (
             <div className="devx-nb-exam-summary">
-              Последний экзамен ({nb.lastExam.title || 'Проверка'}):{' '}
+              {tr(
+                lang,
+                'Последний экзамен ({0}): ',
+                nb.lastExam.title || tr(lang, 'Проверка'),
+              )}
               <b>{Math.round((nb.lastExam.correct / Math.max(1, nb.lastExam.total)) * 100)}%</b> ({nb.lastExam.correct}/{nb.lastExam.total})
             </div>
           )}
           {lapsedCards.length === 0 && weakConcepts.length === 0 ? (
             <div className="devx-projects-empty">
-              Ошибок и слабых понятий пока не зафиксировано. Пройдите квиз, экзамен или отметьте сложные понятия на карте.
-            </div>
+              {tr(lang, 'Ошибок и слабых понятий пока не зафиксировано. Пройдите квиз, экзамен или отметьте сложные понятия на карте.')} </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflow: 'auto' }}>
               {lapsedCards.map((c) => (
                 <div key={c.id} className="devx-nb-mistake-row">
                   <div className="devx-nb-mistake-q">{c.front}</div>
-                  <div className="devx-nb-mistake-a">Повторов: {c.srs?.reps ?? 0} • Ошибок: {c.srs?.lapses ?? 0}</div>
-                  <div className="devx-nb-mistake-ok">Ответ: {c.back}</div>
+                  <div className="devx-nb-mistake-a">{tr(lang, 'Повторов: {0} • Ошибок: {1}', c.srs?.reps ?? 0, c.srs?.lapses ?? 0)}</div>
+                  <div className="devx-nb-mistake-ok">{tr(lang, 'Ответ: {0}', c.back)}</div>
                 </div>
               ))}
               {weakConcepts.map((c) => (
                 <div key={c.id} className="devx-nb-mistake-row">
-                  <div className="devx-nb-mistake-q">Слабое понятие: {c.name}</div>
+                  <div className="devx-nb-mistake-q">{tr(lang, 'Слабое понятие: {0}', c.name)}</div>
                   {c.note && <div className="devx-nb-mistake-a">{c.note}</div>}
                 </div>
               ))}
@@ -2277,12 +2277,12 @@ export function NotebooksView({
                 setMistakesOpen(false);
                 onStartNotebookChat(
                   nb.id,
-                  'Разбери подробно мои допущенные ошибки и слабые понятия из журнала, объясни почему так, и задай 3 контрольных вопроса.',
+                  tr(lang, 'Разбери подробно мои допущенные ошибки и слабые понятия из журнала, объясни почему так, и задай 3 контрольных вопроса.'),
                 );
               }}
             >
               <IconSparkles size={14} />
-              <span>Разобрать ошибки с ИИ</span>
+              <span>{tr(lang, 'Разобрать ошибки с ИИ')}</span>
             </PillButton>
           </div>
         </div>
@@ -2290,26 +2290,24 @@ export function NotebooksView({
 
       <AndroidModal
         open={importCardsOpen}
-        title="Импорт флеш-карточек"
+        title={tr(lang, 'Импорт флеш-карточек')}
         onClose={() => setImportCardsOpen(false)}
         width={520}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <DevxField
-            label="Вставьте строки формата «Вопрос [TAB или ; или |] Ответ»"
+            label={tr(lang, 'Вставьте строки формата «Вопрос [TAB или ; или |] Ответ»')}
             value={importCardsText}
             onChange={setImportCardsText}
             multiline
             rows={8}
-            placeholder={'Термин 1\tОпределение 1\nВопрос 2; Ответ 2'}
+            placeholder={tr(lang, 'Термин 1\tОпределение 1\nВопрос 2; Ответ 2')}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <PillButton variant="ghost" onClick={() => setImportCardsOpen(false)}>
-              Отмена
-            </PillButton>
+              {tr(lang, 'Отмена')} </PillButton>
             <PillButton variant="primary" disabled={!importCardsText.trim()} onClick={() => void importCardsBulk()}>
-              Импортировать
-            </PillButton>
+              {tr(lang, 'Импортировать')} </PillButton>
           </div>
         </div>
       </AndroidModal>

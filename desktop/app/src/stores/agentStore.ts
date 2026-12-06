@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { trStatic } from '../i18n';
 import type { SessionListItem } from '../api/coreClient';
 
 export interface SessionState {
@@ -239,7 +240,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         });
         break;
       case 'queued':
-        items.push({ k: 'note', text: `В очереди (#${ev.n ?? 1}): ${String(ev.text ?? '')}` });
+        items.push({ k: 'note', text: trStatic('В очереди (#{0}): {1}', ev.n ?? 1, String(ev.text ?? '')) });
         break;
       case 'queued_taken':
         items.push({ k: 'user', text: String(ev.text ?? '') });
@@ -317,10 +318,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       case 'compact':
         flushTextAndReasoning();
-        items.push({ k: 'compact', text: String(ev.summary ?? ev.text ?? 'Контекст сжат') });
+        items.push({ k: 'compact', text: String(ev.summary ?? ev.text ?? trStatic('Контекст сжат')) });
         break;
       case 'undone':
-        items.push({ k: 'system', text: 'Выполнен откат последнего шага (/undo).' });
+        items.push({ k: 'system', text: trStatic('Выполнен откат последнего шага (/undo).') });
         break;
       case 'reset':
         items.length = 0;
@@ -340,7 +341,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         items.push({ k: 'system', text: String(ev.text ?? '') });
         break;
       case 'error':
-        items.push({ k: 'error', text: String(ev.text ?? 'Ошибка'), fatal: !!ev.fatal });
+        items.push({ k: 'error', text: String(ev.text ?? trStatic('Ошибка')), fatal: !!ev.fatal });
         break;
       case 'turn_end':
         flushTextAndReasoning();
@@ -349,7 +350,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       case 'gone':
         if (sessionState) sessionState = { ...sessionState, running: false };
-        errorBanner = 'Сессия была закрыта на сервере.';
+        errorBanner = trStatic('Сессия была закрыта на сервере.');
         break;
       default:
         break;

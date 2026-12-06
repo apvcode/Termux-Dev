@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { IconAlertTriangle, IconCheck, IconFileCode, IconHelp, IconListCheck, IconX } from '@tabler/icons-react';
 import type { AskEvent, PermEvent, PlanEvent } from '../../stores/agentStore';
+import { tr, useAppLang } from '../../i18n';
 
 export function PermCard({
   perm,
@@ -9,6 +10,7 @@ export function PermCard({
   perm: PermEvent;
   onAnswer: (id: string, answer: 'allow' | 'session' | 'always' | 'deny') => void;
 }) {
+  const lang = useAppLang();
   const [secsLeft, setSecsLeft] = useState<number | null>(() =>
     perm.deadline ? Math.max(0, Math.ceil((perm.deadline - Date.now()) / 1000)) : null,
   );
@@ -31,7 +33,7 @@ export function PermCard({
           <IconAlertTriangle size={17} style={{ color: perm.danger ? 'var(--devx-danger)' : 'var(--devx-warning)' }} />
           <span>{perm.title}</span>
         </span>
-        {secsLeft !== null && <span className="devx-badge">{secsLeft} с</span>}
+        {secsLeft !== null && <span className="devx-badge">{tr(lang, '{0} с', secsLeft)}</span>}
       </div>
 
       {perm.lines.length > 0 && <pre className="devx-tool-pre">{perm.lines.join('\n')}</pre>}
@@ -47,22 +49,18 @@ export function PermCard({
       <div className="devx-action-buttons">
         <button type="button" className="devx-btn primary" onClick={() => onAnswer(perm.id, 'allow')}>
           <IconCheck size={15} />
-          Разрешить
-        </button>
+          {tr(lang, 'Разрешить')} </button>
         {perm.offer?.session && (
           <button type="button" className="devx-btn" onClick={() => onAnswer(perm.id, 'session')}>
-            На сессию
-          </button>
+            {tr(lang, 'На сессию')} </button>
         )}
         {perm.offer?.always && (
           <button type="button" className="devx-btn" onClick={() => onAnswer(perm.id, 'always')}>
-            Всегда
-          </button>
+            {tr(lang, 'Всегда')} </button>
         )}
         <button type="button" className="devx-btn danger" onClick={() => onAnswer(perm.id, 'deny')}>
           <IconX size={15} />
-          Отклонить
-        </button>
+          {tr(lang, 'Отклонить')} </button>
       </div>
     </div>
   );
@@ -75,12 +73,13 @@ export function PlanCard({
   plan: PlanEvent;
   onDecide: (id: string, choice: 'go' | 'compact' | 'edit') => void;
 }) {
+  const lang = useAppLang();
   return (
     <div className="devx-action-card plan">
       <div className="devx-action-head">
         <span className="devx-action-title">
           <IconListCheck size={17} style={{ color: 'var(--devx-accent)' }} />
-          <span>План готов к утверждению</span>
+          <span>{tr(lang, 'План готов к утверждению')}</span>
         </span>
       </div>
 
@@ -88,7 +87,7 @@ export function PlanCard({
 
       {plan.files.length > 0 && (
         <div className="devx-plan-section">
-          <div className="devx-tool-label">Файлы</div>
+          <div className="devx-tool-label">{tr(lang, 'Файлы')}</div>
           <div className="devx-plan-files">
             {plan.files.map((f, i) => (
               <span key={i} className="devx-file-chip">
@@ -102,7 +101,7 @@ export function PlanCard({
 
       {plan.steps.length > 0 && (
         <div className="devx-plan-section">
-          <div className="devx-tool-label">Шаги</div>
+          <div className="devx-tool-label">{tr(lang, 'Шаги')}</div>
           <ol className="devx-plan-steps">
             {plan.steps.map((s, i) => (
               <li key={i}>{s}</li>
@@ -113,14 +112,11 @@ export function PlanCard({
 
       <div className="devx-action-buttons">
         <button type="button" className="devx-btn primary" onClick={() => onDecide(plan.id, 'go')}>
-          Выполнить
-        </button>
+          {tr(lang, 'Выполнить')} </button>
         <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'compact')}>
-          Сжать и выполнить
-        </button>
+          {tr(lang, 'Сжать и выполнить')} </button>
         <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'edit')}>
-          Править
-        </button>
+          {tr(lang, 'Править')} </button>
       </div>
     </div>
   );
@@ -133,6 +129,7 @@ export function AskCard({
   ask: AskEvent;
   onAnswer: (id: string, answers: Array<string | null>) => void;
 }) {
+  const lang = useAppLang();
   const [answers, setAnswers] = useState<Array<string>>(() => ask.questions.map(() => ''));
 
   useEffect(() => {
@@ -148,7 +145,7 @@ export function AskCard({
       <div className="devx-action-head">
         <span className="devx-action-title">
           <IconHelp size={17} style={{ color: 'var(--devx-accent)' }} />
-          <span>Вопросы агента</span>
+          <span>{tr(lang, 'Вопросы агента')}</span>
         </span>
       </div>
 
@@ -174,7 +171,7 @@ export function AskCard({
               <input
                 type="text"
                 className="devx-input"
-                placeholder="Свой ответ (необязательно)…"
+                placeholder={tr(lang, 'Свой ответ (необязательно)…')}
                 value={answers[idx] ?? ''}
                 onChange={(e) => setAt(idx, e.target.value)}
               />
@@ -189,15 +186,13 @@ export function AskCard({
           className="devx-btn primary"
           onClick={() => onAnswer(ask.id, answers.map((a) => (a.trim() ? a.trim() : null)))}
         >
-          Отправить ответы
-        </button>
+          {tr(lang, 'Отправить ответы')} </button>
         <button
           type="button"
           className="devx-btn"
           onClick={() => onAnswer(ask.id, ask.questions.map(() => null))}
         >
-          Пропустить
-        </button>
+          {tr(lang, 'Пропустить')} </button>
       </div>
     </div>
   );

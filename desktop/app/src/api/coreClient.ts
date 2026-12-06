@@ -1,3 +1,5 @@
+import { trStatic } from '../i18n';
+
 export interface CoreConnectionInfo {
   wsUrl: string;
   token: string;
@@ -58,7 +60,7 @@ export class DesktopCoreClient {
     }
     this.closedByUser = false;
     if (!isTauriRuntime()) {
-      this.onStateChange('detached', 'Запущено вне оболочки Tauri');
+      this.onStateChange('detached', trStatic('Запущено вне оболочки Tauri'));
       return;
     }
 
@@ -92,7 +94,7 @@ export class DesktopCoreClient {
         if (settled) return;
         settled = true;
         try { ws.close(); } catch {}
-        reject(new Error('Таймаут подключения к devx serve'));
+        reject(new Error(trStatic('Таймаут подключения к devx serve')));
       }, 5000);
 
       ws.addEventListener('open', () => {
@@ -107,7 +109,7 @@ export class DesktopCoreClient {
           settled = true;
           if (!msg.ok) {
             try { ws.close(); } catch {}
-            return reject(new Error(msg.err || 'Ошибка авторизации hello'));
+            return reject(new Error(msg.err || trStatic('Ошибка авторизации hello')));
           }
           resolve();
         };
@@ -141,15 +143,15 @@ export class DesktopCoreClient {
       ws.addEventListener('close', () => {
         for (const w of this.waiting.values()) {
           window.clearTimeout(w.timer);
-          w.reject(new Error('Соединение с ядром закрыто'));
+          w.reject(new Error(trStatic('Соединение с ядром закрыто')));
         }
         this.waiting.clear();
         if (!settled) {
           settled = true;
           window.clearTimeout(timer);
-          reject(new Error('Не удалось открыть WebSocket к devx serve'));
+          reject(new Error(trStatic('Не удалось открыть WebSocket к devx serve')));
         } else {
-          this.onStateChange('error', 'Соединение с devx serve прервано');
+          this.onStateChange('error', trStatic('Соединение с devx serve прервано'));
           this.scheduleReconnect();
         }
       });
@@ -158,13 +160,14 @@ export class DesktopCoreClient {
 
   call<T = any>(m: string, p: any = {}, timeoutMs = 15000): Promise<T> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error('Нет подключения к ядру'));
+      return Promise.reject(new Error(trStatic('Нет подключения к ядру')));
     }
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
+      const msg = trStatic('{0}: превышено время ожидания', m);
       const timer = window.setTimeout(() => {
         this.waiting.delete(id);
-        reject(new Error(`${m}: превышено время ожидания`));
+        reject(new Error(msg));
       }, timeoutMs);
       this.waiting.set(id, { resolve, reject, timer });
       this.ws!.send(JSON.stringify({ k: 'req', id, m, p }));

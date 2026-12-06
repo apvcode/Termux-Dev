@@ -4,6 +4,7 @@ import { DesktopCoreClient } from '../../api/coreClient';
 import { NotebookKind, NotebookRecord } from '../../stores/notebookStore';
 import { SPACE_COLORS, SPACE_ICONS, SpaceGlyph, hexToTint } from '../../components/SpaceLook';
 import { AndroidModal, DevxField, PillButton } from '../settings/SettingsPrimitives';
+import { tr, useAppLang } from '../../i18n';
 
 interface NotebookModalProps {
   client: DesktopCoreClient;
@@ -20,6 +21,7 @@ export function NotebookModal({
   onSaved,
   onDeleted,
 }: NotebookModalProps) {
+  const lang = useAppLang();
   const [kind, setKind] = useState<NotebookKind>(notebook?.kind ?? 'study');
   const [name, setName] = useState(notebook?.name ?? '');
   const [description, setDescription] = useState(notebook?.description ?? '');
@@ -34,7 +36,7 @@ export function NotebookModal({
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
-      setErr('Укажите название блокнота');
+      setErr(tr(lang, 'Укажите название блокнота'));
       return;
     }
     setBusy(true);
@@ -64,7 +66,7 @@ export function NotebookModal({
       }
       onClose();
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось сохранить блокнот');
+      setErr(error?.message || tr(lang, 'Не удалось сохранить блокнот'));
     } finally {
       setBusy(false);
     }
@@ -78,7 +80,7 @@ export function NotebookModal({
       onDeleted?.(notebook.id);
       onClose();
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось удалить блокнот');
+      setErr(error?.message || tr(lang, 'Не удалось удалить блокнот'));
       setBusy(false);
     }
   };
@@ -86,7 +88,7 @@ export function NotebookModal({
   return (
     <AndroidModal
       open
-      title={notebook ? 'Оформление и описание' : 'Новый блокнот'}
+      title={notebook ? tr(lang, 'Оформление и описание') : tr(lang, 'Новый блокнот')}
       onClose={onClose}
       width={540}
     >
@@ -97,10 +99,10 @@ export function NotebookModal({
           </span>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--devx-text)' }}>
-              {name.trim() || 'Новый блокнот'}
+              {name.trim() || tr(lang, 'Новый блокнот')}
             </div>
             <div style={{ fontSize: 12, color: 'var(--devx-muted)' }}>
-              {kind === 'study' ? 'Учёба и подготовка' : 'Идеи и исследования'}
+              {kind === 'study' ? tr(lang, 'Учёба и подготовка') : tr(lang, 'Идеи и исследования')}
             </div>
           </div>
           <div className="devx-nb-kind-row">
@@ -113,7 +115,7 @@ export function NotebookModal({
               }}
             >
               <IconBook size={14} />
-              <span>Учёба</span>
+              <span>{tr(lang, 'Учёба')}</span>
             </button>
             <button
               type="button"
@@ -124,44 +126,44 @@ export function NotebookModal({
               }}
             >
               <IconBulb size={14} />
-              <span>Идеи</span>
+              <span>{tr(lang, 'Идеи')}</span>
             </button>
           </div>
         </div>
 
         <DevxField
-          label="Название"
+          label={tr(lang, 'Название')}
           value={name}
           onChange={setName}
-          placeholder="Например: Алгоритмы, Английский C1, Стартап-идеи…"
+          placeholder={tr(lang, 'Например: Алгоритмы, Английский C1, Стартап-идеи…')}
           autoFocus
         />
 
         <DevxField
-          label="Цель"
+          label={tr(lang, 'Цель')}
           value={goal}
           onChange={setGoal}
-          placeholder="Например: Сдать экзамен в июне / Собрать заметки по теме"
+          placeholder={tr(lang, 'Например: Сдать экзамен в июне / Собрать заметки по теме')}
         />
 
         <DevxField
-          label="Описание"
+          label={tr(lang, 'Описание')}
           value={description}
           onChange={setDescription}
-          placeholder="Кратко о содержании (необязательно)"
+          placeholder={tr(lang, 'Кратко о содержании (необязательно)')}
         />
 
         <DevxField
-          label="Системные инструкции ИИ"
+          label={tr(lang, 'Системные инструкции ИИ')}
           value={instructions}
           onChange={setInstructions}
           multiline
           rows={3}
-          placeholder="Как ИИ должен объяснять материал и отвечать на вопросы по этому блокноту…"
+          placeholder={tr(lang, 'Как ИИ должен объяснять материал и отвечать на вопросы по этому блокноту…')}
         />
 
         <div className="devx-field-label">
-          <span>Цвет</span>
+          <span>{tr(lang, 'Цвет')}</span>
           <div className="devx-color-row">
             {SPACE_COLORS.map((c) => (
               <button
@@ -178,7 +180,7 @@ export function NotebookModal({
         </div>
 
         <div className="devx-field-label">
-          <span>Иконка</span>
+          <span>{tr(lang, 'Иконка')}</span>
           <div className="devx-icon-picker-grid">
             {SPACE_ICONS.map((entry) => {
               const Icon = entry.Icon;
@@ -187,7 +189,7 @@ export function NotebookModal({
                 <button
                   key={entry.id}
                   type="button"
-                  title={entry.label}
+                  title={tr(lang, entry.label)}
                   className={`devx-icon-pick-btn ${active ? 'active' : ''}`}
                   style={
                     active
@@ -209,7 +211,7 @@ export function NotebookModal({
           {notebook && onDeleted ? (
             <PillButton variant="danger" disabled={busy} onClick={() => void remove()}>
               <IconTrash size={14} />
-              <span>Удалить</span>
+              <span>{tr(lang, 'Удалить')}</span>
             </PillButton>
           ) : (
             <span />
@@ -217,10 +219,9 @@ export function NotebookModal({
 
           <div className="devx-modal-foot-right">
             <PillButton variant="ghost" onClick={onClose}>
-              Отмена
-            </PillButton>
+              {tr(lang, 'Отмена')} </PillButton>
             <PillButton type="submit" variant="primary" disabled={busy}>
-              <span>{notebook ? 'Сохранить' : 'Создать'}</span>
+              <span>{notebook ? tr(lang, 'Сохранить') : tr(lang, 'Создать')}</span>
             </PillButton>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { IconArrowBackUp, IconArrowsMinimize, IconBolt } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { tr, useAppLang } from '../../i18n';
 import { useAgentStore } from '../../stores/agentStore';
 
 export function ModelEffortBar({
@@ -10,6 +11,7 @@ export function ModelEffortBar({
   client: DesktopCoreClient;
   onNotify: (msg: string) => void;
 }) {
+  const lang = useAppLang();
   const sessionState = useAgentStore((s) => s.sessionState);
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
@@ -33,7 +35,7 @@ export function ModelEffortBar({
         extra: false,
       });
     } catch (err: any) {
-      onNotify(err?.message ?? 'Не удалось сменить режим');
+      onNotify(err?.message ?? tr(lang, 'Не удалось сменить режим'));
     }
   };
 
@@ -43,7 +45,7 @@ export function ModelEffortBar({
       const res = await client.call<{ models: any[] }>('models.list', providerId ? { provider: providerId } : {});
       setModels(res.models ?? []);
     } catch (err: any) {
-      onNotify(err?.message ?? 'Не удалось загрузить список моделей');
+      onNotify(err?.message ?? tr(lang, 'Не удалось загрузить список моделей'));
     } finally {
       setBusyModels(false);
     }
@@ -62,7 +64,7 @@ export function ModelEffortBar({
         model,
       });
     } catch (err: any) {
-      onNotify(err?.message ?? 'Не удалось сменить модель');
+      onNotify(err?.message ?? tr(lang, 'Не удалось сменить модель'));
     }
   };
 
@@ -73,7 +75,7 @@ export function ModelEffortBar({
         level: level === 'auto' ? null : level,
       });
     } catch (err: any) {
-      onNotify(err?.message ?? 'Не удалось изменить глубину рассуждения');
+      onNotify(err?.message ?? tr(lang, 'Не удалось изменить глубину рассуждения'));
     }
   };
 
@@ -81,7 +83,7 @@ export function ModelEffortBar({
     try {
       await client.call('session.compact', { s: sessionState.id }, 180_000);
     } catch (err: any) {
-      onNotify(err?.message ?? 'Ошибка /compact');
+      onNotify(err?.message ?? tr(lang, 'Ошибка /compact'));
     }
   };
 
@@ -89,7 +91,7 @@ export function ModelEffortBar({
     try {
       await client.call('session.undo', { s: sessionState.id });
     } catch (err: any) {
-      onNotify(err?.message ?? 'Нечего откатывать (/undo)');
+      onNotify(err?.message ?? tr(lang, 'Нечего откатывать (/undo)'));
     }
   };
 
@@ -100,7 +102,7 @@ export function ModelEffortBar({
   return (
     <div className="devx-control-bar">
       <div className="devx-control-group">
-        <div className="devx-seg" role="group" aria-label="Режим агента">
+        <div className="devx-seg" role="group" aria-label={tr(lang, 'Режим агента')}>
           <button
             type="button"
             className={`devx-seg-btn ${activeMode === 'agent' ? 'active' : ''}`}
@@ -127,7 +129,7 @@ export function ModelEffortBar({
 
         {providers.length > 0 && (
           <select
-            aria-label="Провайдер"
+            aria-label={tr(lang, 'Провайдер')}
             className="devx-compact-select"
             value={sessionState.provider || ''}
             onChange={(e) => void changeProvider(e.target.value)}
@@ -141,7 +143,7 @@ export function ModelEffortBar({
         )}
 
         <select
-          aria-label="Модель"
+          aria-label={tr(lang, 'Модель')}
           className="devx-compact-select"
           value={sessionState.model}
           onFocus={() => {
@@ -158,7 +160,7 @@ export function ModelEffortBar({
 
         {sessionState.effort?.supported && (
           <select
-            aria-label="Рассуждение"
+            aria-label={tr(lang, 'Рассуждение')}
             className="devx-compact-select"
             value={sessionState.effort.level ?? 'auto'}
             onChange={(e) => void changeEffort(e.target.value)}
@@ -174,8 +176,8 @@ export function ModelEffortBar({
       </div>
 
       <div className="devx-control-group">
-        <span className="devx-metric" title={`${sessionState.ctx?.used ?? 0} / ${sessionState.ctx?.limit ?? 0} токенов`}>
-          контекст {ctxPct}%
+        <span className="devx-metric" title={tr(lang, '{0} / {1} токенов', sessionState.ctx?.used ?? 0, sessionState.ctx?.limit ?? 0)}>
+          {tr(lang, 'контекст {0}%', ctxPct)}
         </span>
         <span className="devx-metric">
           {sessionState.costEstimated ? '~' : ''}${Number(sessionState.cost ?? 0).toFixed(4)}
@@ -185,7 +187,7 @@ export function ModelEffortBar({
           className="devx-mini-btn"
           disabled={sessionState.running}
           onClick={() => void doCompact()}
-          title="Сжать контекст (/compact)"
+          title={tr(lang, 'Сжать контекст (/compact)')}
         >
           <IconArrowsMinimize size={14} />
           /compact
@@ -195,7 +197,7 @@ export function ModelEffortBar({
           className="devx-mini-btn"
           disabled={sessionState.running}
           onClick={() => void doUndo()}
-          title="Откатить последнее изменение (/undo)"
+          title={tr(lang, 'Откатить последнее изменение (/undo)')}
         >
           <IconArrowBackUp size={14} />
           /undo

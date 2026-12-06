@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { IconChevronRight, IconPlus, IconServer, IconTrash } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { tr, useAppLang } from '../../i18n';
 import {
   AndroidModal,
   AndroidSwitch,
@@ -84,6 +85,7 @@ export function CapabilitiesSection({
   onError: (msg: string | null) => void;
   onNotice: (msg: string | null) => void;
 }) {
+  const lang = useAppLang();
   const [workTools, setWorkTools] = useState(() => readPrefBool('devx.cap.workTools', true));
   const [terminal, setTerminal] = useState(() => readPrefBool('devx.cap.terminal', true));
   const [shopTools, setShopTools] = useState(() => readPrefBool('devx.cap.shopTools', true));
@@ -148,9 +150,9 @@ export function CapabilitiesSection({
       setMcpArgs('');
       setMcpUrl('');
       await onMcpReload();
-      onNotice('MCP-сервер добавлен.');
+      onNotice(tr(lang, 'MCP-сервер добавлен.'));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось добавить MCP-сервер');
+      onError(err?.message ?? tr(lang, 'Не удалось добавить MCP-сервер'));
     }
   };
 
@@ -159,9 +161,9 @@ export function CapabilitiesSection({
     try {
       await client.call('mcp.remove', { name });
       await onMcpReload();
-      onNotice(`MCP-сервер «${name}» удалён.`);
+      onNotice(tr(lang, 'MCP-сервер «{0}» удалён.', name));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось удалить MCP-сервер');
+      onError(err?.message ?? tr(lang, 'Не удалось удалить MCP-сервер'));
     }
   };
 
@@ -170,7 +172,7 @@ export function CapabilitiesSection({
 
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
-      <h2 className="devx-settings-page-title">Возможности и MCP</h2>
+      <h2 className="devx-settings-page-title">{tr(lang, 'Возможности и MCP')}</h2>
 
       <div className="devx-android-group">
         {/* 1. Поиск в интернете */}
@@ -187,12 +189,11 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Поиск в интернете</div>
+            <div className="devx-android-row-title">{tr(lang, 'Поиск в интернете')}</div>
             <div className="devx-session-meta">
-              Позволяет ассистенту искать информацию и открывать сайты, когда это нужно. По умолчанию включено.
-            </div>
+              {tr(lang, 'Позволяет ассистенту искать информацию и открывать сайты, когда это нужно. По умолчанию включено.')} </div>
           </div>
-          <AndroidSwitch checked={webSearchEnabled} onChange={onWebSearchChange} label="Поиск в интернете" />
+          <AndroidSwitch checked={webSearchEnabled} onChange={onWebSearchChange} label={tr(lang, 'Поиск в интернете')} />
         </div>
 
         <div className="devx-android-divider" />
@@ -209,10 +210,9 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Файлы и архивы</div>
+            <div className="devx-android-row-title">{tr(lang, 'Файлы и архивы')}</div>
             <div className="devx-session-meta">
-              Позволяет ассистенту создавать файлы, распаковывать и собирать архивы, редактировать картинки. По умолчанию включено.
-            </div>
+              {tr(lang, 'Позволяет ассистенту создавать файлы, распаковывать и собирать архивы, редактировать картинки. По умолчанию включено.')} </div>
           </div>
           <AndroidSwitch
             checked={workTools}
@@ -220,7 +220,7 @@ export function CapabilitiesSection({
               setWorkTools(next);
               writePref('devx.cap.workTools', next ? '1' : '0');
             }}
-            label="Файлы и архивы"
+            label={tr(lang, 'Файлы и архивы')}
           />
         </div>
 
@@ -238,10 +238,9 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Терминал и Python</div>
+            <div className="devx-android-row-title">{tr(lang, 'Терминал и Python')}</div>
             <div className="devx-session-meta">
-              Позволяет ассистенту запускать команды оболочки и код на Python внутри приложения, в своей папке. Это много возможностей: выключите, если не доверяете тому, что он читает. По умолчанию включено.
-            </div>
+              {tr(lang, 'Позволяет ассистенту запускать команды оболочки и код на Python внутри приложения, в своей папке. Это много возможностей: выключите, если не доверяете тому, что он читает. По умолчанию включено.')} </div>
           </div>
           <AndroidSwitch
             checked={terminal}
@@ -249,7 +248,7 @@ export function CapabilitiesSection({
               setTerminal(next);
               writePref('devx.cap.terminal', next ? '1' : '0');
             }}
-            label="Терминал и Python"
+            label={tr(lang, 'Терминал и Python')}
           />
         </div>
 
@@ -267,10 +266,9 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Покупки</div>
+            <div className="devx-android-row-title">{tr(lang, 'Покупки')}</div>
             <div className="devx-session-meta">
-              Позволяет ассистенту смотреть интернет-магазины: Wildberries, Ozon, Яндекс Маркет, Avito, AliExpress, Amazon, eBay и Facebook Marketplace. Он ищет товар, читает описание и отзывы и сравнивает цены. Вход в аккаунты не нужен. Если магазин показывает проверку на человека, ассистент пробует другой путь и говорит, какой магазин не ответил. По умолчанию включено.
-            </div>
+              {tr(lang, 'Позволяет ассистенту смотреть интернет-магазины: Wildberries, Ozon, Яндекс Маркет, Avito, AliExpress, Amazon, eBay и Facebook Marketplace. Он ищет товар, читает описание и отзывы и сравнивает цены. Вход в аккаунты не нужен. Если магазин показывает проверку на человека, ассистент пробует другой путь и говорит, какой магазин не ответил. По умолчанию включено.')} </div>
           </div>
           <AndroidSwitch
             checked={shopTools}
@@ -278,7 +276,7 @@ export function CapabilitiesSection({
               setShopTools(next);
               writePref('devx.cap.shopTools', next ? '1' : '0');
             }}
-            label="Покупки"
+            label={tr(lang, 'Покупки')}
           />
         </div>
 
@@ -292,15 +290,14 @@ export function CapabilitiesSection({
           onClick={() => onThinkingGlowChange(!thinkingGlow)}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Свечение при размышлении</div>
+            <div className="devx-android-row-title">{tr(lang, 'Свечение при размышлении')}</div>
             <div className="devx-session-meta">
-              Мягкий цветной свет сверху чата, пока ждёте ответ. По умолчанию выключено.
-            </div>
+              {tr(lang, 'Мягкий цветной свет сверху чата, пока ждёте ответ. По умолчанию выключено.')} </div>
           </div>
           <AndroidSwitch
             checked={thinkingGlow}
             onChange={onThinkingGlowChange}
-            label="Свечение при размышлении"
+            label={tr(lang, 'Свечение при размышлении')}
           />
         </div>
 
@@ -318,10 +315,9 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Карты 2ГИС</div>
+            <div className="devx-android-row-title">{tr(lang, 'Карты 2ГИС')}</div>
             <div className="devx-session-meta">
-              Необязательно, для детальности. Места и маршруты работают без ключей на бесплатной карте OpenStreetMap; ключ 2ГИС добавляет рейтинги, часы работы и общественный транспорт в России и странах СНГ.
-            </div>
+              {tr(lang, 'Необязательно, для детальности. Места и маршруты работают без ключей на бесплатной карте OpenStreetMap; ключ 2ГИС добавляет рейтинги, часы работы и общественный транспорт в России и странах СНГ.')} </div>
           </div>
           <AndroidSwitch
             checked={twoGis}
@@ -329,7 +325,7 @@ export function CapabilitiesSection({
               setTwoGis(next);
               writePref('devx.cap.twoGis', next ? '1' : '0');
             }}
-            label="Карты 2ГИС"
+            label={tr(lang, 'Карты 2ГИС')}
           />
         </div>
 
@@ -344,9 +340,9 @@ export function CapabilitiesSection({
             setTwoGisModalOpen(true);
           }}
         >
-          <span className="devx-android-row-title">Ключ 2ГИС</span>
+          <span className="devx-android-row-title">{tr(lang, 'Ключ 2ГИС')}</span>
           <span className="devx-android-row-right">
-            <span className="devx-android-row-val">{twoGisKey ? 'Задан' : 'Не задан'}</span>
+            <span className="devx-android-row-val">{twoGisKey ? tr(lang, 'Задан') : tr(lang, 'Не задан')}</span>
             <IconChevronRight size={19} stroke={1.8} />
           </span>
         </button>
@@ -360,10 +356,9 @@ export function CapabilitiesSection({
           onClick={() => setServiceChoiceOpen(true)}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Поисковый сервис</div>
+            <div className="devx-android-row-title">{tr(lang, 'Поисковый сервис')}</div>
             <div className="devx-session-meta">
-              Кто отвечает на веб-поиск ассистента. Без ключа он сам читает страницы поиска.
-            </div>
+              {tr(lang, 'Кто отвечает на веб-поиск ассистента. Без ключа он сам читает страницы поиска.')} </div>
           </div>
           <span className="devx-android-row-right">
             <span className="devx-android-row-val">{activeService.short}</span>
@@ -387,15 +382,14 @@ export function CapabilitiesSection({
                   className="devx-android-row-title"
                   style={!customSearchUrl.trim() ? { color: 'var(--devx-warning)' } : undefined}
                 >
-                  Адрес и ключ
-                </div>
+                  {tr(lang, 'Адрес и ключ')} </div>
                 <div className="devx-session-meta">
-                  {customSearchUrl.trim() || 'Адрес пока не указан.'}
+                  {customSearchUrl.trim() || tr(lang, 'Адрес пока не указан.')}
                 </div>
               </div>
               <span className="devx-android-row-right">
                 <span className="devx-android-row-val">
-                  {customSearchUrl.trim() ? 'Сменить' : 'Указать адрес'}
+                  {customSearchUrl.trim() ? tr(lang, 'Сменить') : tr(lang, 'Указать адрес')}
                 </span>
                 <IconChevronRight size={19} stroke={1.8} />
               </span>
@@ -419,18 +413,18 @@ export function CapabilitiesSection({
                   className="devx-android-row-title"
                   style={activeService.needsKey && !activeKey ? { color: 'var(--devx-warning)' } : undefined}
                 >
-                  {activeService.needsKey ? 'Ключ поиска' : 'Ключ (необязательно)'}
+                  {activeService.needsKey ? tr(lang, 'Ключ поиска') : tr(lang, 'Ключ (необязательно)')}
                 </div>
                 <div className="devx-session-meta">
                   {activeKey
-                    ? 'Сохранён. Нажмите, чтобы сменить или удалить.'
+                    ? tr(lang, 'Сохранён. Нажмите, чтобы сменить или удалить.')
                     : activeService.needsKey
-                      ? 'Ключа нет: работает бесплатный поиск.'
-                      : 'Ключ этому сервису не нужен.'}
+                      ? tr(lang, 'Ключа нет: работает бесплатный поиск.')
+                      : tr(lang, 'Ключ этому сервису не нужен.')}
                 </div>
               </div>
               <span className="devx-android-row-right">
-                <span className="devx-android-row-val">{activeKey ? 'Сменить' : 'Добавить ключ'}</span>
+                <span className="devx-android-row-val">{activeKey ? tr(lang, 'Сменить') : tr(lang, 'Добавить ключ')}</span>
                 <IconChevronRight size={19} stroke={1.8} />
               </span>
             </button>
@@ -442,8 +436,8 @@ export function CapabilitiesSection({
         {/* 9. Фото в сообщении */}
         <div className="devx-android-static-row">
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">Фото в сообщении</div>
-            <div className="devx-session-meta">До 50. Перед отправкой фото уменьшаются.</div>
+            <div className="devx-android-row-title">{tr(lang, 'Фото в сообщении')}</div>
+            <div className="devx-session-meta">{tr(lang, 'До 50. Перед отправкой фото уменьшаются.')}</div>
           </div>
           <Stepper
             value={photosLimit}
@@ -458,11 +452,11 @@ export function CapabilitiesSection({
       </div>
 
       {/* MCP Servers */}
-      <div className="devx-android-sec-label">MCP-серверы</div>
+      <div className="devx-android-sec-label">{tr(lang, 'MCP-серверы')}</div>
       {mcpServers.length === 0 ? (
         <div className="devx-android-group">
           <div className="devx-android-static-row">
-            <span className="devx-session-meta">MCP-серверы не подключены.</span>
+            <span className="devx-session-meta">{tr(lang, 'MCP-серверы не подключены.')}</span>
           </div>
         </div>
       ) : (
@@ -486,7 +480,7 @@ export function CapabilitiesSection({
                   type="button"
                   className="devx-icon-btn danger"
                   onClick={() => void removeMcp(m.name)}
-                  title="Удалить"
+                  title={tr(lang, 'Удалить')}
                 >
                   <IconTrash size={17} stroke={1.8} />
                 </button>
@@ -496,7 +490,7 @@ export function CapabilitiesSection({
         </div>
       )}
 
-      <div className="devx-android-sec-label">Добавить MCP-сервер</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Добавить MCP-сервер')}</div>
       <div className="devx-android-group" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="devx-seg2">
           <div
@@ -508,8 +502,7 @@ export function CapabilitiesSection({
             className={`devx-seg3-btn${mcpMode === 'stdio' ? ' active' : ''}`}
             onClick={() => setMcpMode('stdio')}
           >
-            Команда (stdio)
-          </button>
+            {tr(lang, 'Команда (stdio)')} </button>
           <button
             type="button"
             className={`devx-seg3-btn${mcpMode === 'http' ? ' active' : ''}`}
@@ -520,15 +513,15 @@ export function CapabilitiesSection({
         </div>
 
         <DevxField
-          placeholder="Имя сервера (напр. github)"
+          placeholder={tr(lang, 'Имя сервера (напр. github)')}
           value={mcpName}
           onChange={setMcpName}
         />
 
         {mcpMode === 'stdio' ? (
           <div style={{ display: 'flex', gap: 10 }}>
-            <DevxField placeholder="Команда (напр. npx)" value={mcpCmd} onChange={setMcpCmd} />
-            <DevxField placeholder="Аргументы через пробел" value={mcpArgs} onChange={setMcpArgs} />
+            <DevxField placeholder={tr(lang, 'Команда (напр. npx)')} value={mcpCmd} onChange={setMcpCmd} />
+            <DevxField placeholder={tr(lang, 'Аргументы через пробел')} value={mcpArgs} onChange={setMcpArgs} />
           </div>
         ) : (
           <DevxField placeholder="https://example.com/mcp" value={mcpUrl} onChange={setMcpUrl} />
@@ -537,15 +530,15 @@ export function CapabilitiesSection({
         <div>
           <PillButton variant="primary" disabled={!connected || !mcpName.trim()} onClick={() => void addMcp()}>
             <IconPlus size={16} stroke={2} />
-            <span>Добавить</span>
+            <span>{tr(lang, 'Добавить')}</span>
           </PillButton>
         </div>
       </div>
 
       {/* 2GIS Key Modal */}
-      <AndroidModal open={twoGisModalOpen} title="Ключ 2ГИС" onClose={() => setTwoGisModalOpen(false)} width={420}>
+      <AndroidModal open={twoGisModalOpen} title={tr(lang, 'Ключ 2ГИС')} onClose={() => setTwoGisModalOpen(false)} width={420}>
         <DevxField
-          label="Ключ с dev.2gis.com (хватит бесплатного демо-ключа)"
+          label={tr(lang, 'Ключ с dev.2gis.com (хватит бесплатного демо-ключа)')}
           type="password"
           autoFocus
           value={twoGisDraft}
@@ -561,11 +554,10 @@ export function CapabilitiesSection({
               setTwoGisKey(v);
               writePref('devx.cap.twoGisKey', v);
               setTwoGisModalOpen(false);
-              onNotice('Ключ 2ГИС сохранён.');
+              onNotice(tr(lang, 'Ключ 2ГИС сохранён.'));
             }}
           >
-            Сохранить
-          </PillButton>
+            {tr(lang, 'Сохранить')} </PillButton>
           {twoGisKey && (
             <PillButton
               variant="outline"
@@ -574,11 +566,10 @@ export function CapabilitiesSection({
                 setTwoGisKey('');
                 writePref('devx.cap.twoGisKey', '');
                 setTwoGisModalOpen(false);
-                onNotice('Ключ 2ГИС удалён.');
+                onNotice(tr(lang, 'Ключ 2ГИС удалён.'));
               }}
             >
-              Удалить
-            </PillButton>
+              {tr(lang, 'Удалить')} </PillButton>
           )}
         </div>
       </AndroidModal>
@@ -586,9 +577,9 @@ export function CapabilitiesSection({
       {/* Search Service Picker Modal */}
       <ChoiceModal<SearchServiceId>
         open={serviceChoiceOpen}
-        title="Поисковый сервис"
+        title={tr(lang, 'Поисковый сервис')}
         selected={searchService}
-        options={SEARCH_SERVICES.map((s) => ({ id: s.id, label: s.label }))}
+        options={SEARCH_SERVICES.map((s) => ({ id: s.id, label: tr(lang, s.label) }))}
         onSelect={(next) => {
           setSearchService(next);
           writePref('devx.cap.searchService', next);
@@ -605,15 +596,14 @@ export function CapabilitiesSection({
       />
 
       {/* Custom Search URL Modal */}
-      <AndroidModal open={urlModalOpen} title="Адрес сервиса" onClose={() => setUrlModalOpen(false)} width={440}>
+      <AndroidModal open={urlModalOpen} title={tr(lang, 'Адрес сервиса')} onClose={() => setUrlModalOpen(false)} width={440}>
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          Адрес, на который уходит запрос: POST с {'{query, count}'} в JSON, ответ читается как у обычных поисковых сервисов.
+          {tr(lang, 'Адрес, на который уходит запрос: POST с {query, count} в JSON, ответ читается как у обычных поисковых сервисов.')}
         </div>
-        <DevxField label="Адрес сервиса" placeholder="https://…" autoFocus value={urlDraft} onChange={setUrlDraft} />
+        <DevxField label={tr(lang, 'Адрес сервиса')} placeholder="https://…" autoFocus value={urlDraft} onChange={setUrlDraft} />
         {urlDraft.trim() && !customUrlValid && (
           <div className="devx-hint-caption" style={{ color: 'var(--devx-warning)', padding: 0 }}>
-            Нужен полный адрес, начинающийся с https://
-          </div>
+            {tr(lang, 'Нужен полный адрес, начинающийся с https://')} </div>
         )}
         <PillButton
           variant="primary"
@@ -631,11 +621,10 @@ export function CapabilitiesSection({
             setCustomSearchUrl(v);
             writePref('devx.cap.customSearchUrl', v);
             setUrlModalOpen(false);
-            onNotice('Адрес сохранён.');
+            onNotice(tr(lang, 'Адрес сохранён.'));
           }}
         >
-          Сохранить
-        </PillButton>
+          {tr(lang, 'Сохранить')} </PillButton>
       </AndroidModal>
 
       {/* Search Key Modal */}
@@ -647,11 +636,11 @@ export function CapabilitiesSection({
       >
         <div className="devx-hint-caption" style={{ padding: 0 }}>
           {searchService === 'custom'
-            ? 'Ключ вашего сервиса, если он нужен. Отправляется как bearer-токен.'
-            : 'Ключ сервиса с его сайта. Он остаётся на этом устройстве. Без ключа работает бесплатный поиск.'}
+            ? tr(lang, 'Ключ вашего сервиса, если он нужен. Отправляется как bearer-токен.')
+            : tr(lang, 'Ключ сервиса с его сайта. Он остаётся на этом устройстве. Без ключа работает бесплатный поиск.')}
         </div>
         <DevxField
-          label="Ключ поиска"
+          label={tr(lang, 'Ключ поиска')}
           type="password"
           placeholder={activeService.prefix ? `${activeService.prefix}…` : ''}
           autoFocus
@@ -660,7 +649,7 @@ export function CapabilitiesSection({
         />
         {prefixWarn && (
           <div className="devx-hint-caption" style={{ color: 'var(--devx-warning)', padding: 0 }}>
-            Не похоже на ключ этого сервиса (обычно начинается с {activeService.prefix})
+            {tr(lang, 'Не похоже на ключ этого сервиса (обычно начинается с {0})', activeService.prefix ?? '')}
           </div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -673,11 +662,10 @@ export function CapabilitiesSection({
               setSearchKeys(next);
               writePref('devx.cap.searchKeys', JSON.stringify(next));
               setSearchKeyModalOpen(false);
-              onNotice('Ключ поиска сохранён.');
+              onNotice(tr(lang, 'Ключ поиска сохранён.'));
             }}
           >
-            Сохранить
-          </PillButton>
+            {tr(lang, 'Сохранить')} </PillButton>
           {activeKey && (
             <PillButton
               variant="outline"
@@ -688,11 +676,10 @@ export function CapabilitiesSection({
                 setSearchKeys(next);
                 writePref('devx.cap.searchKeys', JSON.stringify(next));
                 setSearchKeyModalOpen(false);
-                onNotice('Ключ поиска удалён.');
+                onNotice(tr(lang, 'Ключ поиска удалён.'));
               }}
             >
-              Удалить
-            </PillButton>
+              {tr(lang, 'Удалить')} </PillButton>
           )}
         </div>
       </AndroidModal>

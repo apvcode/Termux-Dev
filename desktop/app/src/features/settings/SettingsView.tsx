@@ -18,7 +18,7 @@ import {
   IconWorld,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient, ServeStatus } from '../../api/coreClient';
-import { LANGUAGES, LangId, stringsFor } from '../../i18n';
+import { LANGUAGES, LangId, stringsFor, tr , useAppLang} from '../../i18n';
 import { PALETTES, ThemeId } from '../../styles/themes';
 import type { ProviderInfo } from '../../stores/agentStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -177,7 +177,7 @@ export function SettingsView({
       setAutostartSupported(Boolean(autoRes.supported));
       setAutostartEnabled(Boolean(autoRes.enabled));
       if (persRes?.persona?.traits) {
-        setPersonaBadge(presetTitleFor(persRes.persona.traits));
+        setPersonaBadge(presetTitleFor(persRes.persona.traits, lang));
       }
       if (memSetRes?.settings) {
         setMemoryEnabledBadge(memSetRes.settings.enabled !== false);
@@ -186,7 +186,7 @@ export function SettingsView({
         setSkillsCountBadge(skRes.skills.filter((sk) => sk.enabled).length);
       }
     } catch (err: any) {
-      showError(err?.message ?? 'Не удалось загрузить настройки');
+      showError(err?.message ?? tr(lang, 'Не удалось загрузить настройки'));
     }
   }, [client, connected, onProvidersChanged, showError]);
 
@@ -234,10 +234,10 @@ export function SettingsView({
           maxContextTokens: Number(maxCtxDraft) || 0,
         },
       });
-      showNotice('Параметры агента сохранены.');
+      showNotice(tr(lang, 'Параметры агента сохранены.'));
       await loadAll();
     } catch (err: any) {
-      showError(err?.message ?? 'Ошибка сохранения');
+      showError(err?.message ?? tr(lang, 'Ошибка сохранения'));
     }
   };
 
@@ -246,10 +246,10 @@ export function SettingsView({
     if (!client || !pcNameDraft.trim()) return;
     try {
       await client.call('settings.patch', { patch: { remote: { name: pcNameDraft.trim() } } });
-      showNotice('Имя компьютера обновлено.');
+      showNotice(tr(lang, 'Имя компьютера обновлено.'));
       await loadAll();
     } catch (err: any) {
-      showError(err?.message ?? 'Ошибка сохранения имени');
+      showError(err?.message ?? tr(lang, 'Ошибка сохранения имени'));
     }
   };
 
@@ -261,7 +261,7 @@ export function SettingsView({
       });
       setAutostartEnabled(Boolean(res.enabled));
     } catch (err: any) {
-      showError(err?.message ?? 'Не удалось изменить автозапуск');
+      showError(err?.message ?? tr(lang, 'Не удалось изменить автозапуск'));
     }
   };
 
@@ -269,16 +269,16 @@ export function SettingsView({
     if (!client) return;
     try {
       await client.call('remote.enable');
-      showNotice('Devx Remote включён.');
+      showNotice(tr(lang, 'Devx Remote включён.'));
       await loadAll();
     } catch (err: any) {
-      showError(err?.message ?? 'Не удалось включить Remote');
+      showError(err?.message ?? tr(lang, 'Не удалось включить Remote'));
     }
   };
 
   const renderThemeTile = (id: ThemeId) => {
     const p = id === 'system' ? PALETTES.black : PALETTES[id];
-    const label = id === 'system' ? 'Системная' : p.label;
+    const label = id === 'system' ? tr(lang, 'Системная') : tr(lang, p.label);
     const active = theme === id;
     return (
       <button
@@ -307,67 +307,67 @@ export function SettingsView({
       items: [
         {
           id: 'profile',
-          title: 'Имя',
+          title: tr(lang, 'Имя'),
           icon: <IconUser size={18} stroke={1.65} />,
           value: nickname || undefined,
         },
       ],
     },
     {
-      label: 'Личное',
+      label: tr(lang, 'Личное'),
       items: [
         {
           id: 'persona',
-          title: 'Характер',
+          title: tr(lang, 'Характер'),
           icon: <IconMoodSmile size={18} stroke={1.65} />,
-          value: personaBadge,
+          value: personaBadge ? tr(lang, personaBadge) : undefined,
         },
         {
           id: 'memory',
-          title: 'Память',
+          title: tr(lang, 'Память'),
           icon: <IconVocabulary size={18} stroke={1.65} />,
-          value: memoryEnabledBadge ? undefined : 'Выкл',
+          value: memoryEnabledBadge ? undefined : tr(lang, 'Выкл'),
         },
         {
           id: 'skills',
-          title: 'Навыки',
+          title: tr(lang, 'Навыки'),
           icon: <IconBolt size={18} stroke={1.65} />,
           value: skillsCountBadge && skillsCountBadge > 0 ? String(skillsCountBadge) : undefined,
         },
       ],
     },
     {
-      label: 'Ассистент',
+      label: tr(lang, 'Ассистент'),
       items: [
         { id: 'providers', title: s.tabProviders, icon: <IconCloud size={18} stroke={1.65} /> },
-        { id: 'mcp', title: 'Возможности и MCP', icon: <IconBrain size={18} stroke={1.65} /> },
-        { id: 'limits', title: 'Лимиты агента', icon: <IconAdjustments size={18} stroke={1.65} /> },
+        { id: 'mcp', title: tr(lang, 'Возможности и MCP'), icon: <IconBrain size={18} stroke={1.65} /> },
+        { id: 'limits', title: tr(lang, 'Лимиты агента'), icon: <IconAdjustments size={18} stroke={1.65} /> },
       ],
     },
     {
-      label: 'Общие',
+      label: tr(lang, 'Общие'),
       items: [
         {
           id: 'appearance',
           title: s.tabAppearance,
           icon: <IconPalette size={18} stroke={1.65} />,
-          value: theme === 'system' ? 'Системная' : PALETTES[theme].label,
+          value: theme === 'system' ? tr(lang, 'Системная') : tr(lang, PALETTES[theme].label),
         },
         {
           id: 'language',
-          title: 'Язык',
+          title: tr(lang, 'Язык'),
           icon: <IconWorld size={18} stroke={1.65} />,
           value: LANGUAGES.find((l) => l.id === lang)?.name,
         },
-        { id: 'notifications', title: 'Уведомления', icon: <IconBell size={18} stroke={1.65} /> },
+        { id: 'notifications', title: tr(lang, 'Уведомления'), icon: <IconBell size={18} stroke={1.65} /> },
       ],
     },
     {
-      label: 'Данные и устройства',
+      label: tr(lang, 'Данные и устройства'),
       items: [
-        { id: 'data', title: 'Данные и защита', icon: <IconShieldLock size={18} stroke={1.65} /> },
-        { id: 'remote', title: 'Синхронизация и Remote', icon: <IconDevices size={18} stroke={1.65} /> },
-        { id: 'about', title: 'О приложении', icon: <IconInfoCircle size={18} stroke={1.65} /> },
+        { id: 'data', title: tr(lang, 'Данные и защита'), icon: <IconShieldLock size={18} stroke={1.65} /> },
+        { id: 'remote', title: tr(lang, 'Синхронизация и Remote'), icon: <IconDevices size={18} stroke={1.65} /> },
+        { id: 'about', title: tr(lang, 'О приложении'), icon: <IconInfoCircle size={18} stroke={1.65} /> },
       ],
     },
   ];
@@ -383,7 +383,7 @@ export function SettingsView({
         <div className="devx-settings-nav-head">
           <button type="button" className="devx-back-btn" onClick={onBack}>
             <IconArrowLeft size={18} stroke={1.8} />
-            <span>Назад</span>
+            <span>{tr(lang, 'Назад')}</span>
           </button>
           <h1 className="devx-settings-heading">{s.settingsTitle}</h1>
         </div>
@@ -423,11 +423,11 @@ export function SettingsView({
           <div key={section} className="devx-settings-pane-enter">
             {section === 'profile' && (
               <div className="devx-settings-stack" style={{ gap: 14 }}>
-                <h2 className="devx-settings-page-title">Имя</h2>
+                <h2 className="devx-settings-page-title">{tr(lang, 'Имя')}</h2>
                 <div className="devx-android-group" style={{ padding: 18 }}>
                   <DevxField
-                    label="Как ассистент может обращаться к вам"
-                    placeholder="Ваше имя…"
+                    label={tr(lang, 'Как ассистент может обращаться к вам')}
+                    placeholder={tr(lang, 'Ваше имя…')}
                     value={nickname}
                     onChange={setNickname}
                     onKeyDown={(e) => {
@@ -438,7 +438,7 @@ export function SettingsView({
                           if (nickname.trim()) localStorage.setItem('devx.onboarded', '1');
                         } catch {}
                         window.dispatchEvent(new Event('devx:prefs-changed'));
-                        showNotice('Имя сохранено.');
+                        showNotice(tr(lang, 'Имя сохранено.'));
                       }
                     }}
                     rightAction={
@@ -450,7 +450,7 @@ export function SettingsView({
                             if (nickname.trim()) localStorage.setItem('devx.onboarded', '1');
                           } catch {}
                           window.dispatchEvent(new Event('devx:prefs-changed'));
-                          showNotice('Имя сохранено.');
+                          showNotice(tr(lang, 'Имя сохранено.'));
                         }}
                       >
                         {s.save}
@@ -526,9 +526,9 @@ export function SettingsView({
 
             {section === 'limits' && (
               <div className="devx-settings-stack" style={{ gap: 14 }}>
-                <h2 className="devx-settings-page-title">Лимиты агента</h2>
+                <h2 className="devx-settings-page-title">{tr(lang, 'Лимиты агента')}</h2>
                 {!connected || !coreSettings ? (
-                  <div className="devx-empty-note">Ядро не подключено.</div>
+                  <div className="devx-empty-note">{s.coreDisconnected}</div>
                 ) : (
                   <>
                     <form
@@ -563,7 +563,11 @@ export function SettingsView({
                         <div>
                           <div className="devx-android-row-title">{s.autostartLabel}</div>
                           <div className="devx-session-meta">
-                            {autostartSupported ? (autostartEnabled ? 'Включён' : 'Выключен') : 'Не поддерживается'}
+                            {autostartSupported
+                              ? autostartEnabled
+                                ? tr(lang, 'Включён')
+                                : tr(lang, 'Выключен')
+                              : tr(lang, 'Не поддерживается')}
                           </div>
                         </div>
                         {autostartSupported && (
@@ -589,7 +593,7 @@ export function SettingsView({
                 <div className="devx-android-sec-label">{s.otherThemes}</div>
                 <div className="devx-theme-grid">{OTHER_THEMES.map(renderThemeTile)}</div>
 
-                <div className="devx-android-sec-label">Эффекты</div>
+                <div className="devx-android-sec-label">{tr(lang, 'Эффекты')}</div>
                 <div className="devx-android-group">
                   <div
                     className="devx-android-row"
@@ -605,8 +609,8 @@ export function SettingsView({
                     }}
                   >
                     <div>
-                      <div className="devx-android-row-title">Размытое стекло</div>
-                      <div className="devx-session-meta">Полупрозрачные поверхности карточек и меню</div>
+                      <div className="devx-android-row-title">{tr(lang, 'Размытое стекло')}</div>
+                      <div className="devx-session-meta">{tr(lang, 'Полупрозрачные поверхности карточек и меню')}</div>
                     </div>
                     <AndroidSwitch
                       checked={blurGlass}
@@ -617,7 +621,7 @@ export function SettingsView({
                         } catch {}
                         window.dispatchEvent(new Event('devx:prefs-changed'));
                       }}
-                      label="Размытое стекло"
+                      label={tr(lang, 'Размытое стекло')}
                     />
                   </div>
                   <div className="devx-android-divider" />
@@ -635,8 +639,8 @@ export function SettingsView({
                     }}
                   >
                     <div>
-                      <div className="devx-android-row-title">Свечение чата</div>
-                      <div className="devx-session-meta">Атмосферное сияние над чатом и полем ввода</div>
+                      <div className="devx-android-row-title">{tr(lang, 'Свечение чата')}</div>
+                      <div className="devx-session-meta">{tr(lang, 'Атмосферное сияние над чатом и полем ввода')}</div>
                     </div>
                     <AndroidSwitch
                       checked={thinkingGlow}
@@ -647,7 +651,7 @@ export function SettingsView({
                         } catch {}
                         window.dispatchEvent(new Event('devx:prefs-changed'));
                       }}
-                      label="Свечение чата"
+                      label={tr(lang, 'Свечение чата')}
                     />
                   </div>
                 </div>
@@ -656,7 +660,7 @@ export function SettingsView({
 
             {section === 'language' && (
               <div className="devx-settings-stack" style={{ gap: 14 }}>
-                <h2 className="devx-settings-page-title">Язык</h2>
+                <h2 className="devx-settings-page-title">{tr(lang, 'Язык')}</h2>
                 <div className="devx-android-group">
                   {LANGUAGES.map((item, idx) => (
                     <div key={item.id}>
@@ -677,7 +681,7 @@ export function SettingsView({
 
             {section === 'notifications' && (
               <div className="devx-settings-stack" style={{ gap: 14 }}>
-                <h2 className="devx-settings-page-title">Уведомления</h2>
+                <h2 className="devx-settings-page-title">{tr(lang, 'Уведомления')}</h2>
                 <div className="devx-android-group">
                   <div
                     className="devx-android-row"
@@ -692,8 +696,8 @@ export function SettingsView({
                     }}
                   >
                     <div>
-                      <div className="devx-android-row-title">Уведомлять о завершении ответа</div>
-                      <div className="devx-session-meta">Когда окно свёрнуто в трей или не в фокусе</div>
+                      <div className="devx-android-row-title">{tr(lang, 'Уведомлять о завершении ответа')}</div>
+                      <div className="devx-session-meta">{tr(lang, 'Когда окно свёрнуто в трей или не в фокусе')}</div>
                     </div>
                     <AndroidSwitch
                       checked={notifyDone}
@@ -703,7 +707,7 @@ export function SettingsView({
                           localStorage.setItem('devx.notify', next ? '1' : '0');
                         } catch {}
                       }}
-                      label="Уведомлять о завершении ответа"
+                      label={tr(lang, 'Уведомлять о завершении ответа')}
                     />
                   </div>
                 </div>
@@ -723,14 +727,14 @@ export function SettingsView({
               <div className="devx-settings-stack devx-sync-page-enter" style={{ gap: 16 }}>
                 <div className="devx-sync-page-header">
                   <h2 className="devx-settings-page-title" style={{ margin: 0 }}>
-                    Синхронизация и Remote
+                    {tr(lang, 'Синхронизация и Remote')}
                   </h2>
                   <div className={`devx-sync-core-pill ${connected ? 'online' : 'offline'}`}>
                     <span className="devx-sync-live-dot" />
                     <span>
                       {connected && serveStatus
-                        ? `Ядро работает · PID ${serveStatus.pid} · :${serveStatus.port}`
-                        : 'Ядро не подключено'}
+                        ? `${tr(lang, 'Ядро работает')} · PID ${serveStatus.pid} · :${serveStatus.port}`
+                        : s.coreDisconnected}
                     </span>
                   </div>
                 </div>
@@ -738,19 +742,19 @@ export function SettingsView({
                 <div className="devx-android-group">
                   <div className="devx-android-static-row">
                     <div>
-                      <div className="devx-android-row-title">Подключённые клиенты</div>
-                      <div className="devx-session-meta">Локальные и удалённые сессии ядра</div>
+                      <div className="devx-android-row-title">{tr(lang, 'Подключённые клиенты')}</div>
+                      <div className="devx-session-meta">{tr(lang, 'Локальные и удалённые сессии ядра')}</div>
                     </div>
                     <span className="devx-sync-count-badge">{serveStatus ? serveStatus.clients.length : 0}</span>
                   </div>
                   <div className="devx-android-divider" />
                   <div className="devx-android-static-row">
                     <div>
-                      <div className="devx-android-row-title">Devx Remote (доступ с телефона)</div>
+                      <div className="devx-android-row-title">{s.remoteLabel}</div>
                       <div className="devx-session-meta">
                         {coreSettings?.remote?.enabled
-                          ? `Сервер удалённого доступа активен на порту ${coreSettings.remote.port || '—'}`
-                          : 'Прямой доступ к этому ПК и агентским сессиям с телефона'}
+                          ? tr(lang, 'Сервер удалённого доступа активен на порту {0}', coreSettings.remote.port || '—')
+                          : tr(lang, 'Прямой доступ к этому ПК и агентским сессиям с телефона')}
                       </div>
                     </div>
                     <span className="devx-android-row-right">
@@ -758,7 +762,7 @@ export function SettingsView({
                         coreSettings.remote.enabled ? (
                           <span className="devx-sync-remote-on">
                             <span className="devx-sync-live-dot" />
-                            <span>Порт {coreSettings.remote.port || '—'}</span>
+                            <span>{tr(lang, 'Порт {0}', coreSettings.remote.port || '—')}</span>
                           </span>
                         ) : (
                           <PillButton variant="primary" onClick={() => void enableRemoteNow()}>
@@ -780,7 +784,7 @@ export function SettingsView({
                       label={s.computerNameLabel}
                       value={pcNameDraft}
                       onChange={setPcNameDraft}
-                      placeholder="Например: My-PC"
+                      placeholder={tr(lang, 'Например: My-PC')}
                       rightAction={
                         <PillButton type="submit" variant="primary">
                           {s.save}
@@ -796,7 +800,7 @@ export function SettingsView({
 
             {section === 'about' && (
               <div className="devx-settings-stack" style={{ gap: 14 }}>
-                <h2 className="devx-settings-page-title">О приложении</h2>
+                <h2 className="devx-settings-page-title">{tr(lang, 'О приложении')}</h2>
                 <div className="devx-android-group">
                   <div className="devx-android-static-row">
                     <span className="devx-android-row-title">DevX Desktop</span>
@@ -804,12 +808,12 @@ export function SettingsView({
                   </div>
                   <div className="devx-android-divider" />
                   <div className="devx-android-static-row">
-                    <span className="devx-android-row-title">Ядро devx</span>
-                    <span className="devx-android-row-val">{serveStatus ? `v${serveStatus.version}` : 'не подключено'}</span>
+                    <span className="devx-android-row-title">{tr(lang, 'Ядро devx')}</span>
+                    <span className="devx-android-row-val">{serveStatus ? `v${serveStatus.version}` : tr(lang, 'не подключено')}</span>
                   </div>
                   <div className="devx-android-divider" />
                   <div className="devx-android-static-row">
-                    <span className="devx-android-row-title">Лицензия</span>
+                    <span className="devx-android-row-title">{tr(lang, 'Лицензия')}</span>
                     <span className="devx-android-row-val">MIT · SIL OFL (Inter, Source Serif 4)</span>
                   </div>
                 </div>

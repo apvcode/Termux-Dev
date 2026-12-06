@@ -23,6 +23,7 @@ import {
   IconWorldSearch,
   IconWorldWww,
 } from '@tabler/icons-react';
+import { tr, useAppLang , trStatic} from '../../i18n';
 import { ThinkingSparkle } from '../../components/Ceremony';
 import { MarkdownView } from '../../components/MarkdownView';
 import { ChatSource, ChatStep } from '../../stores/chatStore';
@@ -79,7 +80,7 @@ export function classifyToolStep(rawLabel: string): {
 
 function extractThinkingHeadline(reasoning: string): string {
   const clean = reasoning.trim();
-  if (!clean) return 'Думает…';
+  if (!clean) return trStatic('Думает…');
   const boldMatches = Array.from(clean.matchAll(/\*\*([^*\n]{3,60})\*\*/g));
   if (boldMatches.length > 0) {
     return boldMatches[boldMatches.length - 1][1].trim();
@@ -89,7 +90,7 @@ function extractThinkingHeadline(reasoning: string): string {
     .map((s) => s.replace(/^[#*\-\s>]+/, '').trim())
     .filter((s) => s.length >= 6);
   const last = sentences[sentences.length - 1];
-  if (!last) return 'Думает…';
+  if (!last) return trStatic('Думает…');
   const words = last.split(/\s+/).slice(0, 6).join(' ');
   return words.length < last.length ? `${words}…` : words;
 }
@@ -129,6 +130,7 @@ export function FlyingUserBubble({
 }
 
 export function FoldedUserText({ text }: { text: string }) {
+  const lang = useAppLang();
   const needsFold = text.length >= 500 || text.split('\n').length > 14;
   const [expanded, setExpanded] = useState(false);
 
@@ -140,7 +142,7 @@ export function FoldedUserText({ text }: { text: string }) {
           type="button"
           className="devx-fold-toggle"
           onClick={() => setExpanded((v) => !v)}
-          title={expanded ? 'Свернуть' : 'Развернуть полностью'}
+          title={expanded ? tr(lang, 'Свернуть') : tr(lang, 'Развернуть полностью')}
         >
           <IconChevronDown
             size={16}
@@ -169,6 +171,7 @@ export function LiveAssistantStatus({
   sources: ChatSource[];
   onOpenThinking: () => void;
 }) {
+  const lang = useAppLang();
   const runningStep = [...steps].reverse().find((s) => s.status === 'running') ?? steps[steps.length - 1];
   const hasAnyThinking = Boolean(reasoning.trim() || steps.length > 0);
   const show = streaming && hasAnyThinking;
@@ -176,8 +179,8 @@ export function LiveAssistantStatus({
   const activeInfo = runningStep ? classifyToolStep(runningStep.label) : null;
   const StepIcon = activeInfo?.icon;
   const textLabel = activeInfo
-    ? `${activeInfo.label}${runningStep?.detail ? ` · ${runningStep.detail}` : ''}`
-    : extractThinkingHeadline(reasoning);
+    ? `${tr(lang, activeInfo.label)}${runningStep?.detail ? ` · ${runningStep.detail}` : ''}`
+    : tr(lang, extractThinkingHeadline(reasoning));
 
   return (
     <div className={`devx-live-status-wrap${show ? '' : ' collapsed'}`}>
@@ -190,7 +193,7 @@ export function LiveAssistantStatus({
 
         {sources.length > 0 && (
           <div className="devx-session-meta" style={{ marginBottom: 8, paddingLeft: 4 }}>
-            Просмотрено сайтов: {sources.length}
+            {tr(lang, 'Просмотрено сайтов: {0}', sources.length)}
           </div>
         )}
       </div>
@@ -200,18 +203,20 @@ export function LiveAssistantStatus({
 
 export function AnimatedCopyButton({
   onCopy,
-  title = 'Копировать',
+  title,
 }: {
   onCopy: () => void;
   title?: string;
 }) {
+  const lang = useAppLang();
+  const resolvedTitle = title ?? tr(lang, 'Копировать');
   const [copied, setCopied] = useState(false);
 
   return (
     <button
       type="button"
       className="devx-msg-act-btn"
-      title={title}
+      title={resolvedTitle}
       onClick={() => {
         onCopy();
         setCopied(true);
@@ -234,6 +239,7 @@ export function RegeneratePopupMenu({
   disabled: boolean;
   onPick: (kind: RegenerateKind) => void;
 }) {
+  const lang = useAppLang();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -247,13 +253,13 @@ export function RegeneratePopupMenu({
   }, [open]);
 
   const items: Array<{ id: RegenerateKind; label: string; icon: React.ReactNode }> = [
-    { id: 'longer', label: 'Длиннее', icon: <IconArrowsVertical size={17} stroke={1.8} /> },
-    { id: 'shorter', label: 'Короче', icon: <IconMinimize size={17} stroke={1.8} /> },
-    { id: 'simpler', label: 'Проще', icon: <IconSparkles size={17} stroke={1.8} /> },
-    { id: 'formal', label: 'Более официально', icon: <IconTie size={17} stroke={1.8} /> },
-    { id: 'casual', label: 'Более неформально', icon: <IconMoodSmile size={17} stroke={1.8} /> },
-    { id: 'no_persona', label: 'Без персонализации', icon: <IconUserX size={17} stroke={1.8} /> },
-    { id: 'retry', label: 'Попробовать снова', icon: <IconRefresh size={17} stroke={1.8} /> },
+    { id: 'longer', label: tr(lang, 'Длиннее'), icon: <IconArrowsVertical size={17} stroke={1.8} /> },
+    { id: 'shorter', label: tr(lang, 'Короче'), icon: <IconMinimize size={17} stroke={1.8} /> },
+    { id: 'simpler', label: tr(lang, 'Проще'), icon: <IconSparkles size={17} stroke={1.8} /> },
+    { id: 'formal', label: tr(lang, 'Более официально'), icon: <IconTie size={17} stroke={1.8} /> },
+    { id: 'casual', label: tr(lang, 'Более неформально'), icon: <IconMoodSmile size={17} stroke={1.8} /> },
+    { id: 'no_persona', label: tr(lang, 'Без персонализации'), icon: <IconUserX size={17} stroke={1.8} /> },
+    { id: 'retry', label: tr(lang, 'Попробовать снова'), icon: <IconRefresh size={17} stroke={1.8} /> },
   ];
 
   return (
@@ -263,7 +269,7 @@ export function RegeneratePopupMenu({
         className="devx-msg-act-btn"
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
-        title="Сгенерировать заново"
+        title={tr(lang, 'Сгенерировать заново')}
       >
         <IconRefresh size={16} stroke={1.8} />
       </button>
@@ -305,6 +311,7 @@ export function AssistantOverflowMenu({
   onSelectText: () => void;
   onCopy: () => void;
 }) {
+  const lang = useAppLang();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -323,7 +330,7 @@ export function AssistantOverflowMenu({
         type="button"
         className="devx-msg-act-btn"
         onClick={() => setOpen((o) => !o)}
-        title="Ещё"
+        title={tr(lang, 'Ещё')}
       >
         <IconDotsVertical size={16} stroke={1.8} />
       </button>
@@ -340,7 +347,7 @@ export function AssistantOverflowMenu({
               }}
             >
               <IconBrain size={17} stroke={1.8} />
-              <span>Размышления</span>
+              <span>{tr(lang, 'Размышления')}</span>
             </button>
           )}
           {hasSources && (
@@ -353,7 +360,7 @@ export function AssistantOverflowMenu({
               }}
             >
               <IconWorld size={17} stroke={1.8} />
-              <span>Посещённые сайты</span>
+              <span>{tr(lang, 'Посещённые сайты')}</span>
             </button>
           )}
           <button
@@ -365,7 +372,7 @@ export function AssistantOverflowMenu({
             }}
           >
             <IconFileText size={17} stroke={1.8} />
-            <span>Выделить текст</span>
+            <span>{tr(lang, 'Выделить текст')}</span>
           </button>
           <button
             type="button"
@@ -376,7 +383,7 @@ export function AssistantOverflowMenu({
             }}
           >
             <IconCopy size={17} stroke={1.8} />
-            <span>Копировать</span>
+            <span>{tr(lang, 'Копировать')}</span>
           </button>
         </div>
       )}
@@ -397,11 +404,12 @@ export function ThinkingTimelineModal({
   steps: ChatStep[];
   durationSec?: number;
 }) {
+  const lang = useAppLang();
   return (
-    <AndroidModal open={open} title="Размышления" onClose={onClose} width={560}>
+    <AndroidModal open={open} title={tr(lang, 'Размышления')} onClose={onClose} width={560}>
       {durationSec ? (
         <div className="devx-session-meta" style={{ marginBottom: 4 }}>
-          Размышлял {durationSec} с
+          {tr(lang, 'Размышлял {0} с', durationSec)}
         </div>
       ) : null}
 
@@ -419,7 +427,7 @@ export function ThinkingTimelineModal({
                       <Icon size={18} stroke={1.8} />
                     </span>
                     <div>
-                      <div className="devx-android-row-title">{info.label}</div>
+                      <div className="devx-android-row-title">{tr(lang, info.label)}</div>
                       {st.detail && <div className="devx-session-meta">{st.detail}</div>}
                     </div>
                   </span>
@@ -436,8 +444,7 @@ export function ThinkingTimelineModal({
         </div>
       ) : steps.length === 0 ? (
         <div className="devx-empty-note" style={{ padding: '24px 12px' }}>
-          Нет записей размышлений.
-        </div>
+          {tr(lang, 'Нет записей размышлений.')} </div>
       ) : null}
     </AndroidModal>
   );
@@ -450,8 +457,9 @@ export function SelectTextModal({
   text: string | null;
   onClose: () => void;
 }) {
+  const lang = useAppLang();
   return (
-    <AndroidModal open={text !== null} title="Выделить текст" onClose={onClose} width={560}>
+    <AndroidModal open={text !== null} title={tr(lang, 'Выделить текст')} onClose={onClose} width={560}>
       <textarea
         readOnly
         className="devx-field-input devx-field-textarea"
@@ -470,8 +478,9 @@ export function SourcesListModal({
   sources: ChatSource[] | null;
   onClose: () => void;
 }) {
+  const lang = useAppLang();
   return (
-    <AndroidModal open={sources !== null} title="Посещённые сайты" onClose={onClose} width={520}>
+    <AndroidModal open={sources !== null} title={tr(lang, 'Посещённые сайты')} onClose={onClose} width={520}>
       <div className="devx-android-group">
         {(sources ?? []).map((src, idx) => (
           <div key={`${src.url}-${idx}`}>

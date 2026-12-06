@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { IconArrowLeft, IconCheck, IconMinus, IconPlus, IconX } from '@tabler/icons-react';
+import { tr, useAppLang } from '../../i18n';
 
 export function AndroidSwitch({
   checked,
@@ -154,6 +156,7 @@ export function SubScreenHeader({
   backDisabled?: boolean;
   right?: React.ReactNode;
 }) {
+  const lang = useAppLang();
   return (
     <div className="devx-subhead">
       <button
@@ -161,8 +164,8 @@ export function SubScreenHeader({
         className="devx-round-action"
         disabled={backDisabled}
         onClick={onBack}
-        aria-label={isClose ? 'Закрыть' : 'Назад'}
-        title={isClose ? 'Закрыть' : 'Назад'}
+        aria-label={isClose ? tr(lang, 'Закрыть') : tr(lang, 'Назад')}
+        title={isClose ? tr(lang, 'Закрыть') : tr(lang, 'Назад')}
       >
         {isClose ? <IconX size={20} stroke={1.9} /> : <IconArrowLeft size={20} stroke={1.9} />}
       </button>
@@ -190,6 +193,7 @@ export function Stepper({
   max: number;
   onChange: (next: number) => void;
 }) {
+  const lang = useAppLang();
   return (
     <div className="devx-stepper">
       <button
@@ -197,7 +201,7 @@ export function Stepper({
         className="devx-stepper-btn"
         disabled={value <= min}
         onClick={() => onChange(Math.max(min, value - 1))}
-        aria-label="Уменьшить"
+        aria-label={tr(lang, 'Уменьшить')}
       >
         <IconMinus size={16} stroke={2} />
       </button>
@@ -207,7 +211,7 @@ export function Stepper({
         className="devx-stepper-btn"
         disabled={value >= max}
         onClick={() => onChange(Math.min(max, value + 1))}
-        aria-label="Увеличить"
+        aria-label={tr(lang, 'Увеличить')}
       >
         <IconPlus size={16} stroke={2} />
       </button>
@@ -228,6 +232,7 @@ export function AndroidModal({
   children: React.ReactNode;
   width?: number;
 }) {
+  const lang = useAppLang();
   useEffect(() => {
     if (!open) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -257,7 +262,7 @@ export function AndroidModal({
             type="button"
             className="devx-icon-btn"
             onClick={onClose}
-            aria-label="Закрыть"
+            aria-label={tr(lang, 'Закрыть')}
           >
             <IconX size={18} stroke={1.9} />
           </button>
@@ -345,15 +350,16 @@ export function SettingsToast({
 
   if (!visibleMsg) return null;
 
-  return (
+  const toastEl = (
     <div
       className={`devx-toast ${kind}${leaving ? ' leaving' : ''}`}
       role="status"
       aria-live="polite"
       onClick={onClear}
     >
-      <span className={`devx-toast-dot ${kind}`} />
       <span>{visibleMsg}</span>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(toastEl, document.body) : toastEl;
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { LangId, localeFor, tr, useAppLang , trStatic} from '../../i18n';
 import {
   IconAdjustmentsHorizontal,
   IconAlignLeft,
@@ -253,9 +254,9 @@ export function matchPersonaPreset(traits: PersonaTraits): string | null {
   return null;
 }
 
-export function presetTitleFor(traits: PersonaTraits): string {
+export function presetTitleFor(traits: PersonaTraits, lang: LangId = 'ru'): string {
   const id = matchPersonaPreset(traits);
-  return PERSONA_PRESETS.find((p) => p.id === id)?.title ?? 'Свой';
+  return tr(lang, PERSONA_PRESETS.find((p) => p.id === id)?.title ?? 'Свой');
 }
 
 interface TraitMeta {
@@ -458,10 +459,10 @@ function buildPersonaPreview(t: PersonaTraits): {
   if (t.warmth === 2 || t.enthusiasm === 2) {
     const base =
       t.formality === 2
-        ? 'С удовольствием помогу.'
+        ? trStatic('С удовольствием помогу.')
         : t.formality === 0
-          ? 'Сейчас расскажу!'
-          : 'С радостью помогу.';
+          ? trStatic('Сейчас расскажу!')
+          : trStatic('С радостью помогу.');
     opening = base + (t.emoji === 2 ? ' 👋' : '');
   }
 
@@ -471,61 +472,61 @@ function buildPersonaPreview(t: PersonaTraits): {
 
   if (t.structure === 2) {
     if (t.length !== 0) {
-      heading = 'Зелёный чай' + (t.emoji === 2 ? ' 🍵' : '');
+      heading = trStatic('Зелёный чай') + (t.emoji === 2 ? ' 🍵' : '');
     }
     bullets = [
-      { label: 'Вода:', text: 'около 80 °C, не кипяток' },
-      { label: 'Чай:', text: '1 ч. л. на чашку' },
-      { label: 'Время:', text: '2–3 минуты' },
+      { label: trStatic('Вода:'), text: trStatic('около 80 °C, не кипяток') },
+      { label: trStatic('Чай:'), text: trStatic('1 ч. л. на чашку') },
+      { label: trStatic('Время:'), text: trStatic('2–3 минуты') },
     ];
   } else {
     paragraph =
       (t.length === 0
-        ? '80 °C, ложка на чашку, 2–3 минуты.'
-        : 'Нужна вода около 80 °C, не кипяток, и чайная ложка листьев на чашку. Заваривать 2–3 минуты.') +
+        ? trStatic('80 °C, ложка на чашку, 2–3 минуты.')
+        : trStatic('Нужна вода около 80 °C, не кипяток, и чайная ложка листьев на чашку. Заваривать 2–3 минуты.')) +
       (t.emoji === 2 ? ' 🍵' : '');
   }
 
   const after: string[] = [];
   if (t.directness === 2) {
-    after.push('Кипяток — самая частая ошибка: он просто портит чай.');
+    after.push(trStatic('Кипяток — самая частая ошибка: он просто портит чай.'));
   } else if (t.directness === 0 && t.length !== 0) {
-    after.push('Если раньше чай горчил — ничего страшного, дело почти всегда в воде.');
+    after.push(trStatic('Если раньше чай горчил — ничего страшного, дело почти всегда в воде.'));
   }
 
   if (t.approach === 2 || (t.length === 2 && t.approach !== 0)) {
     if (t.expertise === 0) {
-      after.push('Почему не кипяток: от слишком горячей воды чай горчит.');
+      after.push(trStatic('Почему не кипяток: от слишком горячей воды чай горчит.'));
     } else if (t.expertise === 1) {
-      after.push('Почему не кипяток: при 100 °C из листа быстро выходят дубильные вещества, и чай горчит.');
+      after.push(trStatic('Почему не кипяток: при 100 °C из листа быстро выходят дубильные вещества, и чай горчит.'));
     } else {
-      after.push('Почему не кипяток: выше 85 °C резко растёт экстракция катехинов и кофеина — отсюда горечь и терпкость.');
+      after.push(trStatic('Почему не кипяток: выше 85 °C резко растёт экстракция катехинов и кофеина — отсюда горечь и терпкость.'));
     }
   }
 
   if (t.length === 2 && t.approach !== 0) {
-    after.push('Лист можно заварить ещё 2–3 раза, прибавляя по 30 секунд.');
+    after.push(trStatic('Лист можно заварить ещё 2–3 раза, прибавляя по 30 секунд.'));
   }
   if (t.examples === 2) {
-    after.push('Например: сенча — 1–1,5 минуты, лунцзин — 2–3 минуты.');
+    after.push(trStatic('Например: сенча — 1–1,5 минуты, лунцзин — 2–3 минуты.'));
   }
   if (t.opinions === 2) {
-    after.push('Мой выбор — листовой: пакетики заметно уступают по вкусу.');
+    after.push(trStatic('Мой выбор — листовой: пакетики заметно уступают по вкусу.'));
   } else if (t.opinions === 0 && t.length !== 0) {
-    after.push('Листовой или в пакетиках — дело вкуса, у каждого свои плюсы.');
+    after.push(trStatic('Листовой или в пакетиках — дело вкуса, у каждого свои плюсы.'));
   }
   if (t.humor === 2) {
-    after.push('А кипяток пусть остаётся для пельменей.' + (t.emoji === 2 ? ' 😄' : ''));
+    after.push(trStatic('А кипяток пусть остаётся для пельменей.') + (t.emoji === 2 ? ' 😄' : ''));
   }
 
   if (t.questions === 2) {
     after.push(
       t.formality === 0
-        ? 'А у тебя какой чай — листовой или в пакетиках?'
-        : 'А какой у вас чай — листовой или в пакетиках?',
+        ? trStatic('А у тебя какой чай — листовой или в пакетиках?')
+        : trStatic('А какой у вас чай — листовой или в пакетиках?'),
     );
   } else if (t.warmth === 2) {
-    after.push('Приятного чаепития' + (t.enthusiasm === 0 ? '.' : '!') + (t.emoji === 2 ? ' ☕' : ''));
+    after.push(trStatic('Приятного чаепития') + (t.enthusiasm === 0 ? '.' : '!') + (t.emoji === 2 ? ' ☕' : ''));
   }
 
   return { opening, heading, bullets, paragraph, after };
@@ -544,6 +545,7 @@ export function PersonaSection({
   onNotice: (msg: string | null) => void;
   onMetaChange?: (presetTitle: string) => void;
 }) {
+  const lang = useAppLang();
   const [persona, setPersona] = useState<PersonaData>({
     assistantName: 'DevX',
     stylePreset: 'default',
@@ -564,13 +566,13 @@ export function PersonaSection({
 
   const emitPresetMeta = useCallback(
     (traits: PersonaTraits) => {
-      const title = presetTitleFor(traits);
+      const title = presetTitleFor(traits, lang);
       if (title !== lastPresetTitleRef.current) {
         lastPresetTitleRef.current = title;
         onMetaChange?.(title);
       }
     },
-    [onMetaChange],
+    [lang, onMetaChange],
   );
 
   const load = useCallback(async () => {
@@ -582,7 +584,7 @@ export function PersonaSection({
         emitPresetMeta(res.persona.traits);
       }
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось загрузить характер');
+      onError(err?.message ?? tr(lang, 'Не удалось загрузить характер'));
     }
   }, [client, connected, emitPresetMeta, onError]);
 
@@ -612,9 +614,9 @@ export function PersonaSection({
           traits: next.traits,
           customInstructions: next.customInstructions,
         });
-        if (!silent) onNotice('Характер обновлён.');
+        if (!silent) onNotice(tr(lang, 'Характер обновлён.'));
       } catch (err: any) {
-        onError(err?.message ?? 'Не удалось сохранить характер');
+        onError(err?.message ?? tr(lang, 'Не удалось сохранить характер'));
       }
     },
     [client, connected, onError, onNotice],
@@ -640,7 +642,7 @@ export function PersonaSection({
   }, []);
 
   const matchedPreset = matchPersonaPreset(persona.traits);
-  const subtitle = presetTitleFor(persona.traits);
+  const subtitle = presetTitleFor(persona.traits, lang);
   const isDefault =
     matchedPreset === 'default' &&
     (!persona.assistantName.trim() || persona.assistantName.trim() === 'DevX') &&
@@ -675,7 +677,7 @@ export function PersonaSection({
       {/* Top header with preset subtitle & circular Reset */}
       <div className="devx-subhead">
         <div className="devx-subhead-mid">
-          <h2 className="devx-settings-page-title">Характер</h2>
+          <h2 className="devx-settings-page-title">{tr(lang, 'Характер')}</h2>
           <div className="devx-subhead-sub">{subtitle}</div>
         </div>
         {!isDefault && (
@@ -683,8 +685,8 @@ export function PersonaSection({
             type="button"
             className="devx-round-action"
             onClick={() => setResetOpen(true)}
-            title="Сбросить"
-            aria-label="Сбросить"
+            title={tr(lang, 'Сбросить')}
+            aria-label={tr(lang, 'Сбросить')}
           >
             <IconRestore size={19} stroke={1.9} />
           </button>
@@ -696,14 +698,14 @@ export function PersonaSection({
         <div className="devx-persona-preview-head">
           <span className="devx-persona-preview-head-left">
             <IconSparkles size={15} stroke={1.9} />
-            <span>Как будет звучать</span>
+            <span>{tr(lang, 'Как будет звучать')}</span>
           </span>
           <span key={persona.assistantName.trim() || 'DevX'} style={{ color: 'var(--devx-text-disabled)' }}>
             {persona.assistantName.trim() || 'DevX'}
           </span>
         </div>
 
-        <div className="devx-persona-user-bubble">Как заварить зелёный чай?</div>
+        <div className="devx-persona-user-bubble">{tr(lang, 'Как заварить зелёный чай?')}</div>
 
         <div className="devx-persona-reply">
           {preview.opening && <p>{preview.opening}</p>}
@@ -725,7 +727,7 @@ export function PersonaSection({
       </div>
 
       {/* Стиль — horizontal carousel */}
-      <div className="devx-android-sec-label">Стиль</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Стиль')}</div>
       <div ref={carouselRef} className="devx-persona-carousel">
         {PERSONA_PRESETS.map((p) => {
           const Icon = p.icon;
@@ -741,8 +743,8 @@ export function PersonaSection({
                 <Icon size={20} stroke={1.85} />
               </div>
               <div>
-                <div className="devx-persona-card-title">{p.title}</div>
-                <div className="devx-persona-card-hint">{p.hint}</div>
+                <div className="devx-persona-card-title">{tr(lang, p.title)}</div>
+                <div className="devx-persona-card-hint">{tr(lang, p.hint)}</div>
               </div>
             </button>
           );
@@ -756,16 +758,15 @@ export function PersonaSection({
             <IconAdjustmentsHorizontal size={20} stroke={1.85} />
           </div>
           <div>
-            <div className="devx-persona-card-title">Свой</div>
-            <div className="devx-persona-card-hint">Ваше сочетание настроек ниже.</div>
+            <div className="devx-persona-card-title">{tr(lang, 'Свой')}</div>
+            <div className="devx-persona-card-hint">{tr(lang, 'Ваше сочетание настроек ниже.')}</div>
           </div>
         </button>
       </div>
 
       {/* Тонкая настройка — 3 collapsible GroupCards */}
       <div ref={fineTuningRef} className="devx-android-sec-label">
-        Тонкая настройка
-      </div>
+        {tr(lang, 'Тонкая настройка')} </div>
       {TRAIT_GROUPS.map((group) => {
         const GroupIcon = group.icon;
         const isOpen = openGroups[group.id] !== false;
@@ -778,7 +779,7 @@ export function PersonaSection({
               onClick={() => setOpenGroups((prev) => ({ ...prev, [group.id]: !isOpen }))}
             >
               <GroupIcon size={20} stroke={1.85} />
-              <span>{group.title}</span>
+              <span>{tr(lang, group.title)}</span>
               {modifiedCount > 0 && <span className="devx-group-card-badge">{modifiedCount}</span>}
               <IconChevronDown
                 size={18}
@@ -800,7 +801,7 @@ export function PersonaSection({
                           <span className={`devx-trait-ico-badge${val !== 1 ? ' custom' : ''}`}>
                             <ItemIcon size={17} stroke={1.85} />
                           </span>
-                          <span className="devx-android-row-title">{item.label}</span>
+                          <span className="devx-android-row-title">{tr(lang, item.label)}</span>
                         </div>
 
                         <div className="devx-seg3">
@@ -830,7 +831,7 @@ export function PersonaSection({
                                 });
                               }}
                             >
-                              {item.levels[idx]}
+                              {tr(lang, item.levels[idx])}
                             </button>
                           ))}
                         </div>
@@ -847,10 +848,10 @@ export function PersonaSection({
       })}
 
       {/* Имя и инструкции */}
-      <div className="devx-android-sec-label">Имя и инструкции</div>
+      <div className="devx-android-sec-label">{tr(lang, 'Имя и инструкции')}</div>
       <div className="devx-settings-stack" style={{ gap: 14 }}>
         <DevxField
-          label="Имя ассистента"
+          label={tr(lang, 'Имя ассистента')}
           placeholder="DevX"
           maxChars={30}
           value={persona.assistantName === 'DevX' ? '' : persona.assistantName}
@@ -863,8 +864,8 @@ export function PersonaSection({
         />
 
         <DevxField
-          label="Свои инструкции"
-          placeholder="Что ещё учитывать: привычки, запреты, любимые форматы."
+          label={tr(lang, 'Свои инструкции')}
+          placeholder={tr(lang, 'Что ещё учитывать: привычки, запреты, любимые форматы.')}
           multiline
           rows={4}
           maxChars={1500}
@@ -875,42 +876,41 @@ export function PersonaSection({
         {remainingTips.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="devx-hint-caption" style={{ paddingLeft: 6 }}>
-              Быстро добавить
-            </div>
+              {tr(lang, 'Быстро добавить')} </div>
             <div className="devx-tip-chips">
-              {remainingTips.map((tip) => (
+              {remainingTips.map((tip) => {
+                const localizedTip = tr(lang, tip);
+                return (
                 <button
                   key={tip}
                   type="button"
                   className="devx-tip-chip"
                   onClick={() => {
                     const cur = persona.customInstructions.trim();
-                    const next = cur ? `${cur}\n${tip}` : tip;
+                    const next = cur ? `${cur}\n${localizedTip}` : localizedTip;
                     if (next.length <= 1500) {
                       scheduleSave({ ...persona, customInstructions: next });
                     }
                   }}
                 >
                   <IconPlus size={14} stroke={2} />
-                  <span>{tip}</span>
+                  <span>{localizedTip}</span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
       </div>
 
-      <AndroidModal open={resetOpen} title="Сбросить" onClose={() => setResetOpen(false)} width={380}>
+      <AndroidModal open={resetOpen} title={tr(lang, 'Сбросить')} onClose={() => setResetOpen(false)} width={380}>
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          Вернуть всё по умолчанию? Стиль, настройки, имя и ваши тексты будут сброшены.
-        </div>
+          {tr(lang, 'Вернуть всё по умолчанию? Стиль, настройки, имя и ваши тексты будут сброшены.')} </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
           <PillButton variant="primary" fullWidth onClick={() => void resetAll()}>
-            Сбросить всё
-          </PillButton>
+            {tr(lang, 'Сбросить всё')} </PillButton>
           <PillButton variant="outline" fullWidth onClick={() => setResetOpen(false)}>
-            Отмена
-          </PillButton>
+            {tr(lang, 'Отмена')} </PillButton>
         </div>
       </AndroidModal>
     </div>
@@ -919,15 +919,15 @@ export function PersonaSection({
 
 // ───────── Memory (1:1 MemoryScreens.kt) ─────────
 
-function formatTimeAgo(ts: number): string {
+function formatTimeAgo(ts: number, lang: LangId): string {
   if (!ts) return '';
   const diffMin = Math.floor((Date.now() - ts) / 60_000);
-  if (diffMin < 1) return 'Обновлено только что';
-  if (diffMin < 60) return `Обновлено ${diffMin} мин назад`;
+  if (diffMin < 1) return tr(lang, 'Обновлено только что');
+  if (diffMin < 60) return tr(lang, 'Обновлено {0} мин назад', diffMin);
   const diffH = Math.floor(diffMin / 60);
-  if (diffH < 24) return `Обновлено ${diffH} ч назад`;
+  if (diffH < 24) return tr(lang, 'Обновлено {0} ч назад', diffH);
   const diffD = Math.floor(diffH / 24);
-  return `Обновлено ${diffD} д назад`;
+  return tr(lang, 'Обновлено {0} д назад', diffD);
 }
 
 export function MemorySection({
@@ -943,6 +943,7 @@ export function MemorySection({
   onNotice: (msg: string | null) => void;
   onEnabledChange?: (enabled: boolean) => void;
 }) {
+  const lang = useAppLang();
   const [sub, setSub] = useState<'root' | 'summary' | 'notes'>('root');
   const [memEnabled, setMemEnabled] = useState(true);
   const [summaryModel, setSummaryModel] = useState<{ provider: string; model: string } | null>(null);
@@ -991,7 +992,7 @@ export function MemorySection({
       setSummaryModel(setRes.settings?.summaryModel ?? null);
       setSummary(sumRes.summary);
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось загрузить память');
+      onError(err?.message ?? tr(lang, 'Не удалось загрузить память'));
     }
   }, [client, connected, onEnabledChange, onError]);
 
@@ -1026,7 +1027,7 @@ export function MemorySection({
     try {
       await client.call('memory.settings.update', { enabled: next });
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось обновить настройку памяти');
+      onError(err?.message ?? tr(lang, 'Не удалось обновить настройку памяти'));
     }
   };
 
@@ -1035,9 +1036,9 @@ export function MemorySection({
     setSummaryModel(m);
     try {
       await client.call('memory.settings.update', { summaryModel: m });
-      onNotice('Модель сводки сохранена.');
+      onNotice(tr(lang, 'Модель сводки сохранена.'));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось выбрать модель');
+      onError(err?.message ?? tr(lang, 'Не удалось выбрать модель'));
     }
   };
 
@@ -1065,9 +1066,9 @@ export function MemorySection({
       });
       setSummary(res.summary);
       setEditingSummary(false);
-      onNotice('Сводка сохранена.');
+      onNotice(tr(lang, 'Сводка сохранена.'));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось сохранить сводку');
+      onError(err?.message ?? tr(lang, 'Не удалось сохранить сводку'));
     }
   };
 
@@ -1083,7 +1084,7 @@ export function MemorySection({
       setSummary(res.summary);
       setReviseInput('');
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось поправить сводку');
+      onError(err?.message ?? tr(lang, 'Не удалось поправить сводку'));
     } finally {
       setSummarizing(false);
     }
@@ -1108,9 +1109,9 @@ export function MemorySection({
       }
       setNoteModalOpen(false);
       await loadAll();
-      onNotice('Запись сохранена.');
+      onNotice(tr(lang, 'Запись сохранена.'));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось сохранить запись');
+      onError(err?.message ?? tr(lang, 'Не удалось сохранить запись'));
     }
   };
 
@@ -1121,7 +1122,7 @@ export function MemorySection({
       setNoteModalOpen(false);
       await loadAll();
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось удалить запись');
+      onError(err?.message ?? tr(lang, 'Не удалось удалить запись'));
     }
   };
 
@@ -1131,14 +1132,14 @@ export function MemorySection({
       await client.call('memory.clear');
       setNotes([]);
       setForgetAllOpen(false);
-      onNotice('Все записи удалены.');
+      onNotice(tr(lang, 'Все записи удалены.'));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось очистить память');
+      onError(err?.message ?? tr(lang, 'Не удалось очистить память'));
     }
   };
 
   const modelModal = (
-    <AndroidModal open={modelPickerOpen} title="Модель сводки" onClose={() => setModelPickerOpen(false)} width={420}>
+    <AndroidModal open={modelPickerOpen} title={tr(lang, 'Модель сводки')} onClose={() => setModelPickerOpen(false)} width={420}>
       <div className="devx-choice-list">
         <button
           type="button"
@@ -1148,7 +1149,7 @@ export function MemorySection({
             setModelPickerOpen(false);
           }}
         >
-          <span>Как в чате</span>
+          <span>{tr(lang, 'Как в чате')}</span>
         </button>
         {allModels.map((m) => {
           const isSel = summaryModel?.provider === m.provider && summaryModel?.model === m.model;
@@ -1176,19 +1177,19 @@ export function MemorySection({
   // ── Sub-screen: Summary
   if (sub === 'summary') {
     const sumSubtitle = summarizing
-      ? 'Обновляю…'
+      ? tr(lang, 'Обновляю…')
       : editingSummary
-        ? 'Правка'
+        ? tr(lang, 'Правка')
         : summary.manual
-          ? 'Изменено вручную'
+          ? tr(lang, 'Изменено вручную')
           : summary.text
-            ? formatTimeAgo(summary.at)
+            ? formatTimeAgo(summary.at, lang)
             : undefined;
 
     return (
       <div className="devx-subscreen-enter">
         <SubScreenHeader
-          title="Сводка памяти"
+          title={tr(lang, 'Сводка памяти')}
           subtitle={sumSubtitle}
           onBack={() => {
             setEditingSummary(false);
@@ -1201,7 +1202,7 @@ export function MemorySection({
                 type="button"
                 className="devx-round-action"
                 onClick={() => setMenuOpen((o) => !o)}
-                aria-label="Действия"
+                aria-label={tr(lang, 'Действия')}
               >
                 <IconDotsVertical size={19} stroke={1.9} />
               </button>
@@ -1218,7 +1219,7 @@ export function MemorySection({
                     }}
                   >
                     <IconPencil size={16} stroke={1.8} />
-                    <span>Править</span>
+                    <span>{tr(lang, 'Править')}</span>
                   </button>
                   <button
                     type="button"
@@ -1227,7 +1228,7 @@ export function MemorySection({
                     onClick={() => void refreshSummary()}
                   >
                     <IconRefresh size={16} stroke={1.8} />
-                    <span>Обновить</span>
+                    <span>{tr(lang, 'Обновить')}</span>
                   </button>
                   <button
                     type="button"
@@ -1238,7 +1239,7 @@ export function MemorySection({
                     }}
                   >
                     <IconBulb size={16} stroke={1.8} />
-                    <span>Модель сводки</span>
+                    <span>{tr(lang, 'Модель сводки')}</span>
                   </button>
                   <button
                     type="button"
@@ -1247,11 +1248,11 @@ export function MemorySection({
                     onClick={() => {
                       void navigator.clipboard?.writeText(summary.text);
                       setMenuOpen(false);
-                      onNotice('Скопировано.');
+                      onNotice(tr(lang, 'Скопировано.'));
                     }}
                   >
                     <IconCopy size={16} stroke={1.8} />
-                    <span>Копировать</span>
+                    <span>{tr(lang, 'Копировать')}</span>
                   </button>
                 </div>
               )}
@@ -1264,33 +1265,29 @@ export function MemorySection({
             <DevxField
               multiline
               rows={11}
-              placeholder="Сводка в формате Markdown"
+              placeholder={tr(lang, 'Сводка в формате Markdown')}
               value={summaryDraft}
               onChange={setSummaryDraft}
             />
             <div className="devx-hint-caption">
-              Сохраняется как есть. Оставьте пустой, чтобы ассистент написал сводку заново.
-            </div>
+              {tr(lang, 'Сохраняется как есть. Оставьте пустой, чтобы ассистент написал сводку заново.')} </div>
             <div style={{ display: 'flex', gap: 10 }}>
               <PillButton variant="primary" onClick={() => void saveSummaryManual()}>
-                Сохранить
-              </PillButton>
+                {tr(lang, 'Сохранить')} </PillButton>
               <PillButton variant="outline" onClick={() => setEditingSummary(false)}>
-                Отмена
-              </PillButton>
+                {tr(lang, 'Отмена')} </PillButton>
             </div>
           </div>
         ) : (
           <div className="devx-settings-stack" style={{ gap: 14 }}>
             {summary.manual && summary.text && (
               <div className="devx-hint-caption">
-                Эту сводку написали вы. Сама она не перезаписывается: «Обновить» заменит её новой.
-              </div>
+                {tr(lang, 'Эту сводку написали вы. Сама она не перезаписывается: «Обновить» заменит её новой.')} </div>
             )}
 
             {!summary.seen && summary.newLines?.length > 0 && summary.text && (
               <div className="devx-diff-banner">
-                <div className="devx-diff-banner-title">Новое с прошлого раза</div>
+                <div className="devx-diff-banner-title">{tr(lang, 'Новое с прошлого раза')}</div>
                 {summary.newLines.map((line, i) => (
                   <div key={i} style={{ fontSize: 13, lineHeight: '19px' }}>
                     • {line}
@@ -1303,16 +1300,14 @@ export function MemorySection({
                     style={{ border: 'none', background: 'transparent', color: 'var(--devx-accent)' }}
                     onClick={() => void dismissChanges()}
                   >
-                    Понятно
-                  </button>
+                    {tr(lang, 'Понятно')} </button>
                 </div>
               </div>
             )}
 
             {summaryError && (
               <div className="devx-hint-caption" style={{ color: 'var(--devx-danger)' }}>
-                Не удалось обновить сводку. Проверьте провайдера и попробуйте ещё раз.
-              </div>
+                {tr(lang, 'Не удалось обновить сводку. Проверьте провайдера и попробуйте ещё раз.')} </div>
             )}
 
             {summary.text ? (
@@ -1322,8 +1317,8 @@ export function MemorySection({
             ) : (
               <div className="devx-empty-note">
                 {memEnabled
-                  ? 'Пока ничего не запомнено. По ходу разговоров сюда попадает всё полезное.'
-                  : 'Память выключена.'}
+                  ? tr(lang, 'Пока ничего не запомнено. По ходу разговоров сюда попадает всё полезное.')
+                  : tr(lang, 'Память выключена.')}
               </div>
             )}
 
@@ -1331,7 +1326,7 @@ export function MemorySection({
               <div style={{ display: 'flex', justifyContent: 'center' }}>
                 <PillButton variant="primary" disabled={summarizing} onClick={() => void refreshSummary()}>
                   <IconRefresh size={16} stroke={1.9} />
-                  <span>{summarizing ? 'Обновляю…' : 'Собрать сводку'}</span>
+                  <span>{summarizing ? tr(lang, 'Обновляю…') : tr(lang, 'Собрать сводку')}</span>
                 </PillButton>
               </div>
             )}
@@ -1340,7 +1335,7 @@ export function MemorySection({
               <div className="devx-ask-bar">
                 <input
                   type="text"
-                  placeholder="Попросить devx поправить…"
+                  placeholder={tr(lang, 'Попросить devx поправить…')}
                   value={reviseInput}
                   onChange={(e) => setReviseInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -1355,7 +1350,7 @@ export function MemorySection({
                   className="devx-ask-send"
                   disabled={!reviseInput.trim() || summarizing}
                   onClick={() => void reviseSummary()}
-                  title="Отправить"
+                  title={tr(lang, 'Отправить')}
                 >
                   <IconArrowUp size={18} stroke={2.1} />
                 </button>
@@ -1372,7 +1367,7 @@ export function MemorySection({
   if (sub === 'notes') {
     return (
       <div className="devx-subscreen-enter">
-        <SubScreenHeader title="Сохранённые записи" onBack={() => setSub('root')} />
+        <SubScreenHeader title={tr(lang, 'Сохранённые записи')} onBack={() => setSub('root')} />
 
         <div className="devx-android-group">
           <button
@@ -1388,13 +1383,13 @@ export function MemorySection({
               <span className="devx-android-row-icon">
                 <IconPlus size={20} stroke={1.9} />
               </span>
-              <span className="devx-android-row-title">Добавить запись</span>
+              <span className="devx-android-row-title">{tr(lang, 'Добавить запись')}</span>
             </span>
           </button>
         </div>
 
         {notes.length === 0 ? (
-          <div className="devx-empty-note">Записей пока нет.</div>
+          <div className="devx-empty-note">{tr(lang, 'Записей пока нет.')}</div>
         ) : (
           <>
             <div className="devx-android-group">
@@ -1423,7 +1418,7 @@ export function MemorySection({
                         {n.text}
                       </div>
                       <div className="devx-session-meta" style={{ marginTop: 3 }}>
-                        {new Date(n.updatedAt).toLocaleDateString('ru-RU', {
+                        {new Date(n.updatedAt).toLocaleDateString(localeFor(lang), {
                           day: 'numeric',
                           month: 'short',
                           year: 'numeric',
@@ -1442,8 +1437,7 @@ export function MemorySection({
                 onClick={() => setForgetAllOpen(true)}
               >
                 <span className="devx-android-row-title" style={{ color: 'var(--devx-danger)' }}>
-                  Забыть всё
-                </span>
+                  {tr(lang, 'Забыть всё')} </span>
               </button>
             </div>
           </>
@@ -1451,7 +1445,7 @@ export function MemorySection({
 
         <AndroidModal
           open={noteModalOpen}
-          title={editingNote ? 'Запись' : 'Добавить запись'}
+          title={editingNote ? tr(lang, 'Запись') : tr(lang, 'Добавить запись')}
           onClose={() => setNoteModalOpen(false)}
           width={500}
         >
@@ -1460,7 +1454,7 @@ export function MemorySection({
             rows={7}
             maxChars={4000}
             autoFocus
-            placeholder="Что запомнить"
+            placeholder={tr(lang, 'Что запомнить')}
             value={noteDraft}
             onChange={setNoteDraft}
           />
@@ -1469,31 +1463,26 @@ export function MemorySection({
             <div style={{ display: 'flex', gap: 8 }}>
               {editingNote && (
                 <PillButton variant="danger" onClick={() => void deleteNote()}>
-                  Удалить
-                </PillButton>
+                  {tr(lang, 'Удалить')} </PillButton>
               )}
               <PillButton
                 variant="primary"
                 disabled={!noteDraft.trim() || (editingNote ? noteDraft.trim() === editingNote.text : false)}
                 onClick={() => void saveNote()}
               >
-                Сохранить
-              </PillButton>
+                {tr(lang, 'Сохранить')} </PillButton>
             </div>
           </div>
         </AndroidModal>
 
-        <AndroidModal open={forgetAllOpen} title="Забыть всё" onClose={() => setForgetAllOpen(false)} width={380}>
+        <AndroidModal open={forgetAllOpen} title={tr(lang, 'Забыть всё')} onClose={() => setForgetAllOpen(false)} width={380}>
           <div className="devx-hint-caption" style={{ padding: 0 }}>
-            Все сохранённые записи будут удалены навсегда.
-          </div>
+            {tr(lang, 'Все сохранённые записи будут удалены навсегда.')} </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
             <PillButton variant="danger" fullWidth onClick={() => void clearAllNotes()}>
-              Забыть всё
-            </PillButton>
+              {tr(lang, 'Забыть всё')} </PillButton>
             <PillButton variant="outline" fullWidth onClick={() => setForgetAllOpen(false)}>
-              Отмена
-            </PillButton>
+              {tr(lang, 'Отмена')} </PillButton>
           </div>
         </AndroidModal>
       </div>
@@ -1503,7 +1492,7 @@ export function MemorySection({
   // ── Root Memory Screen (1:1 MemoryScreen.kt)
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
-      <h2 className="devx-settings-page-title">Память</h2>
+      <h2 className="devx-settings-page-title">{tr(lang, 'Память')}</h2>
 
       <div className="devx-android-group">
         <div
@@ -1518,38 +1507,36 @@ export function MemorySection({
             }
           }}
         >
-          <span className="devx-android-row-title">Включить память</span>
-          <AndroidSwitch checked={memEnabled} onChange={(next) => void toggleMemoryEnabled(next)} label="Включить память" />
+          <span className="devx-android-row-title">{tr(lang, 'Включить память')}</span>
+          <AndroidSwitch checked={memEnabled} onChange={(next) => void toggleMemoryEnabled(next)} label={tr(lang, 'Включить память')} />
         </div>
       </div>
       <div className="devx-hint-caption">
-        Позволяет ассистенту запоминать то, что о вас полезно знать, и просматривать прошлые чаты, чтобы отвечать лучше. Всё хранится на этом устройстве и уходит только провайдеру, которого вы выбрали, внутри запросов. Временные и закрытые чаты не используются.
-      </div>
+        {tr(lang, 'Позволяет ассистенту запоминать то, что о вас полезно знать, и просматривать прошлые чаты, чтобы отвечать лучше. Всё хранится на этом устройстве и уходит только провайдеру, которого вы выбрали, внутри запросов. Временные и закрытые чаты не используются.')} </div>
 
       <div className="devx-android-group">
         <button type="button" className="devx-android-row" onClick={() => setSub('summary')}>
-          <span className="devx-android-row-title">Сводка памяти</span>
+          <span className="devx-android-row-title">{tr(lang, 'Сводка памяти')}</span>
           <IconChevronRight size={19} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
         </button>
       </div>
       <div className="devx-hint-caption">
-        Обзор того, что ассистент узнал о вас. Чтобы изменить, что он помнит, попросите его в чате (например, «забудь, что…») или отредактируйте сохранённые записи.
-      </div>
+        {tr(lang, 'Обзор того, что ассистент узнал о вас. Чтобы изменить, что он помнит, попросите его в чате (например, «забудь, что…») или отредактируйте сохранённые записи.')} </div>
 
       <div className="devx-android-group">
         <button type="button" className="devx-android-row" onClick={() => void openModelPicker()}>
-          <span className="devx-android-row-title">Модель сводки</span>
+          <span className="devx-android-row-title">{tr(lang, 'Модель сводки')}</span>
           <span className="devx-android-row-right">
-            <span className="devx-android-row-val">{summaryModel?.model || 'Как в чате'}</span>
+            <span className="devx-android-row-val">{summaryModel?.model || tr(lang, 'Как в чате')}</span>
             <IconChevronRight size={19} stroke={1.8} />
           </span>
         </button>
       </div>
-      <div className="devx-hint-caption">Модель, которая пишет сводку. Хватит небольшой и дешёвой.</div>
+      <div className="devx-hint-caption">{tr(lang, 'Модель, которая пишет сводку. Хватит небольшой и дешёвой.')}</div>
 
       <div className="devx-android-group">
         <button type="button" className="devx-android-row" onClick={() => setSub('notes')}>
-          <span className="devx-android-row-title">Сохранённые записи</span>
+          <span className="devx-android-row-title">{tr(lang, 'Сохранённые записи')}</span>
           <span className="devx-android-row-right">
             {notes.length > 0 && <span className="devx-android-row-val">{notes.length}</span>}
             <IconChevronRight size={19} stroke={1.8} />
@@ -1557,8 +1544,7 @@ export function MemorySection({
         </button>
       </div>
       <div className="devx-hint-caption">
-        Факты, которые записал ассистент. Каждый можно прочитать, изменить и удалить.
-      </div>
+        {tr(lang, 'Факты, которые записал ассистент. Каждый можно прочитать, изменить и удалить.')} </div>
 
       {modelModal}
     </div>
@@ -1585,6 +1571,7 @@ export function SkillsSection({
   onNotice: (msg: string | null) => void;
   onCountChange?: (enabledCount: number) => void;
 }) {
+  const lang = useAppLang();
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [sub, setSub] = useState<'list' | 'create' | 'view'>('list');
   const [viewing, setViewing] = useState<SkillItem | null>(null);
@@ -1602,7 +1589,7 @@ export function SkillsSection({
       setSkills(list);
       onCountChange?.(list.filter((s) => s.enabled).length);
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось загрузить навыки');
+      onError(err?.message ?? tr(lang, 'Не удалось загрузить навыки'));
     }
   }, [client, connected, onCountChange, onError]);
 
@@ -1622,7 +1609,7 @@ export function SkillsSection({
       await client.call('skills.toggle', { id: skill.id, enabled: nextEnabled });
     } catch (err: any) {
       await load();
-      onError(err?.message ?? 'Не удалось переключить навык');
+      onError(err?.message ?? tr(lang, 'Не удалось переключить навык'));
     }
   };
 
@@ -1631,9 +1618,9 @@ export function SkillsSection({
     try {
       await client.call('skills.delete', { id });
       await load();
-      onNotice('Навык удалён.');
+      onNotice(tr(lang, 'Навык удалён.'));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось удалить навык');
+      onError(err?.message ?? tr(lang, 'Не удалось удалить навык'));
     }
   };
 
@@ -1666,9 +1653,9 @@ export function SkillsSection({
       setDescription('');
       setSub('list');
       await load();
-      onNotice(`Добавлен: ${finalName}`);
+      onNotice(tr(lang, 'Добавлен: {0}', finalName));
     } catch (err: any) {
-      onError(err?.message ?? 'Не удалось создать навык');
+      onError(err?.message ?? tr(lang, 'Не удалось создать навык'));
     } finally {
       setCreating(false);
     }
@@ -1677,7 +1664,7 @@ export function SkillsSection({
   const handleImportFile = async (file: File) => {
     if (!client || !connected) return;
     if (file.size > 20 * 1024 * 1024) {
-      onError('Файл слишком большой.');
+      onError(tr(lang, 'Файл слишком большой.'));
       return;
     }
     try {
@@ -1695,7 +1682,7 @@ export function SkillsSection({
         if (dm) parsedDesc = dm[1].trim().replace(/^['"]|['"]$/g, '');
       }
       if (!parsedBody) {
-        onError('Это не навык: в файле нет SKILL.md с названием и описанием.');
+        onError(tr(lang, 'Это не навык: в файле нет SKILL.md с названием и описанием.'));
         return;
       }
       if (!parsedDesc) parsedDesc = truncateDesc(parsedBody, 150);
@@ -1706,9 +1693,9 @@ export function SkillsSection({
         instructionsMarkdown: parsedBody,
       });
       await load();
-      onNotice(`Добавлен: ${parsedName}`);
+      onNotice(tr(lang, 'Добавлен: {0}', parsedName));
     } catch {
-      onError('Не удалось прочитать файл.');
+      onError(tr(lang, 'Не удалось прочитать файл.'));
     }
   };
 
@@ -1716,19 +1703,18 @@ export function SkillsSection({
     return (
       <div className="devx-subscreen-enter">
         <SubScreenHeader
-          title="Новый навык"
+          title={tr(lang, 'Новый навык')}
           isClose
           backDisabled={creating}
           onBack={() => setSub('list')}
         />
 
         <div className="devx-hint-caption" style={{ padding: '0 4px' }}>
-          Напишите или вставьте инструкцию. Название и описание можно оставить ассистенту.
-        </div>
+          {tr(lang, 'Напишите или вставьте инструкцию. Название и описание можно оставить ассистенту.')} </div>
 
         <DevxField
-          label="Инструкция"
-          placeholder="Как ассистенту выполнять такую работу…"
+          label={tr(lang, 'Инструкция')}
+          placeholder={tr(lang, 'Как ассистенту выполнять такую работу…')}
           multiline
           rows={9}
           maxChars={30000}
@@ -1738,16 +1724,16 @@ export function SkillsSection({
         />
 
         <DevxField
-          label="Название"
-          placeholder="Необязательно: ассистент придумает сам"
+          label={tr(lang, 'Название')}
+          placeholder={tr(lang, 'Необязательно: ассистент придумает сам')}
           maxChars={48}
           value={name}
           onChange={(v) => setName(v.replace(/\r?\n/g, ''))}
         />
 
         <DevxField
-          label="Краткое описание"
-          placeholder="Необязательно: что делает и когда применять"
+          label={tr(lang, 'Краткое описание')}
+          placeholder={tr(lang, 'Необязательно: что делает и когда применять')}
           multiline
           rows={2}
           maxChars={300}
@@ -1761,7 +1747,7 @@ export function SkillsSection({
           disabled={!body.trim() || creating}
           onClick={() => void createSkill()}
         >
-          {creating ? 'Создаю…' : 'Создать навык'}
+          {creating ? tr(lang, 'Создаю…') : tr(lang, 'Создать навык')}
         </PillButton>
       </div>
     );
@@ -1797,7 +1783,7 @@ export function SkillsSection({
               <button
                 type="button"
                 className="devx-icon-btn"
-                title="Открыть инструкцию"
+                title={tr(lang, 'Открыть инструкцию')}
                 onClick={(e) => {
                   e.stopPropagation();
                   setViewing(sk);
@@ -1810,7 +1796,7 @@ export function SkillsSection({
                 <button
                   type="button"
                   className="devx-icon-btn danger"
-                  title="Удалить навык"
+                  title={tr(lang, 'Удалить навык')}
                   onClick={(e) => {
                     e.stopPropagation();
                     void deleteSkill(sk.id);
@@ -1836,7 +1822,7 @@ export function SkillsSection({
       <div className="devx-subscreen-enter">
         <SubScreenHeader
           title={viewing.name}
-          subtitle={viewing.builtin ? 'Встроенный навык' : 'Пользовательский навык'}
+          subtitle={viewing.builtin ? tr(lang, 'Встроенный навык') : tr(lang, 'Пользовательский навык')}
           onBack={() => {
             setViewing(null);
             setSub('list');
@@ -1854,22 +1840,21 @@ export function SkillsSection({
 
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
-      <h2 className="devx-settings-page-title">Навыки</h2>
+      <h2 className="devx-settings-page-title">{tr(lang, 'Навыки')}</h2>
 
       <div className="devx-hint-caption">
-        Навыки — это письменные инструкции, которые ассистент читает, когда задача подходит (тексты, обучение, дизайн, планирование…). Отключите те, которыми не хотите, чтобы он пользовался.
-      </div>
+        {tr(lang, 'Навыки — это письменные инструкции, которые ассистент читает, когда задача подходит (тексты, обучение, дизайн, планирование…). Отключите те, которыми не хотите, чтобы он пользовался.')} </div>
 
       {userSkills.length > 0 && (
         <>
-          <div className="devx-android-sec-label">Ваши</div>
+          <div className="devx-android-sec-label">{tr(lang, 'Ваши')}</div>
           {renderSkillGroup(userSkills, true)}
         </>
       )}
 
       {builtinSkills.length > 0 && (
         <>
-          <div className="devx-android-sec-label">Встроенные</div>
+          <div className="devx-android-sec-label">{tr(lang, 'Встроенные')}</div>
           {renderSkillGroup(builtinSkills, false)}
         </>
       )}
@@ -1885,10 +1870,9 @@ export function SkillsSection({
               <IconPencil size={19} stroke={1.85} />
             </span>
             <div>
-              <div className="devx-android-row-title">Написать навык</div>
+              <div className="devx-android-row-title">{tr(lang, 'Написать навык')}</div>
               <div className="devx-session-meta">
-                Напишите или вставьте инструкцию. Название и описание можно оставить ассистенту.
-              </div>
+                {tr(lang, 'Напишите или вставьте инструкцию. Название и описание можно оставить ассистенту.')} </div>
             </div>
           </span>
           <IconChevronRight size={19} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
@@ -1904,8 +1888,8 @@ export function SkillsSection({
               <IconPlus size={19} stroke={1.9} />
             </span>
             <div>
-              <div className="devx-android-row-title">Импортировать навык</div>
-              <div className="devx-session-meta">Файл .md или SKILL.md.</div>
+              <div className="devx-android-row-title">{tr(lang, 'Импортировать навык')}</div>
+              <div className="devx-session-meta">{tr(lang, 'Файл .md или SKILL.md.')}</div>
             </div>
           </span>
           <IconChevronRight size={19} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />

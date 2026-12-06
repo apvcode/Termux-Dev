@@ -10,7 +10,8 @@ import {
   IconTrash,
   IconX,
 } from '@tabler/icons-react';
-import { ConceptLink, ConceptNode, FlashcardRecord } from '../../stores/notebookStore';
+import type { ConceptLink, ConceptNode, FlashcardRecord } from '../../stores/notebookStore';
+import { tr, useAppLang } from '../../i18n';
 import { AndroidModal, DevxField, PillButton } from '../settings/SettingsPrimitives';
 
 interface ConceptMapCanvasProps {
@@ -60,6 +61,7 @@ export function ConceptMapCanvas({
   onAskAi,
   onSave,
 }: ConceptMapCanvasProps) {
+  const lang = useAppLang();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [masteryFilter, setMasteryFilter] = useState<MasteryLevel | 'all'>('all');
@@ -226,7 +228,7 @@ export function ConceptMapCanvas({
     if (!linkFrom || !linkTo || linkFrom === linkTo) return;
     const nextLinks = [
       ...links,
-      { fromId: linkFrom, toId: linkTo, label: linkLabel.trim().slice(0, 30) || 'связан с' },
+      { fromId: linkFrom, toId: linkTo, label: linkLabel.trim().slice(0, 30) || tr(lang, 'связан с') },
     ];
     setLinkLabel('');
     setLinkModalOpen(false);
@@ -241,7 +243,7 @@ export function ConceptMapCanvas({
           <IconSearch size={14} stroke={1.9} />
           <input
             type="text"
-            placeholder="Поиск понятий…"
+            placeholder={tr(lang, 'Поиск понятий…')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -252,11 +254,11 @@ export function ConceptMapCanvas({
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <span className="devx-session-meta">
-            Понятий: {concepts.length} · Связей: {links.length}
+            {tr(lang, 'Понятий: {0} · Связей: {1}', concepts.length, links.length)}
           </span>
           <PillButton variant="outline" onClick={() => setAddModalOpen(true)}>
             <IconPlus size={15} />
-            <span>Понятие</span>
+            <span>{tr(lang, 'Понятие')}</span>
           </PillButton>
           {concepts.length >= 2 && (
             <PillButton
@@ -268,12 +270,12 @@ export function ConceptMapCanvas({
               }}
             >
               <IconLinkPlus size={15} />
-              <span>Связь</span>
+              <span>{tr(lang, 'Связь')}</span>
             </PillButton>
           )}
           <PillButton variant="primary" disabled={generating} onClick={onGenerate}>
             <IconSparkles size={15} />
-            <span>{generating ? 'Генерация…' : 'Построить с ИИ'}</span>
+            <span>{generating ? tr(lang, 'Генерация…') : tr(lang, 'Построить с ИИ')}</span>
           </PillButton>
         </div>
       </div>
@@ -286,7 +288,7 @@ export function ConceptMapCanvas({
             className={`devx-lib-chip ${masteryFilter === 'all' ? 'active' : ''}`}
             onClick={() => setMasteryFilter('all')}
           >
-            Все ({concepts.length})
+            {tr(lang, 'Все ({0})', concepts.length)}
           </button>
           {(['weak', 'learning', 'known', 'new'] as MasteryLevel[]).map((lvl) => {
             const count = concepts.filter((c) => masteryMap.get(c.id) === lvl).length;
@@ -302,7 +304,7 @@ export function ConceptMapCanvas({
                   className="devx-project-dot"
                   style={{ background: MASTERY_META[lvl].color, marginRight: 6 }}
                 />
-                {MASTERY_META[lvl].label} ({count})
+                {tr(lang, MASTERY_META[lvl].label)} ({count})
               </button>
             );
           })}
@@ -311,8 +313,7 @@ export function ConceptMapCanvas({
 
       {concepts.length === 0 ? (
         <div className="devx-empty-note" style={{ padding: '40px 16px' }}>
-          Карта понятий пока пуста. Добавьте первое понятие или нажмите «Построить с ИИ».
-        </div>
+          {tr(lang, 'Карта понятий пока пуста. Добавьте первое понятие или нажмите «Построить с ИИ».')} </div>
       ) : (
         <div className="devx-cmap-stage" style={{ position: 'relative' }}>
           {/* Floating canvas tools */}
@@ -320,7 +321,7 @@ export function ConceptMapCanvas({
             <button
               type="button"
               className="devx-icon-btn"
-              title="Отдалить"
+              title={tr(lang, 'Отдалить')}
               onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
             >
               <IconMinus size={15} />
@@ -328,7 +329,7 @@ export function ConceptMapCanvas({
             <button
               type="button"
               className="devx-icon-btn"
-              title="Поместить всё"
+              title={tr(lang, 'Поместить всё')}
               onClick={() => {
                 setPan({ x: 0, y: 0 });
                 setZoom(1);
@@ -339,7 +340,7 @@ export function ConceptMapCanvas({
             <button
               type="button"
               className="devx-icon-btn"
-              title="Приблизить"
+              title={tr(lang, 'Приблизить')}
               onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
             >
               <IconPlus size={15} />
@@ -347,7 +348,7 @@ export function ConceptMapCanvas({
             <button
               type="button"
               className="devx-icon-btn"
-              title="Перемешать"
+              title={tr(lang, 'Перемешать')}
               onClick={() => setSeedOffset((s) => s + 1)}
             >
               <IconSparkles size={15} />
@@ -549,7 +550,7 @@ export function ConceptMapCanvas({
               <strong style={{ fontSize: 16 }}>{selectedNode.name}</strong>
               {isStudy && (
                 <span className="devx-badge">
-                  {MASTERY_META[masteryMap.get(selectedNode.id) ?? 'new'].label}
+                  {tr(lang, MASTERY_META[masteryMap.get(selectedNode.id) ?? 'new'].label)}
                 </span>
               )}
             </div>
@@ -557,7 +558,7 @@ export function ConceptMapCanvas({
               <button
                 type="button"
                 className="devx-icon-btn"
-                title="Редактировать"
+                title={tr(lang, 'Редактировать')}
                 onClick={() => {
                   setEditNameDraft(selectedNode.name);
                   setEditNoteDraft(selectedNode.note);
@@ -569,7 +570,7 @@ export function ConceptMapCanvas({
               <button
                 type="button"
                 className="devx-icon-btn"
-                title="Закрыть"
+                title={tr(lang, 'Закрыть')}
                 onClick={() => setSelectedId(null)}
               >
                 <IconX size={16} />
@@ -615,22 +616,24 @@ export function ConceptMapCanvas({
                     .map((id) => concepts.find((c) => c.id === id)?.name)
                     .filter(Boolean)
                     .join(', ');
+                  const notePart = selectedNode.note ? ` (${selectedNode.note})` : '';
+                  const linksPart = neigh ? tr(lang, ' и его связи с: {0}', neigh) : '';
                   onAskAi(
-                    `Объясни понятие «${selectedNode.name}»${selectedNode.note ? ` (${selectedNode.note})` : ''}${neigh ? ` и его связи с: ${neigh}` : ''}.`,
+                    tr(lang, 'Объясни понятие «{0}»{1}{2}.', selectedNode.name, notePart, linksPart),
                   );
                 }}
               >
-                Объяснить
-              </PillButton>
+                {tr(lang, 'Объяснить')} </PillButton>
               {isStudy && (
                 <PillButton
                   variant="primary"
                   onClick={() =>
-                    onAskAi(`Проверь меня по теме «${selectedNode.name}»: задай 3–5 вопросов с разбором ответов.`)
+                    onAskAi(
+                      tr(lang, 'Проверь меня по теме «{0}»: задай 3–5 вопросов с разбором ответов.', selectedNode.name),
+                    )
                   }
                 >
-                  Проверить меня
-                </PillButton>
+                  {tr(lang, 'Проверить меня')} </PillButton>
               )}
             </div>
           )}
@@ -638,18 +641,18 @@ export function ConceptMapCanvas({
       )}
 
       {/* Add Concept Modal */}
-      <AndroidModal open={addModalOpen} title="Новое понятие" onClose={() => setAddModalOpen(false)} width={400}>
+      <AndroidModal open={addModalOpen} title={tr(lang, 'Новое понятие')} onClose={() => setAddModalOpen(false)} width={400}>
         <DevxField
-          label="Название"
-          placeholder="Например: TypeScript"
+          label={tr(lang, 'Название')}
+          placeholder={tr(lang, 'Например: TypeScript')}
           maxChars={50}
           autoFocus
           value={newName}
           onChange={setNewName}
         />
         <DevxField
-          label="Пояснение"
-          placeholder="Краткое описание или роль"
+          label={tr(lang, 'Пояснение')}
+          placeholder={tr(lang, 'Краткое описание или роль')}
           multiline
           rows={3}
           maxChars={300}
@@ -657,20 +660,19 @@ export function ConceptMapCanvas({
           onChange={setNewNote}
         />
         <PillButton variant="primary" fullWidth disabled={!newName.trim()} onClick={() => void addNode()}>
-          Добавить
-        </PillButton>
+          {tr(lang, 'Добавить')} </PillButton>
       </AndroidModal>
 
       {/* Edit Concept Modal */}
-      <AndroidModal open={editModalOpen} title="Понятие" onClose={() => setEditModalOpen(false)} width={420}>
+      <AndroidModal open={editModalOpen} title={tr(lang, 'Понятие')} onClose={() => setEditModalOpen(false)} width={420}>
         <DevxField
-          label="Название"
+          label={tr(lang, 'Название')}
           maxChars={50}
           value={editNameDraft}
           onChange={setEditNameDraft}
         />
         <DevxField
-          label="Пояснение"
+          label={tr(lang, 'Пояснение')}
           multiline
           rows={3}
           maxChars={300}
@@ -688,7 +690,7 @@ export function ConceptMapCanvas({
                   {idx > 0 && <div className="devx-android-divider" />}
                   <div className="devx-android-static-row">
                     <span className="devx-session-meta">
-                      {l.label || 'связь'} · {other.name}
+                      {l.label || tr(lang, 'связь')} · {other.name}
                     </span>
                     <button
                       type="button"
@@ -705,18 +707,16 @@ export function ConceptMapCanvas({
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <PillButton variant="primary" fullWidth disabled={!editNameDraft.trim()} onClick={() => void saveEditNode()}>
-            Сохранить
-          </PillButton>
+            {tr(lang, 'Сохранить')} </PillButton>
           <PillButton variant="danger" fullWidth onClick={() => void deleteSelectedNode()}>
-            Удалить понятие
-          </PillButton>
+            {tr(lang, 'Удалить понятие')} </PillButton>
         </div>
       </AndroidModal>
 
       {/* Link Nodes Modal */}
-      <AndroidModal open={linkModalOpen} title="Связать понятия" onClose={() => setLinkModalOpen(false)} width={400}>
+      <AndroidModal open={linkModalOpen} title={tr(lang, 'Связать понятия')} onClose={() => setLinkModalOpen(false)} width={400}>
         <div className="devx-field">
-          <div className="devx-field-label">От понятия</div>
+          <div className="devx-field-label">{tr(lang, 'От понятия')}</div>
           <select className="devx-field-input" value={linkFrom} onChange={(e) => setLinkFrom(e.target.value)}>
             {concepts.map((c) => (
               <option key={c.id} value={c.id}>
@@ -726,7 +726,7 @@ export function ConceptMapCanvas({
           </select>
         </div>
         <div className="devx-field">
-          <div className="devx-field-label">К понятию</div>
+          <div className="devx-field-label">{tr(lang, 'К понятию')}</div>
           <select className="devx-field-input" value={linkTo} onChange={(e) => setLinkTo(e.target.value)}>
             {concepts.map((c) => (
               <option key={c.id} value={c.id}>
@@ -736,8 +736,8 @@ export function ConceptMapCanvas({
           </select>
         </div>
         <DevxField
-          label="Подпись связи"
-          placeholder="Например: запускается через"
+          label={tr(lang, 'Подпись связи')}
+          placeholder={tr(lang, 'Например: запускается через')}
           maxChars={30}
           autoFocus
           value={linkLabel}
@@ -749,8 +749,7 @@ export function ConceptMapCanvas({
           disabled={!linkFrom || !linkTo || linkFrom === linkTo}
           onClick={() => void addLink()}
         >
-          Создать связь
-        </PillButton>
+          {tr(lang, 'Создать связь')} </PillButton>
       </AndroidModal>
     </div>
   );

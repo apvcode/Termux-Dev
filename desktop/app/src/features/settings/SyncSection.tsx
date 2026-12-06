@@ -20,6 +20,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { LangId, localeFor, tr, trStatic, useAppLang } from '../../i18n';
 import { AndroidSwitch, DevxField, PillButton, SettingsToast } from './SettingsPrimitives';
 
 interface SyncStats {
@@ -98,17 +99,30 @@ interface SyncStatus {
 
 function formatBytes(bytes: number | undefined): string {
   const b = Math.max(0, Number(bytes) || 0);
-  if (b < 1024) return `${b} Б`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} КБ`;
-  return `${(b / (1024 * 1024)).toFixed(2)} МБ`;
+  if (b < 1024) return trStatic('{0} Б', b);
+  if (b < 1024 * 1024) return trStatic('{0} КБ', (b / 1024).toFixed(1));
+  return trStatic('{0} МБ', (b / (1024 * 1024)).toFixed(2));
 }
 
 function formatSpeed(bps: number | undefined): string {
   const s = Math.max(0, Number(bps) || 0);
   if (s === 0) return '—';
-  if (s < 1024) return `${s} Б/с`;
-  if (s < 1024 * 1024) return `${(s / 1024).toFixed(1)} КБ/с`;
-  return `${(s / (1024 * 1024)).toFixed(2)} МБ/с`;
+  if (s < 1024) return trStatic('{0} Б/с', s);
+  if (s < 1024 * 1024) return trStatic('{0} КБ/с', (s / 1024).toFixed(1));
+  return trStatic('{0} МБ/с', (s / (1024 * 1024)).toFixed(2));
+}
+
+function localizeSyncProgressLabel(lang: LangId, progress: SyncProgressState | null): string {
+  const raw = progress?.label;
+  if (!raw) return tr(lang, 'Подготовка синхронизации...');
+  return tr(lang, raw);
+}
+
+function localizeSyncDetail(lang: LangId, detail: string | undefined): string {
+  if (!detail) return '';
+  const m = detail.match(/^(\d+)\s+файлов$/);
+  if (m) return ` · ${tr(lang, '{0} файлов', m[1])}`;
+  return ` · ${detail}`;
 }
 
 export function SyncSection({
@@ -118,6 +132,7 @@ export function SyncSection({
   client: DesktopCoreClient | null;
   connected: boolean;
 }) {
+  const lang = useAppLang();
   const [status, setStatus] = useState<SyncStatus | null>(null);
   const [backendType, setBackendType] = useState<'folder' | 'webdav'>('folder');
   const [folderPath, setFolderPath] = useState('');
@@ -246,7 +261,7 @@ export function SyncSection({
       if (ev?.e === 'remote.pair.request') {
         setIncomingPair({
           id: Number(ev.id),
-          name: String(ev.name || 'Телефон'),
+          name: String(ev.name || tr(lang, 'Телефон')),
           sas: String(ev.sas || ''),
           via: String(ev.via || ''),
         });
@@ -271,11 +286,13 @@ export function SyncSection({
         const st = ev.stats;
         if (st) {
           const dev = ev.deviceName ? ` (${ev.deviceName})` : '';
-          showNotice(`Синхронизация${dev}: ↓ ${st.pulled}, ↑ ${st.pushed}, слияний ${st.merged}`);
+          showNotice(
+            tr(lang, 'Синхронизация{0}: ↓ {1}, ↑ {2}, слияний {3}', dev, st.pulled, st.pushed, st.merged),
+          );
         }
       }
     });
-  }, [client, showNotice]);
+  }, [client, lang, showNotice]);
 
   const startRemoteQrPair = async () => {
     if (!client) return;
@@ -296,7 +313,7 @@ export function SyncSection({
       });
       if (res.devices) setRemoteDevices(res.devices);
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось создать QR-код для телефона');
+      setErr(error?.message || tr(lang, 'Не удалось создать QR-код для телефона'));
     } finally {
       setQrLoading(false);
     }
@@ -312,9 +329,9 @@ export function SyncSection({
       if (res?.devices) setRemoteDevices(res.devices);
       setProgress(null);
       setActivePeerName(null);
-      showNotice('Устройство отключено и удалено');
+      showNotice(tr(lang, 'Устройство отключено и удалено'));
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось удалить устройство');
+      setErr(error?.message || tr(lang, 'Не удалось удалить устройство'));
     }
   };
 
@@ -326,7 +343,7 @@ export function SyncSection({
     try {
       const res = await client.call<{ status: SyncStatus }>('sync.cancel');
       if (res?.status) setStatus(res.status);
-      showNotice('Синхронизация остановлена');
+      showNotice(tr(lang, 'Синхронизация остановлена'));
     } catch {}
   };
 
@@ -338,13 +355,13 @@ export function SyncSection({
       setIncomingPair(null);
       if (ok) {
         setRemoteQr(null);
-        showNotice(`Телефон «${name}» успешно подключён!`);
+        showNotice(tr(lang, 'Телефон «{0}» успешно подключён!', name));
       } else {
-        showNotice('Запрос подключения отклонён');
+        showNotice(tr(lang, 'Запрос подключения отклонён'));
       }
       void loadStatus();
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось ответить на запрос');
+      setErr(error?.message || tr(lang, 'Не удалось ответить на запрос'));
     }
   };
 
@@ -368,10 +385,10 @@ export function SyncSection({
       const res = await client.call<{ ok: boolean; detail?: string }>('sync.test', {
         backend: buildBackendPayload(),
       });
-      if (res.ok) showNotice(`Подключение успешно (${res.detail || 'OK'})`);
-      else setErr(res.detail || 'Проверка не пройдена');
+      if (res.ok) showNotice(tr(lang, 'Подключение успешно ({0})', res.detail || 'OK'));
+      else setErr(res.detail || tr(lang, 'Проверка не пройдена'));
     } catch (error: any) {
-      setErr(error?.message || 'Ошибка проверки подключения');
+      setErr(error?.message || tr(lang, 'Ошибка проверки подключения'));
     } finally {
       setBusy(false);
     }
@@ -392,9 +409,9 @@ export function SyncSection({
       setStatus(res.status);
       const synced = await client.call<{ stats: SyncStats; status: SyncStatus }>('sync.now', {}, 60_000);
       setStatus(synced.status);
-      showNotice(`Хранилище настроено: ↓ ${synced.stats.pulled}, ↑ ${synced.stats.pushed}`);
+      showNotice(tr(lang, 'Хранилище настроено: ↓ {0}, ↑ {1}', synced.stats.pulled, synced.stats.pushed));
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось настроить синхронизацию');
+      setErr(error?.message || tr(lang, 'Не удалось настроить синхронизацию'));
     } finally {
       setBusy(false);
     }
@@ -408,10 +425,16 @@ export function SyncSection({
       const res = await client.call<{ stats: SyncStats; status: SyncStatus }>('sync.now', {}, 60_000);
       setStatus(res.status);
       showNotice(
-        `Синхронизация завершена: ↓ ${res.stats.pulled}, ↑ ${res.stats.pushed}, слияний ${res.stats.merged}`,
+        tr(
+          lang,
+          'Синхронизация завершена: ↓ {0}, ↑ {1}, слияний {2}',
+          res.stats.pulled,
+          res.stats.pushed,
+          res.stats.merged,
+        ),
       );
     } catch (error: any) {
-      setErr(error?.message || 'Ошибка синхронизации');
+      setErr(error?.message || tr(lang, 'Ошибка синхронизации'));
     } finally {
       setBusy(false);
     }
@@ -427,7 +450,7 @@ export function SyncSection({
       );
       setPairingExport(res);
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось создать код спаривания');
+      setErr(error?.message || tr(lang, 'Не удалось создать код спаривания'));
     }
   };
 
@@ -449,9 +472,9 @@ export function SyncSection({
       );
       setStatus(res.status);
       setImportCode('');
-      showNotice(`Подключено! Получено записей: ${res.stats.pulled}, медиа: ${res.stats.blobsDown}`);
+      showNotice(tr(lang, 'Подключено! Получено записей: {0}, медиа: {1}', res.stats.pulled, res.stats.blobsDown));
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось подключиться по коду');
+      setErr(error?.message || tr(lang, 'Не удалось подключиться по коду'));
     } finally {
       setBusy(false);
     }
@@ -462,7 +485,7 @@ export function SyncSection({
     try {
       const res = await client.call<{ status: SyncStatus }>('sync.disable', { clearConfig: false });
       setStatus(res.status);
-      showNotice('Автосинхронизация приостановлена');
+      showNotice(tr(lang, 'Автосинхронизация приостановлена'));
     } catch {}
   };
 
@@ -477,13 +500,13 @@ export function SyncSection({
       if (res?.status) setStatus(res.status);
       const label =
         nextDir === 'pull'
-          ? 'Режим: только копировать с телефона на ПК'
+          ? tr(lang, 'Режим: только копировать с телефона на ПК')
           : nextDir === 'push'
-            ? 'Режим: только отправлять с ПК на телефон'
-            : 'Режим: двусторонняя синхронизация';
+            ? tr(lang, 'Режим: только отправлять с ПК на телефон')
+            : tr(lang, 'Режим: двусторонняя синхронизация');
       showNotice(label);
     } catch {
-      setErr('Не удалось изменить направление синхронизации');
+      setErr(tr(lang, 'Не удалось изменить направление синхронизации'));
     }
   };
 
@@ -500,7 +523,7 @@ export function SyncSection({
       }
       if (res?.status) setStatus(res.status);
     } catch {
-      setErr('Не удалось сохранить выбор категорий синхронизации');
+      setErr(tr(lang, 'Не удалось сохранить выбор категорий синхронизации'));
     }
   };
 
@@ -509,24 +532,24 @@ export function SyncSection({
     title: string;
     sub: string;
   }> = [
-    { key: 'chats', title: 'Чаты и переписки', sub: 'Диалоги, ветки и вложения в сообщениях' },
-    { key: 'projects', title: 'Проекты', sub: 'Системные инструкции и привязки чатов' },
-    { key: 'notebooks', title: 'Блокноты', sub: 'Учёба, источники, флеш-карточки и карты понятий' },
-    { key: 'library', title: 'Библиотека файлов', sub: 'Загруженные документы, изображения и артефакты' },
-    { key: 'providers', title: 'Провайдеры и ключи', sub: 'Подключения к ИИ, модели и зашифрованные API-ключи' },
-    { key: 'persona', title: 'Характер и навыки', sub: 'Стиль ответов, черты личности и свои навыки' },
-    { key: 'memoryNotes', title: 'Записи в памяти', sub: 'Сохранённые факты и заметки о вас' },
-    { key: 'memorySummary', title: 'Сводка памяти', sub: 'Общее резюме памяти и предпочтений' },
-    { key: 'settings', title: 'Общие настройки', sub: 'Язык, тема оформления, лимит и контекст' },
+    { key: 'chats', title: tr(lang, 'Чаты и переписки'), sub: tr(lang, 'Диалоги, ветки и вложения в сообщениях') },
+    { key: 'projects', title: tr(lang, 'Проекты'), sub: tr(lang, 'Системные инструкции и привязки чатов') },
+    { key: 'notebooks', title: tr(lang, 'Блокноты'), sub: tr(lang, 'Учёба, источники, флеш-карточки и карты понятий') },
+    { key: 'library', title: tr(lang, 'Библиотека файлов'), sub: tr(lang, 'Загруженные документы, изображения и артефакты') },
+    { key: 'providers', title: tr(lang, 'Провайдеры и ключи'), sub: tr(lang, 'Подключения к ИИ, модели и зашифрованные API-ключи') },
+    { key: 'persona', title: tr(lang, 'Характер и навыки'), sub: tr(lang, 'Стиль ответов, черты личности и свои навыки') },
+    { key: 'memoryNotes', title: tr(lang, 'Записи в памяти'), sub: tr(lang, 'Сохранённые факты и заметки о вас') },
+    { key: 'memorySummary', title: tr(lang, 'Сводка памяти'), sub: tr(lang, 'Общее резюме памяти и предпочтений') },
+    { key: 'settings', title: tr(lang, 'Общие настройки'), sub: tr(lang, 'Язык, тема оформления, лимит и контекст') },
   ];
   const enabledCatsCount = categoryRows.filter((r) => categories[r.key]).length;
 
   const isSyncActive = Boolean(busy || status?.syncing || progress || activePeerName);
   const phaseOrder: Array<{ id: SyncProgressState['phase']; title: string }> = [
-    { id: 'counting', title: 'Подготовка' },
-    { id: 'pulling', title: 'Получение' },
-    { id: 'pushing', title: 'Отправка' },
-    { id: 'applying', title: 'Применение' },
+    { id: 'counting', title: tr(lang, 'Подготовка') },
+    { id: 'pulling', title: tr(lang, 'Получение') },
+    { id: 'pushing', title: tr(lang, 'Отправка') },
+    { id: 'applying', title: tr(lang, 'Применение') },
   ];
   const curPhase = progress?.phase || 'counting';
   const curPhaseIdx = Math.max(0, phaseOrder.findIndex((p) => p.id === curPhase));
@@ -548,14 +571,13 @@ export function SyncSection({
           </div>
           <div className="devx-sync-hero-text">
             <div className="devx-sync-hero-title-row">
-              <h3 className="devx-sync-hero-title">Прямая синхронизация с телефоном</h3>
+              <h3 className="devx-sync-hero-title">{tr(lang, 'Прямая синхронизация с телефоном')}</h3>
               <span className={`devx-sync-badge ${remoteDevices.length > 0 ? 'ready' : ''}`}>
-                {remoteDevices.length > 0 ? `Устройств: ${remoteDevices.length}` : 'По Wi-Fi / Relay E2EE'}
+                {remoteDevices.length > 0 ? tr(lang, 'Устройств: {0}', remoteDevices.length) : tr(lang, 'По Wi-Fi / Relay E2EE')}
               </span>
             </div>
             <p className="devx-sync-hero-sub">
-              Без облаков и сторонних программ: отсканируйте QR-код на телефоне в DevX → Настройки → Синхронизация.
-            </p>
+              {tr(lang, 'Без облаков и сторонних программ: отсканируйте QR-код на телефоне в DevX → Настройки → Синхронизация.')} </p>
           </div>
           <PillButton
             variant="primary"
@@ -565,10 +587,10 @@ export function SyncSection({
             <IconQrcode size={15} className={qrLoading ? 'devx-spin' : ''} />
             <span>
               {qrLoading
-                ? 'Генерация…'
+                ? tr(lang, 'Генерация…')
                 : remoteQr
-                  ? 'Обновить QR'
-                  : 'Показать QR-код'}
+                  ? tr(lang, 'Обновить QR')
+                  : tr(lang, 'Показать QR-код')}
             </span>
           </PillButton>
         </div>
@@ -585,14 +607,14 @@ export function SyncSection({
                 </span>
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="devx-sync-incoming-title">Запрос подключения: {incomingPair.name}</div>
+                <div className="devx-sync-incoming-title">{tr(lang, 'Запрос подключения: {0}', incomingPair.name)}</div>
                 <div className="devx-session-meta">
-                  Сверьте 6-значный код безопасности с экраном телефона ({incomingPair.via || 'E2EE'})
+                  {tr(lang, 'Сверьте 6-значный код безопасности с экраном телефона ({0})', incomingPair.via || 'E2EE')}
                 </div>
               </div>
             </div>
 
-            <div className="devx-sync-sas-grid" aria-label={`Код сверки ${incomingPair.sas}`}>
+            <div className="devx-sync-sas-grid" aria-label={tr(lang, 'Код сверки {0}', incomingPair.sas)}>
               {incomingPair.sas.split('').map((ch, idx) => (
                 <span
                   key={idx}
@@ -607,11 +629,11 @@ export function SyncSection({
             <div className="devx-sync-incoming-actions">
               <PillButton variant="outline" onClick={() => void respondPair(false)}>
                 <IconX size={15} />
-                <span>Отклонить</span>
+                <span>{tr(lang, 'Отклонить')}</span>
               </PillButton>
               <PillButton variant="primary" onClick={() => void respondPair(true)}>
                 <IconShieldCheck size={15} />
-                <span>Подтвердить подключение</span>
+                <span>{tr(lang, 'Подтвердить подключение')}</span>
               </PillButton>
             </div>
           </div>
@@ -651,17 +673,17 @@ export function SyncSection({
                   <div className="devx-sync-qr-timer-fill" style={{ width: `${qrRemainPct}%` }} />
                 </div>
                 <span className="devx-session-meta">
-                  {qrRemainSec > 0 ? `Код действует ещё ${qrRemainSec} сек` : 'Срок QR-кода истёк — обновите'}
+                  {qrRemainSec > 0 ? tr(lang, 'Код действует ещё {0} сек', qrRemainSec) : tr(lang, 'Срок QR-кода истёк — обновите')}
                 </span>
               </div>
             </div>
 
             <div className="devx-sync-qr-side">
-              <div className="devx-sync-qr-side-title">Как подключить телефон</div>
+              <div className="devx-sync-qr-side-title">{tr(lang, 'Как подключить телефон')}</div>
               <ol className="devx-sync-qr-steps">
-                <li>Откройте DevX на телефоне → Настройки → Синхронизация.</li>
-                <li>Нажмите «Подключить ПК» и наведите камеру на QR-код.</li>
-                <li>Подтвердите 6-значный код безопасности здесь.</li>
+                <li>{tr(lang, 'Откройте DevX на телефоне → Настройки → Синхронизация.')}</li>
+                <li>{tr(lang, 'Нажмите «Подключить ПК» и наведите камеру на QR-код.')}</li>
+                <li>{tr(lang, 'Подтвердите 6-значный код безопасности здесь.')}</li>
               </ol>
               <div className="devx-pair-code-row">
                 <code className="devx-pair-code">{remoteQr.uri}</code>
@@ -674,7 +696,7 @@ export function SyncSection({
                   }}
                 >
                   {copiedRemoteUri ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                  <span>{copiedRemoteUri ? 'Скопировано' : 'Копировать'}</span>
+                  <span>{copiedRemoteUri ? tr(lang, 'Скопировано') : tr(lang, 'Копировать')}</span>
                 </PillButton>
               </div>
             </div>
@@ -702,12 +724,12 @@ export function SyncSection({
 
                 <div className="devx-sync-live-head-text">
                   <div className="devx-sync-live-title">
-                    {activePeerName ? `Обмен с ${activePeerName}` : 'Синхронизация хранилища'}
+                    {activePeerName ? tr(lang, 'Обмен с {0}', activePeerName) : tr(lang, 'Синхронизация хранилища')}
                   </div>
                   <div className="devx-sync-live-sub">
-                    {progress?.label || 'Подготовка синхронизации...'}
-                    {progress?.detail ? ` · ${progress.detail}` : ''}
-                    {progress?.etaSec ? ` · ~${progress.etaSec} сек` : ''}
+                    {localizeSyncProgressLabel(lang, progress)}
+                    {localizeSyncDetail(lang, progress?.detail)}
+                    {progress?.etaSec ? tr(lang, ' · ~{0} сек', progress.etaSec) : ''}
                   </div>
                 </div>
 
@@ -715,7 +737,7 @@ export function SyncSection({
                   {total > 0 && <span className="devx-sync-live-pct">{pct}%</span>}
                   <PillButton variant="outline" onClick={() => void cancelSync()}>
                     <IconPlayerStop size={14} />
-                    <span>Отмена</span>
+                    <span>{tr(lang, 'Отмена')}</span>
                   </PillButton>
                 </div>
               </div>
@@ -747,17 +769,17 @@ export function SyncSection({
               <div className="devx-sync-telemetry-grid">
                 <div className="devx-sync-tele-item">
                   <IconGauge size={14} />
-                  <span>Скорость</span>
+                  <span>{tr(lang, 'Скорость')}</span>
                   <strong>{speedText}</strong>
                 </div>
                 <div className="devx-sync-tele-item">
                   <IconCloud size={14} />
-                  <span>Объём</span>
+                  <span>{tr(lang, 'Объём')}</span>
                   <strong>{volText}</strong>
                 </div>
                 <div className="devx-sync-tele-item">
                   <IconArrowDown size={14} />
-                  <span>Получено</span>
+                  <span>{tr(lang, 'Получено')}</span>
                   <strong>
                     {progress?.pullTotal
                       ? `${progress.pullDone}/${progress.pullTotal}`
@@ -766,7 +788,7 @@ export function SyncSection({
                 </div>
                 <div className="devx-sync-tele-item">
                   <IconArrowUp size={14} />
-                  <span>Отправлено</span>
+                  <span>{tr(lang, 'Отправлено')}</span>
                   <strong>
                     {progress?.pushTotal
                       ? `${progress.pushDone}/${progress.pushTotal}`
@@ -790,16 +812,16 @@ export function SyncSection({
                   <div className="devx-android-row-title">{d.name}</div>
                   <div className="devx-session-meta">
                     ID {d.did.slice(0, 8)}
-                    {d.lastSeen ? ` · был в сети ${new Date(d.lastSeen).toLocaleString()}` : ''}
+                    {d.lastSeen ? tr(lang, ' · был в сети {0}', new Date(d.lastSeen).toLocaleString(localeFor(lang))) : ''}
                   </div>
                 </div>
                 <PillButton
                   variant="ghost"
                   onClick={() => void removeRemoteDevice(d.did)}
-                  title="Отключить и удалить телефон"
+                  title={tr(lang, 'Отключить и удалить телефон')}
                 >
                   <IconTrash size={14} />
-                  <span>Удалить</span>
+                  <span>{tr(lang, 'Удалить')}</span>
                 </PillButton>
               </div>
             ))}
@@ -816,24 +838,24 @@ export function SyncSection({
         >
           <div style={{ textAlign: 'left', flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="devx-android-row-title">Что синхронизировать</span>
+              <span className="devx-android-row-title">{tr(lang, 'Что синхронизировать')}</span>
               <span className="devx-sync-badge">
-                {enabledCatsCount} из {categoryRows.length}
+                {tr(lang, '{0} из {1}', enabledCatsCount, categoryRows.length)}
               </span>
               <span className="devx-sync-badge">
                 {direction === 'pull'
-                  ? 'Телефон → ПК'
+                  ? tr(lang, 'Телефон → ПК')
                   : direction === 'push'
-                    ? 'ПК → Телефон'
-                    : 'ПК ⇄ Телефон'}
+                    ? tr(lang, 'ПК → Телефон')
+                    : tr(lang, 'ПК ⇄ Телефон')}
               </span>
             </div>
             <div className="devx-session-meta">
               {direction === 'pull'
-                ? 'Компьютер только копирует выбранные данные с телефона и ничего не отправляет обратно'
+                ? tr(lang, 'Компьютер только копирует выбранные данные с телефона и ничего не отправляет обратно')
                 : direction === 'push'
-                  ? 'Компьютер только отправляет выбранные данные на телефон'
-                  : 'Двусторонний обмен выбранных категорий между ПК и телефоном'}
+                  ? tr(lang, 'Компьютер только отправляет выбранные данные на телефон')
+                  : tr(lang, 'Двусторонний обмен выбранных категорий между ПК и телефоном')}
             </div>
           </div>
           <IconChevronDown size={16} className="devx-sync-adv-chevron" />
@@ -842,7 +864,7 @@ export function SyncSection({
         <div className={`devx-sync-collapse ${catsOpen ? 'open' : ''}`}>
           <div className="devx-sync-collapse-inner">
             <div className="devx-sync-cats-body">
-              <div className="devx-sync-dir-bar" role="radiogroup" aria-label="Направление синхронизации">
+              <div className="devx-sync-dir-bar" role="radiogroup" aria-label={tr(lang, 'Направление синхронизации')}>
                 <button
                   type="button"
                   className={`devx-sync-dir-btn ${direction === 'pull' ? 'active' : ''}`}
@@ -850,7 +872,7 @@ export function SyncSection({
                   onClick={() => void updateDirection('pull')}
                 >
                   <IconArrowDown size={14} />
-                  <span>Только с телефона на ПК</span>
+                  <span>{tr(lang, 'Только с телефона на ПК')}</span>
                 </button>
                 <button
                   type="button"
@@ -859,7 +881,7 @@ export function SyncSection({
                   onClick={() => void updateDirection('both')}
                 >
                   <IconRefresh size={14} />
-                  <span>В обе стороны</span>
+                  <span>{tr(lang, 'В обе стороны')}</span>
                 </button>
                 <button
                   type="button"
@@ -868,7 +890,7 @@ export function SyncSection({
                   onClick={() => void updateDirection('push')}
                 >
                   <IconArrowUp size={14} />
-                  <span>Только с ПК на телефон</span>
+                  <span>{tr(lang, 'Только с ПК на телефон')}</span>
                 </button>
               </div>
 
@@ -879,8 +901,7 @@ export function SyncSection({
                   disabled={!connected}
                   onClick={() => void updateCategories(DEFAULT_CATEGORIES)}
                 >
-                  Включить всё
-                </button>
+                  {tr(lang, 'Включить всё')} </button>
                 <button
                   type="button"
                   className={`devx-chip-toggle ${
@@ -901,8 +922,7 @@ export function SyncSection({
                     })
                   }
                 >
-                  Только чаты
-                </button>
+                  {tr(lang, 'Только чаты')} </button>
               </div>
 
               <div className="devx-android-group">
@@ -939,7 +959,7 @@ export function SyncSection({
           className={`devx-sync-adv-toggle ${advOpen ? 'open' : ''}`}
           onClick={toggleAdvOpen}
         >
-          <span>Дополнительно: облако WebDAV, Syncthing или локальная папка</span>
+          <span>{tr(lang, 'Дополнительно: облако WebDAV, Syncthing или локальная папка')}</span>
           <IconChevronDown size={16} className="devx-sync-adv-chevron" />
         </button>
 
@@ -953,16 +973,16 @@ export function SyncSection({
                   <div className="devx-android-row-title">
                     {status?.configured
                       ? status.enabled
-                        ? 'Автосинхронизация активна'
-                        : 'Синхронизация по требованию (E2EE)'
-                      : 'Хранилище не настроено'}
+                        ? tr(lang, 'Автосинхронизация активна')
+                        : tr(lang, 'Синхронизация по требованию (E2EE)')
+                      : tr(lang, 'Хранилище не настроено')}
                   </div>
                   <div className="devx-session-meta">
                     {status?.vaultId
-                      ? `Vault: ${status.vaultId.slice(0, 12)}… · Эпоха ${status.epoch}`
-                      : 'Локальная папка или WebDAV-облако (без собственного сервера)'}
+                      ? tr(lang, 'Vault: {0}… · Эпоха {1}', status.vaultId.slice(0, 12), status.epoch)
+                      : tr(lang, 'Локальная папка или WebDAV-облако (без собственного сервера)')}
                     {status?.lastSyncAt
-                      ? ` · последний синк ${new Date(status.lastSyncAt).toLocaleTimeString()}`
+                      ? tr(lang, ' · последний синк {0}', new Date(status.lastSyncAt).toLocaleTimeString(localeFor(lang)))
                       : ''}
                   </div>
                   {status?.lastError && <div className="devx-inline-error">{status.lastError}</div>}
@@ -977,12 +997,12 @@ export function SyncSection({
                         onClick={() => void runSyncNow()}
                       >
                         <IconRefresh size={14} className={isSyncActive ? 'devx-spin' : ''} />
-                        <span>{isSyncActive ? 'Идёт синк…' : 'Синхронизировать'}</span>
+                        <span>{isSyncActive ? tr(lang, 'Идёт синк…') : tr(lang, 'Синхронизировать')}</span>
                       </PillButton>
                       {status.enabled && (
                         <PillButton variant="outline" onClick={() => void disableSync()}>
                           <IconPlayerPause size={14} />
-                          <span>Пауза</span>
+                          <span>{tr(lang, 'Пауза')}</span>
                         </PillButton>
                       )}
                     </>
@@ -1004,7 +1024,7 @@ export function SyncSection({
                   onClick={() => setBackendType('folder')}
                 >
                   <IconFolder size={14} />
-                  <span>Локальная папка / Syncthing</span>
+                  <span>{tr(lang, 'Локальная папка / Syncthing')}</span>
                 </button>
                 <button
                   type="button"
@@ -1017,15 +1037,15 @@ export function SyncSection({
               </div>
 
               <DevxField
-                label="Имя этого ПК (в журнале устройств)"
+                label={tr(lang, 'Имя этого ПК (в журнале устройств)')}
                 value={deviceName}
                 onChange={setDeviceName}
-                placeholder="Например: Workstation"
+                placeholder={tr(lang, 'Например: Workstation')}
               />
 
               {backendType === 'folder' ? (
                 <DevxField
-                  label="Путь к зашифрованному хранилищу"
+                  label={tr(lang, 'Путь к зашифрованному хранилищу')}
                   value={folderPath}
                   onChange={setFolderPath}
                   placeholder="/home/user/Sync/DevXVault"
@@ -1033,27 +1053,27 @@ export function SyncSection({
               ) : (
                 <>
                   <DevxField
-                    label="URL сервера WebDAV"
+                    label={tr(lang, 'URL сервера WebDAV')}
                     value={davUrl}
                     onChange={setDavUrl}
                     placeholder="https://cloud.example.com/remote.php/dav/files/user/DevX"
                   />
                   <div className="devx-sync-two-col">
                     <DevxField
-                      label="Логин"
+                      label={tr(lang, 'Логин')}
                       value={davUser}
                       onChange={setDavUser}
                       placeholder="username"
                     />
                     <DevxField
-                      label="Пароль / App Password"
+                      label={tr(lang, 'Пароль / App Password')}
                       type="password"
                       value={davPass}
                       onChange={setDavPass}
                       placeholder={
                         status?.backend?.type === 'webdav' && status.backend.hasPassword
-                          ? '•••••••• (сохранён)'
-                          : 'Пароль'
+                          ? tr(lang, '•••••••• (сохранён)')
+                          : tr(lang, 'Пароль')
                       }
                     />
                   </div>
@@ -1061,20 +1081,18 @@ export function SyncSection({
               )}
 
               <DevxField
-                label="Пароль восстановления Recovery Passphrase (опционально)"
+                label={tr(lang, 'Пароль восстановления Recovery Passphrase (опционально)')}
                 type="password"
                 value={passphrase}
                 onChange={setPassphrase}
-                placeholder="Для восстановления ключа SRK на новом устройстве"
+                placeholder={tr(lang, 'Для восстановления ключа SRK на новом устройстве')}
               />
 
               <div className="devx-nb-form-foot">
                 <PillButton variant="outline" disabled={!connected || busy} onClick={() => void testBackend()}>
-                  Проверить подключение
-                </PillButton>
+                  {tr(lang, 'Проверить подключение')} </PillButton>
                 <PillButton type="submit" variant="primary" disabled={!connected || busy}>
-                  Сохранить и включить
-                </PillButton>
+                  {tr(lang, 'Сохранить и включить')} </PillButton>
               </div>
             </form>
 
@@ -1082,15 +1100,14 @@ export function SyncSection({
             <div className="devx-android-group" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                 <div>
-                  <div className="devx-android-row-title">Спаривание по коду Vault (SRK)</div>
+                  <div className="devx-android-row-title">{tr(lang, 'Спаривание по коду Vault (SRK)')}</div>
                   <div className="devx-session-meta">
-                    Передайте корневой ключ (SRK) другому ПК или телефону через общий WebDAV/папку.
-                  </div>
+                    {tr(lang, 'Передайте корневой ключ (SRK) другому ПК или телефону через общий WebDAV/папку.')} </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <AndroidSwitch checked={includeCreds} onChange={setIncludeCreds} />
-                    <span className="devx-session-meta">Включить пароль WebDAV</span>
+                    <span className="devx-session-meta">{tr(lang, 'Включить пароль WebDAV')}</span>
                   </div>
                   <PillButton
                     variant="outline"
@@ -1098,7 +1115,7 @@ export function SyncSection({
                     onClick={() => void generatePairing()}
                   >
                     <IconKey size={14} />
-                    <span>Создать код</span>
+                    <span>{tr(lang, 'Создать код')}</span>
                   </PillButton>
                 </div>
               </div>
@@ -1107,7 +1124,7 @@ export function SyncSection({
                 <div className="devx-pair-box">
                   <div className="devx-sas-row">
                     <IconKey size={16} />
-                    <span>Код сверки SAS:</span>
+                    <span>{tr(lang, 'Код сверки SAS:')}</span>
                     <strong className="devx-sas-digits">{pairingExport.sas}</strong>
                   </div>
                   <div className="devx-pair-code-row">
@@ -1121,7 +1138,7 @@ export function SyncSection({
                       }}
                     >
                       {copiedPair ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                      <span>{copiedPair ? 'Скопировано' : 'Копировать'}</span>
+                      <span>{copiedPair ? tr(lang, 'Скопировано') : tr(lang, 'Копировать')}</span>
                     </PillButton>
                   </div>
                 </div>
@@ -1133,26 +1150,26 @@ export function SyncSection({
                 style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
                 onSubmit={(e) => void acceptPairing(e)}
               >
-                <div className="devx-android-row-title">Подключиться к существующему vault</div>
+                <div className="devx-android-row-title">{tr(lang, 'Подключиться к существующему vault')}</div>
                 <DevxField
-                  label="Код спаривания"
+                  label={tr(lang, 'Код спаривания')}
                   value={importCode}
                   onChange={setImportCode}
-                  placeholder="Вставьте devx-sync1:..."
+                  placeholder={tr(lang, 'Вставьте devx-sync1:...')}
                 />
                 <div className="devx-sync-two-col">
                   <DevxField
-                    label="Локальная папка (для folder-синхронизации)"
+                    label={tr(lang, 'Локальная папка (для folder-синхронизации)')}
                     value={importFolder}
                     onChange={setImportFolder}
                     placeholder="/path/to/vault"
                   />
                   <DevxField
-                    label="Пароль WebDAV (если не в коде)"
+                    label={tr(lang, 'Пароль WebDAV (если не в коде)')}
                     type="password"
                     value={importDavPass}
                     onChange={setImportDavPass}
-                    placeholder="Пароль"
+                    placeholder={tr(lang, 'Пароль')}
                   />
                 </div>
                 <div className="devx-nb-form-foot">
@@ -1162,7 +1179,7 @@ export function SyncSection({
                     disabled={!connected || busy || !importCode.trim()}
                   >
                     <IconLink size={14} />
-                    <span>Подключить и синхронизировать</span>
+                    <span>{tr(lang, 'Подключить и синхронизировать')}</span>
                   </PillButton>
                 </div>
               </form>

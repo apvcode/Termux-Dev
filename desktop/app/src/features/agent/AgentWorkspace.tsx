@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { IconCheck, IconEdit, IconFolder, IconLoader2, IconTerminal2, IconTrash, IconX } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { tr, useAppLang } from '../../i18n';
 import { ThinkingSparkle } from '../../components/Ceremony';
 import { MarkdownView } from '../../components/MarkdownView';
 import { ReasoningBlock } from '../../components/ReasoningBlock';
@@ -18,6 +19,7 @@ export function AgentWorkspace({
   client: DesktopCoreClient;
   onDeleted: (id: string) => void;
 }) {
+  const lang = useAppLang();
   const activeSessionId = useAgentStore((s) => s.activeSessionId);
   const sessionState = useAgentStore((s) => s.sessionState);
   const items = useAgentStore((s) => s.items);
@@ -108,7 +110,17 @@ export function AgentWorkspace({
           const promptTok = Number(usage.promptTokens ?? 0).toLocaleString();
           const compTok = Number(usage.completionTokens ?? 0).toLocaleString();
           appendSystemNotice(
-            `Контекст: ${pct}% (${Number(ctx.total ?? 0).toLocaleString()} / ${Number(ctx.limit ?? 0).toLocaleString()}) · Запросов: ${usage.requests ?? 0} · Токены: ${promptTok} вх / ${compTok} исх · Стоимость: ${costStr}`,
+            tr(
+              lang,
+              'Контекст: {0}% ({1} / {2}) · Запросов: {3} · Токены: {4} вх / {5} исх · Стоимость: {6}',
+              pct,
+              Number(ctx.total ?? 0).toLocaleString(),
+              Number(ctx.limit ?? 0).toLocaleString(),
+              usage.requests ?? 0,
+              promptTok,
+              compTok,
+              costStr,
+            ),
           );
           stickBottomRef.current = true;
           return;
@@ -116,12 +128,12 @@ export function AgentWorkspace({
         if (trimmed === '/tasks') {
           const list = await client.call<any[]>('session.tasks', { s: activeSessionId });
           if (!Array.isArray(list) || list.length === 0) {
-            appendSystemNotice('Нет активных фоновых задач.');
+            appendSystemNotice(tr(lang, 'Нет активных фоновых задач.'));
           } else {
             const lines = list
               .map((t) => `• ${t.label || t.id} [${t.status}]${t.command ? ` — ${t.command}` : ''}`)
               .join('\n');
-            appendSystemNotice(`Фоновые задачи (${list.length}):\n${lines}`);
+            appendSystemNotice(tr(lang, 'Фоновые задачи ({0}):\n{1}', list.length, lines));
           }
           stickBottomRef.current = true;
           return;
@@ -133,7 +145,7 @@ export function AgentWorkspace({
             { s: activeSessionId, args },
             120_000,
           );
-          appendSystemNotice(res?.text || 'Нет данных о MCP-серверах.');
+          appendSystemNotice(res?.text || tr(lang, 'Нет данных о MCP-серверах.'));
           stickBottomRef.current = true;
           return;
         }
@@ -155,7 +167,7 @@ export function AgentWorkspace({
         ...(fileUids.length > 0 ? { files: fileUids } : {}),
       });
     } catch (err: any) {
-      setErrorBanner(err?.message ?? 'Не удалось отправить сообщение');
+      setErrorBanner(err?.message ?? tr(lang, 'Не удалось отправить сообщение'));
     }
   };
 
@@ -166,7 +178,7 @@ export function AgentWorkspace({
     try {
       await client.call('session.rename', { s: activeSessionId, title: next });
     } catch (err: any) {
-      setErrorBanner(err?.message ?? 'Не удалось переименовать сессию');
+      setErrorBanner(err?.message ?? tr(lang, 'Не удалось переименовать сессию'));
     }
   };
 
@@ -175,7 +187,7 @@ export function AgentWorkspace({
       await client.call('session.delete', { id: activeSessionId });
       onDeleted(activeSessionId);
     } catch (err: any) {
-      setErrorBanner(err?.message ?? 'Не удалось удалить сессию');
+      setErrorBanner(err?.message ?? tr(lang, 'Не удалось удалить сессию'));
     }
   };
 
@@ -199,17 +211,17 @@ export function AgentWorkspace({
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onBlur={() => void saveRename()}
               />
-              <button type="submit" className="devx-icon-btn" title="Сохранить">
+              <button type="submit" className="devx-icon-btn" title={tr(lang, 'Сохранить')}>
                 <IconCheck size={16} />
               </button>
             </form>
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <h2 className="devx-ws-title">{sessionState.title || 'Новая сессия'}</h2>
+              <h2 className="devx-ws-title">{sessionState.title || tr(lang, 'Новая сессия')}</h2>
               <button
                 type="button"
                 className="devx-icon-btn"
-                title="Переименовать"
+                title={tr(lang, 'Переименовать')}
                 onClick={() => {
                   setTitleDraft(sessionState.title || '');
                   setEditingTitle(true);
@@ -220,8 +232,7 @@ export function AgentWorkspace({
               {sessionState.terminal && (
                 <span className="devx-badge">
                   <IconTerminal2 size={13} />
-                  терминал
-                </span>
+                  {tr(lang, 'терминал')} </span>
               )}
             </div>
           )}
@@ -231,7 +242,7 @@ export function AgentWorkspace({
           </div>
         </div>
 
-        <button type="button" className="devx-icon-btn danger" onClick={() => void deleteSession()} title="Удалить сессию">
+        <button type="button" className="devx-icon-btn danger" onClick={() => void deleteSession()} title={tr(lang, 'Удалить сессию')}>
           <IconTrash size={17} />
         </button>
       </div>
@@ -243,16 +254,15 @@ export function AgentWorkspace({
           {loadingSession ? (
             <div className="devx-empty-feed">
               <IconLoader2 size={20} className="devx-spin" />
-              <span>Загрузка сессии…</span>
+              <span>{tr(lang, 'Загрузка сессии…')}</span>
             </div>
           ) : items.length === 0 && !liveText && !liveReasoning ? (
             <div className="devx-empty-feed">
               <h3 className="devx-greeting" style={{ fontSize: 24, lineHeight: '32px' }}>
-                Готов к работе в {sessionState.cwd.split(/[\\/]/).pop() || sessionState.cwd}
+                {tr(lang, 'Готов к работе в {0}', sessionState.cwd.split(/[\\/]/).pop() || sessionState.cwd)}
               </h3>
               <p className="devx-reply-sample">
-                Опишите задачу ниже. Агент может читать и править файлы, запускать команды и предлагать план.
-              </p>
+                {tr(lang, 'Опишите задачу ниже. Агент может читать и править файлы, запускать команды и предлагать план.')} </p>
             </div>
           ) : (
             items.map((item, idx) => {
@@ -270,7 +280,7 @@ export function AgentWorkspace({
                               </span>
                             ))}
                             {(item.images ?? 0) > 0 && (
-                              <span className="devx-file-chip">Изображений: {item.images}</span>
+                              <span className="devx-file-chip">{tr(lang, 'Изображений: {0}', item.images ?? 0)}</span>
                             )}
                           </div>
                         )}
@@ -298,13 +308,13 @@ export function AgentWorkspace({
                 case 'compact':
                   return (
                     <div key={idx} className="devx-feed-notice">
-                      Контекст сжат: {item.text}
+                      {tr(lang, 'Контекст сжат: {0}', item.text)}
                     </div>
                   );
                 case 'media':
                   return (
                     <div key={idx} className="devx-feed-notice">
-                      Файл от агента: {item.name} ({Math.round(item.size / 1024)} КБ)
+                      {tr(lang, 'Файл от агента: {0} ({1} КБ)', item.name, Math.round(item.size / 1024))}
                     </div>
                   );
                 case 'note':
@@ -336,7 +346,7 @@ export function AgentWorkspace({
           {sessionState.running && !liveText && !liveReasoning && !pendingPerm && !pendingAsk && (
             <div className="devx-working-indicator">
               <ThinkingSparkle size={20} />
-              <span>Агент работает…</span>
+              <span>{tr(lang, 'Агент работает…')}</span>
             </div>
           )}
 
@@ -376,9 +386,9 @@ export function AgentWorkspace({
                   onClick={() =>
                     void client
                       .call('session.mode', { s: activeSessionId, plan: false })
-                      .catch((err: any) => setErrorBanner(err?.message ?? 'Не удалось выйти из режима Plan'))
+                      .catch((err: any) => setErrorBanner(err?.message ?? tr(lang, 'Не удалось выйти из режима Plan')))
                   }
-                  title="Выйти из режима планирования"
+                  title={tr(lang, 'Выйти из режима планирования')}
                 >
                   <span>Plan</span>
                   <IconX size={12} />
@@ -387,9 +397,9 @@ export function AgentWorkspace({
             </div>
             <span
               className="devx-agent-metrics"
-              title={`${sessionState.ctx?.used ?? 0} / ${sessionState.ctx?.limit ?? 0} токенов`}
+              title={tr(lang, '{0} / {1} токенов', sessionState.ctx?.used ?? 0, sessionState.ctx?.limit ?? 0)}
             >
-              контекст {ctxPct}% · {sessionState.costEstimated ? '~' : ''}${Number(sessionState.cost ?? 0).toFixed(4)}
+              {tr(lang, 'контекст {0}%', ctxPct)} · {sessionState.costEstimated ? '~' : ''}${Number(sessionState.cost ?? 0).toFixed(4)}
             </span>
           </div>
         );

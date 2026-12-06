@@ -19,6 +19,7 @@ import {
 } from '@tabler/icons-react';
 import { consumeComposerGlide } from '../chat/composerFlight';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { tr, useAppLang } from '../../i18n';
 import {
   AgentModeDropdown,
   CommandPlusPopover,
@@ -75,6 +76,7 @@ export function Composer({
   onStop: () => void;
   onNotify: (msg: string) => void;
 }) {
+  const lang = useAppLang();
   const sessionState = useAgentStore((s) => s.sessionState);
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
@@ -146,21 +148,21 @@ export function Composer({
     );
     const sections: CommandPopoverSection[] = [
       {
-        title: 'Добавить',
+        title: tr(lang, 'Добавить'),
         items: [
           {
             id: 'file',
-            label: 'Файл',
-            desc: 'Прикрепить файл или изображение',
+            label: tr(lang, 'Файл'),
+            desc: tr(lang, 'Прикрепить файл или изображение'),
             icon: <IconPaperclip size={15} />,
             onSelect: () => fileInputRef.current?.click(),
           },
           {
             id: 'plan',
-            label: 'План',
+            label: tr(lang, 'План'),
             desc: sessionState.plan
-              ? 'Выйти из режима планирования'
-              : 'Включить режим планирования',
+              ? tr(lang, 'Выйти из режима планирования')
+              : tr(lang, 'Включить режим планирования'),
             icon: <IconListCheck size={15} />,
             active: sessionState.plan,
             onSelect: () => runDirectCommand('/plan'),
@@ -168,57 +170,57 @@ export function Composer({
         ],
       },
       {
-        title: 'Команды',
+        title: tr(lang, 'Команды'),
         items: [
           {
             id: 'compact',
-            label: 'Сжать контекст',
-            desc: 'Сжать историю диалога (/compact)',
+            label: tr(lang, 'Сжать контекст'),
+            desc: tr(lang, 'Сжать историю диалога (/compact)'),
             icon: <IconArrowsMinimize size={15} />,
             disabled: running,
             onSelect: () => runDirectCommand('/compact'),
           },
           {
             id: 'undo',
-            label: 'Откатить шаг',
-            desc: 'Откатить последнее изменение по checkpoint (/undo)',
+            label: tr(lang, 'Откатить шаг'),
+            desc: tr(lang, 'Откатить последнее изменение по checkpoint (/undo)'),
             icon: <IconArrowBackUp size={15} />,
             disabled: running,
             onSelect: () => runDirectCommand('/undo'),
           },
           {
             id: 'clear',
-            label: 'Очистить диалог',
-            desc: 'Начать чистый диалог в этой папке (/clear)',
+            label: tr(lang, 'Очистить диалог'),
+            desc: tr(lang, 'Начать чистый диалог в этой папке (/clear)'),
             icon: <IconEraser size={15} />,
             disabled: running,
             onSelect: () => runDirectCommand('/clear'),
           },
           {
             id: 'model',
-            label: 'Модель',
-            desc: 'Сменить модель и глубину рассуждений',
+            label: tr(lang, 'Модель'),
+            desc: tr(lang, 'Сменить модель и глубину рассуждений'),
             icon: <IconCpu size={15} />,
             onSelect: () => setModelPickerOpen(true),
           },
           {
             id: 'info',
-            label: 'Информация',
-            desc: 'Контекст, токены и стоимость сессии (/info)',
+            label: tr(lang, 'Информация'),
+            desc: tr(lang, 'Контекст, токены и стоимость сессии (/info)'),
             icon: <IconInfoCircle size={15} />,
             onSelect: () => runDirectCommand('/info'),
           },
           {
             id: 'tasks',
-            label: 'Фоновые задачи',
-            desc: 'Проверить запущенные фоновые процессы (/tasks)',
+            label: tr(lang, 'Фоновые задачи'),
+            desc: tr(lang, 'Проверить запущенные фоновые процессы (/tasks)'),
             icon: <IconActivity size={15} />,
             onSelect: () => runDirectCommand('/tasks'),
           },
           {
             id: 'mcp',
-            label: 'MCP-серверы',
-            desc: 'Статус подключённых MCP-серверов (/mcp)',
+            label: tr(lang, 'MCP-серверы'),
+            desc: tr(lang, 'Статус подключённых MCP-серверов (/mcp)'),
             icon: <IconPlugConnected size={15} />,
             onSelect: () => runDirectCommand('/mcp'),
           },
@@ -226,8 +228,8 @@ export function Composer({
             ? [
                 {
                   id: 'trust',
-                  label: 'Доверять папке',
-                  desc: 'Разрешить .devx.json и хуки в этой папке (/trust)',
+                  label: tr(lang, 'Доверять папке'),
+                  desc: tr(lang, 'Разрешить .devx.json и хуки в этой папке (/trust)'),
                   icon: <IconShieldLock size={15} />,
                   onSelect: () => runDirectCommand('/trust'),
                 },
@@ -239,11 +241,11 @@ export function Composer({
 
     if (customCommands.length > 0) {
       sections.push({
-        title: 'Пользовательские',
+        title: tr(lang, 'Пользовательские'),
         items: customCommands.slice(0, 8).map((c) => ({
           id: `custom-${c.cmd}`,
           label: c.cmd,
-          desc: c.desc || 'Пользовательская команда',
+          desc: c.desc || tr(lang, 'Пользовательская команда'),
           icon: <IconTerminal2 size={15} />,
           onSelect: () => pickCommand(c.cmd),
         })),
@@ -251,7 +253,7 @@ export function Composer({
     }
 
     return sections;
-  }, [sessionState, commands, running]);
+  }, [sessionState, commands, running, lang]);
 
   if (!sessionState) return null;
 
@@ -280,7 +282,7 @@ export function Composer({
                 }}
               >
                 <span className="devx-slash-cmd">{c.cmd}</span>
-                <span className="devx-slash-desc">{c.desc}</span>
+                <span className="devx-slash-desc">{tr(lang, c.desc)}</span>
               </button>
             ))}
           </div>
@@ -311,8 +313,7 @@ export function Composer({
 
           <div className="devx-composer-input-wrap">
             <span className={`devx-composer-placeholder${text ? ' hidden' : ''}`}>
-              Напишите задачу агенту, / команды…
-            </span>
+              {tr(lang, 'Напишите задачу агенту, / команды…')} </span>
             <textarea
               ref={textareaRef}
               className="devx-textarea"
@@ -383,7 +384,7 @@ export function Composer({
                 data-plus-trigger="true"
                 className={`devx-circle-icon ${plusOpen ? 'active' : ''}`}
                 onClick={() => setPlusOpen((v) => !v)}
-                title="Команды и вложения (+)"
+                title={tr(lang, 'Команды и вложения (+)')}
                 aria-expanded={plusOpen}
               >
                 <IconPlus size={18} stroke={1.8} />
@@ -401,7 +402,7 @@ export function Composer({
                       yolo: flags.yolo,
                       extra: flags.extra,
                     })
-                    .catch((err: any) => onNotify(err?.message ?? 'Не удалось сменить режим'));
+                    .catch((err: any) => onNotify(err?.message ?? tr(lang, 'Не удалось сменить режим')));
                 }}
               />
             </div>
@@ -424,7 +425,7 @@ export function Composer({
                       model,
                     });
                   } catch (err: any) {
-                    onNotify(err?.message ?? 'Не удалось сменить модель');
+                    onNotify(err?.message ?? tr(lang, 'Не удалось сменить модель'));
                   }
                 }}
                 effort={sessionState.effort}
@@ -432,7 +433,7 @@ export function Composer({
                   try {
                     await client.call('session.effort', { s: sessionState.id, level });
                   } catch (err: any) {
-                    onNotify(err?.message ?? 'Не удалось изменить глубину рассуждения');
+                    onNotify(err?.message ?? tr(lang, 'Не удалось изменить глубину рассуждения'));
                   }
                 }}
               />
@@ -442,7 +443,7 @@ export function Composer({
                   type="button"
                   className="devx-circle-send stop"
                   onClick={onStop}
-                  title="Остановить"
+                  title={tr(lang, 'Остановить')}
                 >
                   <IconPlayerStop size={16} />
                 </button>
@@ -452,7 +453,7 @@ export function Composer({
                   className="devx-circle-send"
                   disabled={disabled || (!text.trim() && draftFiles.length === 0)}
                   onClick={submit}
-                  title="Отправить"
+                  title={tr(lang, 'Отправить')}
                 >
                   <IconArrowUp size={18} stroke={2.2} />
                 </button>

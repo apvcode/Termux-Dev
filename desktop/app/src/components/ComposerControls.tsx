@@ -10,6 +10,7 @@ import {
   IconShieldCheck,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../api/coreClient';
+import { tr, useAppLang } from '../i18n';
 import type { ModelInfo, ProviderInfo, SessionState } from '../stores/agentStore';
 
 export type AgentExecMode = 'agent' | 'yolo' | 'extra';
@@ -99,6 +100,7 @@ export const AgentModeDropdown = memo(function AgentModeDropdown({
   disabled?: boolean;
   onChange: (mode: AgentExecMode) => void;
 }) {
+  const lang = useAppLang();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   useDismissiblePopover(open, () => setOpen(false), rootRef);
@@ -114,7 +116,7 @@ export const AgentModeDropdown = memo(function AgentModeDropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title={activeMeta.desc}
+        title={tr(lang, activeMeta.desc)}
       >
         {renderExecModeIcon(value, 14)}
         <span>{activeMeta.label}</span>
@@ -140,7 +142,7 @@ export const AgentModeDropdown = memo(function AgentModeDropdown({
                 <span className="devx-popover-item-icon">{renderExecModeIcon(opt.id, 15)}</span>
                 <span className="devx-popover-item-body">
                   <span className="devx-popover-item-title">{opt.label}</span>
-                  <span className="devx-popover-item-desc">{opt.desc}</span>
+                  <span className="devx-popover-item-desc">{tr(lang, opt.desc)}</span>
                 </span>
                 <span className="devx-popover-item-check">
                   {active && <IconCheck size={14} />}
@@ -182,6 +184,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   onOpenChange?: (open: boolean) => void;
   disabled?: boolean;
 }) {
+  const lang = useAppLang();
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen !== undefined ? controlledOpen : internalOpen;
   const setOpen = (next: boolean) => {
@@ -238,7 +241,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   }, [models, currentModel, query]);
 
   const activeChoice = modelChoices.find((m) => m.id === currentModel);
-  const triggerLabel = activeChoice?.name || currentModel || 'Выбрать модель';
+  const triggerLabel = activeChoice?.name || currentModel || tr(lang, 'Выбрать модель');
   const effortTag = effort?.supported ? effort.level || 'auto' : null;
 
   return (
@@ -250,7 +253,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        title={currentModel || 'Выбрать модель'}
+        title={currentModel || tr(lang, 'Выбрать модель')}
       >
         <span className="devx-model-trigger-name">{triggerLabel}</span>
         {effortTag && <span className="devx-model-trigger-effort">{effortTag}</span>}
@@ -258,7 +261,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
       </button>
 
       {open && (
-        <div className="devx-popover-menu devx-model-popover" role="dialog" aria-label="Выбор модели">
+        <div className="devx-popover-menu devx-model-popover" role="dialog" aria-label={tr(lang, 'Выбор модели')}>
           {providers.length > 0 && (
             <div className="devx-model-providers">
               {providers.map((p) => {
@@ -286,7 +289,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
               <input
                 type="text"
                 autoFocus
-                placeholder="Поиск модели…"
+                placeholder={tr(lang, 'Поиск модели…')}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -295,9 +298,9 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 
           <div className="devx-model-list">
             {loading && modelChoices.length === 0 ? (
-              <div className="devx-model-empty">Загрузка моделей…</div>
+              <div className="devx-model-empty">{tr(lang, 'Загрузка моделей…')}</div>
             ) : modelChoices.length === 0 ? (
-              <div className="devx-model-empty">Модели не найдены</div>
+              <div className="devx-model-empty">{tr(lang, 'Модели не найдены')}</div>
             ) : (
               modelChoices.map((m) => {
                 const active = m.id === currentModel;
@@ -330,7 +333,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 
           {effort?.supported && onSelectEffort && (
             <div className="devx-effort-footer">
-              <span className="devx-effort-label">Рассуждение</span>
+              <span className="devx-effort-label">{tr(lang, 'Рассуждение')}</span>
               <div className="devx-effort-pills">
                 <button
                   type="button"
@@ -372,6 +375,7 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
   onSelectCwd: (cwd: string) => void;
   onOpenFolderPicker: () => void;
 }) {
+  const lang = useAppLang();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   useDismissiblePopover(open, () => setOpen(false), rootRef);
@@ -401,10 +405,10 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title={currentCwd || 'Выбрать рабочую папку'}
+        title={currentCwd || tr(lang, 'Выбрать рабочую папку')}
       >
         <IconFolder size={14} stroke={1.75} />
-        <span>{currentCwd ? folderBaseName(currentCwd) : 'Выбрать папку'}</span>
+        <span>{currentCwd ? folderBaseName(currentCwd) : tr(lang, 'Выбрать папку')}</span>
         <IconChevronDown size={13} className={`devx-caret ${open ? 'rot' : ''}`} />
       </button>
 
@@ -452,7 +456,7 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
               <IconPlus size={14} />
             </span>
             <span className="devx-popover-item-body">
-              <span className="devx-popover-item-title">Выбрать другую папку…</span>
+              <span className="devx-popover-item-title">{tr(lang, 'Выбрать другую папку…')}</span>
             </span>
           </button>
         </div>
@@ -486,6 +490,7 @@ export const CommandPlusPopover = memo(function CommandPlusPopover({
   onClose: () => void;
   sections: CommandPopoverSection[];
 }) {
+  const lang = useAppLang();
   const flatItems = useMemo(() => sections.flatMap((s) => s.items), [sections]);
   const [activeIdx, setActiveIdx] = useState(0);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -541,7 +546,7 @@ export const CommandPlusPopover = memo(function CommandPlusPopover({
       ref={rootRef}
       className="devx-cmd-popover"
       role="menu"
-      aria-label="Команды и вложения"
+      aria-label={tr(lang, 'Команды и вложения')}
       onMouseDown={(e) => {
         // Prevent losing composer focus when interacting inside palette.
         e.preventDefault();
@@ -572,7 +577,7 @@ export const CommandPlusPopover = memo(function CommandPlusPopover({
                   <span className="devx-cmd-row-left">
                     <span className="devx-cmd-row-icon">{item.icon}</span>
                     <span className="devx-cmd-row-label">{item.label}</span>
-                    {item.active && <span className="devx-cmd-row-badge">вкл</span>}
+                    {item.active && <span className="devx-cmd-row-badge">{tr(lang, 'вкл')}</span>}
                   </span>
                   {item.desc && <span className="devx-cmd-row-desc">{item.desc}</span>}
                 </button>

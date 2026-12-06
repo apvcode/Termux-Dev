@@ -52,7 +52,7 @@ import { ProjectsView } from './features/projects/ProjectsView';
 import { SearchScreen } from './features/search/SearchScreen';
 import { AndroidModal, DevxField, PillButton } from './features/settings/SettingsPrimitives';
 import { SettingsSectionId, SettingsView } from './features/settings/SettingsView';
-import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor } from './i18n';
+import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor, tr , useAppLang} from './i18n';
 import { useAgentStore } from './stores/agentStore';
 import {
   ChatFullPayload,
@@ -77,6 +77,7 @@ type WorkspaceMode = 'chat' | 'agent';
 type ActiveScreen = 'workspace' | 'projects' | 'notebooks' | 'library';
 
 interface HomeComposerProps {
+  lang: LangId;
   mode: 'agent' | 'chat';
   client: DesktopCoreClient | null;
   connected: boolean;
@@ -97,6 +98,7 @@ interface HomeComposerProps {
 }
 
 const HomeComposer = memo(function HomeComposer({
+  lang,
   mode,
   client,
   connected,
@@ -161,19 +163,21 @@ const HomeComposer = memo(function HomeComposer({
     if (mode === 'agent') {
       return [
         {
-          title: 'Добавить',
+          title: tr(lang, 'Добавить'),
           items: [
             {
               id: 'file',
-              label: 'Файл',
-              desc: 'Прикрепить файл или изображение',
+              label: tr(lang, 'Файл'),
+              desc: tr(lang, 'Прикрепить файл или изображение'),
               icon: <IconPaperclip size={15} />,
               onSelect: () => homeFileInputRef.current?.click(),
             },
             {
               id: 'plan',
-              label: 'План',
-              desc: agentPlanMode ? 'Отключить режим планирования' : 'Начать задачу с планирования',
+              label: tr(lang, 'План'),
+              desc: agentPlanMode
+                ? tr(lang, 'Отключить режим планирования')
+                : tr(lang, 'Начать задачу с планирования'),
               icon: <IconListCheck size={15} />,
               active: agentPlanMode,
               onSelect: onToggleAgentPlanMode,
@@ -181,19 +185,19 @@ const HomeComposer = memo(function HomeComposer({
           ],
         },
         {
-          title: 'Настройки запуска',
+          title: tr(lang, 'Настройки запуска'),
           items: [
             {
               id: 'folder',
-              label: 'Папка проекта',
-              desc: homeCwd || 'Выбрать рабочую папку',
+              label: tr(lang, 'Папка проекта'),
+              desc: homeCwd || tr(lang, 'Выбрать рабочую папку'),
               icon: <IconFolder size={15} />,
               onSelect: onOpenFolderPicker,
             },
             {
               id: 'model',
-              label: 'Модель',
-              desc: 'Выбрать модель для запуска',
+              label: tr(lang, 'Модель'),
+              desc: tr(lang, 'Выбрать модель для запуска'),
               icon: <IconCpu size={15} />,
               onSelect: () => setModelPickerOpen(true),
             },
@@ -204,24 +208,24 @@ const HomeComposer = memo(function HomeComposer({
 
     return [
       {
-        title: 'Добавить',
+        title: tr(lang, 'Добавить'),
         items: [
           {
             id: 'file',
-            label: 'Файл',
-            desc: 'Прикрепить файл или изображение',
+            label: tr(lang, 'Файл'),
+            desc: tr(lang, 'Прикрепить файл или изображение'),
             icon: <IconPaperclip size={15} />,
             onSelect: () => homeFileInputRef.current?.click(),
           },
         ],
       },
       {
-        title: 'Настройки',
+        title: tr(lang, 'Настройки'),
         items: [
           {
             id: 'model',
-            label: 'Модель',
-            desc: 'Выбрать модель по умолчанию',
+            label: tr(lang, 'Модель'),
+            desc: tr(lang, 'Выбрать модель по умолчанию'),
             icon: <IconCpu size={15} />,
             onSelect: () => setModelPickerOpen(true),
           },
@@ -229,6 +233,7 @@ const HomeComposer = memo(function HomeComposer({
       },
     ];
   }, [
+    lang,
     mode,
     agentPlanMode,
     homeCwd,
@@ -252,7 +257,7 @@ const HomeComposer = memo(function HomeComposer({
               type="button"
               className="devx-plan-pill"
               onClick={onToggleAgentPlanMode}
-              title="Отключить режим планирования"
+              title={tr(lang, 'Отключить режим планирования')}
             >
               <span>Plan</span>
               <IconX size={12} />
@@ -294,7 +299,9 @@ const HomeComposer = memo(function HomeComposer({
 
         <div className="devx-composer-input-wrap">
           <span className={`devx-composer-placeholder${homePrompt ? ' hidden' : ''}`}>
-            {mode === 'chat' ? 'Спросить DevX…' : 'Напишите задачу агенту, / команды…'}
+            {mode === 'chat'
+              ? tr(lang, 'Спросить DevX…')
+              : tr(lang, 'Напишите задачу агенту, / команды…')}
           </span>
           <textarea
             ref={homeTextareaRef}
@@ -334,7 +341,7 @@ const HomeComposer = memo(function HomeComposer({
               type="button"
               data-plus-trigger="true"
               className={`devx-circle-icon ${plusOpen ? 'active' : ''}`}
-              title="Команды и вложения (+)"
+              title={tr(lang, 'Команды и вложения (+)')}
               aria-expanded={plusOpen}
               onClick={() => setPlusOpen((v) => !v)}
             >
@@ -376,7 +383,7 @@ const HomeComposer = memo(function HomeComposer({
                 className="devx-circle-send"
                 disabled={(!homePrompt.trim() && homeAttachments.length === 0) || !connected}
                 onClick={handleSubmit}
-                title="Отправить"
+                title={tr(lang, 'Отправить')}
               >
                 <IconArrowUp size={18} stroke={2.2} />
               </button>
@@ -643,7 +650,7 @@ export function App() {
           void refreshChatLists(client);
         }
       } catch (err: any) {
-        setChatErrorBanner(err?.message || 'Не удалось создать чат с источниками');
+        setChatErrorBanner(err?.message || tr(lang, 'Не удалось создать чат с источниками'));
       }
     },
     [loadChatPayload, refreshChatLists, setChatErrorBanner, switchWorkspaceMode, webSearchEnabled],
@@ -672,7 +679,7 @@ export function App() {
         setScreen('workspace');
       } catch (err: any) {
         setLoadingChat(false);
-        setChatErrorBanner(err?.message ?? 'Не удалось открыть чат');
+        setChatErrorBanner(err?.message ?? tr(lang, 'Не удалось открыть чат'));
       }
     },
     [loadChatPayload, setChatErrorBanner, setLoadingChat, switchWorkspaceMode],
@@ -770,7 +777,7 @@ export function App() {
         void refreshListAndStatus(client);
       } catch (err: any) {
         setLoadingSession(false);
-        setErrorBanner(err?.message ?? 'Не удалось открыть сессию');
+        setErrorBanner(err?.message ?? tr(lang, 'Не удалось открыть сессию'));
       }
     },
     [
@@ -997,8 +1004,8 @@ export function App() {
         });
       }
     } catch (err: any) {
-      if (mode === 'chat') setChatErrorBanner(err?.message || 'Не удалось создать чат');
-      else setErrorBanner(err?.message || 'Не удалось запустить агента');
+      if (mode === 'chat') setChatErrorBanner(err?.message || tr(lang, 'Не удалось создать чат'));
+      else setErrorBanner(err?.message || tr(lang, 'Не удалось запустить агента'));
     } finally {
       setSendingHome(false);
     }
@@ -1019,7 +1026,7 @@ export function App() {
           if (Array.isArray(provRes?.providers)) setProviders(provRes.providers);
         }
       } catch (err: any) {
-        setErrorBanner(err?.message ?? 'Не удалось сохранить выбранную модель');
+        setErrorBanner(err?.message ?? tr(lang, 'Не удалось сохранить выбранную модель'));
       }
     },
     [setErrorBanner, setProviders],
@@ -1137,7 +1144,7 @@ export function App() {
     return '';
   };
 
-  const displayNickname = nickname.trim() || 'Профиль';
+  const displayNickname = nickname.trim() || tr(lang, 'Профиль');
   const isChatAwaiting = mode === 'chat' && screen === 'workspace' && (sendingHome || isChatStreamAwaiting);
   const isAgentAwaiting = mode === 'agent' && screen === 'workspace' && (sendingHome || isAgentStreamAwaiting);
   const isHomeAmbient =
@@ -1157,7 +1164,7 @@ export function App() {
             type="button"
             className="devx-icon-btn"
             onClick={() => setSidebarCollapsed((v) => !v)}
-            title={sidebarCollapsed ? 'Развернуть панель' : 'Свернуть панель'}
+            title={sidebarCollapsed ? tr(lang, 'Развернуть панель') : tr(lang, 'Свернуть панель')}
           >
             {sidebarCollapsed ? (
               <IconLayoutSidebarLeftExpand size={19} stroke={1.65} />
@@ -1177,60 +1184,60 @@ export function App() {
                 : ''
             }`}
             onClick={() => void startNewHome()}
-            title={mode === 'chat' ? s.newChat : 'Новая сессия'}
+            title={mode === 'chat' ? s.newChat : s.newAgentSession}
           >
             <IconMessagePlus size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{mode === 'chat' ? s.newChat : 'Новая сессия'}</span>}
+            {!sidebarCollapsed && <span>{mode === 'chat' ? s.newChat : s.newAgentSession}</span>}
           </button>
 
           <button
             type="button"
             className={`devx-nav-row ${searchOpen ? 'active' : ''}`}
             onClick={() => setSearchOpen(true)}
-            title="Поиск"
+            title={tr(lang, 'Поиск')}
           >
             <IconMessageSearch size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>Поиск</span>}
+            {!sidebarCollapsed && <span>{tr(lang, 'Поиск')}</span>}
           </button>
 
           <button
             type="button"
             className={`devx-nav-row ${screen === 'projects' ? 'active' : ''}`}
             onClick={() => setScreen('projects')}
-            title="Проекты"
+            title={tr(lang, 'Проекты')}
           >
             <IconFolder size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>Проекты</span>}
+            {!sidebarCollapsed && <span>{tr(lang, 'Проекты')}</span>}
           </button>
 
           <button
             type="button"
             className={`devx-nav-row ${screen === 'notebooks' ? 'active' : ''}`}
             onClick={() => setScreen('notebooks')}
-            title="Блокноты"
+            title={tr(lang, 'Блокноты')}
           >
             <IconVocabulary size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>Блокноты</span>}
+            {!sidebarCollapsed && <span>{tr(lang, 'Блокноты')}</span>}
           </button>
 
           <button
             type="button"
             className={`devx-nav-row ${screen === 'library' ? 'active' : ''}`}
             onClick={() => setScreen('library')}
-            title="Библиотека"
+            title={tr(lang, 'Библиотека')}
           >
             <IconBook2 size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>Библиотека</span>}
+            {!sidebarCollapsed && <span>{tr(lang, 'Библиотека')}</span>}
           </button>
 
           <button
             type="button"
             className="devx-nav-row"
             onClick={() => openSettingsAt('skills')}
-            title="Навыки"
+            title={tr(lang, 'Навыки')}
           >
             <IconBolt size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>Навыки</span>}
+            {!sidebarCollapsed && <span>{tr(lang, 'Навыки')}</span>}
           </button>
         </nav>
 
@@ -1239,12 +1246,12 @@ export function App() {
             {mode === 'chat' ? (
               <>
                 <div className="devx-sidebar-section">
-                  {selectedProject ? `Чаты · ${selectedProject.name}` : 'Чаты'}
+                  {selectedProject ? `${tr(lang, 'Чаты')} · ${selectedProject.name}` : tr(lang, 'Чаты')}
                 </div>
                 <div className="devx-session-list">
                   {chats.length === 0 ? (
                     <div className="devx-session-empty">
-                      {connState === 'connected' ? 'Чатов пока нет' : 'Ожидание подключения…'}
+                      {connState === 'connected' ? tr(lang, 'Чатов пока нет') : tr(lang, 'Ожидание подключения…')}
                     </div>
                   ) : (
                     chats.map((item) => {
@@ -1283,13 +1290,13 @@ export function App() {
                                 style={{ background: proj.look?.color || '#3b82f6' }}
                               />
                             ) : null}
-                            <span className="devx-chat-row-title">{item.title || 'Новый чат'}</span>
+                            <span className="devx-chat-row-title">{item.title || s.newChat}</span>
                           </button>
                           {!selectMode && (
                             <button
                               type="button"
                               className="devx-proj-edit-btn"
-                              title="Действия с чатом"
+                              title={tr(lang, 'Действия с чатом')}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const rect = e.currentTarget.getBoundingClientRect();
@@ -1307,11 +1314,11 @@ export function App() {
               </>
             ) : (
               <>
-                <div className="devx-sidebar-section">Недавние</div>
+                <div className="devx-sidebar-section">{tr(lang, 'Недавние')}</div>
                 <div className="devx-session-list">
                   {sessions.length === 0 ? (
                     <div className="devx-session-empty">
-                      {connState === 'connected' ? 'Диалогов пока нет' : 'Ожидание подключения…'}
+                      {connState === 'connected' ? tr(lang, 'Диалогов пока нет') : tr(lang, 'Ожидание подключения…')}
                     </div>
                   ) : (
                     sessions.map((item) => {
@@ -1324,7 +1331,7 @@ export function App() {
                           onClick={() => void openSession({ id: item.id })}
                         >
                           {dot && <span className={`devx-sess-dot ${dot}`} />}
-                          <span className="devx-chat-row-title">{item.title || 'Без названия'}</span>
+                          <span className="devx-chat-row-title">{item.title || tr(lang, 'Без названия')}</span>
                         </button>
                       );
                     })
@@ -1341,7 +1348,7 @@ export function App() {
               <button
                 type="button"
                 className="devx-round-action"
-                title="Отмена"
+                title={tr(lang, 'Отмена')}
                 onClick={() => {
                   setSelectMode(false);
                   setSelectedChatIds(new Set());
@@ -1351,7 +1358,7 @@ export function App() {
               </button>
               <div className="devx-selection-pill">
                 <span>
-                  {selectedChatIds.size === 0 ? 'Выберите' : `Выбрано: ${selectedChatIds.size}`}
+                  {selectedChatIds.size === 0 ? tr(lang, 'Выберите') : tr(lang, 'Выбрано: {0}', selectedChatIds.size)}
                 </span>
                 <button
                   type="button"
@@ -1365,14 +1372,14 @@ export function App() {
                     }
                   }}
                 >
-                  {selectedChatIds.size === chats.length ? 'Снять' : 'Все'}
+                  {selectedChatIds.size === chats.length ? tr(lang, 'Снять') : tr(lang, 'Все')}
                 </button>
               </div>
               <button
                 type="button"
                 className="devx-round-action"
                 disabled={selectedChatIds.size === 0}
-                title="В архив"
+                title={tr(lang, 'В архив')}
                 onClick={() => void batchArchiveSelected()}
               >
                 <IconArchive size={17} stroke={1.85} />
@@ -1381,7 +1388,7 @@ export function App() {
                 type="button"
                 className="devx-round-action"
                 disabled={selectedChatIds.size === 0}
-                title="Удалить"
+                title={tr(lang, 'Удалить')}
                 style={{ color: selectedChatIds.size > 0 ? 'var(--devx-danger)' : undefined }}
                 onClick={() => void batchDeleteSelected()}
               >
@@ -1422,13 +1429,13 @@ export function App() {
         />
         {connState === 'error' && (
           <div className="devx-conn-strip">
-            <span>Ядро не подключено ({connDetail || 'проверка…'})</span>
+            <span>{s.coreDisconnected} ({connDetail || tr(lang, 'проверка…')})</span>
             <button
               type="button"
               className="devx-link-btn"
               onClick={() => void clientRef.current?.connect()}
             >
-              Переподключить
+              {tr(lang, 'Переподключить')}
             </button>
           </div>
         )}
@@ -1564,12 +1571,12 @@ export function App() {
                     className="devx-project-dot"
                     style={{ background: selectedProject.look?.color || '#3b82f6' }}
                   />
-                  <span>Проект: {selectedProject.name}</span>
+                  <span>{tr(lang, 'Проект: {0}', selectedProject.name)}</span>
                   <button
                     type="button"
                     className="devx-proj-clear-btn"
                     onClick={() => setActiveProjectId(null)}
-                    title="Убрать фильтр проекта"
+                    title={tr(lang, 'Убрать фильтр проекта')}
                   >
                     <IconX size={13} />
                   </button>
@@ -1577,6 +1584,7 @@ export function App() {
               )}
 
               <HomeComposer
+                lang={lang}
                 mode={mode}
                 client={clientRef.current}
                 connected={connState === 'connected'}
@@ -1679,7 +1687,7 @@ export function App() {
                 }}
               >
                 <IconListCheck size={17} stroke={1.8} />
-                <span>Выбрать</span>
+                <span>{tr(lang, 'Выбрать')}</span>
               </button>
               <button
                 type="button"
@@ -1695,7 +1703,7 @@ export function App() {
                 }}
               >
                 <IconPin size={17} stroke={1.8} />
-                <span>{chatMenu.chat.pinned ? 'Открепить' : 'Закрепить'}</span>
+                <span>{chatMenu.chat.pinned ? tr(lang, 'Открепить') : tr(lang, 'Закрепить')}</span>
               </button>
               <button
                 type="button"
@@ -1707,7 +1715,7 @@ export function App() {
                 }}
               >
                 <IconEdit size={17} stroke={1.8} />
-                <span>Переименовать</span>
+                <span>{tr(lang, 'Переименовать')}</span>
               </button>
               <button
                 type="button"
@@ -1715,7 +1723,7 @@ export function App() {
                 onClick={() => setChatMenu((m) => (m ? { ...m, page: 'projects' } : null))}
               >
                 <IconFolderPlus size={17} stroke={1.8} />
-                <span style={{ flex: 1 }}>Добавить в проект</span>
+                <span style={{ flex: 1 }}>{tr(lang, 'Добавить в проект')}</span>
                 <IconChevronRight size={15} />
               </button>
               <button
@@ -1724,7 +1732,7 @@ export function App() {
                 onClick={() => setChatMenu((m) => (m ? { ...m, page: 'notebooks' } : null))}
               >
                 <IconVocabulary size={17} stroke={1.8} />
-                <span style={{ flex: 1 }}>Добавить в блокнот</span>
+                <span style={{ flex: 1 }}>{tr(lang, 'Добавить в блокнот')}</span>
                 <IconChevronRight size={15} />
               </button>
               <button
@@ -1742,7 +1750,7 @@ export function App() {
                 }}
               >
                 <IconArchive size={17} stroke={1.8} />
-                <span>В архив</span>
+                <span>{tr(lang, 'В архив')}</span>
               </button>
               <button
                 type="button"
@@ -1760,7 +1768,7 @@ export function App() {
                 }}
               >
                 <IconMessageOff size={17} stroke={1.8} />
-                <span>Удалить</span>
+                <span>{tr(lang, 'Удалить')}</span>
               </button>
             </>
           ) : (
@@ -1771,7 +1779,7 @@ export function App() {
                 onClick={() => setChatMenu((m) => (m ? { ...m, page: 'main' } : null))}
               >
                 <IconArrowLeft size={16} stroke={1.9} />
-                <span>{chatMenu.page === 'projects' ? 'Проекты' : 'Блокноты'}</span>
+                <span>{chatMenu.page === 'projects' ? tr(lang, 'Проекты') : tr(lang, 'Блокноты')}</span>
               </button>
               <div className="devx-android-divider" style={{ marginLeft: 0 }} />
               {chatMenu.page === 'projects' ? (
@@ -1789,7 +1797,7 @@ export function App() {
                         .then(() => refreshChatLists(client));
                     }}
                   >
-                    <span>Без проекта</span>
+                    <span>{tr(lang, 'Без проекта')}</span>
                   </button>
                   {projects.map((p) => (
                     <button
@@ -1839,7 +1847,7 @@ export function App() {
 
       <AndroidModal
         open={Boolean(renameTarget)}
-        title="Переименовать чат"
+        title={tr(lang, 'Переименовать чат')}
         onClose={() => setRenameTarget(null)}
         width={400}
       >
@@ -1847,7 +1855,7 @@ export function App() {
           autoFocus
           value={renameDraft}
           onChange={setRenameDraft}
-          placeholder="Название чата"
+          placeholder={tr(lang, 'Название чата')}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -1857,10 +1865,10 @@ export function App() {
         />
         <div style={{ display: 'flex', gap: 8 }}>
           <PillButton variant="primary" fullWidth onClick={() => void submitRenameChat()}>
-            Сохранить
+            {s.save}
           </PillButton>
           <PillButton variant="outline" fullWidth onClick={() => setRenameTarget(null)}>
-            Отмена
+            {tr(lang, 'Отмена')}
           </PillButton>
         </div>
       </AndroidModal>

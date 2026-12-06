@@ -11,6 +11,7 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { tr, useAppLang } from '../../i18n';
 import { hexToTint, SpaceGlyph } from '../../components/SpaceLook';
 import { ChatListItem, ProjectRecord } from '../../stores/chatStore';
 import { PillButton, SettingsToast } from '../settings/SettingsPrimitives';
@@ -38,6 +39,7 @@ export function ProjectsView({
   onEditProject,
   onCreateProject,
 }: ProjectsViewProps) {
+  const lang = useAppLang();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind?: 'info' | 'error' } | null>(null);
@@ -65,9 +67,9 @@ export function ProjectsView({
         projectId: projId,
       });
       onRefreshList();
-      setToast({ msg: `Создана копия «${res.project.name}»` });
+      setToast({ msg: tr(lang, 'Создана копия «{0}»', res.project.name) });
     } catch (err: any) {
-      setToast({ msg: err?.message || 'Не удалось дублировать проект', kind: 'error' });
+      setToast({ msg: err?.message || tr(lang, 'Не удалось дублировать проект'), kind: 'error' });
     }
   };
 
@@ -78,9 +80,9 @@ export function ProjectsView({
       await client.call('project.delete', { projectId: projId });
       if (selectedId === projId) setSelectedId(null);
       onRefreshList();
-      setToast({ msg: 'Проект удалён' });
+      setToast({ msg: tr(lang, 'Проект удалён') });
     } catch (err: any) {
-      setToast({ msg: err?.message || 'Не удалось удалить проект', kind: 'error' });
+      setToast({ msg: err?.message || tr(lang, 'Не удалось удалить проект'), kind: 'error' });
     }
   };
 
@@ -98,12 +100,12 @@ export function ProjectsView({
         <div className="devx-nb-topbar">
           <button type="button" className="devx-ghost-pill" onClick={() => setSelectedId(null)}>
             <IconArrowLeft size={15} />
-            <span>Все проекты</span>
+            <span>{tr(lang, 'Все проекты')}</span>
           </button>
 
           <PillButton variant="primary" onClick={() => onStartProjectChat(selectedProject.id)}>
             <IconMessagePlus size={15} />
-            <span>Новый чат в проекте</span>
+            <span>{tr(lang, 'Новый чат в проекте')}</span>
           </PillButton>
         </div>
 
@@ -119,8 +121,7 @@ export function ProjectsView({
               <div className="devx-nb-hero-title-row">
                 <h1 className="devx-nb-hero-title">{selectedProject.name}</h1>
                 <span className="devx-nb-kind-badge" style={{ background: hexToTint(color, 0.18), color }}>
-                  Проект
-                </span>
+                  {tr(lang, 'Проект')} </span>
               </div>
               {selectedProject.description && (
                 <p className="devx-nb-hero-sub">{selectedProject.description}</p>
@@ -132,7 +133,7 @@ export function ProjectsView({
                 type="button"
                 className="devx-round-action"
                 onClick={() => setMenuId((cur) => (cur === 'hero' ? null : 'hero'))}
-                title="Действия с проектом"
+                title={tr(lang, 'Действия с проектом')}
               >
                 <IconDotsVertical size={18} />
               </button>
@@ -147,7 +148,7 @@ export function ProjectsView({
                     }}
                   >
                     <IconMessagePlus size={14} />
-                    <span>Новый чат</span>
+                    <span>{tr(lang, 'Новый чат')}</span>
                   </button>
                   <button
                     type="button"
@@ -158,7 +159,7 @@ export function ProjectsView({
                     }}
                   >
                     <IconEdit size={14} />
-                    <span>Редактировать</span>
+                    <span>{tr(lang, 'Редактировать')}</span>
                   </button>
                   <button
                     type="button"
@@ -166,7 +167,7 @@ export function ProjectsView({
                     onClick={() => void duplicateProject(selectedProject.id)}
                   >
                     <IconCopy size={14} />
-                    <span>Дублировать</span>
+                    <span>{tr(lang, 'Дублировать')}</span>
                   </button>
                   <button
                     type="button"
@@ -174,7 +175,7 @@ export function ProjectsView({
                     onClick={() => void deleteProject(selectedProject.id)}
                   >
                     <IconTrash size={14} />
-                    <span>Удалить</span>
+                    <span>{tr(lang, 'Удалить')}</span>
                   </button>
                 </div>
               )}
@@ -184,13 +185,13 @@ export function ProjectsView({
           <div className="devx-nb-stats-chips">
             <span className="devx-nb-stat-chip">
               <IconMessageCircle size={13} />
-              <span>Чаты: {projectChats.length}</span>
+              <span>{tr(lang, 'Чаты: {0}', projectChats.length)}</span>
             </span>
           </div>
 
           {selectedProject.instructions && (
             <div className="devx-project-hero-inst">
-              <div className="devx-project-hero-inst-lbl">Системные инструкции ИИ</div>
+              <div className="devx-project-hero-inst-lbl">{tr(lang, 'Системные инструкции ИИ')}</div>
               <div className="devx-project-hero-inst-body">{selectedProject.instructions}</div>
             </div>
           )}
@@ -199,16 +200,15 @@ export function ProjectsView({
         <div className="devx-nb-body">
           <div className="devx-nb-section">
             <div className="devx-proj-chats-head">
-              <h2>Чаты проекта</h2>
+              <h2>{tr(lang, 'Чаты проекта')}</h2>
               <PillButton variant="outline" onClick={() => onStartProjectChat(selectedProject.id)}>
                 <IconPlus size={14} />
-                <span>Начать чат</span>
+                <span>{tr(lang, 'Начать чат')}</span>
               </PillButton>
             </div>
             {projectChats.length === 0 ? (
               <div className="devx-projects-empty">
-                В этом проекте пока нет чатов. Нажмите «Новый чат в проекте», чтобы начать с учётом инструкций проекта.
-              </div>
+                {tr(lang, 'В этом проекте пока нет чатов. Нажмите «Новый чат в проекте», чтобы начать с учётом инструкций проекта.')} </div>
             ) : (
               <div className="devx-nb-sources-list">
                 {projectChats.map((c) => (
@@ -221,9 +221,9 @@ export function ProjectsView({
                     <div className="devx-nb-chat-item-top">
                       <span className="devx-nb-chat-item-title">
                         {c.pinned && <IconPin size={13} color={color} style={{ marginRight: 5 }} />}
-                        {c.title || 'Новый чат'}
+                        {c.title || tr(lang, 'Новый чат')}
                       </span>
-                      <span className="devx-nb-chat-item-count">{c.messageCount} сообщ.</span>
+                      <span className="devx-nb-chat-item-count">{tr(lang, '{0} сообщ.', c.messageCount)}</span>
                     </div>
                     {c.preview && <div className="devx-nb-chat-item-preview">{c.preview}</div>}
                   </button>
@@ -242,21 +242,19 @@ export function ProjectsView({
 
       <div className="devx-projects-header">
         <div>
-          <h1 className="devx-projects-title">Проекты</h1>
+          <h1 className="devx-projects-title">{tr(lang, 'Проекты')}</h1>
           <p className="devx-projects-sub">
-            Группируйте чаты и задавайте общие системные инструкции для модели.
-          </p>
+            {tr(lang, 'Группируйте чаты и задавайте общие системные инструкции для модели.')} </p>
         </div>
         <PillButton variant="primary" disabled={!connected} onClick={onCreateProject}>
           <IconPlus size={15} />
-          <span>Создать проект</span>
+          <span>{tr(lang, 'Создать проект')}</span>
         </PillButton>
       </div>
 
       {projects.length === 0 ? (
         <div className="devx-projects-empty">
-          Проектов пока нет. Создайте первый проект, чтобы задать инструкции и объединить чаты.
-        </div>
+          {tr(lang, 'Проектов пока нет. Создайте первый проект, чтобы задать инструкции и объединить чаты.')} </div>
       ) : (
         <div className="devx-projects-grid">
           {projects.map((proj) => {
@@ -284,7 +282,7 @@ export function ProjectsView({
                       type="button"
                       className="devx-icon-btn"
                       onClick={() => setMenuId((cur) => (cur === proj.id ? null : proj.id))}
-                      title="Действия"
+                      title={tr(lang, 'Действия')}
                     >
                       <IconDotsVertical size={15} />
                     </button>
@@ -299,7 +297,7 @@ export function ProjectsView({
                           }}
                         >
                           <IconMessagePlus size={14} />
-                          <span>Новый чат</span>
+                          <span>{tr(lang, 'Новый чат')}</span>
                         </button>
                         <button
                           type="button"
@@ -310,7 +308,7 @@ export function ProjectsView({
                           }}
                         >
                           <IconEdit size={14} />
-                          <span>Редактировать</span>
+                          <span>{tr(lang, 'Редактировать')}</span>
                         </button>
                         <button
                           type="button"
@@ -318,7 +316,7 @@ export function ProjectsView({
                           onClick={() => void duplicateProject(proj.id)}
                         >
                           <IconCopy size={14} />
-                          <span>Дублировать</span>
+                          <span>{tr(lang, 'Дублировать')}</span>
                         </button>
                         <button
                           type="button"
@@ -326,7 +324,7 @@ export function ProjectsView({
                           onClick={() => void deleteProject(proj.id)}
                         >
                           <IconTrash size={14} />
-                          <span>Удалить</span>
+                          <span>{tr(lang, 'Удалить')}</span>
                         </button>
                       </div>
                     )}
@@ -335,7 +333,7 @@ export function ProjectsView({
                 {proj.description && <div className="devx-project-card-desc">{proj.description}</div>}
                 {proj.instructions && <div className="devx-project-card-inst">{proj.instructions}</div>}
                 <div className="devx-nb-card-stats">
-                  <span>Чатов: {count}</span>
+                  <span>{tr(lang, 'Чатов: {0}', count)}</span>
                 </div>
               </div>
             );

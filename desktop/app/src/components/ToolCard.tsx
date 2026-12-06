@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { IconCheck, IconChevronDown, IconChevronRight, IconDiamond, IconLoader2 } from '@tabler/icons-react';
 import { DiffBlock, looksLikeDiff } from './DiffBlock';
+import { tr, useAppLang } from '../i18n';
 
 interface ToolCardProps {
   name: string;
@@ -10,6 +11,7 @@ interface ToolCardProps {
 }
 
 export function ToolCard({ name, desc, args, result }: ToolCardProps) {
+  const lang = useAppLang();
   const isDiff = result !== null && looksLikeDiff(result);
   const [open, setOpen] = useState(isDiff);
   const running = result === null;
@@ -27,12 +29,12 @@ export function ToolCard({ name, desc, args, result }: ToolCardProps) {
           {running ? (
             <>
               <IconLoader2 size={14} className="devx-spin" />
-              <span>выполняется</span>
+              <span>{tr(lang, 'выполняется')}</span>
             </>
           ) : (
             <>
               <IconCheck size={14} style={{ color: 'var(--devx-success)' }} />
-              <span>готово</span>
+              <span>{tr(lang, 'готово')}</span>
             </>
           )}
         </span>
@@ -41,17 +43,17 @@ export function ToolCard({ name, desc, args, result }: ToolCardProps) {
         <div className="devx-tool-body">
           {args && args !== '{}' && (
             <div className="devx-tool-section">
-              <div className="devx-tool-label">Параметры</div>
+              <div className="devx-tool-label">{tr(lang, 'Параметры')}</div>
               <pre className="devx-tool-pre">{args}</pre>
             </div>
           )}
           {result !== null && (
             <div className="devx-tool-section">
-              <div className="devx-tool-label">Результат</div>
+              <div className="devx-tool-label">{tr(lang, 'Результат')}</div>
               {isDiff ? (
                 <DiffBlock text={result} />
               ) : (
-                <pre className="devx-tool-pre">{result || '(пустой вывод)'}</pre>
+                <pre className="devx-tool-pre">{result || tr(lang, '(пустой вывод)')}</pre>
               )}
             </div>
           )}

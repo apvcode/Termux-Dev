@@ -2,6 +2,7 @@ import { isValidElement, memo, useEffect, useId, useMemo, useState } from 'react
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { IconCheck, IconCode, IconCopy, IconGraph, IconSend } from '@tabler/icons-react';
+import { tr, useAppLang } from '../i18n';
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -42,6 +43,7 @@ function parseFormSpec(raw: string): InlineFormSpec | null {
 }
 
 function MermaidBlock({ code }: { code: string }) {
+  const lang = useAppLang();
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const [viewMode, setViewMode] = useState<'diagram' | 'code'>('diagram');
   const [svg, setSvg] = useState<string>('');
@@ -69,7 +71,7 @@ function MermaidBlock({ code }: { code: string }) {
           }
         } catch (err: any) {
           if (!cancelled) {
-            setError(err?.message ? String(err.message) : 'Не удалось построить диаграмму');
+            setError(err?.message ? String(err.message) : tr(lang, 'Не удалось построить диаграмму'));
           }
         }
       })();
@@ -102,11 +104,11 @@ function MermaidBlock({ code }: { code: string }) {
             onClick={() => setViewMode((m) => (m === 'diagram' ? 'code' : 'diagram'))}
           >
             <IconCode size={14} />
-            <span>{viewMode === 'diagram' ? 'Код' : 'Диаграмма'}</span>
+            <span>{viewMode === 'diagram' ? tr(lang, 'Код') : tr(lang, 'Диаграмма')}</span>
           </button>
-          <button type="button" className="devx-copy-btn" onClick={copy} title="Копировать">
+          <button type="button" className="devx-copy-btn" onClick={copy} title={tr(lang, 'Копировать')}>
             {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-            <span>{copied ? 'Скопировано' : 'Копировать'}</span>
+            <span>{copied ? tr(lang, 'Скопировано') : tr(lang, 'Копировать')}</span>
           </button>
         </div>
       </div>
@@ -124,7 +126,7 @@ function MermaidBlock({ code }: { code: string }) {
           </pre>
         </div>
       ) : (
-        <div className="devx-mermaid-loading">Построение диаграммы…</div>
+        <div className="devx-mermaid-loading">{tr(lang, 'Построение диаграммы…')}</div>
       )}
     </div>
   );
@@ -137,6 +139,7 @@ function InlineFormBlock({
   raw: string;
   onFormSubmit?: (formattedAnswer: string) => void;
 }) {
+  const lang = useAppLang();
   const spec = useMemo(() => parseFormSpec(raw), [raw]);
   const [values, setValues] = useState<Record<string, string>>({});
   const [multiValues, setMultiValues] = useState<Record<string, string[]>>({});
@@ -213,7 +216,7 @@ function InlineFormBlock({
                   type="text"
                   disabled={submitted}
                   className="devx-input"
-                  placeholder={field.placeholder || 'Ваш ответ…'}
+                  placeholder={field.placeholder || tr(lang, 'Ваш ответ…')}
                   value={values[key] ?? ''}
                   onChange={(e) => setValues((p) => ({ ...p, [key]: e.target.value }))}
                 />
@@ -228,12 +231,12 @@ function InlineFormBlock({
             {submitted ? (
               <>
                 <IconCheck size={15} />
-                <span>Отправлено</span>
+                <span>{tr(lang, 'Отправлено')}</span>
               </>
             ) : (
               <>
                 <IconSend size={15} />
-                <span>{spec.submitLabel || 'Отправить'}</span>
+                <span>{spec.submitLabel || tr(lang, 'Отправить')}</span>
               </>
             )}
           </button>
@@ -254,6 +257,7 @@ function CodeBlock({
   isBlockHint?: boolean;
   onFormSubmit?: (formattedAnswer: string) => void;
 }) {
+  const _appLang = useAppLang();
   const [copied, setCopied] = useState(false);
   const raw = String(children ?? '').replace(/\n$/, '');
   const lang = className?.replace(/^language-/, '').toLowerCase() ?? '';
@@ -282,9 +286,9 @@ function CodeBlock({
     <div className="devx-code-wrap">
       <div className="devx-code-header">
         <span>{lang || 'text'}</span>
-        <button type="button" className="devx-copy-btn" onClick={copy} title="Копировать">
+        <button type="button" className="devx-copy-btn" onClick={copy} title={tr(_appLang, 'Копировать')}>
           {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-          <span>{copied ? 'Скопировано' : 'Копировать'}</span>
+          <span>{copied ? tr(_appLang, 'Скопировано') : tr(_appLang, 'Копировать')}</span>
         </button>
       </div>
       <pre className="devx-code-pre">

@@ -10,6 +10,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { localeFor, useAppLang , tr} from '../../i18n';
 import { ChatListItem, ProjectRecord } from '../../stores/chatStore';
 import { NotebookListItem } from '../../stores/notebookStore';
 
@@ -60,6 +61,7 @@ export function SearchScreen({
   onOpenLibrary: () => void;
   onClose: () => void;
 }) {
+  const lang = useAppLang();
   const [query, setQuery] = useState('');
   const [matchedChats, setMatchedChats] = useState<ChatListItem[]>([]);
   const [matchedFiles, setMatchedFiles] = useState<LibrarySearchItem[]>([]);
@@ -131,9 +133,9 @@ export function SearchScreen({
         <div className="devx-search-results-inner">
           {!trimmed ? (
             <>
-              <div className="devx-android-sec-label">Недавние</div>
+              <div className="devx-android-sec-label">{tr(lang, 'Недавние')}</div>
               {chats.length === 0 ? (
-                <div className="devx-empty-note">Чатов пока нет</div>
+                <div className="devx-empty-note">{tr(lang, 'Чатов пока нет')}</div>
               ) : (
                 <div className="devx-android-group">
                   {chats.slice(0, 30).map((c, idx) => (
@@ -151,10 +153,10 @@ export function SearchScreen({
                           <span className="devx-android-row-icon">
                             {c.locked ? <IconLock size={19} stroke={1.8} /> : <IconMessage size={19} stroke={1.8} />}
                           </span>
-                          <span className="devx-android-row-title">{c.title || 'Новый чат'}</span>
+                          <span className="devx-android-row-title">{c.title || tr(lang, 'Новый чат')}</span>
                         </span>
                         <span className="devx-session-meta">
-                          {new Date(c.updatedAt || c.createdAt).toLocaleDateString('ru-RU', {
+                          {new Date(c.updatedAt || c.createdAt).toLocaleDateString(localeFor(lang), {
                             day: 'numeric',
                             month: 'short',
                           })}
@@ -166,12 +168,12 @@ export function SearchScreen({
               )}
             </>
           ) : !hasAny ? (
-            <div className="devx-empty-note">Ничего не найдено</div>
+            <div className="devx-empty-note">{tr(lang, 'Ничего не найдено')}</div>
           ) : (
             <>
               {matchedSpaces.length > 0 && (
                 <>
-                  <div className="devx-android-sec-label">Блокноты и проекты</div>
+                  <div className="devx-android-sec-label">{tr(lang, 'Блокноты и проекты')}</div>
                   <div className="devx-android-group">
                     {matchedSpaces.map((sp, idx) => (
                       <div key={`${sp.kind}-${sp.id}`}>
@@ -213,7 +215,7 @@ export function SearchScreen({
 
               {matchedFiles.length > 0 && (
                 <>
-                  <div className="devx-android-sec-label">Файлы и источники</div>
+                  <div className="devx-android-sec-label">{tr(lang, 'Файлы и источники')}</div>
                   <div className="devx-android-group">
                     {matchedFiles.map((f, idx) => (
                       <div key={f.id}>
@@ -254,7 +256,7 @@ export function SearchScreen({
 
               {matchedChats.length > 0 && (
                 <>
-                  <div className="devx-android-sec-label">Чаты</div>
+                  <div className="devx-android-sec-label">{tr(lang, 'Чаты')}</div>
                   <div className="devx-android-group">
                     {matchedChats.map((c, idx) => (
                       <div key={c.id}>
@@ -272,11 +274,11 @@ export function SearchScreen({
                               {c.locked ? <IconLock size={19} stroke={1.8} /> : <IconMessage size={19} stroke={1.8} />}
                             </span>
                             <span className="devx-android-row-title">
-                              <HighlightText text={c.title || 'Новый чат'} query={trimmed} />
+                              <HighlightText text={c.title || tr(lang, 'Новый чат')} query={trimmed} />
                             </span>
                           </span>
                           <span className="devx-session-meta">
-                            {new Date(c.updatedAt || c.createdAt).toLocaleDateString('ru-RU', {
+                            {new Date(c.updatedAt || c.createdAt).toLocaleDateString(localeFor(lang), {
                               day: 'numeric',
                               month: 'short',
                             })}
@@ -299,7 +301,7 @@ export function SearchScreen({
             <input
               ref={inputRef}
               type="text"
-              placeholder="Поиск"
+              placeholder={tr(lang, 'Поиск')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -308,7 +310,7 @@ export function SearchScreen({
             type="button"
             className="devx-search-close"
             onClick={onClose}
-            aria-label="Закрыть поиск"
+            aria-label={tr(lang, 'Закрыть поиск')}
           >
             <IconX size={21} stroke={1.9} />
           </button>

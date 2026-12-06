@@ -17,6 +17,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { localeFor, tr, trStatic, useAppLang } from '../../i18n';
 import { filesToDraftAttachments } from '../chat/attachments';
 import { AndroidModal, PillButton, SettingsToast } from '../settings/SettingsPrimitives';
 
@@ -45,9 +46,9 @@ interface LibraryViewProps {
 type FilterGroup = 'all' | 'image' | 'docs' | 'sites' | 'made';
 
 function formatBytes(size: number): string {
-  if (size < 1024) return `${size} Б`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} КБ`;
-  return `${(size / (1024 * 1024)).toFixed(1)} МБ`;
+  if (size < 1024) return trStatic('{0} Б', size);
+  if (size < 1024 * 1024) return trStatic('{0} КБ', (size / 1024).toFixed(1));
+  return trStatic('{0} МБ', (size / (1024 * 1024)).toFixed(1));
 }
 
 function FileTypeBadge({ kind }: { kind: LibraryFileItem['kind'] }) {
@@ -61,6 +62,7 @@ function FileTypeBadge({ kind }: { kind: LibraryFileItem['kind'] }) {
 }
 
 export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps) {
+  const lang = useAppLang();
   const [files, setFiles] = useState<LibraryFileItem[]>([]);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
@@ -92,7 +94,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
       });
       setFiles(res.files ?? []);
     } catch (error: any) {
-      setToast({ msg: error?.message || 'Не удалось загрузить библиотеку', kind: 'error' });
+      setToast({ msg: error?.message || tr(lang, 'Не удалось загрузить библиотеку'), kind: 'error' });
     } finally {
       setLoading(false);
     }
@@ -155,9 +157,9 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         });
       }
       await loadFiles();
-      setToast({ msg: `Загружено файлов: ${drafts.length}`, kind: 'info' });
+      setToast({ msg: tr(lang, 'Загружено файлов: {0}', drafts.length), kind: 'info' });
     } catch (error: any) {
-      setToast({ msg: error?.message || 'Не удалось загрузить файл', kind: 'error' });
+      setToast({ msg: error?.message || tr(lang, 'Не удалось загрузить файл'), kind: 'error' });
     } finally {
       setUploading(false);
     }
@@ -188,7 +190,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         size: res.size,
       });
     } catch (error: any) {
-      setToast({ msg: error?.message || 'Не удалось открыть файл', kind: 'error' });
+      setToast({ msg: error?.message || tr(lang, 'Не удалось открыть файл'), kind: 'error' });
     }
   };
 
@@ -206,10 +208,10 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         document.body.appendChild(a);
         a.click();
         a.remove();
-        setToast({ msg: 'Сохранено.', kind: 'info' });
+        setToast({ msg: tr(lang, 'Сохранено.'), kind: 'info' });
       }
     } catch {
-      setToast({ msg: 'Не удалось скачать файл', kind: 'error' });
+      setToast({ msg: tr(lang, 'Не удалось скачать файл'), kind: 'error' });
     }
   };
 
@@ -222,15 +224,15 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         everywhere: true,
       });
       if (res?.deleted === false) {
-        setToast({ msg: 'Файл не найден для удаления.', kind: 'error' });
+        setToast({ msg: tr(lang, 'Файл не найден для удаления.'), kind: 'error' });
         return;
       }
       if (preview?.item.id === item.id) setPreview(null);
       if (usesItem?.id === item.id) setUsesItem(null);
       await loadFiles();
-      setToast({ msg: 'Файл удалён.', kind: 'info' });
+      setToast({ msg: tr(lang, 'Файл удалён.'), kind: 'info' });
     } catch (error: any) {
-      setToast({ msg: error?.message || 'Не удалось удалить файл', kind: 'error' });
+      setToast({ msg: error?.message || tr(lang, 'Не удалось удалить файл'), kind: 'error' });
     }
   };
 
@@ -248,7 +250,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         });
         if (res?.deleted !== false) deletedCount++;
       } catch (err: any) {
-        if (!firstError) firstError = err?.message || 'Не удалось удалить файл';
+        if (!firstError) firstError = err?.message || tr(lang, 'Не удалось удалить файл');
       }
     }
     setSelectedIds(new Set());
@@ -257,11 +259,11 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     if (firstError && deletedCount === 0) {
       setToast({ msg: firstError, kind: 'error' });
     } else if (deletedCount === 0) {
-      setToast({ msg: 'Не удалось удалить выбранные файлы.', kind: 'error' });
+      setToast({ msg: tr(lang, 'Не удалось удалить выбранные файлы.'), kind: 'error' });
     } else if (deletedCount < targets.length) {
-      setToast({ msg: `Удалено файлов: ${deletedCount} из ${targets.length}`, kind: 'info' });
+      setToast({ msg: tr(lang, 'Удалено файлов: {0} из {1}', deletedCount, targets.length), kind: 'info' });
     } else {
-      setToast({ msg: `Удалено файлов: ${deletedCount}`, kind: 'info' });
+      setToast({ msg: tr(lang, 'Удалено файлов: {0}', deletedCount), kind: 'info' });
     }
   };
 
@@ -283,11 +285,11 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
   });
 
   const filters: Array<{ id: FilterGroup; label: string }> = [
-    { id: 'all', label: 'Все' },
-    { id: 'image', label: 'Изображения' },
-    { id: 'docs', label: 'Документы' },
-    { id: 'sites', label: 'Сайты' },
-    { id: 'made', label: 'Созданные' },
+    { id: 'all', label: tr(lang, 'Все') },
+    { id: 'image', label: tr(lang, 'Изображения') },
+    { id: 'docs', label: tr(lang, 'Документы') },
+    { id: 'sites', label: tr(lang, 'Сайты') },
+    { id: 'made', label: tr(lang, 'Созданные') },
   ];
 
   return (
@@ -303,9 +305,9 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     >
       <header className="devx-lib-header">
         <div>
-          <h1 className="devx-settings-page-title">Библиотека</h1>
+          <h1 className="devx-settings-page-title">{tr(lang, 'Библиотека')}</h1>
           <div className="devx-session-meta">
-            Все файлы из чатов, источников и созданные ассистентом ({visibleFiles.length})
+            {tr(lang, 'Все файлы из чатов, источников и созданные ассистентом ({0})', visibleFiles.length)}
           </div>
         </div>
         <div className="devx-lib-head-actions">
@@ -317,7 +319,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
             }}
           >
             <IconListCheck size={16} stroke={1.9} />
-            <span>{selectMode ? 'Готово' : 'Выбрать'}</span>
+            <span>{selectMode ? tr(lang, 'Готово') : tr(lang, 'Выбрать')}</span>
           </PillButton>
           <PillButton
             variant="primary"
@@ -325,7 +327,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
             onClick={() => fileInputRef.current?.click()}
           >
             <IconUpload size={16} stroke={1.9} />
-            <span>{uploading ? 'Загрузка…' : 'Загрузить'}</span>
+            <span>{uploading ? tr(lang, 'Загрузка…') : tr(lang, 'Загрузить')}</span>
           </PillButton>
         </div>
         <input
@@ -345,7 +347,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
           <IconSearch size={16} stroke={1.8} color="var(--devx-text-secondary)" />
           <input
             type="text"
-            placeholder="Поиск по названию или описанию…"
+            placeholder={tr(lang, 'Поиск по названию или описанию…')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -372,11 +374,10 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
 
       <div className="devx-lib-scroll">
         {loading && visibleFiles.length === 0 ? (
-          <div className="devx-empty-note">Загрузка…</div>
+          <div className="devx-empty-note">{tr(lang, 'Загрузка…')}</div>
         ) : visibleFiles.length === 0 ? (
           <div className="devx-empty-note">
-            Файлов пока нет. Нажмите «Загрузить» или перетащите файл сюда.
-          </div>
+            {tr(lang, 'Файлов пока нет. Нажмите «Загрузить» или перетащите файл сюда.')} </div>
         ) : (
           <div className="devx-lib-grid">
             {visibleFiles.map((item) => {
@@ -407,7 +408,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                     )}
 
                     {item.origin === 'made' && (
-                      <span className="devx-lib-card-badge left" title="Создано ассистентом">
+                      <span className="devx-lib-card-badge left" title={tr(lang, 'Создано ассистентом')}>
                         <IconBrain size={13} />
                       </span>
                     )}
@@ -428,7 +429,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                     <div className="devx-session-meta">
                       {item.summary
                         ? item.summary.slice(0, 70)
-                        : `${new Date(item.updatedAt).toLocaleDateString('ru-RU')} · ${formatBytes(item.size)}`}
+                        : `${new Date(item.updatedAt).toLocaleDateString(localeFor(lang))} · ${formatBytes(item.size)}`}
                     </div>
                   </div>
 
@@ -441,7 +442,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                         type="button"
                         className="devx-icon-btn"
                         onClick={() => setMenuId((cur) => (cur === item.id ? null : item.id))}
-                        aria-label="Действия"
+                        aria-label={tr(lang, 'Действия')}
                       >
                         <IconDotsVertical size={16} />
                       </button>
@@ -457,7 +458,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                             }}
                           >
                             <IconFileText size={16} />
-                            <span>Открыть</span>
+                            <span>{tr(lang, 'Открыть')}</span>
                           </button>
                           {item.blobHash && (
                             <button
@@ -469,7 +470,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                               }}
                             >
                               <IconDownload size={16} />
-                              <span>Скачать</span>
+                              <span>{tr(lang, 'Скачать')}</span>
                             </button>
                           )}
                           {item.uses.length > 0 && onOpenChat && (
@@ -486,7 +487,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                               }}
                             >
                               <IconMessageCircle size={16} />
-                              <span>{item.uses.length === 1 ? 'Открыть чат' : 'Где использован'}</span>
+                              <span>{item.uses.length === 1 ? tr(lang, 'Открыть чат') : tr(lang, 'Где использован')}</span>
                             </button>
                           )}
                           <button
@@ -499,7 +500,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                             }}
                           >
                             <IconTrash size={16} />
-                            <span>Удалить</span>
+                            <span>{tr(lang, 'Удалить')}</span>
                           </button>
                         </div>
                       )}
@@ -521,16 +522,15 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               else setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
             }}
           >
-            {selectedIds.size === visibleFiles.length ? 'Снять все' : 'Выбрать все'}
+            {selectedIds.size === visibleFiles.length ? tr(lang, 'Снять все') : tr(lang, 'Выбрать все')}
           </PillButton>
-          <span className="devx-session-meta">Выбрано: {selectedIds.size}</span>
+          <span className="devx-session-meta">{tr(lang, 'Выбрано: {0}', selectedIds.size)}</span>
           <PillButton
             variant="danger"
             disabled={selectedIds.size === 0}
             onClick={() => void deleteSelected()}
           >
-            Удалить
-          </PillButton>
+            {tr(lang, 'Удалить')} </PillButton>
         </div>
       )}
 
@@ -546,11 +546,11 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
           </div>
         )}
         {preview?.kind === 'text' && (
-          <pre className="devx-source-pre">{preview.text || '(Пустой файл)'}</pre>
+          <pre className="devx-source-pre">{preview.text || tr(lang, '(Пустой файл)')}</pre>
         )}
         {preview?.kind === 'binary' && (
           <div className="devx-hint-caption" style={{ padding: 0 }}>
-            Предпросмотр недоступен ({formatBytes(preview.size)}). Нажмите «Скачать», чтобы сохранить файл.
+            {tr(lang, 'Предпросмотр недоступен ({0}). Нажмите «Скачать», чтобы сохранить файл.', formatBytes(preview.size))}
           </div>
         )}
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
@@ -563,13 +563,13 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               }}
             >
               <IconTrash size={16} />
-              <span>Удалить</span>
+              <span>{tr(lang, 'Удалить')}</span>
             </PillButton>
           )}
           {preview?.item.blobHash && (
             <PillButton variant="primary" onClick={() => void downloadFile(preview.item)}>
               <IconDownload size={16} />
-              <span>Скачать</span>
+              <span>{tr(lang, 'Скачать')}</span>
             </PillButton>
           )}
         </div>
@@ -577,7 +577,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
 
       <AndroidModal
         open={Boolean(usesItem)}
-        title="Где использован"
+        title={tr(lang, 'Где использован')}
         onClose={() => setUsesItem(null)}
         width={420}
       >
@@ -593,9 +593,9 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                   onOpenChat?.(u.chatId);
                 }}
               >
-                <span className="devx-android-row-title">{u.chatTitle || 'Чат'}</span>
+                <span className="devx-android-row-title">{u.chatTitle || tr(lang, 'Чат')}</span>
                 <span className="devx-session-meta">
-                  {new Date(u.at).toLocaleDateString('ru-RU')}
+                  {new Date(u.at).toLocaleDateString(localeFor(lang))}
                 </span>
               </button>
             </div>
