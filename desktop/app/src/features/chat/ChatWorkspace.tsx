@@ -1,39 +1,282 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconArrowUp,
   IconCheck,
   IconChevronLeft,
   IconChevronRight,
-  IconCopy,
+  IconCpu,
   IconEdit,
   IconExternalLink,
   IconFile,
   IconFolder,
-  IconLoader2,
+  IconPaperclip,
   IconPin,
   IconPinnedFilled,
   IconPlayerStop,
   IconPlus,
-  IconRefresh,
   IconSend,
   IconTrash,
-  IconWorld,
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { ThinkingSparkle } from '../../components/Ceremony';
+import {
+  CommandPlusPopover,
+  CommandPopoverSection,
+  ModelPickerDropdown,
+} from '../../components/ComposerControls';
 import { MarkdownView } from '../../components/MarkdownView';
-import { ReasoningBlock } from '../../components/ReasoningBlock';
-import { AttachmentRecord, ChatFullPayload, MessageRecord, useChatStore } from '../../stores/chatStore';
+import { useAgentStore } from '../../stores/agentStore';
+import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
 import { DraftAttachment, filesToDraftAttachments } from './attachments';
+import {
+  AnimatedCopyButton,
+  AssistantOverflowMenu,
+  FlyingUserBubble,
+  FoldedUserText,
+  LiveAssistantStatus,
+  REGENERATE_MODIFIERS,
+  RegenerateKind,
+  RegeneratePopupMenu,
+  SelectTextModal,
+  SourcesListModal,
+  ThinkingTimelineModal,
+} from './ChatMessageParts';
+import { consumeComposerGlide, markSendFlight } from './composerFlight';
 
 interface ChatWorkspaceProps {
   client: DesktopCoreClient;
+  defaultProvider?: string;
+  defaultModel?: string;
   onRefreshLists: () => void;
   onDeleted: (chatId: string) => void;
 }
 
+interface ChatComposerDockProps {
+  client: DesktopCoreClient;
+  currentModel: string;
+  currentProvider?: string;
+  onSelectModel: (model: string, provider?: string) => void | Promise<void>;
+  isStreaming: boolean;
+  sending: boolean;
+  onSend: (text: string, attachments: DraftAttachment[]) => Promise<boolean>;
+  onStop: () => void;
+  registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+}
+
+const ChatComposerDock = memo(function ChatComposerDock({
+  client,
+  currentModel,
+  currentProvider,
+  onSelectModel,
+  isStreaming,
+  sending,
+  onSend,
+  onStop,
+  registerAddFiles,
+}: ChatComposerDockProps) {
+  const providers = useAgentStore((s) => s.providers);
+  const models = useAgentStore((s) => s.models);
+  const setModels = useAgentStore((s) => s.setModels);
+
+  const [prompt, setPrompt] = useState('');
+  const [draftFiles, setDraftFiles] = useState<DraftAttachment[]>([]);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [glideIn] = useState(() => consumeComposerGlide());
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 28), 200)}px`;
+  }, [prompt]);
+
+  const addFiles = useCallback(async (files: FileList | File[]) => {
+    const added = await filesToDraftAttachments(files);
+    if (added.length > 0) {
+      setDraftFiles((prev) => [...prev, ...added]);
+    }
+  }, []);
+
+  useEffect(() => {
+    registerAddFiles(addFiles);
+    return () => registerAddFiles(null);
+  }, [addFiles, registerAddFiles]);
+
+  const handleSend = () => {
+    const text = prompt.trim();
+    const atts = draftFiles;
+    if ((!text && atts.length === 0) || sending || isStreaming) return;
+    if (textareaRef.current) {
+      const rect = textareaRef.current.getBoundingClientRect();
+      markSendFlight({ top: rect.top, left: rect.left, width: rect.width });
+    }
+    setPrompt('');
+    setDraftFiles([]);
+    void onSend(text, atts);
+  };
+
+  const plusSections: CommandPopoverSection[] = useMemo(
+    () => [
+      {
+        title: 'Добавить',
+        items: [
+          {
+            id: 'file',
+            label: 'Файл',
+            desc: 'Прикрепить файл или изображение',
+            icon: <IconPaperclip size={15} />,
+            onSelect: () => fileInputRef.current?.click(),
+          },
+        ],
+      },
+      {
+        title: 'Настройки ответа',
+        items: [
+          {
+            id: 'model',
+            label: 'Модель',
+            desc: 'Выбрать модель для этого чата',
+            icon: <IconCpu size={15} />,
+            onSelect: () => setModelPickerOpen(true),
+          },
+        ],
+      },
+    ],
+    [],
+  );
+
+  return (
+    <div className={`devx-composer-dock${glideIn ? ' devx-composer-glide-in' : ''}`}>
+      <div className="devx-composer-shell">
+        <CommandPlusPopover
+          open={plusOpen}
+          onClose={() => setPlusOpen(false)}
+          sections={plusSections}
+        />
+
+        <div className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}`}>
+          {draftFiles.length > 0 && (
+            <div className="devx-draft-att-list">
+              {draftFiles.map((f) => (
+                <div key={f.id} className="devx-draft-att-item">
+                  {f.isImage && f.previewUrl ? (
+                    <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
+                  ) : (
+                    <IconFile size={14} />
+                  )}
+                  <span className="devx-draft-att-name">{f.name}</span>
+                  <button
+                    type="button"
+                    className="devx-draft-att-rm"
+                    onClick={() => setDraftFiles((prev) => prev.filter((x) => x.id !== f.id))}
+                  >
+                    <IconX size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="devx-composer-input-wrap">
+            <span className={`devx-composer-placeholder${prompt ? ' hidden' : ''}`}>
+              Спросить DevX…
+            </span>
+            <textarea
+              ref={textareaRef}
+              className="devx-home-textarea"
+              rows={1}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onPaste={(e) => {
+                const items = e.clipboardData?.files;
+                if (items && items.length > 0) {
+                  void addFiles(items);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (plusOpen) return;
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+            />
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files?.length) void addFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          <div className="devx-pill-footer">
+            <div className="devx-pill-tools">
+              <button
+                type="button"
+                data-plus-trigger="true"
+                className={`devx-circle-icon ${plusOpen ? 'active' : ''}`}
+                onClick={() => setPlusOpen((v) => !v)}
+                title="Вложения и команды (+)"
+                aria-expanded={plusOpen}
+              >
+                <IconPlus size={18} stroke={1.8} />
+              </button>
+            </div>
+
+            <div className="devx-pill-actions">
+              <ModelPickerDropdown
+                client={client}
+                currentModel={currentModel}
+                currentProvider={currentProvider}
+                providers={providers}
+                models={models}
+                onModelsLoaded={setModels}
+                open={modelPickerOpen}
+                onOpenChange={setModelPickerOpen}
+                onSelectModel={onSelectModel}
+              />
+
+              {isStreaming ? (
+                <button
+                  type="button"
+                  className="devx-circle-send stop"
+                  onClick={onStop}
+                  title="Остановить генерацию"
+                >
+                  <IconPlayerStop size={16} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="devx-circle-send"
+                  disabled={(!prompt.trim() && draftFiles.length === 0) || sending}
+                  onClick={handleSend}
+                  title="Отправить"
+                >
+                  <IconArrowUp size={18} stroke={2.2} />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export function ChatWorkspace({
   client,
+  defaultProvider = '',
+  defaultModel = '',
   onRefreshLists,
   onDeleted,
 }: ChatWorkspaceProps) {
@@ -46,25 +289,28 @@ export function ChatWorkspace({
   const streaming = useChatStore((s) => s.streaming);
   const loadingChat = useChatStore((s) => s.loadingChat);
   const errorBanner = useChatStore((s) => s.errorBanner);
-  const setWebSearchEnabled = useChatStore((s) => s.setWebSearchEnabled);
   const setErrorBanner = useChatStore((s) => s.setErrorBanner);
   const loadChatPayload = useChatStore((s) => s.loadChatPayload);
   const clearPendingQuestion = useChatStore((s) => s.clearPendingQuestion);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
-  const [prompt, setPrompt] = useState('');
-  const [draftFiles, setDraftFiles] = useState<DraftAttachment[]>([]);
   const [sending, setSending] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [blobUrls, setBlobUrls] = useState<Record<string, string>>({});
   const [questionChoices, setQuestionChoices] = useState<Record<number, string>>({});
   const [questionCustom, setQuestionCustom] = useState<Record<number, string>>({});
+  const [thinkingModalData, setThinkingModalData] = useState<{
+    reasoning: string;
+    steps: any[];
+    sec?: number;
+  } | null>(null);
+  const [selectModalText, setSelectModalText] = useState<string | null>(null);
+  const [sourcesModalList, setSourcesModalList] = useState<ChatSource[] | null>(null);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
   const stickBottomRef = useRef(true);
   const requestedHashesRef = useRef<Set<string>>(new Set());
 
@@ -119,7 +365,11 @@ export function ChatWorkspace({
   useEffect(() => {
     const el = feedRef.current;
     if (!el || !stickBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    let raf = 0;
+    raf = window.requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [
     activePath.length,
     streaming?.content,
@@ -127,6 +377,55 @@ export function ChatWorkspace({
     streaming?.steps.length,
     streaming?.pendingQuestion?.qid,
   ]);
+
+  const sendMessage = useCallback(
+    async (rawText: string, attachmentsToSend: DraftAttachment[]): Promise<boolean> => {
+      const text = rawText.trim();
+      if ((!text && attachmentsToSend.length === 0) || sending || !activeChatId) return false;
+      if (streaming && streaming.chatId === activeChatId) return false;
+
+      setSending(true);
+      setErrorBanner(null);
+
+      try {
+        await client.call('chat.send', {
+          chatId: activeChatId,
+          text,
+          webSearch: webSearchEnabled,
+          tools: true,
+          terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+          attachments: attachmentsToSend.map((a) => ({
+            name: a.name,
+            mime: a.mime,
+            dataBase64: a.dataBase64,
+          })),
+        });
+        await reloadCurrentChat();
+        onRefreshLists();
+        return true;
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'Не удалось отправить сообщение');
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [activeChatId, client, onRefreshLists, reloadCurrentChat, sending, setErrorBanner, streaming, webSearchEnabled],
+  );
+
+  const sendRef = useRef(sendMessage);
+  sendRef.current = sendMessage;
+
+  const handleFormSubmit = useCallback((answerText: string) => {
+    void sendRef.current(answerText, []);
+  }, []);
+
+  const registerAddFiles = useCallback(
+    (fn: ((files: FileList | File[]) => Promise<void>) | null) => {
+      addFilesRef.current = fn;
+    },
+    [],
+  );
 
   if (!activeChatId || !activeChat) return null;
 
@@ -138,50 +437,8 @@ export function ChatWorkspace({
     stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
-  const handleCopy = (id: string, text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopiedId(id);
-      window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1500);
-    });
-  };
-
-  const addFiles = async (files: FileList | File[]) => {
-    const added = await filesToDraftAttachments(files);
-    if (added.length > 0) {
-      setDraftFiles((prev) => [...prev, ...added]);
-    }
-  };
-
-  const sendMessageText = async (textOverride?: string) => {
-    const text = (textOverride ?? prompt).trim();
-    const attachmentsToSend = textOverride !== undefined ? [] : draftFiles;
-    if ((!text && attachmentsToSend.length === 0) || sending || isStreaming) return;
-
-    setSending(true);
-    setErrorBanner(null);
-    if (textOverride === undefined) {
-      setPrompt('');
-      setDraftFiles([]);
-    }
-
-    try {
-      await client.call('chat.send', {
-        chatId: activeChatId,
-        text,
-        webSearch: webSearchEnabled,
-        attachments: attachmentsToSend.map((a) => ({
-          name: a.name,
-          mime: a.mime,
-          dataBase64: a.dataBase64,
-        })),
-      });
-      await reloadCurrentChat();
-      onRefreshLists();
-    } catch (err: any) {
-      setErrorBanner(err?.message || 'Не удалось отправить сообщение');
-    } finally {
-      setSending(false);
-    }
+  const handleCopy = (_id: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
   };
 
   const saveTitle = async () => {
@@ -236,6 +493,8 @@ export function ChatWorkspace({
         messageId: msg.id,
         text: nextText,
         webSearch: webSearchEnabled,
+        tools: true,
+        terminal: localStorage.getItem('devx.cap.terminal') !== '0',
       });
       await reloadCurrentChat();
     } catch (err: any) {
@@ -243,14 +502,18 @@ export function ChatWorkspace({
     }
   };
 
-  const regenerateMessage = async (msg: MessageRecord) => {
+  const regenerateMessage = async (msg: MessageRecord, kind: RegenerateKind = 'retry') => {
     if (isStreaming) return;
     setErrorBanner(null);
+    const modifier = REGENERATE_MODIFIERS[kind];
     try {
       await client.call('chat.regenerate', {
         chatId: activeChatId,
         messageId: msg.id,
         webSearch: webSearchEnabled,
+        tools: true,
+        terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+        ...(modifier ? { modifier } : {}),
       });
       await reloadCurrentChat();
     } catch (err: any) {
@@ -321,7 +584,7 @@ export function ChatWorkspace({
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        if (e.dataTransfer.files?.length) void addFiles(e.dataTransfer.files);
+        if (e.dataTransfer.files?.length) void addFilesRef.current?.(e.dataTransfer.files);
       }}
     >
       <div className="devx-ws-header">
@@ -397,23 +660,27 @@ export function ChatWorkspace({
           ) : activePath.length === 0 ? (
             <div className="devx-feed-empty">Напишите сообщение, чтобы начать диалог.</div>
           ) : (
-            activePath.map((msg) => {
+            activePath.map((msg, msgIdx) => {
               const isLiveMsg = Boolean(streaming && streaming.messageId === msg.id);
               const displayContent = isLiveMsg ? streaming!.content : msg.content;
               const displayReasoning = isLiveMsg
                 ? streaming!.reasoning
                 : msg.reasoning?.text || '';
               const displaySteps = isLiveMsg ? streaming!.steps : msg.steps || [];
+              const displaySources = Array.isArray(msg.sources) ? msg.sources : [];
 
               if (msg.role === 'user') {
                 const atts = (msg.attachmentIds || [])
                   .map((id) => attachmentsById[id])
                   .filter(Boolean);
                 const editingThis = editingMsgId === msg.id;
+                const isLatestUser =
+                  msgIdx === activePath.length - 1 ||
+                  (msgIdx === activePath.length - 2 && activePath[activePath.length - 1]?.role === 'assistant');
 
                 return (
                   <div key={msg.id} className="devx-msg-user-wrap">
-                    <div className="devx-msg-user">
+                    <FlyingUserBubble isLatest={isLatestUser}>
                       {editingThis ? (
                         <div className="devx-user-edit-box">
                           <textarea
@@ -469,22 +736,15 @@ export function ChatWorkspace({
                               )}
                             </div>
                           )}
-                          {msg.content && <div className="devx-user-text">{msg.content}</div>}
+                          {msg.content && <FoldedUserText text={msg.content} />}
                         </>
                       )}
-                    </div>
+                    </FlyingUserBubble>
 
                     {!editingThis && (
                       <div className="devx-msg-actions user">
                         {renderBranchPager(msg)}
-                        <button
-                          type="button"
-                          className="devx-msg-act-btn"
-                          onClick={() => handleCopy(msg.id, msg.content)}
-                          title="Копировать"
-                        >
-                          {copiedId === msg.id ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                        </button>
+                        <AnimatedCopyButton onCopy={() => handleCopy(msg.id, msg.content)} title="Копировать" />
                         <button
                           type="button"
                           className="devx-msg-act-btn"
@@ -503,41 +763,34 @@ export function ChatWorkspace({
                 );
               }
 
+              const hasThinking = Boolean(displayReasoning.trim() || displaySteps.length > 0);
+
               return (
                 <div key={msg.id} className="devx-msg-assistant-wrap">
-                  {displayReasoning && (
-                    <ReasoningBlock
-                      text={displayReasoning}
-                      sec={msg.reasoning?.durationSeconds ? `${msg.reasoning.durationSeconds}с` : undefined}
-                      streaming={isLiveMsg}
-                    />
-                  )}
-
-                  {displaySteps.length > 0 && (
-                    <div className="devx-chat-steps">
-                      {displaySteps.map((st) => (
-                        <div key={st.id} className={`devx-chat-step ${st.status}`}>
-                          {st.status === 'running' ? (
-                            <IconLoader2 size={13} className="devx-spin" />
-                          ) : (
-                            <IconCheck size={13} />
-                          )}
-                          <span>{st.label}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <LiveAssistantStatus
+                    streaming={isLiveMsg}
+                    reasoning={displayReasoning}
+                    steps={displaySteps}
+                    sources={displaySources}
+                    onOpenThinking={() =>
+                      setThinkingModalData({
+                        reasoning: displayReasoning,
+                        steps: displaySteps,
+                        sec: msg.reasoning?.durationSeconds,
+                      })
+                    }
+                  />
 
                   {displayContent ? (
                     <MarkdownView
                       text={displayContent}
                       serif
-                      onFormSubmit={(answerText) => void sendMessageText(answerText)}
+                      onFormSubmit={handleFormSubmit}
                     />
-                  ) : isLiveMsg ? (
+                  ) : isLiveMsg && !hasThinking ? (
                     <div className="devx-working-indicator">
-                      <span className="devx-pulse-dot" />
-                      <span>Печатает…</span>
+                      <ThinkingSparkle size={20} />
+                      <span>Думает…</span>
                     </div>
                   ) : null}
 
@@ -545,9 +798,9 @@ export function ChatWorkspace({
                     <div className="devx-inline-error">{msg.errorDetail}</div>
                   )}
 
-                  {Array.isArray(msg.sources) && msg.sources.length > 0 && (
+                  {displaySources.length > 0 && !isLiveMsg && (
                     <div className="devx-sources-strip">
-                      {msg.sources.map((src, idx) => (
+                      {displaySources.map((src, idx) => (
                         <a
                           key={`${src.url}-${idx}`}
                           href={src.url}
@@ -566,23 +819,28 @@ export function ChatWorkspace({
                   {!isLiveMsg && (
                     <div className="devx-msg-actions">
                       {renderBranchPager(msg)}
-                      <button
-                        type="button"
-                        className="devx-msg-act-btn"
-                        onClick={() => handleCopy(msg.id, displayContent)}
+                      <AnimatedCopyButton
+                        onCopy={() => handleCopy(msg.id, displayContent)}
                         title="Копировать ответ"
-                      >
-                        {copiedId === msg.id ? <IconCheck size={14} /> : <IconCopy size={14} />}
-                      </button>
-                      <button
-                        type="button"
-                        className="devx-msg-act-btn"
+                      />
+                      <RegeneratePopupMenu
                         disabled={isStreaming}
-                        onClick={() => void regenerateMessage(msg)}
-                        title="Сгенерировать другой вариант"
-                      >
-                        <IconRefresh size={14} />
-                      </button>
+                        onPick={(kind) => void regenerateMessage(msg, kind)}
+                      />
+                      <AssistantOverflowMenu
+                        hasThinking={hasThinking}
+                        hasSources={displaySources.length > 0}
+                        onOpenThinking={() =>
+                          setThinkingModalData({
+                            reasoning: displayReasoning,
+                            steps: displaySteps,
+                            sec: msg.reasoning?.durationSeconds,
+                          })
+                        }
+                        onOpenSources={() => setSourcesModalList(displaySources)}
+                        onSelectText={() => setSelectModalText(displayContent)}
+                        onCopy={() => handleCopy(msg.id, displayContent)}
+                      />
                     </div>
                   )}
                 </div>
@@ -638,106 +896,40 @@ export function ChatWorkspace({
         </div>
       </div>
 
-      <div className="devx-composer-dock">
-        <div className="devx-pill-composer compact">
-          {draftFiles.length > 0 && (
-            <div className="devx-draft-att-list">
-              {draftFiles.map((f) => (
-                <div key={f.id} className="devx-draft-att-item">
-                  {f.isImage && f.previewUrl ? (
-                    <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
-                  ) : (
-                    <IconFile size={14} />
-                  )}
-                  <span className="devx-draft-att-name">{f.name}</span>
-                  <button
-                    type="button"
-                    className="devx-draft-att-rm"
-                    onClick={() => setDraftFiles((prev) => prev.filter((x) => x.id !== f.id))}
-                  >
-                    <IconX size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+      <ChatComposerDock
+        client={client}
+        currentModel={activeChat?.model?.model || defaultModel}
+        currentProvider={activeChat?.model?.provider || defaultProvider}
+        onSelectModel={async (model, provider) => {
+          if (!activeChatId) return;
+          const nextProvider = provider || activeChat?.model?.provider || defaultProvider;
+          try {
+            await client.call('chat.update', {
+              chatId: activeChatId,
+              model: { provider: nextProvider, model },
+            });
+            await reloadCurrentChat();
+          } catch (err: any) {
+            setErrorBanner(err?.message ?? 'Не удалось сменить модель чата');
+          }
+        }}
+        isStreaming={isStreaming}
+        sending={sending}
+        onSend={sendMessage}
+        onStop={() => void stopGeneration()}
+        registerAddFiles={registerAddFiles}
+      />
 
-          <textarea
-            className="devx-home-textarea"
-            rows={1}
-            placeholder="Написать сообщение… (Shift+Enter — новая строка)"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            onPaste={(e) => {
-              const items = e.clipboardData?.files;
-              if (items && items.length > 0) {
-                void addFiles(items);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void sendMessageText();
-              }
-            }}
-          />
+      <ThinkingTimelineModal
+        open={thinkingModalData !== null}
+        onClose={() => setThinkingModalData(null)}
+        reasoning={thinkingModalData?.reasoning ?? ''}
+        steps={thinkingModalData?.steps ?? []}
+        durationSec={thinkingModalData?.sec}
+      />
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files?.length) void addFiles(e.target.files);
-              e.target.value = '';
-            }}
-          />
-
-          <div className="devx-pill-footer">
-            <div className="devx-pill-tools">
-              <button
-                type="button"
-                className="devx-circle-icon"
-                onClick={() => fileInputRef.current?.click()}
-                title="Прикрепить файлы или изображения"
-              >
-                <IconPlus size={18} stroke={1.8} />
-              </button>
-
-              <button
-                type="button"
-                className={`devx-chip-toggle ${webSearchEnabled ? 'active' : ''}`}
-                onClick={() => setWebSearchEnabled(!webSearchEnabled)}
-                title="Веб-поиск в интернете"
-              >
-                <IconWorld size={14} />
-                <span>Поиск</span>
-              </button>
-            </div>
-
-            {isStreaming ? (
-              <button
-                type="button"
-                className="devx-circle-send stop"
-                onClick={() => void stopGeneration()}
-                title="Остановить генерацию"
-              >
-                <IconPlayerStop size={16} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="devx-circle-send"
-                disabled={(!prompt.trim() && draftFiles.length === 0) || sending}
-                onClick={() => void sendMessageText()}
-                title="Отправить"
-              >
-                <IconArrowUp size={18} stroke={2.2} />
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      <SelectTextModal text={selectModalText} onClose={() => setSelectModalText(null)} />
+      <SourcesListModal sources={sourcesModalList} onClose={() => setSourcesModalList(null)} />
     </div>
   );
 }

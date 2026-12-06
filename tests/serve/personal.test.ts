@@ -202,5 +202,41 @@ describe('CoreServer Stage 5c Persona, Memory, Skills & Library', () => {
     const afterDel = await client.call<{ files: any[] }>('library.list', {});
     // Note: standalone upload deleted, chat attachment copy remains as 'sent' + notebook source = 2 entries
     expect(afterDel.files.some((f) => f.origin === 'made')).toBe(false);
+
+    // 4. Deleting chat attachment ('sent') and notebook source ('source') directly by id works
+    const sentEntry = afterDel.files.find((f) => f.origin === 'sent');
+    const sourceEntry = afterDel.files.find((f) => f.origin === 'source');
+    expect(sentEntry).toBeTruthy();
+    expect(sourceEntry).toBeTruthy();
+
+    const delSent = await client.call<{ deleted: boolean }>('library.delete', { id: sentEntry.id });
+    expect(delSent.deleted).toBe(true);
+    const delSrc = await client.call<{ deleted: boolean }>('library.delete', { id: sourceEntry.id });
+    expect(delSrc.deleted).toBe(true);
+
+    const afterAllDel = await client.call<{ files: any[] }>('library.list', {});
+    expect(afterAllDel.files).toHaveLength(0);
+
+    // 5. Deleting a deduplicated upload+chat entry with everywhere:true removes both copies at once
+    const up2 = await client.call<{ file: any }>('library.upload', {
+      name: 'shared2.txt',
+      mime: 'text/plain',
+      dataBase64: sharedBytes,
+    });
+    await client.call('chat.send', {
+      chatId: chat.id,
+      text: 'See file 2',
+      attachments: [{ name: 'shared2-copy.txt', mime: 'text/plain', dataBase64: sharedBytes }],
+    });
+    const mergedList = await client.call<{ files: any[] }>('library.list', {});
+    expect(mergedList.files).toHaveLength(1);
+    const delEverywhere = await client.call<{ deleted: boolean }>('library.delete', {
+      id: up2.file.id,
+      blobHash: mergedList.files[0].blobHash,
+      everywhere: true,
+    });
+    expect(delEverywhere.deleted).toBe(true);
+    const finalLib = await client.call<{ files: any[] }>('library.list', {});
+    expect(finalLib.files).toHaveLength(0);
   });
 });

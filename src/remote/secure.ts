@@ -58,7 +58,7 @@ export interface HostHooks {
   log?(line: string): void;
 }
 
-const IDLE_MS = 45_000;
+const IDLE_MS = 180_000;
 const PING_MS = 15_000;
 const HANDSHAKE_MS = 20_000;
 const pkt = (type: number, body: Buffer | string) => Buffer.concat([Buffer.from([type]), Buffer.isBuffer(body) ? body : Buffer.from(body)]);
@@ -96,7 +96,7 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
   const sendEnc = (msg: object) => link.send(pkt(PKT_DATA, sealer!.seal(Buffer.from(JSON.stringify(msg)))));
   const touch = () => {
     if (idle) clearTimeout(idle);
-    idle = setTimeout(() => die('silent for 45 s'), IDLE_MS);
+    idle = setTimeout(() => die('silent for 180 s'), IDLE_MS);
   };
 
   link.onClose = die;

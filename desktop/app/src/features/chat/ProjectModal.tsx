@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { IconCheck, IconFolder, IconTrash, IconX } from '@tabler/icons-react';
+import { IconCheck, IconTrash } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { SPACE_COLORS, SPACE_ICONS, SpaceGlyph, hexToTint } from '../../components/SpaceLook';
 import { ProjectRecord } from '../../stores/chatStore';
+import { AndroidModal, DevxField, PillButton } from '../settings/SettingsPrimitives';
 
 interface ProjectModalProps {
   client: DesktopCoreClient;
@@ -10,16 +12,6 @@ interface ProjectModalProps {
   onSaved: (project: ProjectRecord) => void;
   onDeleted?: (projectId: string) => void;
 }
-
-const ACCENT_COLORS = [
-  '#3b82f6',
-  '#10b981',
-  '#f59e0b',
-  '#ec4899',
-  '#8b5cf6',
-  '#ef4444',
-  '#06b6d4',
-];
 
 export function ProjectModal({
   client,
@@ -31,7 +23,8 @@ export function ProjectModal({
   const [name, setName] = useState(project?.name ?? '');
   const [description, setDescription] = useState(project?.description ?? '');
   const [instructions, setInstructions] = useState(project?.instructions ?? '');
-  const [color, setColor] = useState(project?.look?.color ?? ACCENT_COLORS[0]);
+  const [color, setColor] = useState(project?.look?.color ?? SPACE_COLORS[1]);
+  const [icon, setIcon] = useState(project?.look?.icon ?? 'folder');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -51,7 +44,7 @@ export function ProjectModal({
           name: trimmed,
           description: description.trim(),
           instructions,
-          look: { icon: project.look?.icon || 'folder', color },
+          look: { icon, color },
         });
         onSaved(res.project);
       } else {
@@ -59,7 +52,7 @@ export function ProjectModal({
           name: trimmed,
           description: description.trim(),
           instructions,
-          look: { icon: 'folder', color },
+          look: { icon, color },
         });
         onSaved(res.project);
       }
@@ -86,104 +79,119 @@ export function ProjectModal({
   };
 
   return (
-    <div className="devx-modal-backdrop" onClick={onClose}>
-      <form
-        className="devx-modal devx-project-modal"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => void submit(e)}
-      >
-        <div className="devx-modal-head">
-          <div className="devx-project-modal-title">
-            <span className="devx-project-dot" style={{ background: color }} />
-            <IconFolder size={17} />
-            <span>{project ? 'Редактировать проект' : 'Новый проект'}</span>
-          </div>
-          <button type="button" className="devx-icon-btn" onClick={onClose}>
-            <IconX size={18} />
-          </button>
-        </div>
-
-        <div className="devx-project-form-body">
-          <label className="devx-field-label">
-            <span>Название</span>
-            <input
-              type="text"
-              className="devx-input"
-              placeholder="Например: Диплом, Работа, Учёба…"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              autoFocus
-            />
-          </label>
-
-          <label className="devx-field-label">
-            <span>Описание</span>
-            <input
-              type="text"
-              className="devx-input"
-              placeholder="Кратко о теме проекта (необязательно)"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </label>
-
-          <label className="devx-field-label">
-            <span>Системные инструкции</span>
-            <textarea
-              className="devx-input devx-project-instructions"
-              rows={4}
-              placeholder="Правила, стиль ответов или контекст, который будет передаваться модели во всех чатах проекта…"
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-            />
-          </label>
-
-          <div className="devx-field-label">
-            <span>Цвет</span>
-            <div className="devx-color-row">
-              {ACCENT_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  className={`devx-color-swatch ${color === c ? 'active' : ''}`}
-                  style={{ background: c }}
-                  onClick={() => setColor(c)}
-                  title={c}
-                >
-                  {color === c && <IconCheck size={13} color="#fff" stroke={2.6} />}
-                </button>
-              ))}
+    <AndroidModal
+      open
+      title={project ? 'Редактировать проект' : 'Новый проект'}
+      onClose={onClose}
+      width={540}
+    >
+      <form className="devx-space-modal-form" onSubmit={(e) => void submit(e)}>
+        <div
+          className="devx-space-look-preview"
+          style={{ background: hexToTint(color, 0.12), borderColor: hexToTint(color, 0.35) }}
+        >
+          <span className="devx-space-look-icon" style={{ background: hexToTint(color, 0.2), color }}>
+            <SpaceGlyph icon={icon} size={20} color={color} />
+          </span>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--devx-text)' }}>
+              {name.trim() || 'Новый проект'}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--devx-muted)' }}>
+              Общие системные инструкции и чаты проекта
             </div>
           </div>
-
-          {err && <div className="devx-inline-error">{err}</div>}
         </div>
 
-        <div className="devx-modal-foot">
-          {project ? (
-            <button
-              type="button"
-              className="devx-ghost-pill devx-danger-btn"
-              disabled={busy}
-              onClick={() => void remove()}
-            >
+        <DevxField
+          label="Название"
+          value={name}
+          onChange={setName}
+          placeholder="Например: Backend API"
+          autoFocus
+        />
+
+        <DevxField
+          label="Описание"
+          value={description}
+          onChange={setDescription}
+          placeholder="О чём этот проект (необязательно)"
+        />
+
+        <DevxField
+          label="Системные инструкции ИИ"
+          value={instructions}
+          onChange={setInstructions}
+          multiline
+          rows={4}
+          placeholder="Эти правила будут автоматически добавляться к системному промпту всех чатов проекта…"
+        />
+
+        <div className="devx-field-label">
+          <span>Цвет</span>
+          <div className="devx-color-row">
+            {SPACE_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`devx-color-swatch ${color === c ? 'active' : ''}`}
+                style={{ background: c }}
+                onClick={() => setColor(c)}
+              >
+                {color === c && <IconCheck size={13} color="#fff" stroke={2.6} />}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="devx-field-label">
+          <span>Иконка</span>
+          <div className="devx-icon-picker-grid">
+            {SPACE_ICONS.map((entry) => {
+              const Icon = entry.Icon;
+              const active = icon === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  title={entry.label}
+                  className={`devx-icon-pick-btn ${active ? 'active' : ''}`}
+                  style={
+                    active
+                      ? { borderColor: color, background: hexToTint(color, 0.16), color }
+                      : undefined
+                  }
+                  onClick={() => setIcon(entry.id)}
+                >
+                  <Icon size={17} stroke={1.85} />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {err && <div className="devx-inline-error">{err}</div>}
+
+        <div className="devx-modal-foot" style={{ padding: '8px 0 0', borderTop: 'none' }}>
+          {project && onDeleted ? (
+            <PillButton variant="danger" disabled={busy} onClick={() => void remove()}>
               <IconTrash size={14} />
               <span>Удалить</span>
-            </button>
+            </PillButton>
           ) : (
             <span />
           )}
 
           <div className="devx-modal-foot-right">
-            <button type="button" className="devx-ghost-pill" onClick={onClose}>
+            <PillButton variant="ghost" onClick={onClose}>
               Отмена
-            </button>
-            <button type="submit" className="devx-btn-primary" disabled={busy}>
+            </PillButton>
+            <PillButton type="submit" variant="primary" disabled={busy}>
               <span>{project ? 'Сохранить' : 'Создать'}</span>
-            </button>
+            </PillButton>
           </div>
         </div>
       </form>
-    </div>
+    </AndroidModal>
   );
 }

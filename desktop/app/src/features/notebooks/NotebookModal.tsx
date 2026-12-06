@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { IconBook, IconBulb, IconCheck, IconTrash, IconX } from '@tabler/icons-react';
+import { IconBook, IconBulb, IconCheck, IconTrash } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
 import { NotebookKind, NotebookRecord } from '../../stores/notebookStore';
+import { SPACE_COLORS, SPACE_ICONS, SpaceGlyph, hexToTint } from '../../components/SpaceLook';
+import { AndroidModal, DevxField, PillButton } from '../settings/SettingsPrimitives';
 
 interface NotebookModalProps {
   client: DesktopCoreClient;
@@ -10,8 +12,6 @@ interface NotebookModalProps {
   onSaved: (notebook: NotebookRecord) => void;
   onDeleted?: (notebookId: string) => void;
 }
-
-const COLORS = ['#8b5cf6', '#3b82f6', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#ef4444'];
 
 export function NotebookModal({
   client,
@@ -25,7 +25,8 @@ export function NotebookModal({
   const [description, setDescription] = useState(notebook?.description ?? '');
   const [goal, setGoal] = useState(notebook?.goal ?? '');
   const [instructions, setInstructions] = useState(notebook?.instructions ?? '');
-  const [color, setColor] = useState(notebook?.look?.color ?? COLORS[0]);
+  const [color, setColor] = useState(notebook?.look?.color ?? SPACE_COLORS[0]);
+  const [icon, setIcon] = useState(notebook?.look?.icon ?? (kind === 'ideas' ? 'bulb' : 'book'));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -47,7 +48,7 @@ export function NotebookModal({
           description: description.trim(),
           goal: goal.trim(),
           instructions,
-          look: { icon: kind === 'ideas' ? 'bulb' : 'book', color },
+          look: { icon, color },
         });
         onSaved(res.notebook);
       } else {
@@ -57,7 +58,7 @@ export function NotebookModal({
           description: description.trim(),
           goal: goal.trim(),
           instructions,
-          look: { icon: kind === 'ideas' ? 'bulb' : 'book', color },
+          look: { icon, color },
         });
         onSaved(res.notebook);
       }
@@ -83,136 +84,147 @@ export function NotebookModal({
   };
 
   return (
-    <div className="devx-modal-backdrop" onClick={onClose}>
-      <form
-        className="devx-modal devx-project-modal"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => void submit(e)}
-      >
-        <div className="devx-modal-head">
-          <div className="devx-project-modal-title">
-            <span className="devx-project-dot" style={{ background: color }} />
-            {kind === 'ideas' ? <IconBulb size={17} /> : <IconBook size={17} />}
-            <span>{notebook ? 'Настройки блокнота' : 'Новый блокнот'}</span>
-          </div>
-          <button type="button" className="devx-icon-btn" onClick={onClose}>
-            <IconX size={18} />
-          </button>
-        </div>
-
-        <div className="devx-project-form-body">
-          <div className="devx-field-label">
-            <span>Тип блокнота</span>
-            <div className="devx-nb-kind-row">
-              <button
-                type="button"
-                className={`devx-chip-toggle ${kind === 'study' ? 'active' : ''}`}
-                onClick={() => setKind('study')}
-              >
-                <IconBook size={14} />
-                <span>Учёба</span>
-              </button>
-              <button
-                type="button"
-                className={`devx-chip-toggle ${kind === 'ideas' ? 'active' : ''}`}
-                onClick={() => setKind('ideas')}
-              >
-                <IconBulb size={14} />
-                <span>Идеи</span>
-              </button>
+    <AndroidModal
+      open
+      title={notebook ? 'Оформление и описание' : 'Новый блокнот'}
+      onClose={onClose}
+      width={540}
+    >
+      <form className="devx-space-modal-form" onSubmit={(e) => void submit(e)}>
+        <div className="devx-space-look-preview" style={{ background: hexToTint(color, 0.12), borderColor: hexToTint(color, 0.35) }}>
+          <span className="devx-space-look-icon" style={{ background: hexToTint(color, 0.2), color }}>
+            <SpaceGlyph icon={icon} size={20} color={color} />
+          </span>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--devx-text)' }}>
+              {name.trim() || 'Новый блокнот'}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--devx-muted)' }}>
+              {kind === 'study' ? 'Учёба и подготовка' : 'Идеи и исследования'}
             </div>
           </div>
-
-          <label className="devx-field-label">
-            <span>Название</span>
-            <input
-              type="text"
-              className="devx-input"
-              placeholder="Например: Алгоритмы, Английский C1, Стартап-идеи…"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              autoFocus
-            />
-          </label>
-
-          <label className="devx-field-label">
-            <span>Цель</span>
-            <input
-              type="text"
-              className="devx-input"
-              placeholder="Например: Сдать экзамен в июне / Собрать заметки по теме"
-              value={goal}
-              onChange={(e) => setGoal(e.target.value)}
-            />
-          </label>
-
-          <label className="devx-field-label">
-            <span>Описание</span>
-            <input
-              type="text"
-              className="devx-input"
-              placeholder="Кратко о содержании (необязательно)"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-          </label>
-
-          <label className="devx-field-label">
-            <span>Системные инструкции ИИ</span>
-            <textarea
-              className="devx-input devx-project-instructions"
-              rows={3}
-              placeholder="Как ИИ должен объяснять материал и отвечать на вопросы по этому блокноту…"
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-            />
-          </label>
-
-          <div className="devx-field-label">
-            <span>Цвет</span>
-            <div className="devx-color-row">
-              {COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  className={`devx-color-swatch ${color === c ? 'active' : ''}`}
-                  style={{ background: c }}
-                  onClick={() => setColor(c)}
-                >
-                  {color === c && <IconCheck size={13} color="#fff" stroke={2.6} />}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {err && <div className="devx-inline-error">{err}</div>}
-        </div>
-
-        <div className="devx-modal-foot">
-          {notebook ? (
+          <div className="devx-nb-kind-row">
             <button
               type="button"
-              className="devx-ghost-pill devx-danger-btn"
-              disabled={busy}
-              onClick={() => void remove()}
+              className={`devx-chip-toggle ${kind === 'study' ? 'active' : ''}`}
+              onClick={() => {
+                setKind('study');
+                if (!notebook && icon === 'bulb') setIcon('book');
+              }}
             >
+              <IconBook size={14} />
+              <span>Учёба</span>
+            </button>
+            <button
+              type="button"
+              className={`devx-chip-toggle ${kind === 'ideas' ? 'active' : ''}`}
+              onClick={() => {
+                setKind('ideas');
+                if (!notebook && icon === 'book') setIcon('bulb');
+              }}
+            >
+              <IconBulb size={14} />
+              <span>Идеи</span>
+            </button>
+          </div>
+        </div>
+
+        <DevxField
+          label="Название"
+          value={name}
+          onChange={setName}
+          placeholder="Например: Алгоритмы, Английский C1, Стартап-идеи…"
+          autoFocus
+        />
+
+        <DevxField
+          label="Цель"
+          value={goal}
+          onChange={setGoal}
+          placeholder="Например: Сдать экзамен в июне / Собрать заметки по теме"
+        />
+
+        <DevxField
+          label="Описание"
+          value={description}
+          onChange={setDescription}
+          placeholder="Кратко о содержании (необязательно)"
+        />
+
+        <DevxField
+          label="Системные инструкции ИИ"
+          value={instructions}
+          onChange={setInstructions}
+          multiline
+          rows={3}
+          placeholder="Как ИИ должен объяснять материал и отвечать на вопросы по этому блокноту…"
+        />
+
+        <div className="devx-field-label">
+          <span>Цвет</span>
+          <div className="devx-color-row">
+            {SPACE_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`devx-color-swatch ${color === c ? 'active' : ''}`}
+                style={{ background: c }}
+                onClick={() => setColor(c)}
+              >
+                {color === c && <IconCheck size={13} color="#fff" stroke={2.6} />}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="devx-field-label">
+          <span>Иконка</span>
+          <div className="devx-icon-picker-grid">
+            {SPACE_ICONS.map((entry) => {
+              const Icon = entry.Icon;
+              const active = icon === entry.id;
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  title={entry.label}
+                  className={`devx-icon-pick-btn ${active ? 'active' : ''}`}
+                  style={
+                    active
+                      ? { borderColor: color, background: hexToTint(color, 0.16), color }
+                      : undefined
+                  }
+                  onClick={() => setIcon(entry.id)}
+                >
+                  <Icon size={17} stroke={1.85} />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {err && <div className="devx-inline-error">{err}</div>}
+
+        <div className="devx-modal-foot" style={{ padding: '8px 0 0', borderTop: 'none' }}>
+          {notebook && onDeleted ? (
+            <PillButton variant="danger" disabled={busy} onClick={() => void remove()}>
               <IconTrash size={14} />
               <span>Удалить</span>
-            </button>
+            </PillButton>
           ) : (
             <span />
           )}
 
           <div className="devx-modal-foot-right">
-            <button type="button" className="devx-ghost-pill" onClick={onClose}>
+            <PillButton variant="ghost" onClick={onClose}>
               Отмена
-            </button>
-            <button type="submit" className="devx-btn-primary" disabled={busy}>
+            </PillButton>
+            <PillButton type="submit" variant="primary" disabled={busy}>
               <span>{notebook ? 'Сохранить' : 'Создать'}</span>
-            </button>
+            </PillButton>
           </div>
         </div>
       </form>
-    </div>
+    </AndroidModal>
   );
 }

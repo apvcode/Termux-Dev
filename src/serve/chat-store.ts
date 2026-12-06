@@ -749,4 +749,70 @@ export class ChatStore {
     this.writeChatFile(payload);
     return true;
   }
+
+  /** Deletes matching attachments from chats (by id or blobHash) and returns affected chat IDs. */
+  deleteAttachment(opts: { id?: string; blobHash?: string }): string[] {
+    const id = typeof opts.id === 'string' && opts.id.trim() ? opts.id.trim() : '';
+    const blobHash = typeof opts.blobHash === 'string' && opts.blobHash.trim() ? opts.blobHash.trim() : '';
+    if (!id && !blobHash) return [];
+
+    const affectedChatIds: string[] = [];
+    const now = Date.now();
+    for (const payload of this.readAllChatFiles()) {
+      const removedIds = new Set<string>();
+      const nextAttachments = payload.attachments.filter((att) => {
+        const match = (id && att.id === id) || (blobHash && att.blobHash === blobHash);
+        if (match) {
+          removedIds.add(att.id);
+          return false;
+        }
+        return true;
+      });
+      if (removedIds.size === 0) continue;
+
+      const nextMessages = payload.messages.map((msg) => {
+        if (!Array.isArray(msg.attachmentIds) || !msg.attachmentIds.some((aid) => removedIds.has(aid))) {
+          return msg;
+        }
+        return {
+          ...msg,
+          attachmentIds: msg.attachmentIds.filter((aid) => !removedIds.has(aid)),
+          updatedAt: now,
+        };
+      });
+
+      this.writeChatFile({
+        ...payload,
+        chat: { ...payload.chat, updatedAt: now },
+        messages: nextMessages,
+        attachments: nextAttachments,
+      });
+      affectedChatIds.push(payload.chat.id);
+    }
+    return affectedChatIds;
+  }
+
+  /** Deletes all chats, projects, and chat blobs while leaving agent sessions untouched. */
+  clearAll(): { chats: number; projects: number; blobs: number } {
+    const projects = this.readProjectsRaw().length;
+    this.writeProjectsRaw([]);
+
+    let chats = 0;
+    try {
+      for (const file of fs.readdirSync(this.chatsDir)) {
+        if (file.endsWith('.json')) chats++;
+        fs.rmSync(path.join(this.chatsDir, file), { recursive: true, force: true });
+      }
+    } catch {}
+
+    let blobs = 0;
+    try {
+      for (const file of fs.readdirSync(this.blobsDir)) {
+        fs.rmSync(path.join(this.blobsDir, file), { recursive: true, force: true });
+        blobs++;
+      }
+    } catch {}
+
+    return { chats, projects, blobs };
+  }
 }

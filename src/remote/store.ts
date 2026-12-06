@@ -110,6 +110,19 @@ export class RemoteStore {
     writePrivate(path.join(this.dir, 'settings.json'), JSON.stringify(this.settings, null, 2));
   }
 
+  /** Removes all paired devices, remote settings, marks, and pending upload staging files. */
+  clearAll(): number {
+    const count = this.devicesCache.size;
+    this.devicesCache.clear();
+    this.settings = DEFAULT_SETTINGS();
+    for (const rel of ['devices.json', 'settings.json', 'marks.json', 'uploads']) {
+      try {
+        fs.rmSync(path.join(this.dir, rel), { recursive: true, force: true });
+      } catch {}
+    }
+    return count;
+  }
+
   private saveDevices(): void {
     writePrivate(path.join(this.dir, 'devices.json'), JSON.stringify([...this.devicesCache.values()], null, 2));
   }

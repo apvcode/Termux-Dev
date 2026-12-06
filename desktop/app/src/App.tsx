@@ -1,33 +1,56 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  IconArchive,
+  IconArrowLeft,
   IconArrowUp,
   IconBolt,
-  IconBook,
-  IconBooks,
+  IconBook2,
   IconCheck,
+  IconChevronRight,
+  IconCpu,
+  IconDotsVertical,
   IconEdit,
   IconFile,
   IconFolder,
+  IconFolderPlus,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
+  IconListCheck,
   IconMessageCircle,
-  IconPinnedFilled,
+  IconMessageOff,
+  IconMessagePlus,
+  IconMessageSearch,
+  IconPaperclip,
+  IconPin,
   IconPlayerStop,
   IconPlus,
-  IconSearch,
-  IconSettings,
+  IconSettings2,
   IconTerminal2,
-  IconWorld,
+  IconVocabulary,
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
+import {
+  AgentExecMode,
+  AgentModeDropdown,
+  CommandPlusPopover,
+  CommandPopoverSection,
+  execModeToSessionFlags,
+  ModelPickerDropdown,
+  WorkspaceFolderDropdown,
+} from './components/ComposerControls';
 import { AgentWorkspace } from './features/agent/AgentWorkspace';
 import { FolderPickerModal } from './features/agent/FolderPickerModal';
+import { uploadFilesToCore } from './features/agent/uploadAgentFiles';
 import { DraftAttachment, filesToDraftAttachments } from './features/chat/attachments';
 import { ChatWorkspace } from './features/chat/ChatWorkspace';
+import { markComposerGlide, markSendFlight } from './features/chat/composerFlight';
 import { ProjectModal } from './features/chat/ProjectModal';
 import { NotebooksView } from './features/notebooks/NotebooksView';
 import { LibraryView } from './features/library/LibraryView';
+import { ProjectsView } from './features/projects/ProjectsView';
+import { SearchScreen } from './features/search/SearchScreen';
+import { AndroidModal, DevxField, PillButton } from './features/settings/SettingsPrimitives';
 import { SettingsSectionId, SettingsView } from './features/settings/SettingsView';
 import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor } from './i18n';
 import { useAgentStore } from './stores/agentStore';
@@ -43,16 +66,353 @@ import {
   useNotebookStore,
 } from './stores/notebookStore';
 import { applyTheme, getSavedTheme, PALETTES, ThemeId } from './styles/themes';
+import {
+  ChatAuroraGlow,
+  RotatingGreeting,
+  SplashOverlay,
+  WelcomeCeremonyOverlay,
+} from './components/Ceremony';
 
 type WorkspaceMode = 'chat' | 'agent';
-type ActiveScreen = 'workspace' | 'settings' | 'projects' | 'notebooks' | 'library';
+type ActiveScreen = 'workspace' | 'projects' | 'notebooks' | 'library';
+
+interface HomeComposerProps {
+  mode: 'agent' | 'chat';
+  client: DesktopCoreClient | null;
+  connected: boolean;
+  sendingHome: boolean;
+  agentExecMode: AgentExecMode;
+  agentPlanMode: boolean;
+  homeCwd: string | null;
+  recentDirs: string[];
+  defaultProvider: string;
+  defaultModel: string;
+  onSetAgentExecMode: (mode: AgentExecMode) => void;
+  onToggleAgentPlanMode: () => void;
+  onSelectHomeCwd: (cwd: string) => void;
+  onOpenFolderPicker: () => void;
+  onSelectDefaultModel: (model: string, provider?: string) => void | Promise<void>;
+  onSubmit: (prompt: string, attachments: DraftAttachment[]) => Promise<void>;
+  registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+}
+
+const HomeComposer = memo(function HomeComposer({
+  mode,
+  client,
+  connected,
+  sendingHome,
+  agentExecMode,
+  agentPlanMode,
+  homeCwd,
+  recentDirs,
+  defaultProvider,
+  defaultModel,
+  onSetAgentExecMode,
+  onToggleAgentPlanMode,
+  onSelectHomeCwd,
+  onOpenFolderPicker,
+  onSelectDefaultModel,
+  onSubmit,
+  registerAddFiles,
+}: HomeComposerProps) {
+  const providers = useAgentStore((s) => s.providers);
+  const models = useAgentStore((s) => s.models);
+  const setModels = useAgentStore((s) => s.setModels);
+
+  const [homePrompt, setHomePrompt] = useState('');
+  const [homeAttachments, setHomeAttachments] = useState<DraftAttachment[]>([]);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const homeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const homeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = homeTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 28), 200)}px`;
+  }, [homePrompt]);
+
+  const addHomeFiles = useCallback(async (files: FileList | File[]) => {
+    const added = await filesToDraftAttachments(files);
+    if (added.length > 0) setHomeAttachments((prev) => [...prev, ...added]);
+  }, []);
+
+  useEffect(() => {
+    registerAddFiles(addHomeFiles);
+    return () => registerAddFiles(null);
+  }, [addHomeFiles, registerAddFiles]);
+
+  const handleSubmit = () => {
+    const text = homePrompt.trim();
+    const atts = homeAttachments;
+    if ((!text && atts.length === 0) || sendingHome || !connected) return;
+    markComposerGlide();
+    if (homeTextareaRef.current) {
+      const rect = homeTextareaRef.current.getBoundingClientRect();
+      markSendFlight({ top: rect.top, left: rect.left, width: rect.width });
+    }
+    setHomePrompt('');
+    setHomeAttachments([]);
+    void onSubmit(text, atts);
+  };
+
+  const plusSections: CommandPopoverSection[] = useMemo(() => {
+    if (mode === 'agent') {
+      return [
+        {
+          title: 'Добавить',
+          items: [
+            {
+              id: 'file',
+              label: 'Файл',
+              desc: 'Прикрепить файл или изображение',
+              icon: <IconPaperclip size={15} />,
+              onSelect: () => homeFileInputRef.current?.click(),
+            },
+            {
+              id: 'plan',
+              label: 'План',
+              desc: agentPlanMode ? 'Отключить режим планирования' : 'Начать задачу с планирования',
+              icon: <IconListCheck size={15} />,
+              active: agentPlanMode,
+              onSelect: onToggleAgentPlanMode,
+            },
+          ],
+        },
+        {
+          title: 'Настройки запуска',
+          items: [
+            {
+              id: 'folder',
+              label: 'Папка проекта',
+              desc: homeCwd || 'Выбрать рабочую папку',
+              icon: <IconFolder size={15} />,
+              onSelect: onOpenFolderPicker,
+            },
+            {
+              id: 'model',
+              label: 'Модель',
+              desc: 'Выбрать модель для запуска',
+              icon: <IconCpu size={15} />,
+              onSelect: () => setModelPickerOpen(true),
+            },
+          ],
+        },
+      ];
+    }
+
+    return [
+      {
+        title: 'Добавить',
+        items: [
+          {
+            id: 'file',
+            label: 'Файл',
+            desc: 'Прикрепить файл или изображение',
+            icon: <IconPaperclip size={15} />,
+            onSelect: () => homeFileInputRef.current?.click(),
+          },
+        ],
+      },
+      {
+        title: 'Настройки',
+        items: [
+          {
+            id: 'model',
+            label: 'Модель',
+            desc: 'Выбрать модель по умолчанию',
+            icon: <IconCpu size={15} />,
+            onSelect: () => setModelPickerOpen(true),
+          },
+        ],
+      },
+    ];
+  }, [
+    mode,
+    agentPlanMode,
+    homeCwd,
+    onToggleAgentPlanMode,
+    onOpenFolderPicker,
+  ]);
+
+  return (
+    <div className="devx-composer-shell home">
+      {mode === 'agent' && (
+        <div className="devx-composer-topbar devx-mode-control-in">
+          <WorkspaceFolderDropdown
+            currentCwd={homeCwd}
+            recentDirs={recentDirs}
+            disabled={!connected}
+            onSelectCwd={onSelectHomeCwd}
+            onOpenFolderPicker={onOpenFolderPicker}
+          />
+          {agentPlanMode && (
+            <button
+              type="button"
+              className="devx-plan-pill"
+              onClick={onToggleAgentPlanMode}
+              title="Отключить режим планирования"
+            >
+              <span>Plan</span>
+              <IconX size={12} />
+            </button>
+          )}
+        </div>
+      )}
+
+      <CommandPlusPopover
+        open={plusOpen}
+        onClose={() => setPlusOpen(false)}
+        sections={plusSections}
+      />
+
+      <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}`}>
+        {homeAttachments.length > 0 && (
+          <div className="devx-draft-att-list">
+            {homeAttachments.map((f) => (
+              <div key={f.id} className="devx-draft-att-item">
+                {f.isImage && f.previewUrl ? (
+                  <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
+                ) : (
+                  <IconFile size={14} />
+                )}
+                <span className="devx-draft-att-name">{f.name}</span>
+                <button
+                  type="button"
+                  className="devx-draft-att-rm"
+                  onClick={() =>
+                    setHomeAttachments((prev) => prev.filter((x) => x.id !== f.id))
+                  }
+                >
+                  <IconX size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="devx-composer-input-wrap">
+          <span className={`devx-composer-placeholder${homePrompt ? ' hidden' : ''}`}>
+            {mode === 'chat' ? 'Спросить DevX…' : 'Напишите задачу агенту, / команды…'}
+          </span>
+          <textarea
+            ref={homeTextareaRef}
+            className="devx-home-textarea"
+            rows={1}
+            value={homePrompt}
+            onChange={(e) => setHomePrompt(e.target.value)}
+            onPaste={(e) => {
+              if (e.clipboardData?.files?.length) {
+                void addHomeFiles(e.clipboardData.files);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (plusOpen) return;
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
+          />
+        </div>
+
+        <input
+          ref={homeFileInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files?.length) void addHomeFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
+
+        <div className="devx-pill-footer">
+          <div className="devx-pill-tools">
+            <button
+              type="button"
+              data-plus-trigger="true"
+              className={`devx-circle-icon ${plusOpen ? 'active' : ''}`}
+              title="Команды и вложения (+)"
+              aria-expanded={plusOpen}
+              onClick={() => setPlusOpen((v) => !v)}
+            >
+              <IconPlus size={18} stroke={1.8} />
+            </button>
+
+            {mode === 'agent' && (
+              <div key={mode} className="devx-mode-control-in">
+                <AgentModeDropdown
+                  value={agentExecMode}
+                  disabled={!connected}
+                  onChange={onSetAgentExecMode}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="devx-pill-actions">
+            <ModelPickerDropdown
+              client={client}
+              currentModel={defaultModel}
+              currentProvider={defaultProvider}
+              providers={providers}
+              models={models}
+              onModelsLoaded={setModels}
+              open={modelPickerOpen}
+              onOpenChange={setModelPickerOpen}
+              disabled={!connected}
+              onSelectModel={onSelectDefaultModel}
+            />
+
+            {sendingHome ? (
+              <button type="button" className="devx-circle-send stop" disabled>
+                <IconPlayerStop size={16} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="devx-circle-send"
+                disabled={(!homePrompt.trim() && homeAttachments.length === 0) || !connected}
+                onClick={handleSubmit}
+                title="Отправить"
+              >
+                <IconArrowUp size={18} stroke={2.2} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
 
 export function App() {
   const [theme, setTheme] = useState<ThemeId>(() => getSavedTheme());
   const [lang, setLang] = useState<LangId>(() => getSavedLang());
   const [mode, setMode] = useState<WorkspaceMode>('chat');
+  const [modeDir, setModeDir] = useState<'to-agent' | 'to-chat'>('to-agent');
+  const modeRef = useRef<WorkspaceMode>(mode);
+  modeRef.current = mode;
+  const switchWorkspaceMode = useCallback((next: WorkspaceMode) => {
+    if (modeRef.current !== next) {
+      setModeDir(next === 'agent' ? 'to-agent' : 'to-chat');
+      modeRef.current = next;
+      setMode(next);
+    }
+  }, []);
   const [screen, setScreen] = useState<ActiveScreen>('workspace');
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('appearance');
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() => {
+    try {
+      return (localStorage.getItem('devx.settingsSection') as SettingsSectionId) || 'profile';
+    } catch {
+      return 'profile';
+    }
+  });
+  const lastSettingsSectionRef = useRef<SettingsSectionId>(settingsSection);
+  const [settingsPhase, setSettingsPhase] = useState<'closed' | 'open' | 'leaving'>('closed');
+  const settingsCloseTimerRef = useRef<number | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -64,25 +424,63 @@ export function App() {
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);
 
-  // Home screen composer state
-  const [homePrompt, setHomePrompt] = useState('');
-  const [homeAttachments, setHomeAttachments] = useState<DraftAttachment[]>([]);
+  // Chat context menu & multi-select
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(() => new Set());
+  const [chatMenu, setChatMenu] = useState<{
+    chat: ChatListItem;
+    x: number;
+    y: number;
+    page: 'main' | 'projects' | 'notebooks';
+  } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<ChatListItem | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  // Ceremony, preferences & chat glow state
+  const [nickname, setNickname] = useState<string>(() => {
+    try {
+      return localStorage.getItem('devx.nickname') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [splashPhase, setSplashPhase] = useState<'show' | 'leaving' | 'done'>('show');
+  const [welcomeShown, setWelcomeShown] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('devx.onboarded') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [irisOpening, setIrisOpening] = useState(false);
+  const [welcomeGlow, setWelcomeGlow] = useState(false);
+
+  // Home screen composer options
   const [homeCwd, setHomeCwd] = useState<string | null>(null);
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
-  const [agentSubMode, setAgentSubMode] = useState<'agent' | 'plan' | 'yolo'>('agent');
+  const [agentExecMode, setAgentExecMode] = useState<AgentExecMode>('agent');
+  const [agentPlanMode, setAgentPlanMode] = useState(false);
+  const [defaultProvider, setDefaultProvider] = useState<string>('');
+  const [defaultModel, setDefaultModel] = useState<string>('');
   const [sendingHome, setSendingHome] = useState(false);
 
   const clientRef = useRef<DesktopCoreClient | null>(null);
   const pendingCwdRef = useRef<string | null>(null);
-  const homeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const addHomeFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+  const splashStartedAtRef = useRef<number>(performance.now());
+  const splashExitedRef = useRef<boolean>(false);
 
   const sessions = useAgentStore((s) => s.sessions);
   const activeSessionId = useAgentStore((s) => s.activeSessionId);
+  const isAgentStreamAwaiting = useAgentStore((s) =>
+    Boolean(s.activeSessionId && s.sessionState?.running && !s.liveText && !s.liveReasoning),
+  );
   const setSessions = useAgentStore((s) => s.setSessions);
   const setLoadingSession = useAgentStore((s) => s.setLoadingSession);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
   const setCommands = useAgentStore((s) => s.setCommands);
   const setProviders = useAgentStore((s) => s.setProviders);
+  const setModels = useAgentStore((s) => s.setModels);
   const loadSnapshot = useAgentStore((s) => s.loadSnapshot);
   const applyEvent = useAgentStore((s) => s.applyEvent);
   const clearSession = useAgentStore((s) => s.clearSession);
@@ -90,18 +488,27 @@ export function App() {
   const chats = useChatStore((st) => st.chats);
   const projects = useChatStore((st) => st.projects);
   const activeChatId = useChatStore((st) => st.activeChatId);
+  const isChatStreamAwaiting = useChatStore((st) =>
+    Boolean(
+      st.activeChatId &&
+        st.streaming &&
+        st.streaming.chatId === st.activeChatId &&
+        !st.streaming.content &&
+        !st.streaming.reasoning,
+    ),
+  );
   const activeProjectId = useChatStore((st) => st.activeProjectId);
   const webSearchEnabled = useChatStore((st) => st.webSearchEnabled);
   const setChats = useChatStore((st) => st.setChats);
   const setProjects = useChatStore((st) => st.setProjects);
   const setActiveProjectId = useChatStore((st) => st.setActiveProjectId);
-  const setWebSearchEnabled = useChatStore((st) => st.setWebSearchEnabled);
   const setLoadingChat = useChatStore((st) => st.setLoadingChat);
   const setChatErrorBanner = useChatStore((st) => st.setErrorBanner);
   const loadChatPayload = useChatStore((st) => st.loadChatPayload);
   const clearActiveChat = useChatStore((st) => st.clearActiveChat);
   const applyChatEvent = useChatStore((st) => st.applyChatEvent);
 
+  const notebooks = useNotebookStore((st) => st.notebooks);
   const setNotebooks = useNotebookStore((st) => st.setNotebooks);
   const setActiveNotebookData = useNotebookStore((st) => st.setActiveData);
 
@@ -115,6 +522,81 @@ export function App() {
     mq?.addEventListener('change', onChange);
     return () => mq?.removeEventListener('change', onChange);
   }, [theme]);
+
+  // Sync blur / glow / nickname preferences and listen for changes from Settings
+  useEffect(() => {
+    const syncPrefs = () => {
+      try {
+        document.documentElement.dataset.blur = localStorage.getItem('devx.blur') === '0' ? '0' : '1';
+        document.documentElement.dataset.glow = localStorage.getItem('devx.glow') === '0' ? '0' : '1';
+        setNickname(localStorage.getItem('devx.nickname') || '');
+      } catch {}
+    };
+    const onReplay = () => {
+      splashStartedAtRef.current = performance.now();
+      splashExitedRef.current = false;
+      setSplashPhase('show');
+      setScreen('workspace');
+      setIrisOpening(false);
+      setWelcomeShown(true);
+      window.setTimeout(() => {
+        if (!splashExitedRef.current) {
+          splashExitedRef.current = true;
+          setSplashPhase('leaving');
+          window.setTimeout(() => setSplashPhase('done'), 420);
+        }
+      }, 900);
+    };
+    syncPrefs();
+    window.addEventListener('devx:prefs-changed', syncPrefs);
+    window.addEventListener('devx:replay-welcome', onReplay);
+    return () => {
+      window.removeEventListener('devx:prefs-changed', syncPrefs);
+      window.removeEventListener('devx:replay-welcome', onReplay);
+    };
+  }, []);
+
+  // Wake-up splash timer (minimum 900ms, never resets on state flips)
+  useEffect(() => {
+    if (splashExitedRef.current) return;
+    let leaveTimer = 0;
+    let doneTimer = 0;
+
+    const triggerSplashExit = () => {
+      if (splashExitedRef.current) return;
+      splashExitedRef.current = true;
+      setSplashPhase('leaving');
+      leaveTimer = window.setTimeout(() => setSplashPhase('done'), 420);
+    };
+
+    const elapsed = performance.now() - splashStartedAtRef.current;
+    const minRemaining = Math.max(0, 900 - elapsed);
+    const ready = connState === 'connected' || connState === 'detached' || connState === 'error';
+    doneTimer = window.setTimeout(triggerSplashExit, ready ? minRemaining : Math.max(minRemaining, 1350));
+
+    return () => {
+      window.clearTimeout(doneTimer);
+      window.clearTimeout(leaveTimer);
+    };
+  }, [connState, welcomeShown]);
+
+  // First-launch Welcome completion -> Save name BEFORE overlay fades out to reveal chat + glow
+  const handleBeginIris = useCallback((enteredName: string) => {
+    try {
+      localStorage.setItem('devx.nickname', enteredName);
+      localStorage.setItem('devx.onboarded', '1');
+    } catch {}
+    setNickname(enteredName);
+    window.dispatchEvent(new Event('devx:prefs-changed'));
+    setWelcomeGlow(true);
+    setIrisOpening(true);
+    window.setTimeout(() => setWelcomeGlow(false), 3200);
+  }, []);
+
+  const handleWelcomeFinished = useCallback(() => {
+    setWelcomeShown(false);
+    setIrisOpening(false);
+  }, []);
 
   const refreshChatLists = useCallback(
     async (client: DesktopCoreClient, q = search, projId = activeProjectId) => {
@@ -136,21 +618,45 @@ export function App() {
   );
 
   const startNotebookChat = useCallback(
-    async (notebookId: string) => {
+    async (notebookId: string, initialPrompt?: string) => {
       const client = clientRef.current;
       if (!client) return;
       try {
         const res = await client.call<{ chat: { id: string } }>('chat.create', { notebookId });
-        const payload = await client.call<ChatFullPayload>('chat.get', { chatId: res.chat.id });
+        const chatId = res.chat.id;
+        const payload = await client.call<ChatFullPayload>('chat.get', { chatId });
         loadChatPayload(payload);
-        setMode('chat');
+        switchWorkspaceMode('chat');
         setScreen('workspace');
         void refreshChatLists(client);
+        const trimmed = initialPrompt?.trim();
+        if (trimmed) {
+          await client.call('chat.send', {
+            chatId,
+            text: trimmed,
+            webSearch: webSearchEnabled,
+            tools: true,
+            terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+          });
+          const updated = await client.call<ChatFullPayload>('chat.get', { chatId });
+          loadChatPayload(updated);
+          void refreshChatLists(client);
+        }
       } catch (err: any) {
         setChatErrorBanner(err?.message || 'Не удалось создать чат с источниками');
       }
     },
-    [loadChatPayload, refreshChatLists, setChatErrorBanner],
+    [loadChatPayload, refreshChatLists, setChatErrorBanner, switchWorkspaceMode, webSearchEnabled],
+  );
+
+  const startProjectChat = useCallback(
+    (projectId: string) => {
+      setActiveProjectId(projectId);
+      switchWorkspaceMode('chat');
+      clearActiveChat();
+      setScreen('workspace');
+    },
+    [clearActiveChat, setActiveProjectId, switchWorkspaceMode],
   );
 
   const openChat = useCallback(
@@ -162,14 +668,14 @@ export function App() {
       try {
         const payload = await client.call<ChatFullPayload>('chat.get', { chatId });
         loadChatPayload(payload);
-        setMode('chat');
+        switchWorkspaceMode('chat');
         setScreen('workspace');
       } catch (err: any) {
         setLoadingChat(false);
         setChatErrorBanner(err?.message ?? 'Не удалось открыть чат');
       }
     },
-    [loadChatPayload, setChatErrorBanner, setLoadingChat],
+    [loadChatPayload, setChatErrorBanner, setLoadingChat, switchWorkspaceMode],
   );
 
   const refreshListAndStatus = useCallback(
@@ -196,15 +702,24 @@ export function App() {
   );
 
   const openSession = useCallback(
-    async (opts: { id?: string; cwd?: string; plan?: boolean; initialPrompt?: string }) => {
+    async (opts: {
+      id?: string;
+      cwd?: string;
+      plan?: boolean;
+      initialPrompt?: string;
+      initialFiles?: DraftAttachment[];
+    }) => {
       const client = clientRef.current;
       if (!client) return;
       const prevId = useAgentStore.getState().activeSessionId;
-      if (prevId && prevId === opts.id && !opts.initialPrompt) {
+      if (prevId && prevId === opts.id && !opts.initialPrompt && !opts.initialFiles?.length) {
         setScreen('workspace');
-        setMode('agent');
+        switchWorkspaceMode('agent');
         return;
       }
+
+      const usePlan = opts.plan ?? agentPlanMode;
+      const execFlags = execModeToSessionFlags(agentExecMode);
 
       setLoadingSession(true);
       setErrorBanner(null);
@@ -214,12 +729,12 @@ export function App() {
         }
         const snap = await client.call<any>(
           'session.open',
-          { id: opts.id, cwd: opts.cwd, plan: opts.plan },
+          { id: opts.id, cwd: opts.cwd, plan: usePlan },
           120_000,
         );
         const sid = String(snap.s);
         loadSnapshot(sid, snap, Number(snap.seq ?? 0));
-        setMode('agent');
+        switchWorkspaceMode('agent');
         setScreen('workspace');
 
         if (opts.cwd) setHomeCwd(opts.cwd);
@@ -231,11 +746,26 @@ export function App() {
         setCommands(Array.isArray(cmds) ? cmds : []);
         setProviders(Array.isArray(provs?.providers) ? provs.providers : []);
 
-        if (agentSubMode === 'yolo') {
-          await client.call('session.mode', { s: sid, plan: false, yolo: true }).catch(() => {});
+        if (execFlags.yolo || execFlags.extra) {
+          await client
+            .call('session.mode', {
+              s: sid,
+              plan: usePlan,
+              yolo: execFlags.yolo,
+              extra: execFlags.extra,
+            })
+            .catch(() => {});
         }
-        if (opts.initialPrompt) {
-          await client.call('session.send', { s: sid, text: opts.initialPrompt });
+        if (opts.initialPrompt || (opts.initialFiles && opts.initialFiles.length > 0)) {
+          const fileUids =
+            opts.initialFiles && opts.initialFiles.length > 0
+              ? await uploadFilesToCore(client, opts.initialFiles)
+              : [];
+          await client.call('session.send', {
+            s: sid,
+            text: opts.initialPrompt ?? '',
+            ...(fileUids.length > 0 ? { files: fileUids } : {}),
+          });
         }
         void refreshListAndStatus(client);
       } catch (err: any) {
@@ -243,7 +773,17 @@ export function App() {
         setErrorBanner(err?.message ?? 'Не удалось открыть сессию');
       }
     },
-    [agentSubMode, loadSnapshot, refreshListAndStatus, setCommands, setErrorBanner, setLoadingSession, setProviders],
+    [
+      agentExecMode,
+      agentPlanMode,
+      loadSnapshot,
+      refreshListAndStatus,
+      setCommands,
+      setErrorBanner,
+      setLoadingSession,
+      setProviders,
+      switchWorkspaceMode,
+    ],
   );
 
   useEffect(() => {
@@ -254,9 +794,13 @@ export function App() {
       setConnDetail(detail ?? '');
       if (state === 'connected') {
         void refreshListAndStatus(client, '');
-        void client
-          .call<{ settings: { language?: string; theme?: string } }>('settings.get')
-          .then((res) => {
+        void Promise.all([
+          client.call<{
+            settings: { language?: string; theme?: string; provider?: string; model?: string };
+          }>('settings.get'),
+          client.call<{ providers: any[] }>('providers.list').catch(() => ({ providers: [] })),
+        ])
+          .then(([res, provRes]) => {
             if (res?.settings?.language) {
               const l = normalizeLang(res.settings.language);
               setLang(l);
@@ -264,6 +808,11 @@ export function App() {
             }
             const t = res?.settings?.theme as ThemeId | undefined;
             if (t && (t === 'system' || t in PALETTES)) setTheme(t);
+            const list = Array.isArray(provRes?.providers) ? provRes.providers : [];
+            if (list.length > 0) setProviders(list);
+            const currentProv = list.find((p: any) => p.current)?.id || res?.settings?.provider || '';
+            if (currentProv) setDefaultProvider(String(currentProv));
+            if (res?.settings?.model) setDefaultModel(String(res.settings.model));
           })
           .catch(() => {});
         if (pendingCwdRef.current) {
@@ -273,10 +822,60 @@ export function App() {
         }
       }
     };
+    type PendingDelta = {
+      e: 'chat.stream';
+      chatId: string;
+      messageId: string;
+      kind: 'delta' | 'reasoning';
+      delta: string;
+    };
+    let deltaRaf = 0;
+    let pendingDeltas: PendingDelta[] = [];
+    const flushPendingDeltas = () => {
+      deltaRaf = 0;
+      if (pendingDeltas.length === 0) return;
+      const batch = pendingDeltas;
+      pendingDeltas = [];
+      let merged: PendingDelta | null = null;
+      for (const item of batch) {
+        if (
+          merged !== null &&
+          merged.chatId === item.chatId &&
+          merged.messageId === item.messageId &&
+          merged.kind === item.kind
+        ) {
+          merged.delta += item.delta;
+        } else {
+          if (merged !== null) applyChatEvent(merged);
+          merged = { ...item };
+        }
+      }
+      if (merged !== null) applyChatEvent(merged);
+    };
+
     client.onEvent = (sId, n, e) => applyEvent(sId, n, e);
     client.onGlobal = (e) => {
       if (e?.e === 'sessions') void refreshListAndStatus(client);
-      if (e?.e === 'chat.stream') applyChatEvent(e);
+      if (e?.e === 'chat.stream') {
+        if ((e.kind === 'delta' || e.kind === 'reasoning') && typeof e.delta === 'string') {
+          pendingDeltas.push({
+            e: 'chat.stream',
+            chatId: String(e.chatId),
+            messageId: String(e.messageId),
+            kind: e.kind,
+            delta: e.delta,
+          });
+          if (!deltaRaf) {
+            deltaRaf = window.requestAnimationFrame(flushPendingDeltas);
+          }
+        } else {
+          if (deltaRaf) {
+            window.cancelAnimationFrame(deltaRaf);
+            flushPendingDeltas();
+          }
+          applyChatEvent(e);
+        }
+      }
       if (e?.e === 'chat.updated' && e.chatId && useChatStore.getState().activeChatId === e.chatId) {
         void client
           .call<ChatFullPayload>('chat.get', { chatId: e.chatId })
@@ -300,6 +899,8 @@ export function App() {
         }
         const t = e.settings.theme as ThemeId | undefined;
         if (t && (t === 'system' || t in PALETTES)) setTheme(t);
+        if (typeof e.settings.provider === 'string') setDefaultProvider(e.settings.provider);
+        if (typeof e.settings.model === 'string') setDefaultModel(e.settings.model);
       }
     };
     void client.connect();
@@ -308,7 +909,7 @@ export function App() {
     if ('__TAURI_INTERNALS__' in window) {
       void import('@tauri-apps/api/event').then(async ({ listen }) => {
         unlistenCwd = await listen<string>('desktop://open-cwd', (ev) => {
-          setMode('agent');
+          switchWorkspaceMode('agent');
           setScreen('workspace');
           if (clientRef.current && ev.payload) {
             void openSession({ cwd: ev.payload }).catch(() => {
@@ -322,6 +923,10 @@ export function App() {
     }
 
     return () => {
+      if (deltaRaf) {
+        window.cancelAnimationFrame(deltaRaf);
+        pendingDeltas = [];
+      }
       unlistenCwd?.();
       client.close();
     };
@@ -350,22 +955,21 @@ export function App() {
     setScreen('workspace');
   };
 
-  const addHomeFiles = async (files: FileList | File[]) => {
-    const added = await filesToDraftAttachments(files);
-    if (added.length > 0) setHomeAttachments((prev) => [...prev, ...added]);
-  };
+  const registerHomeAddFiles = useCallback(
+    (fn: ((files: FileList | File[]) => Promise<void>) | null) => {
+      addHomeFilesRef.current = fn;
+    },
+    [],
+  );
 
-  const submitHomeComposer = async () => {
-    const text = homePrompt.trim();
-    if ((!text && homeAttachments.length === 0) || sendingHome) return;
+  const submitHomeComposer = async (rawText: string, atts: DraftAttachment[]) => {
+    const text = rawText.trim();
+    if ((!text && atts.length === 0) || sendingHome) return;
     if (connState !== 'connected' || !clientRef.current) return;
 
     setSendingHome(true);
     try {
       if (mode === 'chat') {
-        const atts = [...homeAttachments];
-        setHomePrompt('');
-        setHomeAttachments([]);
         const created = await clientRef.current.call<{ chat: { id: string } }>('chat.create', {
           projectId: activeProjectId,
         });
@@ -374,6 +978,8 @@ export function App() {
           chatId,
           text,
           webSearch: webSearchEnabled,
+          tools: true,
+          terminal: localStorage.getItem('devx.cap.terminal') !== '0',
           attachments: atts.map((a) => ({
             name: a.name,
             mime: a.mime,
@@ -383,11 +989,11 @@ export function App() {
         await openChat(chatId);
         void refreshChatLists(clientRef.current);
       } else {
-        setHomePrompt('');
         await openSession({
           cwd: homeCwd || undefined,
-          plan: agentSubMode === 'plan',
+          plan: agentPlanMode,
           initialPrompt: text,
+          initialFiles: atts,
         });
       }
     } catch (err: any) {
@@ -398,30 +1004,128 @@ export function App() {
     }
   };
 
-  const openSettingsAt = (sec: SettingsSectionId = 'appearance') => {
-    setSettingsSection(sec);
-    setScreen('settings');
+  const updateDefaultModel = useCallback(
+    async (model: string, provider?: string) => {
+      const client = clientRef.current;
+      if (!client || !model) return;
+      const patch: Record<string, string> = { model };
+      if (provider) patch.provider = provider;
+      try {
+        await client.call('settings.patch', { patch });
+        setDefaultModel(model);
+        if (provider) {
+          setDefaultProvider(provider);
+          const provRes = await client.call<{ providers: any[] }>('providers.list').catch(() => null);
+          if (Array.isArray(provRes?.providers)) setProviders(provRes.providers);
+        }
+      } catch (err: any) {
+        setErrorBanner(err?.message ?? 'Не удалось сохранить выбранную модель');
+      }
+    },
+    [setErrorBanner, setProviders],
+  );
+
+  const openSettingsAt = useCallback((sec?: SettingsSectionId) => {
+    if (settingsCloseTimerRef.current !== null) {
+      window.clearTimeout(settingsCloseTimerRef.current);
+      settingsCloseTimerRef.current = null;
+    }
+    const target = sec ?? lastSettingsSectionRef.current;
+    lastSettingsSectionRef.current = target;
+    setSettingsSection(target);
+    try {
+      localStorage.setItem('devx.settingsSection', target);
+    } catch {}
+    setSettingsPhase('open');
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    if (settingsPhase !== 'open') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setSettingsPhase('closed');
+      return;
+    }
+    setSettingsPhase('leaving');
+    if (settingsCloseTimerRef.current !== null) {
+      window.clearTimeout(settingsCloseTimerRef.current);
+    }
+    settingsCloseTimerRef.current = window.setTimeout(() => {
+      settingsCloseTimerRef.current = null;
+      setSettingsPhase('closed');
+    }, 220);
+  }, [settingsPhase]);
+
+  useEffect(() => {
+    if (!chatMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement | null)?.closest('.devx-chat-menu-popup')) {
+        setChatMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [chatMenu]);
+
+  const toggleSelectChat = (id: string) => {
+    setSelectedChatIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
-  if (screen === 'settings') {
-    return (
-      <SettingsView
-        client={clientRef.current}
-        connected={connState === 'connected'}
-        serveStatus={status}
-        theme={theme}
-        lang={lang}
-        initialSection={settingsSection}
-        onThemeChange={setTheme}
-        onLangChange={(next) => {
-          setLang(next);
-          saveLang(next);
-        }}
-        onProvidersChanged={setProviders}
-        onBack={() => setScreen('workspace')}
-      />
-    );
-  }
+  const batchArchiveSelected = async () => {
+    const client = clientRef.current;
+    if (!client || selectedChatIds.size === 0) return;
+    for (const id of selectedChatIds) {
+      await client.call('chat.update', { chatId: id, archived: true }).catch(() => {});
+      if (activeChatId === id) clearActiveChat();
+    }
+    setSelectMode(false);
+    setSelectedChatIds(new Set());
+    void refreshChatLists(client);
+  };
+
+  const batchDeleteSelected = async () => {
+    const client = clientRef.current;
+    if (!client || selectedChatIds.size === 0) return;
+    for (const id of selectedChatIds) {
+      await client.call('chat.delete', { chatId: id }).catch(() => {});
+      if (activeChatId === id) clearActiveChat();
+    }
+    setSelectMode(false);
+    setSelectedChatIds(new Set());
+    void refreshChatLists(client);
+  };
+
+  const submitRenameChat = async () => {
+    const client = clientRef.current;
+    if (!client || !renameTarget || !renameDraft.trim()) return;
+    await client.call('chat.update', { chatId: renameTarget.id, title: renameDraft.trim() }).catch(() => {});
+    setRenameTarget(null);
+    void refreshChatLists(client);
+  };
+
+  const openChatMenuAt = (chat: ChatListItem, x: number, y: number) => {
+    const clampedX = Math.min(x, window.innerWidth - 256);
+    const clampedY = Math.min(y, window.innerHeight - 310);
+    setChatMenu({ chat, x: Math.max(8, clampedX), y: Math.max(8, clampedY), page: 'main' });
+  };
+
+  useEffect(() => {
+    if (settingsPhase !== 'open') return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (document.querySelector('.devx-modal-backdrop')) return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      ev.preventDefault();
+      closeSettings();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [settingsPhase, closeSettings]);
 
   const projectById = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
   const selectedProject = activeProjectId ? projectById.get(activeProjectId) ?? null : null;
@@ -433,12 +1137,19 @@ export function App() {
     return '';
   };
 
-  const nickname = (() => {
-    try { return localStorage.getItem('devx.nickname') || 'Профиль'; } catch { return 'Профиль'; }
-  })();
+  const displayNickname = nickname.trim() || 'Профиль';
+  const isChatAwaiting = mode === 'chat' && screen === 'workspace' && (sendingHome || isChatStreamAwaiting);
+  const isAgentAwaiting = mode === 'agent' && screen === 'workspace' && (sendingHome || isAgentStreamAwaiting);
+  const isHomeAmbient =
+    screen === 'workspace' &&
+    ((mode === 'chat' && !activeChatId) || (mode === 'agent' && !activeSessionId));
 
-  return (
-    <div className="devx-shell">
+  const mainContent = (
+    <div className="devx-app-layers">
+      <div
+        className={`devx-shell ${settingsPhase === 'open' ? 'settings-behind' : ''}`}
+        aria-hidden={settingsPhase === 'open'}
+      >
       <aside className={`devx-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
         <div className="devx-sidebar-top">
           {!sidebarCollapsed && <span className="devx-logo-word">DevX</span>}
@@ -468,20 +1179,17 @@ export function App() {
             onClick={() => void startNewHome()}
             title={mode === 'chat' ? s.newChat : 'Новая сессия'}
           >
-            <IconEdit size={18} stroke={1.65} />
+            <IconMessagePlus size={18} stroke={1.65} />
             {!sidebarCollapsed && <span>{mode === 'chat' ? s.newChat : 'Новая сессия'}</span>}
           </button>
 
           <button
             type="button"
             className={`devx-nav-row ${searchOpen ? 'active' : ''}`}
-            onClick={() => {
-              if (sidebarCollapsed) setSidebarCollapsed(false);
-              setSearchOpen((v) => !v);
-            }}
+            onClick={() => setSearchOpen(true)}
             title="Поиск"
           >
-            <IconSearch size={18} stroke={1.65} />
+            <IconMessageSearch size={18} stroke={1.65} />
             {!sidebarCollapsed && <span>Поиск</span>}
           </button>
 
@@ -501,7 +1209,7 @@ export function App() {
             onClick={() => setScreen('notebooks')}
             title="Блокноты"
           >
-            <IconBook size={18} stroke={1.65} />
+            <IconVocabulary size={18} stroke={1.65} />
             {!sidebarCollapsed && <span>Блокноты</span>}
           </button>
 
@@ -511,7 +1219,7 @@ export function App() {
             onClick={() => setScreen('library')}
             title="Библиотека"
           >
-            <IconBooks size={18} stroke={1.65} />
+            <IconBook2 size={18} stroke={1.65} />
             {!sidebarCollapsed && <span>Библиотека</span>}
           </button>
 
@@ -526,72 +1234,10 @@ export function App() {
           </button>
         </nav>
 
-        {!sidebarCollapsed && searchOpen && (
-          <div className="devx-sidebar-search">
-            <IconSearch size={14} color="var(--devx-text-secondary)" />
-            <input
-              type="text"
-              autoFocus
-              placeholder={s.searchSessions}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-        )}
-
         {!sidebarCollapsed && (
-          <>
+          <div key={mode} className="devx-sidebar-mode-body">
             {mode === 'chat' ? (
               <>
-                <div className="devx-sidebar-section-row">
-                  <span className="devx-sidebar-section">Проекты</span>
-                  <button
-                    type="button"
-                    className="devx-sidebar-mini-add"
-                    onClick={() => {
-                      setEditingProject(null);
-                      setProjectModalOpen(true);
-                    }}
-                    title="Новый проект"
-                  >
-                    <IconPlus size={13} />
-                  </button>
-                </div>
-                {projects.length > 0 && (
-                  <div className="devx-sidebar-projects">
-                    {projects.map((proj) => (
-                      <div key={proj.id} className="devx-sidebar-proj-wrap">
-                        <button
-                          type="button"
-                          className={`devx-chat-row ${activeProjectId === proj.id ? 'active' : ''}`}
-                          onClick={() => {
-                            setActiveProjectId(activeProjectId === proj.id ? null : proj.id);
-                            setScreen('workspace');
-                          }}
-                          title={proj.description || proj.name}
-                        >
-                          <span
-                            className="devx-project-dot"
-                            style={{ background: proj.look?.color || '#3b82f6' }}
-                          />
-                          <span className="devx-chat-row-title">{proj.name}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="devx-proj-edit-btn"
-                          onClick={() => {
-                            setEditingProject(proj);
-                            setProjectModalOpen(true);
-                          }}
-                          title="Настроить проект"
-                        >
-                          <IconEdit size={13} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
                 <div className="devx-sidebar-section">
                   {selectedProject ? `Чаты · ${selectedProject.name}` : 'Чаты'}
                 </div>
@@ -603,23 +1249,57 @@ export function App() {
                   ) : (
                     chats.map((item) => {
                       const proj = item.spaceId ? projectById.get(item.spaceId) : null;
+                      const checked = selectedChatIds.has(item.id);
                       return (
-                        <button
+                        <div
                           key={item.id}
-                          type="button"
-                          className={`devx-chat-row ${activeChatId === item.id && screen === 'workspace' ? 'active' : ''}`}
-                          onClick={() => void openChat(item.id)}
+                          className="devx-sidebar-proj-wrap"
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            openChatMenuAt(item, e.clientX, e.clientY);
+                          }}
                         >
-                          {item.pinned ? (
-                            <IconPinnedFilled size={13} className="devx-chat-pin-icon" />
-                          ) : proj ? (
-                            <span
-                              className="devx-project-dot"
-                              style={{ background: proj.look?.color || '#3b82f6' }}
-                            />
-                          ) : null}
-                          <span className="devx-chat-row-title">{item.title || 'Новый чат'}</span>
-                        </button>
+                          <button
+                            type="button"
+                            className={`devx-chat-row ${activeChatId === item.id && screen === 'workspace' ? 'active' : ''}`}
+                            onClick={() => {
+                              if (selectMode) {
+                                toggleSelectChat(item.id);
+                              } else {
+                                void openChat(item.id);
+                              }
+                            }}
+                          >
+                            {selectMode && (
+                              <span className={`devx-select-dot${checked ? ' checked' : ''}`}>
+                                {checked && <IconCheck size={12} stroke={2.4} />}
+                              </span>
+                            )}
+                            {item.pinned ? (
+                              <IconPin size={13} className="devx-chat-pin-icon" />
+                            ) : proj ? (
+                              <span
+                                className="devx-project-dot"
+                                style={{ background: proj.look?.color || '#3b82f6' }}
+                              />
+                            ) : null}
+                            <span className="devx-chat-row-title">{item.title || 'Новый чат'}</span>
+                          </button>
+                          {!selectMode && (
+                            <button
+                              type="button"
+                              className="devx-proj-edit-btn"
+                              title="Действия с чатом"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                openChatMenuAt(item, rect.right + 4, rect.top);
+                              }}
+                            >
+                              <IconDotsVertical size={13} />
+                            </button>
+                          )}
+                        </div>
                       );
                     })
                   )}
@@ -652,28 +1332,94 @@ export function App() {
                 </div>
               </>
             )}
-          </>
+          </div>
         )}
 
         <div className="devx-sidebar-bottom">
-          <button
-            type="button"
-            className="devx-nav-row"
-            onClick={() => openSettingsAt('appearance')}
-            title={s.settings}
-          >
-            <IconSettings size={18} stroke={1.65} />
-            {!sidebarCollapsed && (
-              <span className="devx-sidebar-user">
-                <span>{s.settings}</span>
-                {nickname !== 'Профиль' && <span className="devx-sidebar-sub">{nickname}</span>}
-              </span>
-            )}
-          </button>
+          {!sidebarCollapsed && selectMode ? (
+            <div className="devx-selection-bar">
+              <button
+                type="button"
+                className="devx-round-action"
+                title="Отмена"
+                onClick={() => {
+                  setSelectMode(false);
+                  setSelectedChatIds(new Set());
+                }}
+              >
+                <IconX size={18} stroke={1.9} />
+              </button>
+              <div className="devx-selection-pill">
+                <span>
+                  {selectedChatIds.size === 0 ? 'Выберите' : `Выбрано: ${selectedChatIds.size}`}
+                </span>
+                <button
+                  type="button"
+                  className="devx-link-btn"
+                  style={{ fontSize: 12 }}
+                  onClick={() => {
+                    if (selectedChatIds.size === chats.length) {
+                      setSelectedChatIds(new Set());
+                    } else {
+                      setSelectedChatIds(new Set(chats.map((c) => c.id)));
+                    }
+                  }}
+                >
+                  {selectedChatIds.size === chats.length ? 'Снять' : 'Все'}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="devx-round-action"
+                disabled={selectedChatIds.size === 0}
+                title="В архив"
+                onClick={() => void batchArchiveSelected()}
+              >
+                <IconArchive size={17} stroke={1.85} />
+              </button>
+              <button
+                type="button"
+                className="devx-round-action"
+                disabled={selectedChatIds.size === 0}
+                title="Удалить"
+                style={{ color: selectedChatIds.size > 0 ? 'var(--devx-danger)' : undefined }}
+                onClick={() => void batchDeleteSelected()}
+              >
+                <IconMessageOff size={17} stroke={1.85} />
+              </button>
+            </div>
+          ) : (
+            <>
+              {!sidebarCollapsed && (
+                <button
+                  type="button"
+                  className="devx-sidebar-profile-btn"
+                  onClick={() => openSettingsAt('profile')}
+                  title={displayNickname}
+                >
+                  <span>{displayNickname}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="devx-round-action"
+                onClick={() => openSettingsAt()}
+                title={s.settings}
+                aria-label={s.settings}
+              >
+                <IconSettings2 size={20} stroke={1.8} />
+              </button>
+            </>
+          )}
         </div>
       </aside>
 
       <main className="devx-main">
+        <ChatAuroraGlow
+          active={welcomeGlow || isChatAwaiting || isAgentAwaiting}
+          ambient={isHomeAmbient}
+          mode={mode}
+        />
         {connState === 'error' && (
           <div className="devx-conn-strip">
             <span>Ядро не подключено ({connDetail || 'проверка…'})</span>
@@ -689,11 +1435,14 @@ export function App() {
 
         <header className="devx-minimal-topbar">
           <div className="devx-mode-pills" role="tablist">
+            <span className="devx-mode-pill-thumb" data-mode={mode} aria-hidden="true" />
             <button
               type="button"
+              role="tab"
+              aria-selected={mode === 'chat'}
               className={`devx-top-pill ${mode === 'chat' ? 'active' : ''}`}
               onClick={() => {
-                setMode('chat');
+                switchWorkspaceMode('chat');
                 setScreen('workspace');
               }}
             >
@@ -702,9 +1451,11 @@ export function App() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={mode === 'agent'}
               className={`devx-top-pill ${mode === 'agent' ? 'active' : ''}`}
               onClick={() => {
-                setMode('agent');
+                switchWorkspaceMode('agent');
                 setScreen('workspace');
               }}
             >
@@ -713,106 +1464,63 @@ export function App() {
             </button>
           </div>
 
-          <div className="devx-topbar-actions">
-            {mode === 'agent' && !activeSessionId && (
-              <button
-                type="button"
-                className="devx-ghost-pill"
-                disabled={connState !== 'connected'}
-                onClick={() => setFolderPickerOpen(true)}
-              >
-                <IconFolder size={15} stroke={1.7} />
-                <span>{homeCwd ? homeCwd.split(/[\\/]/).pop() || homeCwd : s.chooseFolder}</span>
-              </button>
-            )}
-          </div>
+          <div className="devx-topbar-actions" />
         </header>
 
-        {screen === 'projects' ? (
-          <section className="devx-projects-stage">
-            <div className="devx-projects-header">
-              <div>
-                <h1 className="devx-projects-title">Проекты</h1>
-                <p className="devx-projects-sub">
-                  Группируйте чаты и задавайте общие системные инструкции для модели.
-                </p>
-              </div>
-              <button
-                type="button"
-                className="devx-btn-primary"
-                disabled={connState !== 'connected'}
-                onClick={() => {
-                  setEditingProject(null);
-                  setProjectModalOpen(true);
-                }}
-              >
-                <IconPlus size={15} />
-                <span>Создать проект</span>
-              </button>
-            </div>
-
-            {projects.length === 0 ? (
-              <div className="devx-projects-empty">
-                Проектов пока нет. Создайте первый проект, чтобы задать инструкции и объединить чаты.
-              </div>
-            ) : (
-              <div className="devx-projects-grid">
-                {projects.map((proj) => (
-                  <div key={proj.id} className="devx-project-card">
-                    <div className="devx-project-card-top">
-                      <button
-                        type="button"
-                        className="devx-project-card-main"
-                        onClick={() => {
-                          setActiveProjectId(proj.id);
-                          setMode('chat');
-                          clearActiveChat();
-                          setScreen('workspace');
-                        }}
-                      >
-                        <span
-                          className="devx-project-dot lg"
-                          style={{ background: proj.look?.color || '#3b82f6' }}
-                        />
-                        <span className="devx-project-card-name">{proj.name}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="devx-icon-btn"
-                        onClick={() => {
-                          setEditingProject(proj);
-                          setProjectModalOpen(true);
-                        }}
-                        title="Редактировать"
-                      >
-                        <IconEdit size={15} />
-                      </button>
-                    </div>
-                    {proj.description && (
-                      <div className="devx-project-card-desc">{proj.description}</div>
-                    )}
-                    {proj.instructions && (
-                      <div className="devx-project-card-inst">{proj.instructions}</div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+        {(() => {
+          const activeId = mode === 'chat' ? activeChatId : activeSessionId;
+          const stageKey =
+            screen === 'workspace'
+              ? activeId
+                ? `workspace:${mode}:${activeId}`
+                : 'workspace:home'
+              : screen;
+          return (
+            <div key={stageKey} className={`devx-mode-stage ${modeDir}`}>
+              {screen === 'projects' ? (
+          <ProjectsView
+            client={clientRef.current}
+            connected={connState === 'connected'}
+            projects={projects}
+            chats={chats}
+            onRefreshList={() => {
+              if (clientRef.current) void refreshChatLists(clientRef.current);
+            }}
+            onOpenChat={(chatId) => void openChat(chatId)}
+            onStartProjectChat={(projectId) => startProjectChat(projectId)}
+            onEditProject={(proj) => {
+              setEditingProject(proj);
+              setProjectModalOpen(true);
+            }}
+            onCreateProject={() => {
+              setEditingProject(null);
+              setProjectModalOpen(true);
+            }}
+          />
         ) : screen === 'notebooks' ? (
           <NotebooksView
             client={clientRef.current}
             connected={connState === 'connected'}
+            chats={chats}
             onRefreshList={() => {
               if (clientRef.current) void refreshChatLists(clientRef.current);
             }}
-            onStartNotebookChat={(notebookId) => void startNotebookChat(notebookId)}
+            onStartNotebookChat={(notebookId, initialPrompt) =>
+              void startNotebookChat(notebookId, initialPrompt)
+            }
+            onOpenChat={(chatId) => void openChat(chatId)}
           />
         ) : screen === 'library' ? (
-          <LibraryView client={clientRef.current} connected={connState === 'connected'} />
+          <LibraryView
+            client={clientRef.current}
+            connected={connState === 'connected'}
+            onOpenChat={(chatId) => void openChat(chatId)}
+          />
         ) : mode === 'chat' && activeChatId && clientRef.current ? (
           <ChatWorkspace
             client={clientRef.current}
+            defaultProvider={defaultProvider}
+            defaultModel={defaultModel}
             onRefreshLists={() => {
               if (clientRef.current) void refreshChatLists(clientRef.current);
             }}
@@ -833,19 +1541,22 @@ export function App() {
           <section
             className="devx-home-stage"
             onDragOver={(e) => {
-              if (mode === 'chat') e.preventDefault();
+              e.preventDefault();
             }}
             onDrop={(e) => {
-              if (mode === 'chat' && e.dataTransfer.files?.length) {
+              if (e.dataTransfer.files?.length) {
                 e.preventDefault();
-                void addHomeFiles(e.dataTransfer.files);
+                void addHomeFilesRef.current?.(e.dataTransfer.files);
               }
             }}
           >
             <div className="devx-home-center">
-              <h1 className="devx-home-greeting">
-                {mode === 'chat' ? 'Чем займёмся сегодня?' : 'С чего начнём?'}
-              </h1>
+              <RotatingGreeting
+                lang={lang}
+                name={nickname}
+                mode={mode}
+                paused={welcomeShown && !irisOpening}
+              />
 
               {mode === 'chat' && selectedProject && (
                 <div className="devx-home-proj-badge">
@@ -865,142 +1576,31 @@ export function App() {
                 </div>
               )}
 
-              <div className="devx-pill-composer">
-                {mode === 'chat' && homeAttachments.length > 0 && (
-                  <div className="devx-draft-att-list">
-                    {homeAttachments.map((f) => (
-                      <div key={f.id} className="devx-draft-att-item">
-                        {f.isImage && f.previewUrl ? (
-                          <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
-                        ) : (
-                          <IconFile size={14} />
-                        )}
-                        <span className="devx-draft-att-name">{f.name}</span>
-                        <button
-                          type="button"
-                          className="devx-draft-att-rm"
-                          onClick={() =>
-                            setHomeAttachments((prev) => prev.filter((x) => x.id !== f.id))
-                          }
-                        >
-                          <IconX size={12} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <textarea
-                  className="devx-home-textarea"
-                  rows={1}
-                  placeholder={mode === 'chat' ? 'Спросить DevX…' : 'Опишите задачу агенту…'}
-                  value={homePrompt}
-                  onChange={(e) => setHomePrompt(e.target.value)}
-                  onPaste={(e) => {
-                    if (mode === 'chat' && e.clipboardData?.files?.length) {
-                      void addHomeFiles(e.clipboardData.files);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void submitHomeComposer();
-                    }
-                  }}
-                />
-
-                <input
-                  ref={homeFileInputRef}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(e) => {
-                    if (e.target.files?.length) void addHomeFiles(e.target.files);
-                    e.target.value = '';
-                  }}
-                />
-
-                <div className="devx-pill-footer">
-                  <div className="devx-pill-tools">
-                    <button
-                      type="button"
-                      className="devx-circle-icon"
-                      title={mode === 'agent' ? 'Выбрать папку проекта' : 'Прикрепить файлы или изображения'}
-                      onClick={() => {
-                        if (mode === 'agent' && connState === 'connected') setFolderPickerOpen(true);
-                        else if (mode === 'chat') homeFileInputRef.current?.click();
-                      }}
-                    >
-                      <IconPlus size={18} stroke={1.8} />
-                    </button>
-
-                    {mode === 'agent' ? (
-                      <>
-                        {(['agent', 'plan', 'yolo'] as const).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            className={`devx-chip-toggle ${agentSubMode === m ? 'active' : ''}`}
-                            onClick={() => setAgentSubMode(m)}
-                          >
-                            {agentSubMode === m && <IconCheck size={13} />}
-                            <span>{m === 'agent' ? 'Agent' : m === 'plan' ? 'Plan' : 'YOLO'}</span>
-                          </button>
-                        ))}
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`devx-chip-toggle ${webSearchEnabled ? 'active' : ''}`}
-                        onClick={() => setWebSearchEnabled(!webSearchEnabled)}
-                        title="Веб-поиск в интернете"
-                      >
-                        <IconWorld size={14} />
-                        <span>Поиск</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {sendingHome ? (
-                    <button type="button" className="devx-circle-send stop" disabled>
-                      <IconPlayerStop size={16} />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="devx-circle-send"
-                      disabled={
-                        (!homePrompt.trim() && (mode !== 'chat' || homeAttachments.length === 0)) ||
-                        connState !== 'connected'
-                      }
-                      onClick={() => void submitHomeComposer()}
-                      title="Отправить"
-                    >
-                      <IconArrowUp size={18} stroke={2.2} />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {mode === 'agent' && recentDirs.length > 0 && (
-                <div className="devx-quick-folders">
-                  {recentDirs.slice(0, 4).map((dir) => (
-                    <button
-                      key={dir}
-                      type="button"
-                      className="devx-ghost-pill"
-                      onClick={() => void openSession({ cwd: dir, plan: agentSubMode === 'plan' })}
-                      title={dir}
-                    >
-                      <IconFolder size={14} stroke={1.7} />
-                      <span>{dir.split(/[\\/]/).pop() || dir}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+              <HomeComposer
+                mode={mode}
+                client={clientRef.current}
+                connected={connState === 'connected'}
+                sendingHome={sendingHome}
+                agentExecMode={agentExecMode}
+                agentPlanMode={agentPlanMode}
+                homeCwd={homeCwd}
+                recentDirs={recentDirs}
+                defaultProvider={defaultProvider}
+                defaultModel={defaultModel}
+                onSetAgentExecMode={setAgentExecMode}
+                onToggleAgentPlanMode={() => setAgentPlanMode((v) => !v)}
+                onSelectHomeCwd={setHomeCwd}
+                onOpenFolderPicker={() => setFolderPickerOpen(true)}
+                onSelectDefaultModel={updateDefaultModel}
+                onSubmit={submitHomeComposer}
+                registerAddFiles={registerHomeAddFiles}
+              />
             </div>
           </section>
         )}
+            </div>
+          );
+        })()}
       </main>
 
       {folderPickerOpen && clientRef.current && (
@@ -1009,7 +1609,10 @@ export function App() {
           onClose={() => setFolderPickerOpen(false)}
           onSelect={(cwd) => {
             setFolderPickerOpen(false);
-            void openSession({ cwd, plan: agentSubMode === 'plan' });
+            setHomeCwd(cwd);
+            if (activeSessionId) {
+              void openSession({ cwd, plan: agentPlanMode });
+            }
           }}
         />
       )}
@@ -1032,6 +1635,285 @@ export function App() {
           }}
         />
       )}
+      </div>
+
+      <SearchScreen
+        open={searchOpen}
+        client={clientRef.current}
+        connected={connState === 'connected'}
+        chats={chats}
+        projects={projects}
+        notebooks={notebooks}
+        onSelectChat={(cid) => void openChat(cid)}
+        onSelectProject={(pid) => {
+          setActiveProjectId(pid);
+          setScreen('projects');
+        }}
+        onSelectNotebook={(nid) => {
+          setScreen('notebooks');
+          if (clientRef.current) {
+            void clientRef.current
+              .call<NotebookFullData>('notebook.get', { notebookId: nid })
+              .then((data) => setActiveNotebookData(data))
+              .catch(() => {});
+          }
+        }}
+        onOpenLibrary={() => setScreen('library')}
+        onClose={() => setSearchOpen(false)}
+      />
+
+      {chatMenu && (
+        <div
+          className="devx-chat-menu-popup"
+          style={{ left: chatMenu.x, top: chatMenu.y }}
+        >
+          {chatMenu.page === 'main' ? (
+            <>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => {
+                  setSelectMode(true);
+                  setSelectedChatIds(new Set([chatMenu.chat.id]));
+                  setChatMenu(null);
+                }}
+              >
+                <IconListCheck size={17} stroke={1.8} />
+                <span>Выбрать</span>
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => {
+                  const client = clientRef.current;
+                  const ch = chatMenu.chat;
+                  setChatMenu(null);
+                  if (!client) return;
+                  void client
+                    .call('chat.update', { chatId: ch.id, pinned: !ch.pinned })
+                    .then(() => refreshChatLists(client));
+                }}
+              >
+                <IconPin size={17} stroke={1.8} />
+                <span>{chatMenu.chat.pinned ? 'Открепить' : 'Закрепить'}</span>
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => {
+                  setRenameTarget(chatMenu.chat);
+                  setRenameDraft(chatMenu.chat.title || '');
+                  setChatMenu(null);
+                }}
+              >
+                <IconEdit size={17} stroke={1.8} />
+                <span>Переименовать</span>
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => setChatMenu((m) => (m ? { ...m, page: 'projects' } : null))}
+              >
+                <IconFolderPlus size={17} stroke={1.8} />
+                <span style={{ flex: 1 }}>Добавить в проект</span>
+                <IconChevronRight size={15} />
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => setChatMenu((m) => (m ? { ...m, page: 'notebooks' } : null))}
+              >
+                <IconVocabulary size={17} stroke={1.8} />
+                <span style={{ flex: 1 }}>Добавить в блокнот</span>
+                <IconChevronRight size={15} />
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => {
+                  const client = clientRef.current;
+                  const ch = chatMenu.chat;
+                  setChatMenu(null);
+                  if (!client) return;
+                  void client.call('chat.update', { chatId: ch.id, archived: true }).then(() => {
+                    if (activeChatId === ch.id) clearActiveChat();
+                    return refreshChatLists(client);
+                  });
+                }}
+              >
+                <IconArchive size={17} stroke={1.8} />
+                <span>В архив</span>
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                style={{ color: 'var(--devx-danger)' }}
+                onClick={() => {
+                  const client = clientRef.current;
+                  const ch = chatMenu.chat;
+                  setChatMenu(null);
+                  if (!client) return;
+                  void client.call('chat.delete', { chatId: ch.id }).then(() => {
+                    if (activeChatId === ch.id) clearActiveChat();
+                    return refreshChatLists(client);
+                  });
+                }}
+              >
+                <IconMessageOff size={17} stroke={1.8} />
+                <span>Удалить</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => setChatMenu((m) => (m ? { ...m, page: 'main' } : null))}
+              >
+                <IconArrowLeft size={16} stroke={1.9} />
+                <span>{chatMenu.page === 'projects' ? 'Проекты' : 'Блокноты'}</span>
+              </button>
+              <div className="devx-android-divider" style={{ marginLeft: 0 }} />
+              {chatMenu.page === 'projects' ? (
+                <>
+                  <button
+                    type="button"
+                    className="devx-pop-menu-item"
+                    onClick={() => {
+                      const client = clientRef.current;
+                      const ch = chatMenu.chat;
+                      setChatMenu(null);
+                      if (!client) return;
+                      void client
+                        .call('chat.update', { chatId: ch.id, spaceId: null, spaceKind: null })
+                        .then(() => refreshChatLists(client));
+                    }}
+                  >
+                    <span>Без проекта</span>
+                  </button>
+                  {projects.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="devx-pop-menu-item"
+                      onClick={() => {
+                        const client = clientRef.current;
+                        const ch = chatMenu.chat;
+                        setChatMenu(null);
+                        if (!client) return;
+                        void client
+                          .call('chat.update', { chatId: ch.id, spaceId: p.id, spaceKind: 'project' })
+                          .then(() => refreshChatLists(client));
+                      }}
+                    >
+                      <span style={{ flex: 1 }}>{p.name}</span>
+                      {chatMenu.chat.spaceId === p.id && <IconCheck size={15} />}
+                    </button>
+                  ))}
+                </>
+              ) : (
+                notebooks.map((nb) => (
+                  <button
+                    key={nb.id}
+                    type="button"
+                    className="devx-pop-menu-item"
+                    onClick={() => {
+                      const client = clientRef.current;
+                      const ch = chatMenu.chat;
+                      setChatMenu(null);
+                      if (!client) return;
+                      void client
+                        .call('chat.update', { chatId: ch.id, spaceId: nb.id, spaceKind: 'notebook' })
+                        .then(() => refreshChatLists(client));
+                    }}
+                  >
+                    <span style={{ flex: 1 }}>{nb.name}</span>
+                    {chatMenu.chat.spaceId === nb.id && <IconCheck size={15} />}
+                  </button>
+                ))
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      <AndroidModal
+        open={Boolean(renameTarget)}
+        title="Переименовать чат"
+        onClose={() => setRenameTarget(null)}
+        width={400}
+      >
+        <DevxField
+          autoFocus
+          value={renameDraft}
+          onChange={setRenameDraft}
+          placeholder="Название чата"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void submitRenameChat();
+            }
+          }}
+        />
+        <div style={{ display: 'flex', gap: 8 }}>
+          <PillButton variant="primary" fullWidth onClick={() => void submitRenameChat()}>
+            Сохранить
+          </PillButton>
+          <PillButton variant="outline" fullWidth onClick={() => setRenameTarget(null)}>
+            Отмена
+          </PillButton>
+        </div>
+      </AndroidModal>
+
+      {settingsPhase !== 'closed' && (
+        <div className={`devx-settings-layer ${settingsPhase === 'leaving' ? 'leaving' : 'entering'}`}>
+          <SettingsView
+            client={clientRef.current}
+            connected={connState === 'connected'}
+            serveStatus={status}
+            theme={theme}
+            lang={lang}
+            initialSection={settingsSection}
+            onSectionChange={(sec) => {
+              lastSettingsSectionRef.current = sec;
+              try {
+                localStorage.setItem('devx.settingsSection', sec);
+              } catch {}
+            }}
+            onThemeChange={setTheme}
+            onLangChange={(next) => {
+              setLang(next);
+              saveLang(next);
+            }}
+            onProvidersChanged={setProviders}
+            onBack={closeSettings}
+          />
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }}>
+      <div
+        className="devx-shell-stage"
+        aria-hidden={welcomeShown && !irisOpening}
+        style={welcomeShown && !irisOpening ? { display: 'none', pointerEvents: 'none' } : undefined}
+      >
+        {(!welcomeShown || irisOpening) && mainContent}
+      </div>
+
+      {welcomeShown && (
+        <WelcomeCeremonyOverlay
+          lang={lang}
+          active={splashPhase === 'done'}
+          initialName={nickname}
+          onBeginIris={handleBeginIris}
+          onFinished={handleWelcomeFinished}
+        />
+      )}
+
+      {splashPhase !== 'done' && <SplashOverlay leaving={splashPhase === 'leaving'} />}
     </div>
   );
 }

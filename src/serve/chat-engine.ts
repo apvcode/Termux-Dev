@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { buildChatTools, executeChatTool } from './chat-tools.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
 import { customProviders } from '../core/custom-providers.js';
 import { getModelContextInfo } from '../core/models.js';
@@ -75,6 +76,8 @@ export interface SendMessageParams {
   parentId?: string | null;
   attachments?: AttachmentInput[];
   webSearch?: boolean;
+  tools?: boolean;
+  terminal?: boolean;
   model?: string;
   provider?: string;
 }
@@ -85,6 +88,8 @@ export interface EditMessageParams {
   text: string;
   attachments?: AttachmentInput[];
   webSearch?: boolean;
+  tools?: boolean;
+  terminal?: boolean;
   model?: string;
   provider?: string;
 }
@@ -93,11 +98,14 @@ export interface RegenerateParams {
   chatId: string;
   messageId: string;
   webSearch?: boolean;
+  tools?: boolean;
+  terminal?: boolean;
   model?: string;
   provider?: string;
+  modifier?: string;
 }
 
-const MAX_TOOL_TURNS = 4;
+const MAX_TOOL_TURNS = 8;
 const MAX_TEXT_ATTACHMENT_CHARS = 32_000;
 
 interface PendingQuestion {
@@ -139,9 +147,12 @@ function toolLabel(name: string, args: any): string {
   if (name === 'fetch_url') {
     return args?.url ? `Чтение: ${String(args.url).slice(0, 60)}` : 'Чтение веб-страницы';
   }
-  if (name === 'ask_questions') {
-    return 'Уточняющие вопросы';
-  }
+  if (name === 'ask_questions') return 'Уточняющие вопросы';
+  if (name.startsWith('memory_')) return 'Память';
+  if (name === 'search_chats' || name === 'read_chat') return 'Поиск по чатам';
+  if (name === 'skill_read') return 'Читаю навык';
+  if (name === 'library_search' || name.startsWith('source')) return 'Смотрю файл';
+  if (name === 'run_terminal') return 'Терминал и Python';
   return name;
 }
 
@@ -282,6 +293,10 @@ export class ChatEngine {
     for (const chatId of [...this.activeRuns.keys()]) {
       this.stop(chatId);
     }
+    for (const [chatId, pending] of [...this.pendingQuestions.entries()]) {
+      this.pendingQuestions.delete(chatId);
+      pending.resolve([]);
+    }
   }
 
   answerQuestion(
@@ -350,6 +365,8 @@ export class ChatEngine {
       userMessageId: userId,
       assistantMessageId: assistantMessage.id,
       webSearch: params.webSearch === true,
+      tools: params.tools,
+      terminal: params.terminal,
       provider: params.provider,
       model: params.model,
     });
@@ -398,6 +415,8 @@ export class ChatEngine {
       userMessageId: userId,
       assistantMessageId: assistantMessage.id,
       webSearch: params.webSearch === true,
+      tools: params.tools,
+      terminal: params.terminal,
       provider: params.provider,
       model: params.model,
     });
@@ -423,8 +442,11 @@ export class ChatEngine {
       userMessageId: orig.parentId,
       assistantMessageId: assistantMessage.id,
       webSearch: params.webSearch === true,
+      tools: params.tools,
+      terminal: params.terminal,
       provider: params.provider,
       model: params.model,
+      modifier: params.modifier,
     });
 
     return { assistantMessage };
@@ -460,8 +482,11 @@ export class ChatEngine {
     userMessageId: string;
     assistantMessageId: string;
     webSearch: boolean;
+    tools?: boolean;
+    terminal?: boolean;
     provider?: string;
     model?: string;
+    modifier?: string;
   }): Promise<void> {
     const { chatId, userMessageId, assistantMessageId } = opts;
     const ctrl = new AbortController();
@@ -502,7 +527,7 @@ export class ChatEngine {
       personaPrompt,
       memoryPrompt,
       skillsPrompt,
-    });
+    }) + (opts.modifier ? `\n\n## Regenerate Instruction\n${opts.modifier}` : '');
     const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
 
     const selectedProvider =
@@ -510,7 +535,24 @@ export class ChatEngine {
     const selectedModel =
       opts.model ?? data.chat.model?.model ?? project?.defaultModel?.model ?? notebook?.defaultModel?.model;
 
-    const tools: ToolDefinition[] = [askQuestionsTool.definition];
+    const enableRichTools =
+      opts.tools === true ||
+      Boolean(notebook) ||
+      (process.env.DEVX_DESKTOP === '1' && opts.tools !== false);
+    const toolCtx = {
+      chatId,
+      spaceId: data.chat.spaceId ?? null,
+      spaceKind: data.chat.spaceKind ?? null,
+      terminalEnabled: opts.terminal !== false,
+      chatStore: this.store,
+      notebookStore: this.notebookStore,
+      personalStore: this.personalStore,
+      broadcast: this.broadcast,
+    };
+    const tools: ToolDefinition[] = [
+      askQuestionsTool.definition,
+      ...(enableRichTools ? buildChatTools(toolCtx) : []),
+    ];
     if (opts.webSearch) {
       tools.push(webSearchTool.definition, fetchUrlTool.definition);
     }
@@ -677,6 +719,37 @@ export class ChatEngine {
                   addSource({ title: args.url, url: args.url });
                 }
               }
+              step.status = 'done';
+            } catch (toolErr: any) {
+              step.status = 'error';
+              step.detail = toolErr?.message || 'Tool failed';
+              resultText = `Error: ${step.detail}`;
+            }
+
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+            llmMessages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: call.name,
+              content: resultText,
+            });
+            continue;
+          }
+
+          if (tools.some((t) => t.name === call.name)) {
+            const step: ChatStep = {
+              id: call.id || `step-${steps.length + 1}`,
+              name: call.name,
+              label: toolLabel(call.name, args),
+              status: 'running',
+            };
+            steps.push(step);
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+
+            let resultText = '';
+            try {
+              const out = await executeChatTool(call.name, args, toolCtx);
+              resultText = out ?? `Tool "${call.name}" is unavailable in this context.`;
               step.status = 'done';
             } catch (toolErr: any) {
               step.status = 'error';

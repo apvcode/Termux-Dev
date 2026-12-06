@@ -164,7 +164,13 @@ export const useChatStore = create<ChatStoreState>((set) => ({
   siblingsMap: {},
   attachmentsById: {},
   activeProjectId: null,
-  webSearchEnabled: false,
+  webSearchEnabled: (() => {
+    try {
+      return localStorage.getItem('devx.webSearch') !== '0';
+    } catch {
+      return true;
+    }
+  })(),
   streaming: null,
   loadingChat: false,
   errorBanner: null,
@@ -172,7 +178,12 @@ export const useChatStore = create<ChatStoreState>((set) => ({
   setChats: (chats) => set({ chats }),
   setProjects: (projects) => set({ projects }),
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
-  setWebSearchEnabled: (webSearchEnabled) => set({ webSearchEnabled }),
+  setWebSearchEnabled: (webSearchEnabled) => {
+    try {
+      localStorage.setItem('devx.webSearch', webSearchEnabled ? '1' : '0');
+    } catch {}
+    set({ webSearchEnabled });
+  },
   setLoadingChat: (loadingChat) => set({ loadingChat }),
   setErrorBanner: (errorBanner) => set({ errorBanner }),
 

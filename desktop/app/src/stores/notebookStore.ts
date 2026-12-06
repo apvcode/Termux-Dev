@@ -4,6 +4,20 @@ import type { ModelRef } from './chatStore';
 export type NotebookKind = 'study' | 'ideas';
 export type SrsRating = 'again' | 'hard' | 'good' | 'easy';
 
+export interface StudyLesson {
+  id: string;
+  title: string;
+  status: 'todo' | 'doing' | 'done';
+  note?: string;
+}
+
+export interface StudyExamRecord {
+  title: string;
+  correct: number;
+  total: number;
+  at: number;
+}
+
 export interface NotebookRecord {
   id: string;
   kind: NotebookKind;
@@ -12,8 +26,14 @@ export interface NotebookRecord {
   instructions: string;
   goal: string;
   look: { icon: string; color: string };
+  useNotes?: boolean;
   defaultModel: ModelRef | null;
+  reasoningEffort?: string | null;
   cheatsheet: string;
+  deadline?: string | null;
+  lessons?: StudyLesson[];
+  studyLog?: Record<string, number>;
+  lastExam?: StudyExamRecord | null;
   pinned: boolean;
   archived: boolean;
   createdAt: number;

@@ -7,7 +7,8 @@ import qrcode from 'qrcode-terminal';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { LLMProvider } from '../core/types.js';
 import { DEVX_VERSION } from '../core/types.js';
-import { ChatEngine } from './chat-engine.js';
+import { createProvider } from '../providers/index.js';
+import { ChatEngine, loadServeRuntimeConfig } from './chat-engine.js';
 import { ChatStore } from './chat-store.js';
 import { NotebookAI } from './notebook-ai.js';
 import { NotebookStore } from './notebook-store.js';
@@ -20,6 +21,7 @@ import { ALL_PROVIDERS } from '../cli/providers.js';
 import { removeUserServer, saveUserServers, userMcpFile } from '../mcp/manager.js';
 import type { MCPServerConfig } from '../mcp/types.js';
 import { autostartOn, autostartPlan, disableAutostart, enableAutostart } from '../remote/autostart.js';
+import { backupPathFor } from '../core/atomic-file.js';
 import { CONFIG_PATH, patchGlobalConfig } from '../remote/config.js';
 import { ConfirmAnswer, ConfirmRequest, PeerChannel, PeerCtx, RemoteHost, WorkerFactory } from '../remote/host.js';
 import { RemoteStore } from '../remote/store.js';
@@ -67,11 +69,13 @@ export class CoreServer {
   readonly syncEngine: SyncEngine;
   readonly chatEngine: ChatEngine;
 
+  private configPath?: string;
   private requestedPort: number;
   private withRemote: boolean;
   private withControl: boolean;
   private devOrigin?: string;
   private idleGraceMs: number;
+  private chatProviderFactory?: (config: any) => LLMProvider;
   private log: (line: string) => void;
   private onStop?: () => void;
 
@@ -89,10 +93,17 @@ export class CoreServer {
   private nextPairId = 1;
   private peerUploads = new Map<string, { path: string; total: number; parts: Map<number, Buffer> }>();
   private activeSyncPeerName: string | null = null;
+  private peerSyncStartedAt = 0;
+  private peerSyncBytes = 0;
+  private peerSyncFiles = 0;
+  private peerSyncLastEmitAt = 0;
+  private peerSyncIdleTimer: NodeJS.Timeout | null = null;
+  private peerProgress: any = null;
   private sockets = new Set<WebSocket>();
 
   constructor(opts: CoreServerOptions = {}) {
     this.devxDir = opts.devxDir ? path.resolve(opts.devxDir) : defaultDevxDir();
+    this.configPath = opts.configPath ? path.resolve(opts.configPath) : undefined;
     this.store = opts.store ?? new RemoteStore(opts.devxDir ? path.join(this.devxDir, 'remote') : undefined);
     this.managedBy = opts.managedBy ?? 'daemon';
     this.requestedPort = opts.port ?? DEFAULT_PORT;
@@ -100,6 +111,7 @@ export class CoreServer {
     this.withControl = opts.withControl ?? true;
     this.devOrigin = opts.devOrigin;
     this.idleGraceMs = opts.idleGraceMs ?? DEFAULT_IDLE_GRACE_MS;
+    this.chatProviderFactory = opts.chatProviderFactory;
     this.log = opts.log ?? (() => {});
     this.onStop = opts.onStop;
     this.token = generateToken();
@@ -552,9 +564,15 @@ export class CoreServer {
       }
       case 'remote.device.remove': {
         const target = String(params?.did ?? '').trim();
+        const before = this.store.listDevices();
+        const removed = before.find((d) => d.did === target);
         if (target) this.store.removeDevice(target);
         const devices = this.store.listDevices().map((d) => ({ did: d.did, name: d.name, lastSeen: d.lastSeen }));
         this.host.broadcastLocal({ e: 'remote.devices', devices });
+        if (devices.length === 0 || (removed && this.activeSyncPeerName === removed.name)) {
+          this.clearPeerSyncSession();
+          this.syncEngine.cancelSync();
+        }
         return { handled: true, result: { ok: true, devices } };
       }
       case 'settings.get':
@@ -692,8 +710,19 @@ export class CoreServer {
       case 'chat.delete': {
         const chatId = String(params?.chatId ?? '');
         this.chatEngine.stop(chatId);
+        const snap = this.chatStore.getChatData(chatId);
         const deleted = this.chatStore.deleteChat(chatId);
-        if (deleted) this.host.broadcastLocal({ e: 'chat.list.updated' });
+        if (deleted) {
+          if (snap) {
+            this.personalStore.addToTrash({
+              id: snap.chat.id,
+              kind: 'chat',
+              title: snap.chat.title || 'Чат',
+              payload: snap,
+            });
+          }
+          this.host.broadcastLocal({ e: 'chat.list.updated' });
+        }
         return { handled: true, result: { deleted } };
       }
       case 'chat.send': {
@@ -703,6 +732,8 @@ export class CoreServer {
           parentId: params?.parentId !== undefined ? params.parentId : undefined,
           attachments: Array.isArray(params?.attachments) ? params.attachments : undefined,
           webSearch: params?.webSearch === true,
+          tools: typeof params?.tools === 'boolean' ? params.tools : undefined,
+          terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
         });
@@ -715,6 +746,8 @@ export class CoreServer {
           text: String(params?.text ?? ''),
           attachments: Array.isArray(params?.attachments) ? params.attachments : undefined,
           webSearch: params?.webSearch === true,
+          tools: typeof params?.tools === 'boolean' ? params.tools : undefined,
+          terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
         });
@@ -725,8 +758,11 @@ export class CoreServer {
           chatId: String(params?.chatId ?? ''),
           messageId: String(params?.messageId ?? ''),
           webSearch: params?.webSearch === true,
+          tools: typeof params?.tools === 'boolean' ? params.tools : undefined,
+          terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
+          modifier: typeof params?.modifier === 'string' ? params.modifier : undefined,
         });
         return { handled: true, result: res };
       }
@@ -781,9 +817,32 @@ export class CoreServer {
         this.host.broadcastLocal({ e: 'chat.list.updated' });
         return { handled: true, result: { project } };
       }
+      case 'project.duplicate': {
+        const src = this.chatStore.getProject(String(params?.projectId ?? ''));
+        if (!src) throw new Error('Project not found');
+        const project = this.chatStore.createProject({
+          name: `${src.name} (копия)`.slice(0, 80),
+          description: src.description,
+          instructions: src.instructions,
+          look: src.look,
+          defaultModel: src.defaultModel,
+        });
+        this.host.broadcastLocal({ e: 'project.list.updated' });
+        return { handled: true, result: { project } };
+      }
       case 'project.delete': {
-        const deleted = this.chatStore.deleteProject(String(params?.projectId ?? ''));
+        const projectId = String(params?.projectId ?? '');
+        const proj = this.chatStore.getProject(projectId);
+        const deleted = this.chatStore.deleteProject(projectId);
         if (deleted) {
+          if (proj) {
+            this.personalStore.addToTrash({
+              id: proj.id,
+              kind: 'project',
+              title: proj.name || 'Проект',
+              payload: { project: proj },
+            });
+          }
           this.host.broadcastLocal({ e: 'project.list.updated' });
           this.host.broadcastLocal({ e: 'chat.list.updated' });
         }
@@ -828,20 +887,78 @@ export class CoreServer {
           instructions: typeof params?.instructions === 'string' ? params.instructions : undefined,
           goal: typeof params?.goal === 'string' ? params.goal : undefined,
           look: params?.look,
+          useNotes: typeof params?.useNotes === 'boolean' ? params.useNotes : undefined,
           defaultModel: params?.defaultModel !== undefined ? params.defaultModel : undefined,
+          reasoningEffort: params?.reasoningEffort !== undefined ? params.reasoningEffort : undefined,
           cheatsheet: typeof params?.cheatsheet === 'string' ? params.cheatsheet : undefined,
+          deadline: params?.deadline !== undefined ? params.deadline : undefined,
+          lessons: Array.isArray(params?.lessons) ? params.lessons : undefined,
+          studyLog: params?.studyLog && typeof params.studyLog === 'object' ? params.studyLog : undefined,
+          lastExam: params?.lastExam !== undefined ? params.lastExam : undefined,
           pinned: typeof params?.pinned === 'boolean' ? params.pinned : undefined,
           archived: typeof params?.archived === 'boolean' ? params.archived : undefined,
         });
         if (!notebook) throw new Error('Notebook not found');
-        this.host.broadcastLocal({ e: 'notebook.updated', notebookId: notebook.id });
         this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId: notebook.id });
+        return { handled: true, result: { notebook } };
+      }
+      case 'notebook.duplicate': {
+        const notebook = this.notebookStore.duplicateNotebook(String(params?.notebookId ?? ''));
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { notebook } };
+      }
+      case 'notebook.export': {
+        const nbId = String(params?.notebookId ?? '');
+        const format = String(params?.format ?? 'md');
+        const out =
+          format === 'devxbook'
+            ? this.notebookStore.exportNotebookPackage(nbId)
+            : format === 'anki'
+              ? this.notebookStore.exportCardsTsv(nbId)
+              : format === 'csv'
+                ? this.notebookStore.exportCardsCsv(nbId)
+                : this.notebookStore.exportNotebookMarkdown(nbId);
+        return { handled: true, result: out };
+      }
+      case 'notebook.import': {
+        const notebook = this.notebookStore.importNotebookPackage(params?.pkg);
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        return { handled: true, result: { notebook } };
+      }
+      case 'notebook.cards.import': {
+        const notebookId = String(params?.notebookId ?? '');
+        const cards = this.notebookStore.importCardsText(notebookId, String(params?.text ?? ''));
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        return { handled: true, result: { cards } };
+      }
+      case 'notebook.studyLog.add': {
+        const notebookId = String(params?.notebookId ?? '');
+        const minutes = Number(params?.minutes ?? 0);
+        const notebook = this.notebookStore.logStudyMinutes(notebookId, minutes);
+        if (!notebook) throw new Error('Notebook not found');
+        this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
         return { handled: true, result: { notebook } };
       }
       case 'notebook.delete': {
         const notebookId = String(params?.notebookId ?? '');
+        const nb = this.notebookStore.getNotebook(notebookId);
+        const sources = nb ? this.notebookStore.listSources(notebookId) : [];
+        const cards = nb ? this.notebookStore.listCards(notebookId) : [];
+        const map = nb ? this.notebookStore.getConceptMap(notebookId) : null;
         const deleted = this.notebookStore.deleteNotebook(notebookId);
-        if (deleted) this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        if (deleted) {
+          if (nb) {
+            this.personalStore.addToTrash({
+              id: nb.id,
+              kind: 'notebook',
+              title: nb.name || 'Блокнот',
+              payload: { notebook: nb, sources, cards, conceptMap: map },
+            });
+          }
+          this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        }
         return { handled: true, result: { deleted } };
       }
       case 'notebook.source.add': {
@@ -1007,6 +1124,123 @@ export class CoreServer {
         if (deleted) this.host.broadcastLocal({ e: 'memory.updated' });
         return { handled: true, result: { deleted } };
       }
+      case 'memory.clear': {
+        const cleared = this.personalStore.clearMemoryNotes();
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { cleared } };
+      }
+      case 'memory.settings.get': {
+        return { handled: true, result: { settings: this.personalStore.getMemorySettings() } };
+      }
+      case 'memory.settings.update': {
+        const settings = this.personalStore.updateMemorySettings({
+          enabled: typeof params?.enabled === 'boolean' ? params.enabled : undefined,
+          summaryModel: params?.summaryModel !== undefined ? params.summaryModel : undefined,
+        });
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { settings } };
+      }
+      case 'memory.summary.get': {
+        return { handled: true, result: { summary: this.personalStore.getMemorySummary() } };
+      }
+      case 'memory.summary.update': {
+        const text = typeof params?.text === 'string' ? params.text : undefined;
+        const cur = this.personalStore.getMemorySummary();
+        const isClearing = text !== undefined && !text.trim();
+        const summary = this.personalStore.updateMemorySummary({
+          text: isClearing ? '' : text,
+          at: text !== undefined ? (isClearing ? 0 : Date.now()) : undefined,
+          manual: isClearing ? false : params?.manual !== undefined ? Boolean(params.manual) : cur.manual,
+          stale: isClearing ? true : params?.stale !== undefined ? Boolean(params.stale) : false,
+          seen: params?.seen !== undefined ? Boolean(params.seen) : true,
+        });
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { summary } };
+      }
+      case 'memory.summary.refresh': {
+        const memSettings = this.personalStore.getMemorySettings();
+        const curSummary = this.personalStore.getMemorySummary();
+        const notes = this.personalStore.listMemory({ includeExpired: false });
+        const recentChats = this.chatStore.listChats({ archived: false }).slice(0, 25);
+        if (notes.length === 0 && recentChats.length === 0) {
+          throw new Error('Нет заметок памяти или чатов для построения сводки.');
+        }
+        const cfg = loadServeRuntimeConfig(
+          memSettings.summaryModel?.provider,
+          memSettings.summaryModel?.model,
+        );
+        const provider = (this.chatProviderFactory ?? ((c) => createProvider(c, { light: true })))(cfg);
+        const notesText = notes.map((n) => `- ${n.text}`).join('\n');
+        let chatsDigest = '';
+        for (const ch of recentChats) {
+          const full = this.chatStore.getChatData(ch.id);
+          if (!full) continue;
+          const msgs = full.messages.filter((m) => !m.deletedAt && (m.role === 'user' || m.role === 'assistant'));
+          const snippets = msgs.slice(-4).map((m) => `${m.role}: ${m.content.slice(0, 300)}`);
+          if (snippets.length) chatsDigest += `\n### ${ch.title}\n${snippets.join('\n')}\n`;
+          if (chatsDigest.length > 14000) break;
+        }
+        const today = new Date().toISOString().slice(0, 10);
+        const prompt =
+          `Today is ${today}. Synthesize a concise personal memory overview in Markdown (3-6 ## sections, max 1500 characters) in the user's language, second person ("ты" if Russian), calm and factual, no flattery or sensitive secrets.` +
+          (curSummary.text && !curSummary.manual ? `\n\nPrevious summary:\n${curSummary.text}` : '') +
+          (notesText ? `\n\nSaved memory notes:\n${notesText}` : '') +
+          (chatsDigest ? `\n\nRecent conversations:\n${chatsDigest}` : '');
+        const resp = await provider.chat({
+          messages: [
+            { role: 'system', content: 'You maintain a concise, accurate user memory overview in Markdown.' },
+            { role: 'user', content: prompt },
+          ],
+        });
+        const newText = (resp.content || '').trim();
+        if (!newText) throw new Error('Модель вернула пустую сводку.');
+        const updated = this.personalStore.updateMemorySummary({
+          prev: curSummary.text,
+          text: newText,
+          at: Date.now(),
+          manual: false,
+          stale: false,
+          seen: false,
+        });
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { summary: updated } };
+      }
+      case 'memory.summary.revise': {
+        const instruction = String(params?.instruction ?? '').trim();
+        if (!instruction) throw new Error('Укажите, что поправить в сводке.');
+        const memSettings = this.personalStore.getMemorySettings();
+        const curSummary = this.personalStore.getMemorySummary();
+        const cfg = loadServeRuntimeConfig(
+          memSettings.summaryModel?.provider,
+          memSettings.summaryModel?.model,
+        );
+        const provider = (this.chatProviderFactory ?? ((c) => createProvider(c, { light: true })))(cfg);
+        const resp = await provider.chat({
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Revise the user memory overview according to the requested correction. Keep Markdown ## section format and the same language, max 1800 characters. Return only the updated Markdown.',
+            },
+            {
+              role: 'user',
+              content: `Current overview:\n${curSummary.text || '(empty)'}\n\nRequested change:\n${instruction}`,
+            },
+          ],
+        });
+        const newText = (resp.content || '').trim();
+        if (!newText) throw new Error('Модель вернула пустую сводку.');
+        const updated = this.personalStore.updateMemorySummary({
+          prev: curSummary.text,
+          text: newText,
+          at: Date.now(),
+          manual: true,
+          stale: false,
+          seen: true,
+        });
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        return { handled: true, result: { summary: updated } };
+      }
       case 'skills.list': {
         const skills = this.personalStore.listSkills();
         return { handled: true, result: { skills } };
@@ -1053,6 +1287,75 @@ export class CoreServer {
         if (deleted) this.host.broadcastLocal({ e: 'skills.updated' });
         return { handled: true, result: { deleted } };
       }
+      case 'skills.suggestMeta': {
+        const body = String(params?.instructionsMarkdown ?? '').trim();
+        if (!body) throw new Error('Instructions required');
+        try {
+          const memSettings = this.personalStore.getMemorySettings();
+          const cfg = loadServeRuntimeConfig(
+            memSettings.summaryModel?.provider,
+            memSettings.summaryModel?.model,
+          );
+          const provider = (this.chatProviderFactory ?? ((c) => createProvider(c, { light: true })))(cfg);
+          const resp = await provider.chat({
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Generate a short kebab-case skill name (2-3 Latin words, <=40 chars) and a 1-2 sentence description (<=200 chars, in the language of the instructions). Respond ONLY with JSON: {"name":"...","description":"..."}.',
+              },
+              { role: 'user', content: body.slice(0, 6000) },
+            ],
+          });
+          const raw = (resp.content || '').trim();
+          const m = raw.match(/\{[\s\S]*\}/);
+          if (m) {
+            const parsed = JSON.parse(m[0]);
+            if (parsed?.name && parsed?.description) {
+              return {
+                handled: true,
+                result: {
+                  name: String(parsed.name).slice(0, 48),
+                  description: String(parsed.description).slice(0, 300),
+                },
+              };
+            }
+          }
+        } catch {}
+        const words = body
+          .replace(/^#+\s*/gm, '')
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 3)
+          .join('-')
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '')
+          .slice(0, 36);
+        const firstLine =
+          body
+            .split(/\r?\n/)
+            .map((l) => l.replace(/^#+\s*/, '').trim())
+            .find(Boolean) ?? 'Пользовательский навык';
+        return {
+          handled: true,
+          result: {
+            name: words || `skill-${Date.now().toString(36).slice(-4)}`,
+            description: firstLine.slice(0, 150),
+          },
+        };
+      }
+      case 'providers.overrides.get': {
+        return { handled: true, result: { overrides: this.personalStore.getProviderOverrides() } };
+      }
+      case 'providers.overrides.set': {
+        const providerId = String(params?.providerId ?? '').trim();
+        if (!providerId) throw new Error('providerId required');
+        const overrides = this.personalStore.setProviderOverrides(providerId, {
+          customModels: Array.isArray(params?.customModels) ? params.customModels : [],
+          overrides: params?.overrides && typeof params.overrides === 'object' ? params.overrides : {},
+        });
+        return { handled: true, result: { overrides } };
+      }
       case 'library.list': {
         const files = this.personalStore.listLibrary({
           search: typeof params?.search === 'string' ? params.search : undefined,
@@ -1080,20 +1383,229 @@ export class CoreServer {
         return { handled: true, result: content };
       }
       case 'library.delete': {
-        const deleted = this.personalStore.deleteLibraryFile(String(params?.id ?? ''));
-        if (deleted) this.host.broadcastLocal({ e: 'library.updated' });
-        return { handled: true, result: { deleted } };
+        const del = this.personalStore.deleteLibraryEntry(String(params?.id ?? ''), {
+          blobHash: typeof params?.blobHash === 'string' ? params.blobHash : undefined,
+          everywhere: params?.everywhere === true,
+        });
+        if (del.deleted) this.host.broadcastLocal({ e: 'library.updated' });
+        for (const chatId of del.affectedChatIds) {
+          this.host.broadcastLocal({ e: 'chat.updated', chatId });
+        }
+        if (del.affectedChatIds.length > 0) {
+          this.host.broadcastLocal({ e: 'chat.list.updated' });
+        }
+        for (const notebookId of del.affectedNotebookIds) {
+          this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
+        }
+        if (del.affectedNotebookIds.length > 0) {
+          this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        }
+        return { handled: true, result: { deleted: del.deleted } };
       }
-      case 'sync.status': {
+      case 'data.clearChats': {
+        if (params?.confirm !== true) {
+          throw new Error('Confirmation required');
+        }
+        this.chatEngine.stopAll();
+        const chatStats = this.chatStore.clearAll();
+        const notebookStats = this.notebookStore.clearAll();
+        const personalStats = this.personalStore.clearAll();
+        this.clearPeerSyncSession();
+        this.syncEngine.resetLocalSyncState();
+        this.host.broadcastLocal({ e: 'chat.list.updated' });
+        this.host.broadcastLocal({ e: 'project.list.updated' });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
         return {
           handled: true,
-          result: { status: { ...this.syncEngine.status(), activePeerName: this.activeSyncPeerName } },
+          result: {
+            ok: true,
+            cleared: {
+              ...chatStats,
+              ...notebookStats,
+              ...personalStats,
+            },
+          },
+        };
+      }
+      case 'data.clearAll': {
+        if (params?.confirm !== true) {
+          throw new Error('Confirmation required');
+        }
+        this.chatEngine.stopAll();
+        const chatStats = this.chatStore.clearAll();
+        const notebookStats = this.notebookStore.clearAll();
+        const personalStats = this.personalStore.clearAll();
+        this.clearPeerSyncSession();
+        this.syncEngine.wipeAllSyncData();
+        const remoteStats = await this.host.wipeAllSessionsAndRemote();
+
+        const cfgFile = this.configPath || CONFIG_PATH();
+        for (const target of [
+          cfgFile,
+          backupPathFor(cfgFile),
+          userMcpFile(),
+          path.join(this.devxDir, 'mcp-state.json'),
+          path.join(this.devxDir, 'sandbox'),
+          path.join(this.devxDir, 'backups'),
+          path.join(this.devxDir, 'uploads'),
+        ]) {
+          try {
+            fsSync.rmSync(target, { recursive: true, force: true });
+          } catch {}
+        }
+
+        const sanitizedSettings = this.readSanitizedSettings();
+        this.host.broadcastLocal({ e: 'chat.list.updated' });
+        this.host.broadcastLocal({ e: 'project.list.updated' });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        this.host.broadcastLocal({ e: 'library.updated' });
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        this.host.broadcastLocal({ e: 'skills.updated' });
+        this.host.broadcastLocal({ e: 'mcp.updated' });
+        this.host.broadcastLocal({ e: 'settings.updated', settings: sanitizedSettings });
+        return {
+          handled: true,
+          result: {
+            ok: true,
+            cleared: {
+              ...chatStats,
+              ...notebookStats,
+              ...personalStats,
+              ...remoteStats,
+            },
+          },
+        };
+      }
+      case 'data.backup.export': {
+        const chats = this.chatStore
+          .listChats({ archived: true })
+          .map((c) => this.chatStore.getChatData(c.id))
+          .filter(Boolean);
+        const projects = this.chatStore.listProjects(true);
+        const notebooks = this.notebookStore.listNotebooks(true).map((nb) => ({
+          notebook: nb,
+          sources: this.notebookStore.listSources(nb.id),
+          cards: this.notebookStore.listCards(nb.id),
+          conceptMap: this.notebookStore.getConceptMap(nb.id),
+        }));
+        const backup = {
+          version: 1,
+          createdAt: Date.now(),
+          persona: this.personalStore.getPersona(),
+          memoryNotes: this.personalStore.listMemory({ includeExpired: true }),
+          memorySummary: this.personalStore.getMemorySummary(),
+          memorySettings: this.personalStore.getMemorySettings(),
+          skills: this.personalStore.listSkills().filter((s) => !s.builtin),
+          providerOverrides: this.personalStore.getProviderOverrides(),
+          projects,
+          chats,
+          notebooks,
+        };
+        return {
+          handled: true,
+          result: {
+            backup,
+            stats: {
+              chats: chats.length,
+              projects: projects.length + notebooks.length,
+              memoryFiles: backup.memoryNotes.length,
+              skills: backup.skills.length,
+            },
+          },
+        };
+      }
+      case 'data.backup.import': {
+        const backup = params?.backup;
+        if (!backup || typeof backup !== 'object' || backup.version !== 1) {
+          throw new Error('Это не копия DevX или файл повреждён.');
+        }
+        this.chatEngine.stopAll();
+        if (backup.persona) this.personalStore.importPersona(backup.persona);
+        if (Array.isArray(backup.memoryNotes)) {
+          for (const n of backup.memoryNotes) this.personalStore.importMemoryNote(n);
+        }
+        if (backup.memorySummary) this.personalStore.updateMemorySummary(backup.memorySummary);
+        if (backup.memorySettings) this.personalStore.updateMemorySettings(backup.memorySettings);
+        if (Array.isArray(backup.skills)) {
+          for (const sk of backup.skills) this.personalStore.importSkill(sk);
+        }
+        if (backup.providerOverrides && typeof backup.providerOverrides === 'object') {
+          for (const [pid, entry] of Object.entries<any>(backup.providerOverrides)) {
+            this.personalStore.setProviderOverrides(pid, entry);
+          }
+        }
+        if (Array.isArray(backup.projects)) {
+          for (const p of backup.projects) this.chatStore.importProject(p);
+        }
+        if (Array.isArray(backup.chats)) {
+          for (const full of backup.chats) {
+            if (full?.chat) this.chatStore.importChat(full.chat, full.messages ?? [], full.attachments ?? []);
+          }
+        }
+        if (Array.isArray(backup.notebooks)) {
+          for (const item of backup.notebooks) {
+            if (item?.notebook) {
+              this.notebookStore.importNotebook(item.notebook);
+              for (const src of item.sources ?? []) this.notebookStore.importSource(src);
+              for (const card of item.cards ?? []) this.notebookStore.importCard(card);
+              if (item.conceptMap) this.notebookStore.importConceptMap(item.conceptMap);
+            }
+          }
+        }
+        this.host.broadcastLocal({ e: 'chat.list.updated' });
+        this.host.broadcastLocal({ e: 'project.list.updated' });
+        this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        this.host.broadcastLocal({ e: 'memory.updated' });
+        this.host.broadcastLocal({ e: 'skills.updated' });
+        return { handled: true, result: { ok: true } };
+      }
+      case 'data.trash.list': {
+        return { handled: true, result: { items: this.personalStore.listTrash() } };
+      }
+      case 'data.trash.restore': {
+        const id = String(params?.id ?? '');
+        const item = this.personalStore.restoreTrashItem(id);
+        if (!item) throw new Error('Элемент не найден в корзине');
+        if (item.kind === 'chat' && item.payload?.chat) {
+          this.chatStore.importChat(item.payload.chat, item.payload.messages ?? [], item.payload.attachments ?? []);
+          this.host.broadcastLocal({ e: 'chat.list.updated' });
+        } else if (item.kind === 'project' && item.payload?.project) {
+          this.chatStore.importProject(item.payload.project);
+          this.host.broadcastLocal({ e: 'project.list.updated' });
+        } else if (item.kind === 'notebook' && item.payload?.notebook) {
+          this.notebookStore.importNotebook(item.payload.notebook);
+          for (const src of item.payload.sources ?? []) this.notebookStore.importSource(src);
+          for (const card of item.payload.cards ?? []) this.notebookStore.importCard(card);
+          if (item.payload.conceptMap) this.notebookStore.importConceptMap(item.payload.conceptMap);
+          this.host.broadcastLocal({ e: 'notebook.list.updated' });
+        }
+        return { handled: true, result: { restored: true, items: this.personalStore.listTrash() } };
+      }
+      case 'data.trash.delete': {
+        const deleted = this.personalStore.deleteTrashItem(String(params?.id ?? ''));
+        return { handled: true, result: { deleted, items: this.personalStore.listTrash() } };
+      }
+      case 'data.trash.empty': {
+        const count = this.personalStore.emptyTrash();
+        return { handled: true, result: { count, items: [] } };
+      }
+      case 'sync.status': {
+        const st = this.syncEngine.status();
+        return {
+          handled: true,
+          result: {
+            status: {
+              ...st,
+              activePeerName: this.activeSyncPeerName,
+              syncing: st.syncing || Boolean(this.activeSyncPeerName),
+              progress: st.progress ?? this.peerProgress,
+            },
+          },
         };
       }
       case 'sync.cancel': {
+        this.clearPeerSyncSession();
         this.syncEngine.cancelSync();
-        this.activeSyncPeerName = null;
-        this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
         return {
           handled: true,
           result: { status: { ...this.syncEngine.status(), activePeerName: null } },
@@ -1109,6 +1621,35 @@ export class CoreServer {
           enabled: params?.enabled,
         });
         return { handled: true, result: { status } };
+      }
+      case 'sync.categories.set': {
+        const cats = params?.categories && typeof params.categories === 'object' ? params.categories : {};
+        const st = this.syncEngine.setCategories(cats);
+        return {
+          handled: true,
+          result: {
+            status: {
+              ...st,
+              activePeerName: this.activeSyncPeerName,
+              syncing: st.syncing || Boolean(this.activeSyncPeerName),
+              progress: st.progress ?? this.peerProgress,
+            },
+          },
+        };
+      }
+      case 'sync.direction.set': {
+        const st = this.syncEngine.setDirection(params?.direction);
+        return {
+          handled: true,
+          result: {
+            status: {
+              ...st,
+              activePeerName: this.activeSyncPeerName,
+              syncing: st.syncing || Boolean(this.activeSyncPeerName),
+              progress: st.progress ?? this.peerProgress,
+            },
+          },
+        };
       }
       case 'sync.test': {
         const res = await this.syncEngine.testConnection(params?.backend);
@@ -1142,12 +1683,93 @@ export class CoreServer {
     }
   }
 
+  private clearPeerSyncSession(emitDone = false): void {
+    if (this.peerSyncIdleTimer) {
+      clearTimeout(this.peerSyncIdleTimer);
+      this.peerSyncIdleTimer = null;
+    }
+    this.activeSyncPeerName = null;
+    this.peerSyncStartedAt = 0;
+    this.peerSyncBytes = 0;
+    this.peerSyncFiles = 0;
+    this.peerSyncLastEmitAt = 0;
+    this.peerProgress = null;
+    this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
+    if (emitDone) {
+      this.host.broadcastLocal({
+        e: 'sync.progress',
+        progress: {
+          phase: 'done',
+          label: 'Готово',
+          pullTotal: 0,
+          pullDone: 0,
+          pushTotal: 0,
+          pushDone: 0,
+          merged: 0,
+        },
+      });
+    }
+  }
+
+  private recordPeerTransfer(
+    ctx: PeerCtx,
+    dir: 'pulling' | 'pushing',
+    bytes: number,
+    filesCount: number,
+  ): void {
+    const peerLabel = ctx.name || 'Телефон';
+    if (this.activeSyncPeerName !== peerLabel) {
+      this.activeSyncPeerName = peerLabel;
+      this.peerSyncStartedAt = Date.now();
+      this.peerSyncBytes = 0;
+      this.peerSyncFiles = 0;
+      this.peerSyncLastEmitAt = 0;
+      this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: peerLabel, did: ctx.did });
+    }
+    if (!this.peerSyncStartedAt) this.peerSyncStartedAt = Date.now();
+    this.peerSyncBytes += Math.max(0, bytes);
+    this.peerSyncFiles += Math.max(0, filesCount);
+
+    if (this.peerSyncIdleTimer) clearTimeout(this.peerSyncIdleTimer);
+    this.peerSyncIdleTimer = setTimeout(() => {
+      this.clearPeerSyncSession(true);
+    }, 90_000);
+    this.peerSyncIdleTimer.unref?.();
+
+    const now = Date.now();
+    const elapsedSec = Math.max(0.05, (now - this.peerSyncStartedAt) / 1000);
+    const speed = Math.round(this.peerSyncBytes / elapsedSec);
+    const prog = {
+      phase: dir,
+      label: dir === 'pushing' ? 'Передача на телефон...' : 'Приём с телефона...',
+      pullTotal: 0,
+      pullDone: dir === 'pulling' ? this.peerSyncFiles : 0,
+      pushTotal: 0,
+      pushDone: dir === 'pushing' ? this.peerSyncFiles : 0,
+      merged: 0,
+      bytesTransferred: this.peerSyncBytes,
+      bytesPerSec: speed,
+      startedAt: this.peerSyncStartedAt,
+      detail: `${this.peerSyncFiles} файлов`,
+    };
+    this.peerProgress = prog;
+    if (this.peerSyncLastEmitAt > 0 && now - this.peerSyncLastEmitAt < 140) return;
+    this.peerSyncLastEmitAt = now;
+    this.host.broadcastLocal({
+      e: 'sync.progress',
+      progress: prog,
+    });
+  }
+
   private async handlePeerRpc(ctx: PeerCtx, method: string, params: any): Promise<{ handled: boolean; result?: any }> {
     const vaultDir = path.join(this.devxDir, 'sync-vault');
     switch (method) {
       case 'sync.peer.info': {
         const info = await this.syncEngine.ensurePeerVault(vaultDir);
         this.activeSyncPeerName = ctx.name || 'Телефон';
+        this.peerSyncStartedAt = Date.now();
+        this.peerSyncBytes = 0;
+        this.peerSyncFiles = 0;
         this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
         try {
           await this.syncEngine.syncNow();
@@ -1161,20 +1783,15 @@ export class CoreServer {
             },
           };
         } finally {
-          this.activeSyncPeerName = null;
-          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
+          this.recordPeerTransfer(ctx, 'pushing', 0, 0);
         }
       }
       case 'sync.peer.getBatch': {
         const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
-        if (this.activeSyncPeerName !== ctx.name) {
-          this.activeSyncPeerName = ctx.name || 'Телефон';
-          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
-        }
-        const paths = Array.isArray(params?.paths) ? params.paths.slice(0, 64).map(String) : [];
+        const paths = Array.isArray(params?.paths) ? params.paths.slice(0, 128).map(String) : [];
         const files: Array<{ path: string; found: boolean; dataBase64?: string }> = [];
         let totalBytes = 0;
-        const maxBatchBytes = 512 * 1024;
+        const maxBatchBytes = 2 * 1024 * 1024;
         const bufs = await Promise.all(paths.map(async (p: string) => ({ p, buf: await backend.get(p) })));
         for (const { p, buf } of bufs) {
           if (!buf) {
@@ -1186,27 +1803,31 @@ export class CoreServer {
             files.push({ path: p, found: true, dataBase64: buf.toString('base64') });
           }
         }
+        this.recordPeerTransfer(ctx, 'pushing', totalBytes, files.filter((f) => f.found).length);
         return { handled: true, result: { files } };
       }
       case 'sync.peer.putBatch': {
         const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
-        if (this.activeSyncPeerName !== ctx.name) {
-          this.activeSyncPeerName = ctx.name || 'Телефон';
-          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
-        }
         const files = Array.isArray(params?.files) ? params.files : [];
+        let batchBytes = 0;
         await Promise.all(
           files.map(async (f: any) => {
             const relPath = String(f?.path ?? '');
             const buf = Buffer.from(String(f?.dataBase64 ?? ''), 'base64');
+            batchBytes += buf.length;
             if (relPath) await backend.put(relPath, buf);
           }),
         );
+        this.recordPeerTransfer(ctx, 'pulling', batchBytes, files.length);
         return { handled: true, result: { ok: true, count: files.length } };
       }
       case 'sync.peer.list': {
         const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
-        const entries = await backend.list(String(params?.dir ?? ''));
+        const reqDir = String(params?.dir ?? '').replace(/\/+$/, '');
+        if (this.syncEngine.getDirection() === 'pull' && reqDir === 'indices') {
+          return { handled: true, result: { entries: [] } };
+        }
+        const entries = await backend.list(reqDir);
         return { handled: true, result: { entries } };
       }
       case 'sync.peer.get': {
@@ -1214,8 +1835,9 @@ export class CoreServer {
         const buf = await backend.get(String(params?.path ?? ''));
         if (!buf) return { handled: true, result: { found: false } };
         const offset = Math.max(0, Number(params?.offset || 0));
-        const len = Math.min(Math.max(1, Number(params?.len || 384 * 1024)), 512 * 1024);
+        const len = Math.min(Math.max(1, Number(params?.len || 512 * 1024)), 1024 * 1024);
         const slice = buf.subarray(offset, offset + len);
+        this.recordPeerTransfer(ctx, 'pushing', slice.length, offset === 0 ? 1 : 0);
         return {
           handled: true,
           result: {
@@ -1231,6 +1853,7 @@ export class CoreServer {
         const relPath = String(params?.path ?? '');
         const chunk = Buffer.from(String(params?.dataBase64 ?? ''), 'base64');
         const totalChunks = Math.max(1, Number(params?.totalChunks || 1));
+        this.recordPeerTransfer(ctx, 'pulling', chunk.length, totalChunks <= 1 ? 1 : 0);
         if (totalChunks <= 1) {
           await backend.put(relPath, chunk);
           return { handled: true, result: { ok: true } };
@@ -1263,6 +1886,10 @@ export class CoreServer {
       }
       case 'sync.peer.pull': {
         await this.syncEngine.ensurePeerVault(vaultDir);
+        if (this.peerSyncIdleTimer) {
+          clearTimeout(this.peerSyncIdleTimer);
+          this.peerSyncIdleTimer = null;
+        }
         this.activeSyncPeerName = ctx.name || 'Телефон';
         this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
         try {
@@ -1270,8 +1897,7 @@ export class CoreServer {
           this.host.broadcastLocal({ e: 'sync.updated', stats, status: this.syncEngine.status(), deviceName: ctx.name });
           return { handled: true, result: { ok: true, stats } };
         } finally {
-          this.activeSyncPeerName = null;
-          this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: null, did: null });
+          this.clearPeerSyncSession();
         }
       }
       default:

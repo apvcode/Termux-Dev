@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconCheck, IconEdit, IconFolder, IconLoader2, IconTerminal2, IconTrash } from '@tabler/icons-react';
+import { IconCheck, IconEdit, IconFolder, IconLoader2, IconTerminal2, IconTrash, IconX } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { ThinkingSparkle } from '../../components/Ceremony';
 import { MarkdownView } from '../../components/MarkdownView';
 import { ReasoningBlock } from '../../components/ReasoningBlock';
 import { ToolCard } from '../../components/ToolCard';
 import { useAgentStore } from '../../stores/agentStore';
+import type { DraftAttachment } from '../chat/attachments';
 import { Composer } from './Composer';
 import { AskCard, PermCard, PlanCard } from './InteractiveCards';
-import { ModelEffortBar } from './ModelEffortBar';
+import { uploadFilesToCore } from './uploadAgentFiles';
 
 export function AgentWorkspace({
   client,
@@ -28,6 +30,7 @@ export function AgentWorkspace({
   const loadingSession = useAgentStore((s) => s.loadingSession);
   const errorBanner = useAgentStore((s) => s.errorBanner);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
+  const appendSystemNotice = useAgentStore((s) => s.appendSystemNotice);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
@@ -42,7 +45,11 @@ export function AgentWorkspace({
   useEffect(() => {
     const el = feedRef.current;
     if (!el || !stickBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    let raf = 0;
+    raf = window.requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [items.length, liveText, liveReasoning, pendingPerm?.id, pendingAsk?.id, pendingPlan?.id]);
 
   if (!activeSessionId || !sessionState) return null;
@@ -54,33 +61,82 @@ export function AgentWorkspace({
     stickBottomRef.current = dist < 80;
   };
 
-  const sendText = async (raw: string) => {
+  const sendText = async (raw: string, attachments: DraftAttachment[] = []) => {
     const trimmed = raw.trim();
+    if (!trimmed && attachments.length === 0) return;
     setErrorBanner(null);
     try {
-      if (trimmed === '/compact') {
-        await client.call('session.compact', { s: activeSessionId }, 180_000);
-        return;
-      }
-      if (trimmed === '/undo') {
-        await client.call('session.undo', { s: activeSessionId });
-        return;
-      }
-      if (trimmed === '/clear') {
-        await client.call('session.reset', { s: activeSessionId });
-        return;
-      }
-      if (trimmed === '/plan') {
-        await client.call('session.mode', { s: activeSessionId, plan: !sessionState.plan });
-        return;
-      }
-      if (trimmed === '/agent') {
-        await client.call('session.mode', { s: activeSessionId, plan: false, yolo: false });
-        return;
-      }
-      if (trimmed === '/yolo') {
-        await client.call('session.mode', { s: activeSessionId, plan: false, yolo: true });
-        return;
+      if (attachments.length === 0) {
+        if (trimmed === '/compact') {
+          await client.call('session.compact', { s: activeSessionId }, 180_000);
+          return;
+        }
+        if (trimmed === '/undo') {
+          await client.call('session.undo', { s: activeSessionId });
+          return;
+        }
+        if (trimmed === '/clear') {
+          await client.call('session.reset', { s: activeSessionId });
+          return;
+        }
+        if (trimmed === '/plan') {
+          await client.call('session.mode', { s: activeSessionId, plan: !sessionState.plan });
+          return;
+        }
+        if (trimmed === '/agent') {
+          await client.call('session.mode', { s: activeSessionId, plan: false, yolo: false, extra: false });
+          return;
+        }
+        if (trimmed === '/yolo') {
+          await client.call('session.mode', { s: activeSessionId, plan: false, yolo: true, extra: false });
+          return;
+        }
+        if (trimmed === '/extra') {
+          await client.call('session.mode', { s: activeSessionId, plan: false, yolo: true, extra: true });
+          return;
+        }
+        if (trimmed === '/trust') {
+          await client.call('session.trust', { s: activeSessionId });
+          return;
+        }
+        if (trimmed === '/info') {
+          const info = await client.call<any>('session.info', { s: activeSessionId });
+          const ctx = info?.context ?? {};
+          const usage = info?.usage ?? {};
+          const pct = ctx.limit > 0 ? Math.min(100, Math.round((Number(ctx.total ?? 0) / Number(ctx.limit)) * 100)) : 0;
+          const costStr = `${usage.estimated ? '~' : ''}$${Number(usage.totalCost ?? sessionState.cost ?? 0).toFixed(4)}`;
+          const promptTok = Number(usage.promptTokens ?? 0).toLocaleString();
+          const compTok = Number(usage.completionTokens ?? 0).toLocaleString();
+          appendSystemNotice(
+            `Контекст: ${pct}% (${Number(ctx.total ?? 0).toLocaleString()} / ${Number(ctx.limit ?? 0).toLocaleString()}) · Запросов: ${usage.requests ?? 0} · Токены: ${promptTok} вх / ${compTok} исх · Стоимость: ${costStr}`,
+          );
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/tasks') {
+          const list = await client.call<any[]>('session.tasks', { s: activeSessionId });
+          if (!Array.isArray(list) || list.length === 0) {
+            appendSystemNotice('Нет активных фоновых задач.');
+          } else {
+            const lines = list
+              .map((t) => `• ${t.label || t.id} [${t.status}]${t.command ? ` — ${t.command}` : ''}`)
+              .join('\n');
+            appendSystemNotice(`Фоновые задачи (${list.length}):\n${lines}`);
+          }
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/mcp' || trimmed.startsWith('/mcp ')) {
+          const args = trimmed === '/mcp' ? '' : trimmed.slice(5).trim();
+          const res = await client.call<{ ok?: boolean; text?: string }>(
+            'session.mcp',
+            { s: activeSessionId, args },
+            120_000,
+          );
+          appendSystemNotice(res?.text || 'Нет данных о MCP-серверах.');
+          stickBottomRef.current = true;
+          return;
+        }
       }
 
       let toSend = trimmed;
@@ -91,8 +147,13 @@ export function AgentWorkspace({
         }).catch(() => ({ text: null }));
         if (expanded?.text) toSend = expanded.text;
       }
+      const fileUids = attachments.length > 0 ? await uploadFilesToCore(client, attachments) : [];
       stickBottomRef.current = true;
-      await client.call('session.send', { s: activeSessionId, text: toSend });
+      await client.call('session.send', {
+        s: activeSessionId,
+        text: toSend,
+        ...(fileUids.length > 0 ? { files: fileUids } : {}),
+      });
     } catch (err: any) {
       setErrorBanner(err?.message ?? 'Не удалось отправить сообщение');
     }
@@ -274,7 +335,7 @@ export function AgentWorkspace({
 
           {sessionState.running && !liveText && !liveReasoning && !pendingPerm && !pendingAsk && (
             <div className="devx-working-indicator">
-              <IconLoader2 size={15} className="devx-spin" />
+              <ThinkingSparkle size={20} />
               <span>Агент работает…</span>
             </div>
           )}
@@ -300,13 +361,47 @@ export function AgentWorkspace({
         </div>
       </div>
 
-      <ModelEffortBar client={client} onNotify={setErrorBanner} />
+      {(() => {
+        const ctxPct =
+          sessionState.ctx?.limit > 0
+            ? Math.min(100, Math.round((sessionState.ctx.used / sessionState.ctx.limit) * 100))
+            : 0;
+        return (
+          <div className="devx-agent-statusbar">
+            <div className="devx-agent-status-left">
+              {sessionState.plan && (
+                <button
+                  type="button"
+                  className="devx-plan-pill"
+                  onClick={() =>
+                    void client
+                      .call('session.mode', { s: activeSessionId, plan: false })
+                      .catch((err: any) => setErrorBanner(err?.message ?? 'Не удалось выйти из режима Plan'))
+                  }
+                  title="Выйти из режима планирования"
+                >
+                  <span>Plan</span>
+                  <IconX size={12} />
+                </button>
+              )}
+            </div>
+            <span
+              className="devx-agent-metrics"
+              title={`${sessionState.ctx?.used ?? 0} / ${sessionState.ctx?.limit ?? 0} токенов`}
+            >
+              контекст {ctxPct}% · {sessionState.costEstimated ? '~' : ''}${Number(sessionState.cost ?? 0).toFixed(4)}
+            </span>
+          </div>
+        );
+      })()}
 
       <Composer
+        client={client}
         running={sessionState.running}
         commands={commands}
-        onSend={(t) => void sendText(t)}
+        onSend={(t, atts) => void sendText(t, atts)}
         onStop={() => void client.call('session.stop', { s: activeSessionId })}
+        onNotify={setErrorBanner}
       />
     </div>
   );

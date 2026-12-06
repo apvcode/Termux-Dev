@@ -113,6 +113,7 @@ interface AgentStoreState {
   setCommands: (commands: SlashCommand[]) => void;
   setProviders: (providers: ProviderInfo[]) => void;
   setModels: (models: ModelInfo[]) => void;
+  appendSystemNotice: (text: string) => void;
   loadSnapshot: (sessionId: string, snap: any, seq: number) => void;
   applyEvent: (sessionId: string, n: number, ev: any) => void;
   clearSession: () => void;
@@ -142,6 +143,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   setCommands: (commands) => set({ commands }),
   setProviders: (providers) => set({ providers }),
   setModels: (models) => set({ models }),
+  appendSystemNotice: (text) =>
+    set((state) => ({
+      items: [...state.items, { k: 'note', text }],
+    })),
 
   clearSession: () =>
     set({

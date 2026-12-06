@@ -1,7 +1,9 @@
-import { isValidElement, useEffect, useId, useMemo, useState } from 'react';
+import { isValidElement, memo, useEffect, useId, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { IconCheck, IconCode, IconCopy, IconGraph, IconSend } from '@tabler/icons-react';
+
+const REMARK_PLUGINS = [remarkGfm];
 
 interface MarkdownViewProps {
   text: string;
@@ -292,42 +294,48 @@ function CodeBlock({
   );
 }
 
-export function MarkdownView({ text, serif = false, onFormSubmit }: MarkdownViewProps) {
+export const MarkdownView = memo(function MarkdownView({
+  text,
+  serif = false,
+  onFormSubmit,
+}: MarkdownViewProps) {
+  const components = useMemo(
+    () => ({
+      pre({ children }: any) {
+        if (isValidElement(children) && children.type === 'code') {
+          return (
+            <div className="devx-code-wrap">
+              <pre className="devx-code-pre">{children}</pre>
+            </div>
+          );
+        }
+        return <>{children}</>;
+      },
+      code(props: any) {
+        const pos = props.node?.position;
+        const multiLine = Boolean(pos && pos.start?.line !== pos.end?.line);
+        return (
+          <CodeBlock className={props.className} isBlockHint={multiLine} onFormSubmit={onFormSubmit}>
+            {props.children}
+          </CodeBlock>
+        );
+      },
+      a(props: any) {
+        return (
+          <a {...props} target="_blank" rel="noreferrer noopener">
+            {props.children}
+          </a>
+        );
+      },
+    }),
+    [onFormSubmit],
+  );
+
   return (
     <div className={`devx-md ${serif ? 'devx-md-serif' : ''}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          pre({ children }) {
-            if (isValidElement(children) && children.type === 'code') {
-              return (
-                <div className="devx-code-wrap">
-                  <pre className="devx-code-pre">{children}</pre>
-                </div>
-              );
-            }
-            return <>{children}</>;
-          },
-          code(props) {
-            const pos = props.node?.position;
-            const multiLine = Boolean(pos && pos.start?.line !== pos.end?.line);
-            return (
-              <CodeBlock className={props.className} isBlockHint={multiLine} onFormSubmit={onFormSubmit}>
-                {props.children}
-              </CodeBlock>
-            );
-          },
-          a(props) {
-            return (
-              <a {...props} target="_blank" rel="noreferrer noopener">
-                {props.children}
-              </a>
-            );
-          },
-        }}
-      >
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {text}
       </ReactMarkdown>
     </div>
   );
-}
+});

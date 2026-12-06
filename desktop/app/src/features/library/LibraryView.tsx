@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  IconBrain,
+  IconCheck,
   IconCode,
-  IconEye,
+  IconDotsVertical,
+  IconDownload,
   IconFile,
   IconFileText,
   IconLink,
+  IconListCheck,
+  IconMessageCircle,
   IconPhoto,
   IconSearch,
   IconTrash,
@@ -13,6 +18,7 @@ import {
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
 import { filesToDraftAttachments } from '../chat/attachments';
+import { AndroidModal, PillButton, SettingsToast } from '../settings/SettingsPrimitives';
 
 interface LibraryFileItem {
   id: string;
@@ -33,9 +39,10 @@ interface LibraryFileItem {
 interface LibraryViewProps {
   client: DesktopCoreClient | null;
   connected: boolean;
+  onOpenChat?: (chatId: string) => void;
 }
 
-type FilterGroup = 'all' | 'image' | 'text' | 'doc' | 'other';
+type FilterGroup = 'all' | 'image' | 'docs' | 'sites' | 'made';
 
 function formatBytes(size: number): string {
   if (size < 1024) return `${size} Б`;
@@ -43,23 +50,30 @@ function formatBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
-function FileTypeIcon({ kind }: { kind: LibraryFileItem['kind'] }) {
-  if (kind === 'image') return <IconPhoto size={18} />;
-  if (kind === 'code') return <IconCode size={18} />;
-  if (kind === 'text') return <IconFileText size={18} />;
-  if (kind === 'site') return <IconLink size={18} />;
-  return <IconFile size={18} />;
+function FileTypeBadge({ kind }: { kind: LibraryFileItem['kind'] }) {
+  if (kind === 'image' || kind === 'video') return <IconPhoto size={24} stroke={1.6} />;
+  if (kind === 'code') return <IconCode size={24} stroke={1.6} />;
+  if (kind === 'text' || kind === 'pdf' || kind === 'word' || kind === 'sheet' || kind === 'slides') {
+    return <IconFileText size={24} stroke={1.6} />;
+  }
+  if (kind === 'site') return <IconLink size={24} stroke={1.6} />;
+  return <IconFile size={24} stroke={1.6} />;
 }
 
-export function LibraryView({ client, connected }: LibraryViewProps) {
+export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps) {
   const [files, setFiles] = useState<LibraryFileItem[]>([]);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterGroup>('all');
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
+  const [usesItem, setUsesItem] = useState<LibraryFileItem | null>(null);
   const [preview, setPreview] = useState<{
-    name: string;
+    item: LibraryFileItem;
     kind: 'image' | 'text' | 'binary';
     dataUrl?: string;
     text?: string;
@@ -67,32 +81,70 @@ export function LibraryView({ client, connected }: LibraryViewProps) {
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const requestedThumbsRef = useRef<Set<string>>(new Set());
 
   const loadFiles = useCallback(async () => {
     if (!client || !connected) return;
     setLoading(true);
-    setErr(null);
     try {
       const res = await client.call<{ files: LibraryFileItem[] }>('library.list', {
         search: search.trim() || undefined,
       });
       setFiles(res.files ?? []);
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось загрузить библиотеку');
+      setToast({ msg: error?.message || 'Не удалось загрузить библиотеку', kind: 'error' });
     } finally {
       setLoading(false);
     }
   }, [client, connected, search]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => void loadFiles(), 120);
+    const t = window.setTimeout(() => void loadFiles(), 140);
     return () => window.clearTimeout(t);
   }, [loadFiles]);
+
+  useEffect(() => {
+    if (!client || !connected) return;
+    return client.addGlobalListener((ev) => {
+      if (
+        ev?.e === 'library.updated' ||
+        ev?.e === 'chat.list.updated' ||
+        ev?.e === 'notebook.list.updated'
+      ) {
+        void loadFiles();
+      }
+    });
+  }, [client, connected, loadFiles]);
+
+  useEffect(() => {
+    if (!menuId) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement | null)?.closest('.devx-pop-menu')) setMenuId(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [menuId]);
+
+  useEffect(() => {
+    if (!client || !connected) return;
+    for (const f of files.slice(0, 30)) {
+      if (f.kind === 'image' && f.blobHash && !thumbs[f.blobHash] && !requestedThumbsRef.current.has(f.blobHash)) {
+        requestedThumbsRef.current.add(f.blobHash);
+        void client
+          .call<{ dataUrl: string }>('blob.get', { hash: f.blobHash, mime: f.mime })
+          .then((res) => {
+            if (res?.dataUrl) {
+              setThumbs((prev) => ({ ...prev, [f.blobHash!]: res.dataUrl }));
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }, [files, client, connected, thumbs]);
 
   const uploadFiles = async (fileList: FileList) => {
     if (!client || !connected) return;
     setUploading(true);
-    setErr(null);
     try {
       const drafts = await filesToDraftAttachments(fileList);
       for (const f of drafts) {
@@ -103,8 +155,9 @@ export function LibraryView({ client, connected }: LibraryViewProps) {
         });
       }
       await loadFiles();
+      setToast({ msg: `Загружено файлов: ${drafts.length}`, kind: 'info' });
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось загрузить файл');
+      setToast({ msg: error?.message || 'Не удалось загрузить файл', kind: 'error' });
     } finally {
       setUploading(false);
     }
@@ -112,6 +165,10 @@ export function LibraryView({ client, connected }: LibraryViewProps) {
 
   const openPreview = async (item: LibraryFileItem) => {
     if (!client) return;
+    if (item.url && item.kind === 'site') {
+      window.open(item.url, '_blank', 'noreferrer');
+      return;
+    }
     try {
       const res = await client.call<{
         kind: 'image' | 'text' | 'binary';
@@ -124,59 +181,153 @@ export function LibraryView({ client, connected }: LibraryViewProps) {
         mime: item.mime,
       });
       setPreview({
-        name: item.name,
+        item,
         kind: res.kind,
         dataUrl: res.dataUrl,
         text: res.text,
         size: res.size,
       });
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось открыть файл');
+      setToast({ msg: error?.message || 'Не удалось открыть файл', kind: 'error' });
     }
   };
 
-  const removeFile = async (id: string) => {
+  const downloadFile = async (item: LibraryFileItem) => {
     if (!client) return;
     try {
-      await client.call('library.delete', { id });
+      if (item.blobHash) {
+        const res = await client.call<{ dataUrl: string }>('blob.get', {
+          hash: item.blobHash,
+          mime: item.mime,
+        });
+        const a = document.createElement('a');
+        a.href = res.dataUrl;
+        a.download = item.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setToast({ msg: 'Сохранено.', kind: 'info' });
+      }
+    } catch {
+      setToast({ msg: 'Не удалось скачать файл', kind: 'error' });
+    }
+  };
+
+  const removeFile = async (item: LibraryFileItem) => {
+    if (!client) return;
+    try {
+      const res = await client.call<{ deleted?: boolean }>('library.delete', {
+        id: item.id,
+        blobHash: item.blobHash || undefined,
+        everywhere: true,
+      });
+      if (res?.deleted === false) {
+        setToast({ msg: 'Файл не найден для удаления.', kind: 'error' });
+        return;
+      }
+      if (preview?.item.id === item.id) setPreview(null);
+      if (usesItem?.id === item.id) setUsesItem(null);
       await loadFiles();
+      setToast({ msg: 'Файл удалён.', kind: 'info' });
     } catch (error: any) {
-      setErr(error?.message || 'Не удалось удалить файл');
+      setToast({ msg: error?.message || 'Не удалось удалить файл', kind: 'error' });
+    }
+  };
+
+  const deleteSelected = async () => {
+    if (!client || selectedIds.size === 0) return;
+    const targets = files.filter((f) => selectedIds.has(f.id));
+    let deletedCount = 0;
+    let firstError: string | null = null;
+    for (const item of targets) {
+      try {
+        const res = await client.call<{ deleted?: boolean }>('library.delete', {
+          id: item.id,
+          blobHash: item.blobHash || undefined,
+          everywhere: true,
+        });
+        if (res?.deleted !== false) deletedCount++;
+      } catch (err: any) {
+        if (!firstError) firstError = err?.message || 'Не удалось удалить файл';
+      }
+    }
+    setSelectedIds(new Set());
+    setSelectMode(false);
+    await loadFiles();
+    if (firstError && deletedCount === 0) {
+      setToast({ msg: firstError, kind: 'error' });
+    } else if (deletedCount === 0) {
+      setToast({ msg: 'Не удалось удалить выбранные файлы.', kind: 'error' });
+    } else if (deletedCount < targets.length) {
+      setToast({ msg: `Удалено файлов: ${deletedCount} из ${targets.length}`, kind: 'info' });
+    } else {
+      setToast({ msg: `Удалено файлов: ${deletedCount}`, kind: 'info' });
     }
   };
 
   const visibleFiles = files.filter((f) => {
     if (filter === 'all') return true;
-    if (filter === 'image') return f.kind === 'image';
-    if (filter === 'text') return f.kind === 'text' || f.kind === 'code';
-    if (filter === 'doc') return f.kind === 'pdf' || f.kind === 'word' || f.kind === 'sheet' || f.kind === 'slides';
-    return f.kind === 'other' || f.kind === 'video' || f.kind === 'site';
+    if (filter === 'image') return f.kind === 'image' || f.kind === 'video';
+    if (filter === 'docs') {
+      return (
+        f.kind === 'pdf' ||
+        f.kind === 'word' ||
+        f.kind === 'sheet' ||
+        f.kind === 'slides' ||
+        f.kind === 'text' ||
+        f.kind === 'code'
+      );
+    }
+    if (filter === 'sites') return f.kind === 'site';
+    return f.origin === 'made';
   });
 
-  const originLabel = (origin: LibraryFileItem['origin']) => {
-    if (origin === 'sent') return 'Чат';
-    if (origin === 'source') return 'Источник';
-    return 'Библиотека';
-  };
+  const filters: Array<{ id: FilterGroup; label: string }> = [
+    { id: 'all', label: 'Все' },
+    { id: 'image', label: 'Изображения' },
+    { id: 'docs', label: 'Документы' },
+    { id: 'sites', label: 'Сайты' },
+    { id: 'made', label: 'Созданные' },
+  ];
 
   return (
-    <section className="devx-projects-stage">
-      <div className="devx-projects-header">
+    <div
+      className="devx-lib-screen"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        if (e.dataTransfer.files?.length) {
+          e.preventDefault();
+          void uploadFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      <header className="devx-lib-header">
         <div>
-          <h1 className="devx-projects-title">Библиотека файлов</h1>
-          <p className="devx-projects-sub">
-            Все файлы, загруженные в библиотеку, вложения из чатов и источники блокнотов.
-          </p>
+          <h1 className="devx-settings-page-title">Библиотека</h1>
+          <div className="devx-session-meta">
+            Все файлы из чатов, источников и созданные ассистентом ({visibleFiles.length})
+          </div>
         </div>
-        <button
-          type="button"
-          className="devx-btn-primary"
-          disabled={!connected || uploading}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          <IconUpload size={15} />
-          <span>{uploading ? 'Загрузка…' : 'Загрузить файл'}</span>
-        </button>
+        <div className="devx-lib-head-actions">
+          <PillButton
+            variant="ghost"
+            onClick={() => {
+              setSelectMode((s) => !s);
+              setSelectedIds(new Set());
+            }}
+          >
+            <IconListCheck size={16} stroke={1.9} />
+            <span>{selectMode ? 'Готово' : 'Выбрать'}</span>
+          </PillButton>
+          <PillButton
+            variant="primary"
+            disabled={!connected || uploading}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <IconUpload size={16} stroke={1.9} />
+            <span>{uploading ? 'Загрузка…' : 'Загрузить'}</span>
+          </PillButton>
+        </div>
         <input
           ref={fileInputRef}
           type="file"
@@ -187,116 +338,276 @@ export function LibraryView({ client, connected }: LibraryViewProps) {
             e.target.value = '';
           }}
         />
-      </div>
+      </header>
 
-      <div className="devx-lib-toolbar">
-        <div className="devx-sidebar-search devx-lib-search">
-          <IconSearch size={14} color="var(--devx-text-secondary)" />
+      <div className="devx-lib-controls">
+        <div className="devx-lib-search">
+          <IconSearch size={16} stroke={1.8} color="var(--devx-text-secondary)" />
           <input
             type="text"
-            placeholder="Поиск по имени файла…"
+            placeholder="Поиск по названию или описанию…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          {search && (
+            <button type="button" className="devx-icon-btn" onClick={() => setSearch('')}>
+              <IconX size={14} />
+            </button>
+          )}
         </div>
 
-        <div className="devx-nb-actions-row">
-          {(
-            [
-              ['all', 'Все'],
-              ['image', 'Изображения'],
-              ['text', 'Текст и код'],
-              ['doc', 'Документы'],
-              ['other', 'Другое'],
-            ] as Array<[FilterGroup, string]>
-          ).map(([id, label]) => (
+        <div className="devx-lib-chips">
+          {filters.map((c) => (
             <button
-              key={id}
+              key={c.id}
               type="button"
-              className={`devx-chip-toggle ${filter === id ? 'active' : ''}`}
-              onClick={() => setFilter(id)}
+              className={`devx-lib-chip ${filter === c.id ? 'active' : ''}`}
+              onClick={() => setFilter(c.id)}
             >
-              {label}
+              {c.label}
             </button>
           ))}
         </div>
       </div>
 
-      {err && <div className="devx-inline-error">{err}</div>}
-
-      {loading && files.length === 0 ? (
-        <div className="devx-projects-empty">Загрузка библиотеки…</div>
-      ) : visibleFiles.length === 0 ? (
-        <div className="devx-projects-empty">
-          Файлов пока нет. Загрузите файл или прикрепите вложение в чате — оно автоматически появится здесь.
-        </div>
-      ) : (
-        <div className="devx-nb-sources-list">
-          {visibleFiles.map((item) => (
-            <div key={`${item.id}-${item.blobHash ?? ''}`} className="devx-nb-source-row">
-              <div className="devx-lib-file-lead">
-                <span className="devx-lib-file-icon">
-                  <FileTypeIcon kind={item.kind} />
-                </span>
-                <div className="devx-nb-source-info">
-                  <div className="devx-nb-source-title">{item.name}</div>
-                  <div className="devx-nb-source-meta">
-                    {formatBytes(item.size)} · {item.kind}
-                    {item.uses.length > 0 ? ` · Чаты: ${item.uses.length}` : ''}
-                    {item.spaceIds.length > 0 ? ` · Пространства: ${item.spaceIds.length}` : ''}
-                  </div>
-                </div>
-              </div>
-
-              <div className="devx-nb-source-actions">
-                <span className="devx-badge">{originLabel(item.origin)}</span>
-                <button
-                  type="button"
-                  className="devx-icon-btn"
-                  onClick={() => void openPreview(item)}
-                  title="Просмотреть"
+      <div className="devx-lib-scroll">
+        {loading && visibleFiles.length === 0 ? (
+          <div className="devx-empty-note">Загрузка…</div>
+        ) : visibleFiles.length === 0 ? (
+          <div className="devx-empty-note">
+            Файлов пока нет. Нажмите «Загрузить» или перетащите файл сюда.
+          </div>
+        ) : (
+          <div className="devx-lib-grid">
+            {visibleFiles.map((item) => {
+              const checked = selectedIds.has(item.id);
+              const thumbUrl = item.blobHash ? thumbs[item.blobHash] : undefined;
+              return (
+                <div
+                  key={item.id}
+                  className={`devx-lib-card${checked ? ' selected' : ''}`}
+                  onClick={() => {
+                    if (selectMode) {
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(item.id)) next.delete(item.id);
+                        else next.add(item.id);
+                        return next;
+                      });
+                    } else {
+                      void openPreview(item);
+                    }
+                  }}
                 >
-                  <IconEye size={16} />
-                </button>
-                {item.origin === 'made' && (
-                  <button
-                    type="button"
-                    className="devx-icon-btn devx-danger-text"
-                    onClick={() => void removeFile(item.id)}
-                    title="Удалить из библиотеки"
-                  >
-                    <IconTrash size={16} />
-                  </button>
-                )}
-              </div>
+                  <div className="devx-lib-card-thumb">
+                    {thumbUrl ? (
+                      <img src={thumbUrl} alt={item.name} />
+                    ) : (
+                      <FileTypeBadge kind={item.kind} />
+                    )}
+
+                    {item.origin === 'made' && (
+                      <span className="devx-lib-card-badge left" title="Создано ассистентом">
+                        <IconBrain size={13} />
+                      </span>
+                    )}
+                    {item.uses.length > 0 && (
+                      <span className="devx-lib-card-badge right">
+                        {item.uses.length}
+                      </span>
+                    )}
+                    {selectMode && (
+                      <span className={`devx-select-dot devx-lib-card-check${checked ? ' checked' : ''}`}>
+                        {checked && <IconCheck size={12} stroke={2.4} />}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="devx-lib-card-body">
+                    <div className="devx-lib-card-title">{item.name}</div>
+                    <div className="devx-session-meta">
+                      {item.summary
+                        ? item.summary.slice(0, 70)
+                        : `${new Date(item.updatedAt).toLocaleDateString('ru-RU')} · ${formatBytes(item.size)}`}
+                    </div>
+                  </div>
+
+                  {!selectMode && (
+                    <div
+                      className="devx-pop-menu devx-lib-card-menu"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="devx-icon-btn"
+                        onClick={() => setMenuId((cur) => (cur === item.id ? null : item.id))}
+                        aria-label="Действия"
+                      >
+                        <IconDotsVertical size={16} />
+                      </button>
+
+                      {menuId === item.id && (
+                        <div className="devx-pop-menu-list" style={{ right: 0 }}>
+                          <button
+                            type="button"
+                            className="devx-pop-menu-item"
+                            onClick={() => {
+                              setMenuId(null);
+                              void openPreview(item);
+                            }}
+                          >
+                            <IconFileText size={16} />
+                            <span>Открыть</span>
+                          </button>
+                          {item.blobHash && (
+                            <button
+                              type="button"
+                              className="devx-pop-menu-item"
+                              onClick={() => {
+                                setMenuId(null);
+                                void downloadFile(item);
+                              }}
+                            >
+                              <IconDownload size={16} />
+                              <span>Скачать</span>
+                            </button>
+                          )}
+                          {item.uses.length > 0 && onOpenChat && (
+                            <button
+                              type="button"
+                              className="devx-pop-menu-item"
+                              onClick={() => {
+                                setMenuId(null);
+                                if (item.uses.length === 1) {
+                                  onOpenChat(item.uses[0].chatId);
+                                } else {
+                                  setUsesItem(item);
+                                }
+                              }}
+                            >
+                              <IconMessageCircle size={16} />
+                              <span>{item.uses.length === 1 ? 'Открыть чат' : 'Где использован'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="devx-pop-menu-item"
+                            style={{ color: 'var(--devx-danger)' }}
+                            onClick={() => {
+                              setMenuId(null);
+                              void removeFile(item);
+                            }}
+                          >
+                            <IconTrash size={16} />
+                            <span>Удалить</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {selectMode && (
+        <div className="devx-lib-sel-bar">
+          <PillButton
+            variant="outline"
+            onClick={() => {
+              if (selectedIds.size === visibleFiles.length) setSelectedIds(new Set());
+              else setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
+            }}
+          >
+            {selectedIds.size === visibleFiles.length ? 'Снять все' : 'Выбрать все'}
+          </PillButton>
+          <span className="devx-session-meta">Выбрано: {selectedIds.size}</span>
+          <PillButton
+            variant="danger"
+            disabled={selectedIds.size === 0}
+            onClick={() => void deleteSelected()}
+          >
+            Удалить
+          </PillButton>
+        </div>
+      )}
+
+      <AndroidModal
+        open={Boolean(preview)}
+        title={preview?.item.name ?? ''}
+        onClose={() => setPreview(null)}
+        width={680}
+      >
+        {preview?.kind === 'image' && preview.dataUrl && (
+          <div className="devx-lib-preview-img-wrap">
+            <img src={preview.dataUrl} alt={preview.item.name} className="devx-lib-preview-img" />
+          </div>
+        )}
+        {preview?.kind === 'text' && (
+          <pre className="devx-source-pre">{preview.text || '(Пустой файл)'}</pre>
+        )}
+        {preview?.kind === 'binary' && (
+          <div className="devx-hint-caption" style={{ padding: 0 }}>
+            Предпросмотр недоступен ({formatBytes(preview.size)}). Нажмите «Скачать», чтобы сохранить файл.
+          </div>
+        )}
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+          {preview && (
+            <PillButton
+              variant="danger"
+              onClick={() => {
+                const target = preview.item;
+                void removeFile(target);
+              }}
+            >
+              <IconTrash size={16} />
+              <span>Удалить</span>
+            </PillButton>
+          )}
+          {preview?.item.blobHash && (
+            <PillButton variant="primary" onClick={() => void downloadFile(preview.item)}>
+              <IconDownload size={16} />
+              <span>Скачать</span>
+            </PillButton>
+          )}
+        </div>
+      </AndroidModal>
+
+      <AndroidModal
+        open={Boolean(usesItem)}
+        title="Где использован"
+        onClose={() => setUsesItem(null)}
+        width={420}
+      >
+        <div className="devx-android-group">
+          {(usesItem?.uses ?? []).map((u, idx) => (
+            <div key={`${u.chatId}-${u.messageId}`}>
+              {idx > 0 && <div className="devx-android-divider" />}
+              <button
+                type="button"
+                className="devx-android-row"
+                onClick={() => {
+                  setUsesItem(null);
+                  onOpenChat?.(u.chatId);
+                }}
+              >
+                <span className="devx-android-row-title">{u.chatTitle || 'Чат'}</span>
+                <span className="devx-session-meta">
+                  {new Date(u.at).toLocaleDateString('ru-RU')}
+                </span>
+              </button>
             </div>
           ))}
         </div>
-      )}
+      </AndroidModal>
 
-      {preview && (
-        <div className="devx-modal-backdrop" onClick={() => setPreview(null)}>
-          <div className="devx-modal devx-source-viewer" onClick={(e) => e.stopPropagation()}>
-            <div className="devx-modal-head">
-              <strong>{preview.name}</strong>
-              <button type="button" className="devx-icon-btn" onClick={() => setPreview(null)}>
-                <IconX size={18} />
-              </button>
-            </div>
-            {preview.kind === 'image' && preview.dataUrl ? (
-              <div className="devx-lib-preview-img-wrap">
-                <img src={preview.dataUrl} alt={preview.name} className="devx-lib-preview-img" />
-              </div>
-            ) : preview.kind === 'text' ? (
-              <pre className="devx-source-viewer-body">{preview.text || '(пустой файл)'}</pre>
-            ) : (
-              <div className="devx-projects-empty">
-                Бинарный файл ({formatBytes(preview.size)}). Предпросмотр недоступен.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-    </section>
+      <SettingsToast
+        message={toast?.msg ?? null}
+        kind={toast?.kind ?? 'info'}
+        onClear={() => setToast(null)}
+      />
+    </div>
   );
 }

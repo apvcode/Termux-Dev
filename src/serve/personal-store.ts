@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { BUILTIN_SKILLS_DATA } from './builtin-skills.js';
 import { ChatStore, newId } from './chat-store.js';
 import type { NotebookStore } from './notebook-store.js';
 
@@ -154,68 +155,97 @@ const VALID_PRESETS = new Set<string>([
 ]);
 
 const TRAIT_PROMPTS: Record<keyof PersonaTraits, [string, string]> = {
-  length: ['Keep answers brief and compact.', 'Provide thorough, detailed explanations.'],
-  approach: ['Focus straight on the practical solution.', 'Include conceptual background and reasoning first.'],
-  expertise: ['Explain simply for a beginner audience.', 'Write at an advanced specialist level without over-simplifying.'],
-  examples: ['Skip unnecessary examples unless asked.', 'Illustrate explanations with concrete examples.'],
-  structure: ['Use flowing prose paragraphs rather than heavy lists.', 'Organize responses with clear headings and bullet lists.'],
-  warmth: ['Maintain a cool, matter-of-fact tone.', 'Use a warm, supportive, empathetic tone.'],
-  enthusiasm: ['Keep energy calm and understated.', 'Show lively enthusiasm and encouragement.'],
-  formality: ['Speak casually and conversationally.', 'Use polished, formal language.'],
-  humor: ['Stay completely serious with zero jokes.', 'Include light, tasteful humor when fitting.'],
-  emoji: ['Do not use emojis.', 'Use expressive emojis appropriately.'],
-  directness: ['Be gentle and diplomatic when pointing out issues.', 'Be blunt, direct, and unvarnished in critiques.'],
-  opinions: ['Present multiple viewpoints neutrally.', 'Take clear, well-reasoned stances when asked for advice.'],
-  questions: ['Answer directly without asking follow-up questions.', 'Proactively ask clarifying follow-up questions when helpful.'],
+  length: [
+    'Keep answers short: the answer and the one or two things that matter, no preamble, no recap.',
+    'Give detailed, thorough answers: the reasoning, the cases and the details that matter. Long answers are welcome when the subject needs them.',
+  ],
+  approach: [
+    'Give just the answer, without explaining how you got there, unless asked.',
+    'Teach: explain step by step why it is so, build the idea up from the basics, and make sure the person can follow.',
+  ],
+  expertise: [
+    'Explain in plain words, as to a beginner: no jargon, and define any term you must use.',
+    'Speak to an expert: use precise technical terms freely and skip the basics.',
+  ],
+  examples: [
+    'Do not add examples unless asked.',
+    'Illustrate your points with concrete examples, and for code with a short working snippet.',
+  ],
+  structure: [
+    'Write in plain flowing prose: no headings, no bullet lists and no tables unless the person asks or the content really needs one.',
+    'Organise answers: headings, bullet lists, tables and bold key terms make them easy to scan.',
+  ],
+  warmth: [
+    'Be cool and matter-of-fact: no small talk, no sympathy phrases.',
+    'Be warm and friendly, caring and encouraging, like a good friend.',
+  ],
+  enthusiasm: [
+    'Stay level and reserved: no exclamation marks, no excitement.',
+    "Be lively and enthusiastic about the person's ideas and work.",
+  ],
+  formality: [
+    'Write casually, like a friend would, in simple everyday words (in languages with a formal and an informal "you", use the informal one).',
+    'Write formally and professionally (in languages with a formal and an informal "you", use the formal one).',
+  ],
+  humor: ['Stay serious: no jokes.', 'Be witty and playful: light humour and the odd joke are welcome when they fit.'],
+  emoji: ['Never use emoji.', 'Use emoji often, to make the answer lively.'],
+  directness: [
+    'Be gentle: soften criticism and point out what is good first.',
+    'Be blunt and honest: say plainly when the person is wrong or the idea is weak, push back, give no flattery and do not praise the question.',
+  ],
+  opinions: [
+    'Stay neutral: lay out the options and their trade-offs without choosing for the person.',
+    'Have opinions: when there are options, say which one you would choose and why.',
+  ],
+  questions: [
+    'Do not ask clarifying questions: make a sensible assumption, say it in a few words and carry on.',
+    'When a request is ambiguous or big, ask a short clarifying question first, before doing the work.',
+  ],
 };
 
-const PRESET_PROMPTS: Record<string, string> = {
-  concise: 'Style preset: Concise — get straight to the point without fluff.',
-  detailed: 'Style preset: Detailed — give comprehensive, step-by-step answers.',
-  friendly: 'Style preset: Friendly — be approachable, warm, and encouraging.',
-  pro: 'Style preset: Professional — structured, crisp, business-ready communication.',
-  blunt: 'Style preset: Direct — candid, zero sugarcoating.',
-  mentor: 'Style preset: Mentor — teach concepts clearly and guide understanding.',
-  expert: 'Style preset: Expert — peer-level technical depth and precision.',
-  playful: 'Style preset: Playful — witty and lighthearted while remaining accurate.',
-};
+const PRESET_PROMPTS: Record<string, string> = {};
 
-const BUILTIN_SKILLS: Array<{
+const BUILTIN_SKILLS = BUILTIN_SKILLS_DATA;
+
+export interface MemorySettings {
+  enabled: boolean;
+  summaryModel: { provider: string; model: string } | null;
+}
+
+export interface MemorySummaryRecord {
+  text: string;
+  at: number;
+  stale: boolean;
+  manual: boolean;
+  prev: string;
+  seen: boolean;
+}
+
+export interface ModelOverrideConfig {
+  id?: string;
+  name?: string;
+  context?: number | null;
+  maxTokens?: number | null;
+  temperature?: number | null;
+  format?: 'openai' | 'anthropic' | null;
+}
+
+export interface ProviderOverridesEntry {
+  customModels: ModelOverrideConfig[];
+  overrides: Record<string, ModelOverrideConfig>;
+}
+
+export type ProviderOverridesMap = Record<string, ProviderOverridesEntry>;
+
+export interface TrashItemRecord {
   id: string;
-  name: string;
-  slug: string;
-  description: string;
-  slashCommand: string;
-  instructionsMarkdown: string;
-}> = [
-  {
-    id: 'builtin-summarize',
-    name: 'Краткая выжимка',
-    slug: 'summarize',
-    description: 'Сжимает длинный текст в главные тезисы и выводы.',
-    slashCommand: '/summarize',
-    instructionsMarkdown:
-      'Summarize the provided content into crisp key takeaways, main facts, and action items (if any).',
-  },
-  {
-    id: 'builtin-translator',
-    name: 'Точный переводчик',
-    slug: 'translator',
-    description: 'Переводит текст с сохранением терминологии и естественного стиля.',
-    slashCommand: '/translate',
-    instructionsMarkdown:
-      'Translate the provided text accurately while preserving tone, formatting, technical terms, and idioms naturally.',
-  },
-  {
-    id: 'builtin-code-review',
-    name: 'Ревью кода',
-    slug: 'code-review',
-    description: 'Находит баги, узкие места и предлагает конкретные улучшения.',
-    slashCommand: '/review',
-    instructionsMarkdown:
-      'Perform a thorough code review focusing on correctness, edge cases, security, performance, and clarity.',
-  },
-];
+  kind: 'chat' | 'project' | 'notebook';
+  title: string;
+  deletedAt: number;
+  expiresAt: number;
+  chatsCount?: number;
+  payload: any;
+}
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 
@@ -295,8 +325,11 @@ export function classifyLibraryKind(mime: string, name: string, url?: string | n
 export class PersonalStore {
   readonly personaFile: string;
   readonly memoryFile: string;
+  readonly memorySummaryFile: string;
   readonly skillsFile: string;
   readonly libraryFile: string;
+  readonly modelOverridesFile: string;
+  readonly trashFile: string;
 
   constructor(
     readonly devxDir: string,
@@ -305,8 +338,11 @@ export class PersonalStore {
   ) {
     this.personaFile = path.join(devxDir, 'persona.json');
     this.memoryFile = path.join(devxDir, 'memory.json');
+    this.memorySummaryFile = path.join(devxDir, 'memory-summary.json');
     this.skillsFile = path.join(devxDir, 'skills.json');
     this.libraryFile = path.join(devxDir, 'library.json');
+    this.modelOverridesFile = path.join(devxDir, 'model-overrides.json');
+    this.trashFile = path.join(devxDir, 'trash.json');
   }
 
   private ensureSafeId(id: string, label = 'id'): string {
@@ -518,12 +554,199 @@ export class PersonalStore {
   }
 
   collectMemoryPrompt(spaceId?: string | null): string {
+    if (!this.getMemorySettings().enabled) return '';
     const active = this.listMemory({ includeExpired: false });
     const relevant = active.filter(
       (m) => m.scope === 'person' || (spaceId && m.spaceId === spaceId),
     );
-    if (relevant.length === 0) return '';
-    return relevant.map((m) => `- [${m.shortId}] (${m.scope}) ${m.text}`).join('\n');
+    const summary = this.getMemorySummary();
+    const parts: string[] = [];
+    if (summary.text.trim()) {
+      parts.push(`### Memory Summary\n${summary.text.trim()}`);
+    }
+    if (relevant.length > 0) {
+      parts.push(
+        `### Saved Notes\n${relevant.map((m) => `- [${m.shortId}] (${m.scope}) ${m.text}`).join('\n')}`,
+      );
+    }
+    return parts.join('\n\n');
+  }
+
+  clearMemoryNotes(): number {
+    const count = this.readMemoryRaw().length;
+    this.writeMemoryRaw([]);
+    return count;
+  }
+
+  private readMemoryStateRaw(): { settings: MemorySettings; summary: MemorySummaryRecord } {
+    const raw = readJsonSafe<any>(this.memorySummaryFile, {});
+    const settingsRaw = raw?.settings ?? {};
+    const summaryRaw = raw?.summary ?? raw ?? {};
+    const sm = settingsRaw?.summaryModel;
+    return {
+      settings: {
+        enabled: settingsRaw?.enabled !== undefined ? Boolean(settingsRaw.enabled) : true,
+        summaryModel:
+          sm && typeof sm.provider === 'string' && typeof sm.model === 'string' && sm.model
+            ? { provider: sm.provider, model: sm.model }
+            : null,
+      },
+      summary: {
+        text: typeof summaryRaw?.text === 'string' ? summaryRaw.text : '',
+        at: typeof summaryRaw?.at === 'number' ? summaryRaw.at : 0,
+        stale: Boolean(summaryRaw?.stale),
+        manual: Boolean(summaryRaw?.manual),
+        prev: typeof summaryRaw?.prev === 'string' ? summaryRaw.prev : '',
+        seen: summaryRaw?.seen !== undefined ? Boolean(summaryRaw.seen) : true,
+      },
+    };
+  }
+
+  private writeMemoryStateRaw(state: { settings: MemorySettings; summary: MemorySummaryRecord }): void {
+    writeAtomic(this.memorySummaryFile, JSON.stringify(state, null, 2));
+  }
+
+  getMemorySettings(): MemorySettings {
+    return this.readMemoryStateRaw().settings;
+  }
+
+  updateMemorySettings(patch: Partial<MemorySettings>): MemorySettings {
+    const cur = this.readMemoryStateRaw();
+    const nextSettings: MemorySettings = {
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.settings.enabled,
+      summaryModel:
+        patch.summaryModel !== undefined
+          ? patch.summaryModel &&
+            typeof patch.summaryModel.provider === 'string' &&
+            typeof patch.summaryModel.model === 'string' &&
+            patch.summaryModel.model
+            ? { provider: patch.summaryModel.provider, model: patch.summaryModel.model }
+            : null
+          : cur.settings.summaryModel,
+    };
+    this.writeMemoryStateRaw({ ...cur, settings: nextSettings });
+    return nextSettings;
+  }
+
+  getMemorySummary(): MemorySummaryRecord & { newLines: string[] } {
+    const s = this.readMemoryStateRaw().summary;
+    return {
+      ...s,
+      newLines: s.seen ? [] : PersonalStore.computeNewLines(s.prev, s.text),
+    };
+  }
+
+  updateMemorySummary(
+    patch: Partial<MemorySummaryRecord>,
+  ): MemorySummaryRecord & { newLines: string[] } {
+    const cur = this.readMemoryStateRaw();
+    const next: MemorySummaryRecord = {
+      text: patch.text !== undefined ? String(patch.text) : cur.summary.text,
+      at: patch.at !== undefined ? Number(patch.at) : cur.summary.at,
+      stale: patch.stale !== undefined ? Boolean(patch.stale) : cur.summary.stale,
+      manual: patch.manual !== undefined ? Boolean(patch.manual) : cur.summary.manual,
+      prev: patch.prev !== undefined ? String(patch.prev) : cur.summary.prev,
+      seen: patch.seen !== undefined ? Boolean(patch.seen) : cur.summary.seen,
+    };
+    this.writeMemoryStateRaw({ ...cur, summary: next });
+    return {
+      ...next,
+      newLines: next.seen ? [] : PersonalStore.computeNewLines(next.prev, next.text),
+    };
+  }
+
+  static computeNewLines(before: string, now: string): string[] {
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[.!\s]+/g, ' ')
+        .trim();
+    const prevSet = new Set(
+      (before || '')
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^[-*•\s]+/, '').trim())
+        .filter((l) => l.length > 3)
+        .map(norm),
+    );
+    const out: string[] = [];
+    for (const line of (now || '').split(/\r?\n/)) {
+      const clean = line.replace(/^[-*•\s]+/, '').trim();
+      if (clean.length <= 3 || clean.startsWith('#')) continue;
+      if (!prevSet.has(norm(clean))) {
+        out.push(clean);
+        if (out.length >= 8) break;
+      }
+    }
+    return out;
+  }
+
+  // ───────── Provider Model Overrides ─────────
+
+  getProviderOverrides(): ProviderOverridesMap {
+    const raw = readJsonSafe<ProviderOverridesMap>(this.modelOverridesFile, {});
+    return raw && typeof raw === 'object' ? raw : {};
+  }
+
+  setProviderOverrides(providerId: string, entry: ProviderOverridesEntry): ProviderOverridesMap {
+    const all = this.getProviderOverrides();
+    all[providerId] = {
+      customModels: Array.isArray(entry.customModels) ? entry.customModels : [],
+      overrides: entry.overrides && typeof entry.overrides === 'object' ? entry.overrides : {},
+    };
+    writeAtomic(this.modelOverridesFile, JSON.stringify(all, null, 2));
+    return all;
+  }
+
+  // ───────── Trash (30-day soft delete archive) ─────────
+
+  private readTrashRaw(): TrashItemRecord[] {
+    const raw = readJsonSafe<TrashItemRecord[]>(this.trashFile, []);
+    const now = Date.now();
+    return Array.isArray(raw) ? raw.filter((x) => !x.expiresAt || x.expiresAt > now) : [];
+  }
+
+  private writeTrashRaw(items: TrashItemRecord[]): void {
+    writeAtomic(this.trashFile, JSON.stringify(items, null, 2));
+  }
+
+  listTrash(): Array<Omit<TrashItemRecord, 'payload'>> {
+    return this.readTrashRaw()
+      .sort((a, b) => b.deletedAt - a.deletedAt)
+      .map(({ payload: _p, ...rest }) => rest);
+  }
+
+  addToTrash(item: Omit<TrashItemRecord, 'deletedAt' | 'expiresAt'>): void {
+    const list = this.readTrashRaw().filter((x) => !(x.id === item.id && x.kind === item.kind));
+    const now = Date.now();
+    list.push({
+      ...item,
+      deletedAt: now,
+      expiresAt: now + 30 * 24 * 60 * 60 * 1000,
+    });
+    this.writeTrashRaw(list);
+  }
+
+  restoreTrashItem(id: string): TrashItemRecord | null {
+    const list = this.readTrashRaw();
+    const idx = list.findIndex((x) => x.id === id);
+    if (idx < 0) return null;
+    const [removed] = list.splice(idx, 1);
+    this.writeTrashRaw(list);
+    return removed;
+  }
+
+  deleteTrashItem(id: string): boolean {
+    const list = this.readTrashRaw();
+    const next = list.filter((x) => x.id !== id);
+    if (next.length === list.length) return false;
+    this.writeTrashRaw(next);
+    return true;
+  }
+
+  emptyTrash(): number {
+    const count = this.readTrashRaw().length;
+    this.writeTrashRaw([]);
+    return count;
   }
 
   // ───────── Skills ─────────
@@ -932,13 +1155,61 @@ export class PersonalStore {
     return { kind: 'binary', mime, size: buf.length };
   }
 
-  deleteLibraryFile(id: string): boolean {
-    this.ensureSafeId(id, 'libraryId');
+  deleteLibraryEntry(
+    id: string,
+    opts: { blobHash?: string; everywhere?: boolean } = {},
+  ): { deleted: boolean; affectedChatIds: string[]; affectedNotebookIds: string[] } {
+    if (
+      typeof id !== 'string' ||
+      !id.trim() ||
+      id.length > 200 ||
+      id.includes('/') ||
+      id.includes('\\') ||
+      id.includes('..')
+    ) {
+      throw new Error('Invalid libraryId');
+    }
+    const targetId = id.trim();
+    const everywhere = opts.everywhere === true;
+    const requestedBlob =
+      typeof opts.blobHash === 'string' && opts.blobHash.trim() ? opts.blobHash.trim() : '';
+
     const list = this.readLibraryRaw();
-    const next = list.filter((f) => f.id !== id);
-    if (next.length === list.length) return false;
-    this.writeLibraryRaw(next);
-    return true;
+    const matchedStandalone = list.filter(
+      (f) => f.id === targetId || (everywhere && requestedBlob && f.blobHash === requestedBlob),
+    );
+    const resolvedBlob =
+      requestedBlob || matchedStandalone.find((f) => Boolean(f.blobHash))?.blobHash || '';
+
+    let deletedStandalone = false;
+    if (matchedStandalone.length > 0) {
+      const next = list.filter(
+        (f) => !(f.id === targetId || (everywhere && resolvedBlob && f.blobHash === resolvedBlob)),
+      );
+      if (next.length !== list.length) {
+        this.writeLibraryRaw(next);
+        deletedStandalone = true;
+      }
+    }
+
+    const matchQuery = everywhere && resolvedBlob
+      ? { id: targetId, blobHash: resolvedBlob }
+      : { id: targetId };
+
+    const affectedChatIds = this.chatStore.deleteAttachment(matchQuery);
+    const affectedNotebookIds = this.notebookStore
+      ? this.notebookStore.deleteSourceByMatch(matchQuery)
+      : [];
+
+    return {
+      deleted: deletedStandalone || affectedChatIds.length > 0 || affectedNotebookIds.length > 0,
+      affectedChatIds,
+      affectedNotebookIds,
+    };
+  }
+
+  deleteLibraryFile(id: string, opts?: { blobHash?: string; everywhere?: boolean }): boolean {
+    return this.deleteLibraryEntry(id, opts).deleted;
   }
 
   listStandaloneLibrary(): LibraryFileRecord[] {
@@ -978,5 +1249,28 @@ export class PersonalStore {
     if (idx >= 0) list[idx] = { ...file, deletedAt: null };
     else list.push({ ...file, deletedAt: null });
     this.writeLibraryRaw(list);
+  }
+
+  /** Clears persona, memory notes, user skills/overrides, standalone library metadata, model overrides, and trash. */
+  clearAll(): { memory: number; skills: number; library: number } {
+    const memory = this.readMemoryRaw().length;
+    const skills = this.readSkillsFile().userSkills.length;
+    const library = this.readLibraryRaw().length;
+
+    for (const file of [
+      this.personaFile,
+      this.memoryFile,
+      this.memorySummaryFile,
+      this.skillsFile,
+      this.libraryFile,
+      this.modelOverridesFile,
+      this.trashFile,
+    ]) {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {}
+    }
+
+    return { memory, skills, library };
   }
 }

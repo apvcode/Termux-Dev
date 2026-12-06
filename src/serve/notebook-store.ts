@@ -6,6 +6,20 @@ import { ChatStore, ModelRef, newId } from './chat-store.js';
 export type NotebookKind = 'study' | 'ideas';
 export type SrsRating = 'again' | 'hard' | 'good' | 'easy';
 
+export interface StudyLesson {
+  id: string;
+  title: string;
+  status: 'todo' | 'doing' | 'done';
+  note?: string;
+}
+
+export interface StudyExamRecord {
+  title: string;
+  correct: number;
+  total: number;
+  at: number;
+}
+
 export interface NotebookRecord {
   schemaVersion: 1;
   type: 'Notebook';
@@ -19,7 +33,12 @@ export interface NotebookRecord {
   look: { icon: string; color: string };
   useNotes: boolean;
   defaultModel: ModelRef | null;
+  reasoningEffort?: string | null;
   cheatsheet: string;
+  deadline?: string | null;
+  lessons?: StudyLesson[];
+  studyLog?: Record<string, number>;
+  lastExam?: StudyExamRecord | null;
   pinned: boolean;
   archived: boolean;
   createdAt: number;
@@ -324,7 +343,12 @@ export class NotebookStore {
       },
       useNotes: true,
       defaultModel: input.defaultModel ?? null,
+      reasoningEffort: null,
       cheatsheet: String(input.cheatsheet ?? ''),
+      deadline: null,
+      lessons: [],
+      studyLog: {},
+      lastExam: null,
       pinned: false,
       archived: false,
       createdAt: now,
@@ -347,8 +371,14 @@ export class NotebookStore {
         | 'instructions'
         | 'goal'
         | 'look'
+        | 'useNotes'
         | 'defaultModel'
+        | 'reasoningEffort'
         | 'cheatsheet'
+        | 'deadline'
+        | 'lessons'
+        | 'studyLog'
+        | 'lastExam'
         | 'pinned'
         | 'archived'
         | 'sortOrder'
@@ -375,8 +405,14 @@ export class NotebookStore {
             color: String(patch.look.color || prev.look.color),
           }
         : prev.look,
+      useNotes: patch.useNotes !== undefined ? Boolean(patch.useNotes) : prev.useNotes,
       defaultModel: patch.defaultModel !== undefined ? patch.defaultModel : prev.defaultModel,
+      reasoningEffort: patch.reasoningEffort !== undefined ? patch.reasoningEffort : prev.reasoningEffort,
       cheatsheet: patch.cheatsheet !== undefined ? String(patch.cheatsheet) : prev.cheatsheet,
+      deadline: patch.deadline !== undefined ? (patch.deadline ? String(patch.deadline) : null) : prev.deadline,
+      lessons: Array.isArray(patch.lessons) ? patch.lessons : prev.lessons,
+      studyLog: patch.studyLog && typeof patch.studyLog === 'object' ? patch.studyLog : prev.studyLog,
+      lastExam: patch.lastExam !== undefined ? patch.lastExam : prev.lastExam,
       pinned: patch.pinned !== undefined ? Boolean(patch.pinned) : prev.pinned,
       archived: patch.archived !== undefined ? Boolean(patch.archived) : prev.archived,
       sortOrder: typeof patch.sortOrder === 'number' ? patch.sortOrder : prev.sortOrder,
@@ -385,6 +421,204 @@ export class NotebookStore {
     list[idx] = next;
     this.writeNotebooksRaw(list);
     return next;
+  }
+
+  logStudyMinutes(id: string, minutes: number, dateKey?: string): NotebookRecord | null {
+    const nb = this.getNotebook(id);
+    if (!nb) return null;
+    const add = Math.max(1, Math.round(minutes));
+    const day = dateKey || new Date().toISOString().slice(0, 10);
+    const curLog = { ...(nb.studyLog ?? {}) };
+    curLog[day] = (curLog[day] ?? 0) + add;
+    return this.updateNotebook(id, { studyLog: curLog });
+  }
+
+  duplicateNotebook(id: string): NotebookRecord {
+    const full = this.getNotebookData(id);
+    if (!full) throw new Error('Notebook not found');
+    const copy = this.createNotebook({
+      kind: full.notebook.kind,
+      name: `${full.notebook.name} (копия)`.slice(0, 120),
+      description: full.notebook.description,
+      instructions: full.notebook.instructions,
+      goal: full.notebook.goal,
+      look: full.notebook.look,
+      defaultModel: full.notebook.defaultModel,
+      cheatsheet: full.notebook.cheatsheet,
+    });
+    if (full.notebook.lessons?.length || full.notebook.deadline) {
+      this.updateNotebook(copy.id, {
+        lessons: full.notebook.lessons?.map((l) => ({ ...l, id: newId() })),
+        deadline: full.notebook.deadline,
+        useNotes: full.notebook.useNotes,
+        reasoningEffort: full.notebook.reasoningEffort,
+      });
+    }
+    for (const src of full.sources) {
+      const { text } = this.readSourceText(full.notebook.id, src.id);
+      this.addSource(copy.id, {
+        kind: src.kind,
+        title: src.title,
+        text,
+        mime: src.mime,
+        url: src.url ?? undefined,
+        summary: src.summary,
+      });
+    }
+    if (full.cards.length > 0) {
+      this.createCardsBatch(
+        copy.id,
+        full.cards.map((c) => ({ front: c.front, back: c.back, topic: c.topic })),
+      );
+    }
+    if (full.conceptMap.concepts.length > 0) {
+      this.saveConceptMap(copy.id, full.conceptMap.concepts, full.conceptMap.links);
+    }
+    return this.getNotebook(copy.id)!;
+  }
+
+  exportNotebookMarkdown(id: string): { filename: string; content: string } {
+    const full = this.getNotebookData(id);
+    if (!full) throw new Error('Notebook not found');
+    const nb = full.notebook;
+    const lines: string[] = [`# ${nb.name}`, ''];
+    if (nb.goal) lines.push(`**Цель:** ${nb.goal}`, '');
+    if (nb.description) lines.push(nb.description, '');
+    if (nb.cheatsheet.trim()) lines.push('## Шпаргалка', '', nb.cheatsheet.trim(), '');
+    if (nb.lessons?.length) {
+      lines.push('## Уроки', '');
+      for (const l of nb.lessons) {
+        lines.push(`- [${l.status === 'done' ? 'x' : ' '}] ${l.title}${l.note ? ` — ${l.note}` : ''}`);
+      }
+      lines.push('');
+    }
+    if (full.sources.length) {
+      lines.push('## Источники', '');
+      for (const s of full.sources) {
+        const { text } = this.readSourceText(id, s.id);
+        lines.push(`### ${s.title}${s.url ? ` (${s.url})` : ''}`, '', text.trim(), '');
+      }
+    }
+    if (full.cards.length) {
+      lines.push('## Карточки', '');
+      for (const c of full.cards) {
+        lines.push(`- **${c.front}**${c.topic ? ` *(${c.topic})*` : ''} — ${c.back}`);
+      }
+      lines.push('');
+    }
+    const safe = nb.name.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'notebook';
+    return { filename: `${safe}.md`, content: lines.join('\n') };
+  }
+
+  exportNotebookPackage(id: string): { filename: string; content: string } {
+    const full = this.getNotebookData(id);
+    if (!full) throw new Error('Notebook not found');
+    const sources = full.sources.map((s) => ({
+      ...s,
+      text: this.readSourceText(id, s.id).text,
+    }));
+    const pkg = {
+      format: 'devxbook',
+      version: 1,
+      exportedAt: Date.now(),
+      notebook: full.notebook,
+      sources,
+      cards: full.cards,
+      conceptMap: full.conceptMap,
+    };
+    const safe = full.notebook.name.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'notebook';
+    return { filename: `${safe}.devxbook`, content: JSON.stringify(pkg, null, 2) };
+  }
+
+  importNotebookPackage(pkg: any): NotebookRecord {
+    if (!pkg || pkg.format !== 'devxbook' || !pkg.notebook?.name) {
+      throw new Error('Неверный формат .devxbook');
+    }
+    const nb = this.createNotebook({
+      kind: pkg.notebook.kind,
+      name: pkg.notebook.name,
+      description: pkg.notebook.description,
+      instructions: pkg.notebook.instructions,
+      goal: pkg.notebook.goal,
+      look: pkg.notebook.look,
+      cheatsheet: pkg.notebook.cheatsheet,
+    });
+    this.updateNotebook(nb.id, {
+      lessons: Array.isArray(pkg.notebook.lessons) ? pkg.notebook.lessons : [],
+      deadline: pkg.notebook.deadline ?? null,
+      useNotes: pkg.notebook.useNotes ?? true,
+    });
+    if (Array.isArray(pkg.sources)) {
+      for (const s of pkg.sources) {
+        if (!s?.title) continue;
+        this.addSource(nb.id, {
+          kind: s.kind,
+          title: s.title,
+          text: typeof s.text === 'string' ? s.text : '',
+          mime: s.mime,
+          url: s.url ?? undefined,
+          summary: s.summary,
+        });
+      }
+    }
+    if (Array.isArray(pkg.cards) && pkg.cards.length > 0) {
+      this.createCardsBatch(
+        nb.id,
+        pkg.cards.map((c: any) => ({ front: c.front, back: c.back, topic: c.topic })),
+      );
+    }
+    if (pkg.conceptMap?.concepts) {
+      this.saveConceptMap(nb.id, pkg.conceptMap.concepts, pkg.conceptMap.links ?? []);
+    }
+    return this.getNotebook(nb.id)!;
+  }
+
+  exportCardsTsv(id: string): { filename: string; content: string } {
+    const full = this.getNotebookData(id);
+    if (!full) throw new Error('Notebook not found');
+    const rows = full.cards.map((c) => {
+      const f = c.front.replace(/[\t\r\n]+/g, ' ');
+      const b = c.back.replace(/[\t\r\n]+/g, ' ');
+      const t = (c.topic || '').replace(/[\t\r\n]+/g, ' ');
+      return t ? `${f}\t${b}\t${t}` : `${f}\t${b}`;
+    });
+    const safe = full.notebook.name.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'cards';
+    return { filename: `${safe}-cards.txt`, content: rows.join('\n') };
+  }
+
+  exportCardsCsv(id: string): { filename: string; content: string } {
+    const full = this.getNotebookData(id);
+    if (!full) throw new Error('Notebook not found');
+    const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
+    const rows = ['front,back,topic', ...full.cards.map((c) => `${esc(c.front)},${esc(c.back)},${esc(c.topic || '')}`)];
+    const safe = full.notebook.name.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 60) || 'cards';
+    return { filename: `${safe}-cards.csv`, content: rows.join('\n') };
+  }
+
+  importCardsText(id: string, raw: string): FlashcardRecord[] {
+    const lines = String(raw || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    const parsed: Array<{ front: string; back: string; topic?: string }> = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (i === 0 && /^front\s*[,;\t]/i.test(line)) continue;
+      let parts: string[];
+      if (line.includes('\t')) {
+        parts = line.split('\t');
+      } else if (line.includes(';')) {
+        parts = line.split(';');
+      } else {
+        parts = line.split(',');
+      }
+      const front = (parts[0] ?? '').replace(/^"|"$/g, '').trim();
+      const back = (parts[1] ?? '').replace(/^"|"$/g, '').trim();
+      const topic = (parts[2] ?? '').replace(/^"|"$/g, '').trim();
+      if (front && back) parsed.push({ front, back, topic });
+    }
+    if (parsed.length === 0) throw new Error('Не найдено ни одной карточки (нужно 2 колонки: вопрос и ответ)');
+    return this.createCardsBatch(id, parsed);
   }
 
   deleteNotebook(id: string): boolean {
@@ -745,5 +979,38 @@ export class NotebookStore {
   importConceptMap(cm: ConceptMapRecord): void {
     this.ensureSafeId(cm.notebookId, 'notebookId');
     writeAtomic(this.mapFile(cm.notebookId), JSON.stringify({ ...cm, deletedAt: null }, null, 2));
+  }
+
+  /** Deletes matching sources across notebooks (by id or blobHash) and returns affected notebook IDs. */
+  deleteSourceByMatch(opts: { id?: string; blobHash?: string }): string[] {
+    const id = typeof opts.id === 'string' && opts.id.trim() ? opts.id.trim() : '';
+    const blobHash = typeof opts.blobHash === 'string' && opts.blobHash.trim() ? opts.blobHash.trim() : '';
+    if (!id && !blobHash) return [];
+
+    const affectedNotebookIds: string[] = [];
+    for (const nb of this.readNotebooksRaw()) {
+      if (nb.deletedAt) continue;
+      const list = this.listSources(nb.id);
+      const next = list.filter(
+        (s) => !((id && s.id === id) || (blobHash && s.blobHash === blobHash)),
+      );
+      if (next.length === list.length) continue;
+      this.writeSources(nb.id, next);
+      this.touchNotebook(nb.id);
+      affectedNotebookIds.push(nb.id);
+    }
+    return affectedNotebookIds;
+  }
+
+  /** Deletes all notebooks, sources, flashcards, and concept maps. */
+  clearAll(): { notebooks: number } {
+    const notebooks = this.readNotebooksRaw().length;
+    this.writeNotebooksRaw([]);
+    try {
+      for (const file of fs.readdirSync(this.notebooksDir)) {
+        fs.rmSync(path.join(this.notebooksDir, file), { recursive: true, force: true });
+      }
+    } catch {}
+    return { notebooks };
   }
 }

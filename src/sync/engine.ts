@@ -36,6 +36,78 @@ import {
   normalizeDeviceId,
 } from './hlc.js';
 
+export interface SyncCategories {
+  providers: boolean;
+  chats: boolean;
+  projects: boolean;
+  notebooks: boolean;
+  library: boolean;
+  persona: boolean;
+  memoryNotes: boolean;
+  memorySummary: boolean;
+  settings: boolean;
+}
+
+export const DEFAULT_SYNC_CATEGORIES: SyncCategories = {
+  providers: true,
+  chats: true,
+  projects: true,
+  notebooks: true,
+  library: true,
+  persona: true,
+  memoryNotes: true,
+  memorySummary: true,
+  settings: true,
+};
+
+export function normalizeSyncCategories(raw?: Partial<SyncCategories> | null): SyncCategories {
+  return {
+    providers: raw?.providers !== false,
+    chats: raw?.chats !== false,
+    projects: raw?.projects !== false,
+    notebooks: raw?.notebooks !== false,
+    library: raw?.library !== false,
+    persona: raw?.persona !== false,
+    memoryNotes: raw?.memoryNotes !== false,
+    memorySummary: raw?.memorySummary !== false,
+    settings: raw?.settings !== false,
+  };
+}
+
+export function isRecordAllowed(type: RecordType, id: string, cats: SyncCategories): boolean {
+  switch (type) {
+    case 'Provider':
+      return cats.providers;
+    case 'Chat':
+    case 'Message':
+      return cats.chats;
+    case 'Project':
+      return cats.projects;
+    case 'Notebook':
+    case 'Source':
+    case 'Flashcard':
+    case 'ConceptMap':
+      return cats.notebooks;
+    case 'LibraryFile':
+      return cats.library;
+    case 'Persona':
+    case 'Skill':
+      return cats.persona;
+    case 'MemoryNote':
+      return id === 'summary' ? cats.memorySummary : cats.memoryNotes;
+    case 'Settings':
+      return cats.settings;
+    default:
+      return true;
+  }
+}
+
+export type SyncDirection = 'both' | 'pull' | 'push';
+
+export function normalizeSyncDirection(raw: any): SyncDirection {
+  return raw === 'pull' || raw === 'push' ? raw : 'both';
+}
+
 export interface SyncConfigFile {
   enabled: boolean;
   deviceId: string;
@@ -45,6 +117,8 @@ export interface SyncConfigFile {
   epoch: number;
   vaultId: string;
   autoIntervalMs: number;
+  direction?: SyncDirection;
+  categories?: Partial<SyncCategories>;
   lastSyncAt: number | null;
   lastError: string | null;
 }
@@ -134,6 +208,23 @@ function blobRelPath(opBlobId: string): string {
   return `blobs/${opBlobId.slice(0, 2)}/${opBlobId}.0.enc`;
 }
 
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const cur = idx++;
+      if (cur >= items.length) break;
+      await fn(items[cur]);
+    }
+  });
+  await Promise.all(workers);
+}
+
 export interface SyncProgress {
   phase: 'counting' | 'pulling' | 'pushing' | 'applying' | 'done';
   label: string;
@@ -142,6 +233,13 @@ export interface SyncProgress {
   pushTotal: number;
   pushDone: number;
   merged: number;
+  bytesTransferred?: number;
+  bytesPerSec?: number;
+  blobsUp?: number;
+  blobsDown?: number;
+  startedAt?: number;
+  etaSec?: number | null;
+  detail?: string;
 }
 
 export class SyncEngine {
@@ -161,10 +259,23 @@ export class SyncEngine {
   private lastStats: SyncStats | null = null;
   private currentProgress: SyncProgress | null = null;
 
+  private isInternalPeerVault(cfg: SyncConfigFile | null): boolean {
+    if (!cfg?.backend || cfg.backend.type !== 'folder') return false;
+    try {
+      const target = path.resolve(cfg.backend.path);
+      const internal = path.resolve(path.dirname(this.configFile), 'sync-vault');
+      return target === internal;
+    } catch {
+      return false;
+    }
+  }
+
   cancelSync(): void {
     this.cancelRequested = true;
     this.syncing = false;
+    this.syncPromise = null;
     this.currentProgress = null;
+    this.stopTimer();
     try {
       this.broadcast({
         e: 'sync.progress',
@@ -182,6 +293,47 @@ export class SyncEngine {
     } catch {}
   }
 
+  resetLocalSyncState(): void {
+    this.cancelRequested = true;
+    this.syncing = false;
+    this.syncPromise = null;
+    this.currentProgress = null;
+    this.lastStats = null;
+    this.stopTimer();
+    try {
+      fs.unlinkSync(this.stateFile);
+    } catch {}
+    const cfg = this.readConfig();
+    if (cfg && cfg.enabled) {
+      this.writeConfig({ ...cfg, enabled: false, lastSyncAt: null, lastError: null });
+    }
+    try {
+      this.broadcast({ e: 'sync.status', status: this.status() });
+    } catch {}
+  }
+
+  /** Removes sync configuration, local sync state, and internal peer vault directory completely. */
+  wipeAllSyncData(): void {
+    this.cancelRequested = true;
+    this.syncing = false;
+    this.syncPromise = null;
+    this.currentProgress = null;
+    this.lastStats = null;
+    this.stopTimer();
+    for (const target of [
+      this.stateFile,
+      this.configFile,
+      path.join(path.dirname(this.configFile), 'sync-vault'),
+    ]) {
+      try {
+        fs.rmSync(target, { recursive: true, force: true });
+      } catch {}
+    }
+    try {
+      this.broadcast({ e: 'sync.status', status: this.status() });
+    } catch {}
+  }
+
   constructor(opts: SyncEngineOptions) {
     this.configFile = path.join(opts.devxDir, 'sync-config.json');
     this.stateFile = path.join(opts.devxDir, 'sync-state.json');
@@ -193,7 +345,7 @@ export class SyncEngine {
     this.log = opts.log ?? (() => {});
 
     const cfg = this.readConfig();
-    if (cfg?.enabled && cfg.backend && cfg.srkBase64) {
+    if (cfg?.enabled && cfg.backend && cfg.srkBase64 && !this.isInternalPeerVault(cfg)) {
       this.startTimer(cfg.autoIntervalMs);
     }
   }
@@ -266,6 +418,8 @@ export class SyncEngine {
       vaultId: cfg?.vaultId || null,
       epoch: cfg?.epoch || 1,
       autoIntervalMs: cfg?.autoIntervalMs || DEFAULT_AUTO_INTERVAL_MS,
+      direction: normalizeSyncDirection(cfg?.direction),
+      categories: normalizeSyncCategories(cfg?.categories),
       backend: backendSummary,
       syncing: this.syncing,
       progress: this.currentProgress,
@@ -273,6 +427,62 @@ export class SyncEngine {
       lastError: cfg?.lastError || null,
       lastStats: this.lastStats,
     };
+  }
+
+  getDirection(): SyncDirection {
+    return normalizeSyncDirection(this.readConfig()?.direction);
+  }
+
+  setDirection(rawDir: any) {
+    const dir = normalizeSyncDirection(rawDir);
+    const existing = this.readConfig();
+    if (existing) {
+      this.writeConfig({ ...existing, direction: dir });
+    } else {
+      this.writeConfig({
+        enabled: false,
+        deviceId: normalizeDeviceId(crypto.randomBytes(16).toString('hex')),
+        deviceName: os.hostname().slice(0, 60),
+        backend: null,
+        srkBase64: '',
+        epoch: 1,
+        vaultId: '',
+        autoIntervalMs: DEFAULT_AUTO_INTERVAL_MS,
+        direction: dir,
+        categories: DEFAULT_SYNC_CATEGORIES,
+        lastSyncAt: null,
+        lastError: null,
+      });
+    }
+    const st = this.status();
+    this.broadcast({ e: 'sync.status', status: st });
+    return st;
+  }
+
+  setCategories(patch: Partial<SyncCategories>) {
+    const existing = this.readConfig();
+    const mergedCats = normalizeSyncCategories({ ...(existing?.categories || {}), ...patch });
+    if (existing) {
+      this.writeConfig({ ...existing, categories: mergedCats });
+    } else {
+      this.writeConfig({
+        enabled: false,
+        deviceId: normalizeDeviceId(crypto.randomBytes(16).toString('hex')),
+        deviceName: os.hostname().slice(0, 60),
+        backend: null,
+        srkBase64: '',
+        epoch: 1,
+        vaultId: '',
+        autoIntervalMs: DEFAULT_AUTO_INTERVAL_MS,
+        direction: 'both',
+        categories: mergedCats,
+        lastSyncAt: null,
+        lastError: null,
+      });
+    }
+    const st = this.status();
+    this.broadcast({ e: 'sync.status', status: st });
+    return st;
   }
 
   async testConnection(backendCfg?: SyncBackendConfig): Promise<{ ok: boolean; detail?: string }> {
@@ -404,7 +614,7 @@ export class SyncEngine {
       lastError: null,
     };
     this.writeConfig(cfg);
-    if (cfg.enabled) this.startTimer(cfg.autoIntervalMs);
+    if (cfg.enabled && !this.isInternalPeerVault(cfg)) this.startTimer(cfg.autoIntervalMs);
     else this.stopTimer();
 
     const st = this.status();
@@ -600,6 +810,22 @@ export class SyncEngine {
       out.set(`MemoryNote:${mem.id}`, { type: 'MemoryNote', id: mem.id, fields: memRest });
     }
 
+    const memSummary = this.personalStore.getMemorySummary();
+    if (memSummary.text && memSummary.text.trim()) {
+      out.set('MemoryNote:summary', {
+        type: 'MemoryNote',
+        id: 'summary',
+        fields: {
+          id: 'summary',
+          text: memSummary.text,
+          at: memSummary.at,
+          stale: memSummary.stale,
+          manual: memSummary.manual,
+          prev: memSummary.prev,
+        },
+      });
+    }
+
     for (const skill of this.personalStore.listSkills()) {
       if (skill.builtin && skill.enabled) continue;
       const { deletedAt: _skd, ...skRest } = skill;
@@ -711,6 +937,9 @@ export class SyncEngine {
   }
 
   private async applyEnvelopeToStore(env: SyncEnvelope, secretPlaintext?: string | null): Promise<void> {
+    const cats = normalizeSyncCategories(this.readConfig()?.categories);
+    if (!isRecordAllowed(env.type, env.id, cats)) return;
+
     if (env.deleted || !env.payload) {
       try {
         switch (env.type) {
@@ -729,7 +958,11 @@ export class SyncEngine {
             this.personalStore.deleteLibraryFile(env.id);
             break;
           case 'MemoryNote':
-            this.personalStore.deleteMemory(env.id);
+            if (env.id === 'summary') {
+              this.personalStore.updateMemorySummary({ text: '', prev: '', at: Date.now(), stale: false });
+            } else {
+              this.personalStore.deleteMemory(env.id);
+            }
             break;
           case 'Skill':
             if (!env.id.startsWith('builtin-')) this.personalStore.deleteSkill(env.id);
@@ -768,7 +1001,18 @@ export class SyncEngine {
         this.personalStore.importLibraryFile(clean as any);
         break;
       case 'MemoryNote':
-        this.personalStore.importMemoryNote(clean as any);
+        if (env.id === 'summary') {
+          this.personalStore.updateMemorySummary({
+            text: String(clean.text ?? ''),
+            at: Number(clean.at) || Date.now(),
+            stale: Boolean(clean.stale),
+            manual: Boolean(clean.manual),
+            prev: String(clean.prev ?? ''),
+            seen: true,
+          });
+        } else {
+          this.personalStore.importMemoryNote(clean as any);
+        }
         break;
       case 'Skill':
         this.personalStore.importSkill(clean as any);
@@ -825,10 +1069,12 @@ export class SyncEngine {
     deviceId: string,
   ): Set<string> {
     const dirtyKeys = new Set<string>();
+    const cats = normalizeSyncCategories(this.readConfig()?.categories);
     const current = this.collectLocalRecords();
 
     // Check additions & modifications
     for (const [key, item] of current.entries()) {
+      if (!isRecordAllowed(item.type, item.id, cats)) continue;
       const prev = state.envelopes[key];
       if (!prev || prev.deleted || !prev.payload) {
         const hlc = clock.tick();
@@ -910,21 +1156,39 @@ export class SyncEngine {
       }
     }
 
-    // Check deletions -> tombstones
-    for (const [key, prev] of Object.entries(state.envelopes)) {
-      if (prev.deleted || current.has(key)) continue;
-      const hlc = clock.tick();
-      state.envelopes[key] = {
-        id: prev.id,
-        type: prev.type,
-        hlc,
-        deviceId,
-        deleted: true,
-        deletedAt: Date.now(),
-        schemaVersion: 1,
-        payload: null,
-      };
-      dirtyKeys.add(key);
+    // Check deletions -> tombstones (safeguard against mass wipe when local store is emptied)
+    let prevLivePrimary = 0;
+    for (const prev of Object.values(state.envelopes)) {
+      if (!prev.deleted && (prev.type === 'Chat' || prev.type === 'Notebook' || prev.type === 'Project')) {
+        prevLivePrimary += 1;
+      }
+    }
+    let curLivePrimary = 0;
+    for (const item of current.values()) {
+      if (item.type === 'Chat' || item.type === 'Notebook' || item.type === 'Project') {
+        curLivePrimary += 1;
+      }
+    }
+
+    if (prevLivePrimary >= 5 && curLivePrimary === 0) {
+      this.log(`mass deletion safeguard triggered (${prevLivePrimary} -> 0): skipping tombstone emission`);
+    } else {
+      for (const [key, prev] of Object.entries(state.envelopes)) {
+        if (prev.deleted || current.has(key)) continue;
+        if (!isRecordAllowed(prev.type, prev.id, cats)) continue;
+        const hlc = clock.tick();
+        state.envelopes[key] = {
+          id: prev.id,
+          type: prev.type,
+          hlc,
+          deviceId,
+          deleted: true,
+          deletedAt: Date.now(),
+          schemaVersion: 1,
+          payload: null,
+        };
+        dirtyKeys.add(key);
+      }
     }
 
     return dirtyKeys;
@@ -940,6 +1204,9 @@ export class SyncEngine {
     this.cancelRequested = false;
     this.broadcast({ e: 'sync.status', status: this.status() });
 
+    const startedAt = Date.now();
+    const direction = normalizeSyncDirection(cfg.direction);
+    const concurrency = cfg.backend.type === 'folder' ? 16 : 6;
     const srk = Buffer.from(cfg.srkBase64, 'base64');
     const keys = deriveVaultKeys(srk, cfg.epoch || 1);
     const backend = createSyncBackend(cfg.backend, cfg.deviceId);
@@ -951,12 +1218,38 @@ export class SyncEngine {
     let merged = 0;
     let blobsUp = 0;
     let blobsDown = 0;
+    let bytesTransferred = 0;
     const touchedTypes = new Set<RecordType>();
 
-    const emitProgress = (p: SyncProgress) => {
-      this.currentProgress = p.phase === 'done' ? null : p;
+    let lastEmitAt = 0;
+    let lastEmitPhase = '';
+    const emitProgress = (p: SyncProgress, force = false) => {
+      const now = Date.now();
+      if (!force && p.phase !== 'done' && p.phase === lastEmitPhase && now - lastEmitAt < 110) {
+        return;
+      }
+      lastEmitAt = now;
+      lastEmitPhase = p.phase;
+      const elapsedSec = Math.max(0.05, (now - startedAt) / 1000);
+      const speed = Math.round(bytesTransferred / elapsedSec);
+      const totalItems = p.pullTotal + p.pushTotal;
+      const doneItems = p.pullDone + p.pushDone;
+      const etaSec =
+        totalItems > 0 && doneItems >= 3 && doneItems < totalItems
+          ? Math.max(1, Math.round((elapsedSec / doneItems) * (totalItems - doneItems)))
+          : null;
+      const enriched: SyncProgress = {
+        ...p,
+        bytesTransferred,
+        bytesPerSec: speed,
+        blobsUp,
+        blobsDown,
+        startedAt,
+        etaSec,
+      };
+      this.currentProgress = p.phase === 'done' ? null : enriched;
       try {
-        this.broadcast({ e: 'sync.progress', progress: p });
+        this.broadcast({ e: 'sync.progress', progress: enriched });
       } catch {}
     };
 
@@ -978,92 +1271,113 @@ export class SyncEngine {
     };
 
     try {
-      emitProgress({
-        phase: 'counting',
-        label: 'Подсчёт изменений...',
-        pullTotal: 0,
-        pullDone: 0,
-        pushTotal: 0,
-        pushDone: 0,
-        merged: 0,
-      });
+      emitProgress(
+        {
+          phase: 'counting',
+          label: 'Сканирование изменений...',
+          pullTotal: 0,
+          pullDone: 0,
+          pushTotal: 0,
+          pushDone: 0,
+          merged: 0,
+        },
+        true,
+      );
 
       const initialJoin = Boolean(
         opts.initialJoin && state.localSeq === 0 && Object.keys(state.envelopes).length === 0,
       );
-      // 1. Scan local changes first (unless joining an existing vault for the first time)
-      let dirtyKeys = initialJoin
-        ? new Set<string>()
-        : this.diffLocalChanges(state, clock, cfg.deviceId);
+      // 1. Scan local changes first (unless joining an existing vault or pull-only mode)
+      let dirtyKeys =
+        initialJoin || direction === 'pull'
+          ? new Set<string>()
+          : this.diffLocalChanges(state, clock, cfg.deviceId);
 
-      // 2. Pull remote peer deltas
-      const peerDirs = await backend.list('indices');
+      // 2. Pull remote peer deltas (unless push-only mode)
       const changedRemoteEntries = new Map<string, IndexEntry>();
+      if (direction !== 'push') {
+        const peerDirs = await backend.list('indices');
+        await runWithConcurrency(
+          peerDirs.filter((peerId) => peerId !== cfg.deviceId),
+          concurrency,
+          async (peerId) => {
+            if (this.cancelRequested) throw new Error('Синхронизация отменена');
+            const headPath = `indices/${peerId}/head.enc`;
+            const headBuf = await backend.get(headPath);
+            if (!headBuf) return;
+            bytesTransferred += headBuf.length;
+            const headPlain = openFile({
+              key: keys.kData,
+              domainTag: 'index-head',
+              targetPath: headPath,
+              data: headBuf,
+            }).plaintext;
+            const head = JSON.parse(headPlain.toString('utf8')) as IndexHead;
+            const prevCursor = state.cursors[peerId] || 0;
+            if (head.lastSeq <= prevCursor) return;
 
-      for (const peerId of peerDirs) {
-        if (peerId === cfg.deviceId) continue;
-        const headPath = `indices/${peerId}/head.enc`;
-        const headBuf = await backend.get(headPath);
-        if (!headBuf) continue;
-        const headPlain = openFile({
-          key: keys.kData,
-          domainTag: 'index-head',
-          targetPath: headPath,
-          data: headBuf,
-        }).plaintext;
-        const head = JSON.parse(headPlain.toString('utf8')) as IndexHead;
-        const prevCursor = state.cursors[peerId] || 0;
-        if (head.lastSeq <= prevCursor) continue;
-
-        for (let seq = prevCursor + 1; seq <= head.lastSeq; seq++) {
-          const segPath = `indices/${peerId}/seg-${padSeq(seq)}.enc`;
-          const segBuf = await backend.get(segPath);
-          if (!segBuf) continue;
-          const segPlain = openFile({
-            key: keys.kData,
-            domainTag: 'index-seg',
-            targetPath: segPath,
-            data: segBuf,
-          }).plaintext;
-          const seg = JSON.parse(segPlain.toString('utf8')) as IndexSegment;
-          for (const entry of seg.entries || []) {
-            changedRemoteEntries.set(`${entry.type}:${entry.id}`, entry);
-          }
-        }
-        state.cursors[peerId] = head.lastSeq;
+            const seqs: number[] = [];
+            for (let seq = prevCursor + 1; seq <= head.lastSeq; seq++) seqs.push(seq);
+            const segments: Array<{ seq: number; entries: IndexEntry[] }> = [];
+            await runWithConcurrency(seqs, concurrency, async (seq) => {
+              if (this.cancelRequested) throw new Error('Синхронизация отменена');
+              const segPath = `indices/${peerId}/seg-${padSeq(seq)}.enc`;
+              const segBuf = await backend.get(segPath);
+              if (!segBuf) return;
+              bytesTransferred += segBuf.length;
+              const segPlain = openFile({
+                key: keys.kData,
+                domainTag: 'index-seg',
+                targetPath: segPath,
+                data: segBuf,
+              }).plaintext;
+              const seg = JSON.parse(segPlain.toString('utf8')) as IndexSegment;
+              segments.push({ seq, entries: seg.entries || [] });
+            });
+            segments.sort((a, b) => a.seq - b.seq);
+            for (const seg of segments) {
+              for (const entry of seg.entries) {
+                changedRemoteEntries.set(`${entry.type}:${entry.id}`, entry);
+              }
+            }
+            state.cursors[peerId] = head.lastSeq;
+          },
+        );
       }
 
       const pullTotal = changedRemoteEntries.size;
       let pullDone = 0;
-      let pushTotal = countPushItems(dirtyKeys);
+      let pushTotal = direction === 'pull' ? 0 : countPushItems(dirtyKeys);
       let pushDone = 0;
 
-      emitProgress({
-        phase: 'counting',
-        label: 'Подсчёт завершён',
-        pullTotal,
-        pullDone,
-        pushTotal,
-        pushDone,
-        merged: 0,
-      });
-
-      // 3. Download, merge & apply changed records from peers
-      const downloadedBlobs = new Set<string>();
-      for (const [key, entry] of changedRemoteEntries.entries()) {
-        if (this.cancelRequested) throw new Error('Синхронизация отменена');
-        emitProgress({
-          phase: 'pulling',
-          label: 'Получение данных...',
+      emitProgress(
+        {
+          phase: 'counting',
+          label: pullTotal + pushTotal > 0 ? 'Подготовка передачи...' : 'Проверка завершена',
           pullTotal,
           pullDone,
           pushTotal,
           pushDone,
-          merged,
-        });
+          merged: 0,
+        },
+        true,
+      );
+
+      // 3. Parallel fetch & decrypt changed records + missing blobs, then apply sequentially
+      const downloadedBlobs = new Set<string>();
+      const neededBlobs = new Set<string>();
+      const fetchedRecords: Array<{ key: string; remoteEnv: SyncEnvelope; pulledSecret: string | null }> = [];
+      const remoteList = Array.from(changedRemoteEntries.entries());
+
+      await runWithConcurrency(remoteList, concurrency, async ([key, entry]) => {
+        if (this.cancelRequested) throw new Error('Синхронизация отменена');
         const recPath = recordRelPath(entry.type, entry.opaqueId);
         const recBuf = await backend.get(recPath);
-        if (!recBuf) continue;
+        if (!recBuf) {
+          pullDone += 1;
+          return;
+        }
+        bytesTransferred += recBuf.length;
         const recPlain = openFile({
           key: keys.kData,
           domainTag: `rec:${entry.type}`,
@@ -1071,29 +1385,10 @@ export class SyncEngine {
           data: recBuf,
         }).plaintext;
         const remoteEnv = JSON.parse(recPlain.toString('utf8')) as SyncEnvelope;
-        clock.recv(remoteEnv.hlc);
 
-        // Fetch missing blobs referenced by incoming record
         for (const hash of this.extractBlobHashesFromPayload(remoteEnv.payload)) {
-          if (downloadedBlobs.has(hash) || this.chatStore.readBlob(hash)) continue;
-          const opBlob = opaqueBlobId(keys.kBlobId, hash);
-          const bPath = blobRelPath(opBlob);
-          const encBlob = await backend.get(bPath);
-          if (encBlob) {
-            const rawBlob = openFile({
-              key: keys.kBlob,
-              domainTag: `blob:${opBlob}`,
-              targetPath: bPath,
-              data: encBlob,
-            }).plaintext;
-            const actualSha = crypto.createHash('sha256').update(rawBlob).digest('hex');
-            if (actualSha !== hash) {
-              throw new Error(`Blob checksum mismatch for ${hash}`);
-            }
-            this.chatStore.saveBlob(rawBlob);
-            downloadedBlobs.add(hash);
-            if (!state.uploadedBlobs.includes(hash)) state.uploadedBlobs.push(hash);
-            blobsDown += 1;
+          if (!this.chatStore.readBlob(hash)) {
+            neededBlobs.add(hash);
           }
         }
 
@@ -1103,6 +1398,7 @@ export class SyncEngine {
           const secPath = `secrets/${secOp}.sec.enc`;
           const secBuf = await backend.get(secPath);
           if (secBuf) {
+            bytesTransferred += secBuf.length;
             const secPlain = openFile({
               key: keys.kSecretsWrap,
               domainTag: 'secret',
@@ -1114,6 +1410,62 @@ export class SyncEngine {
           }
         }
 
+        fetchedRecords.push({ key, remoteEnv, pulledSecret });
+        pullDone += 1;
+        emitProgress({
+          phase: 'pulling',
+          label: 'Загрузка записей...',
+          pullTotal,
+          pullDone,
+          pushTotal,
+          pushDone,
+          merged,
+        });
+      });
+
+      // Parallel fetch of missing blobs
+      await runWithConcurrency(Array.from(neededBlobs), concurrency, async (hash) => {
+        if (this.cancelRequested) throw new Error('Синхронизация отменена');
+        if (downloadedBlobs.has(hash) || this.chatStore.readBlob(hash)) return;
+        const opBlob = opaqueBlobId(keys.kBlobId, hash);
+        const bPath = blobRelPath(opBlob);
+        const encBlob = await backend.get(bPath);
+        if (!encBlob) return;
+        bytesTransferred += encBlob.length;
+        const rawBlob = openFile({
+          key: keys.kBlob,
+          domainTag: `blob:${opBlob}`,
+          targetPath: bPath,
+          data: encBlob,
+        }).plaintext;
+        const actualSha = crypto.createHash('sha256').update(rawBlob).digest('hex');
+        if (actualSha !== hash) {
+          throw new Error(`Blob checksum mismatch for ${hash}`);
+        }
+        this.chatStore.saveBlob(rawBlob);
+        downloadedBlobs.add(hash);
+        if (!state.uploadedBlobs.includes(hash)) state.uploadedBlobs.push(hash);
+        blobsDown += 1;
+      });
+
+      if (fetchedRecords.length > 0) {
+        emitProgress(
+          {
+            phase: 'applying',
+            label: 'Применение изменений...',
+            pullTotal,
+            pullDone,
+            pushTotal,
+            pushDone,
+            merged,
+          },
+          true,
+        );
+      }
+
+      for (const { key, remoteEnv, pulledSecret } of fetchedRecords) {
+        if (this.cancelRequested) throw new Error('Синхронизация отменена');
+        clock.recv(remoteEnv.hlc);
         const localEnv = state.envelopes[key];
         if (!localEnv) {
           state.envelopes[key] = remoteEnv;
@@ -1139,81 +1491,83 @@ export class SyncEngine {
             }
           }
         }
-        pullDone += 1;
-        emitProgress({
-          phase: 'pulling',
-          label: 'Получение данных...',
-          pullTotal,
-          pullDone,
-          pushTotal,
-          pushDone,
-          merged,
-        });
       }
 
-      if (initialJoin) {
+      if (initialJoin && direction !== 'pull') {
         dirtyKeys = this.diffLocalChanges(state, clock, cfg.deviceId);
         pushTotal = countPushItems(dirtyKeys);
       }
 
-      // 4. Push locally created / modified / merged records & missing blobs
-      if (dirtyKeys.size > 0) {
+      // 4. Push locally created / modified / merged records & missing blobs in parallel
+      if (dirtyKeys.size > 0 && direction !== 'pull') {
         const uploadedSet = new Set(state.uploadedBlobs);
         const segEntries: IndexEntry[] = [];
         pushTotal = countPushItems(dirtyKeys);
 
+        const blobsToUpload: string[] = [];
+        const seenMissingBlobs = new Set<string>();
+        const pushList: Array<{ key: string; env: SyncEnvelope }> = [];
+
         for (const key of dirtyKeys) {
-          if (this.cancelRequested) throw new Error('Синхронизация отменена');
           const env = state.envelopes[key];
           if (!env) continue;
-
-          // Upload any missing blobs first
+          pushList.push({ key, env });
           for (const hash of this.extractBlobHashesFromPayload(env.payload)) {
-            if (uploadedSet.has(hash)) continue;
-            const buf = this.chatStore.readBlob(hash);
-            if (!buf) continue;
-            const opBlob = opaqueBlobId(keys.kBlobId, hash);
-            const bPath = blobRelPath(opBlob);
-            const sealedBlob = sealFile({
-              key: keys.kBlob,
-              epoch: keys.epoch,
-              domainTag: `blob:${opBlob}`,
-              targetPath: bPath,
-              plaintext: buf,
-              compress: false,
-              padMultiple: 1,
-            });
-            await backend.put(bPath, sealedBlob);
-            uploadedSet.add(hash);
-            blobsUp += 1;
-            pushDone += 1;
-            emitProgress({
-              phase: 'pushing',
-              label: 'Отправка данных...',
-              pullTotal,
-              pullDone,
-              pushTotal,
-              pushDone,
-              merged,
-            });
+            if (!uploadedSet.has(hash) && !seenMissingBlobs.has(hash)) {
+              seenMissingBlobs.add(hash);
+              blobsToUpload.push(hash);
+            }
           }
+        }
 
+        await runWithConcurrency(blobsToUpload, concurrency, async (hash) => {
+          if (this.cancelRequested) throw new Error('Синхронизация отменена');
+          const buf = this.chatStore.readBlob(hash);
+          if (!buf) return;
+          const opBlob = opaqueBlobId(keys.kBlobId, hash);
+          const bPath = blobRelPath(opBlob);
+          const sealedBlob = sealFile({
+            key: keys.kBlob,
+            epoch: keys.epoch,
+            domainTag: `blob:${opBlob}`,
+            targetPath: bPath,
+            plaintext: buf,
+            compress: false,
+            padMultiple: 1,
+          });
+          await backend.put(bPath, sealedBlob);
+          bytesTransferred += sealedBlob.length;
+          uploadedSet.add(hash);
+          blobsUp += 1;
+          pushDone += 1;
+          emitProgress({
+            phase: 'pushing',
+            label: 'Отправка файлов и записей...',
+            pullTotal,
+            pullDone,
+            pushTotal,
+            pushDone,
+            merged,
+          });
+        });
+
+        await runWithConcurrency(pushList, concurrency, async ({ env }) => {
+          if (this.cancelRequested) throw new Error('Синхронизация отменена');
           if (env.type === 'Provider' && env.payload?.secretHash) {
             const apiKey = this.readApiKeyForProvider(env.id);
             if (apiKey) {
               const secOp = opaqueId(keys.kBlobId, 'Secret', env.id);
               const secPath = `secrets/${secOp}.sec.enc`;
-              await backend.put(
-                secPath,
-                sealFile({
-                  key: keys.kSecretsWrap,
-                  epoch: keys.epoch,
-                  domainTag: 'secret',
-                  targetPath: secPath,
-                  plaintext: Buffer.from(JSON.stringify({ id: env.id, apiKey }), 'utf8'),
-                  padMultiple: 512,
-                }),
-              );
+              const sealedSec = sealFile({
+                key: keys.kSecretsWrap,
+                epoch: keys.epoch,
+                domainTag: 'secret',
+                targetPath: secPath,
+                plaintext: Buffer.from(JSON.stringify({ id: env.id, apiKey }), 'utf8'),
+                padMultiple: 512,
+              });
+              await backend.put(secPath, sealedSec);
+              bytesTransferred += sealedSec.length;
             }
           }
 
@@ -1228,6 +1582,7 @@ export class SyncEngine {
             padMultiple: 256,
           });
           await backend.put(rPath, sealedRec);
+          bytesTransferred += sealedRec.length;
 
           segEntries.push({
             type: env.type,
@@ -1247,7 +1602,7 @@ export class SyncEngine {
             pushDone,
             merged,
           });
-        }
+        });
 
         state.uploadedBlobs = Array.from(uploadedSet);
         state.localSeq += 1;
@@ -1257,16 +1612,15 @@ export class SyncEngine {
           seq: state.localSeq,
           entries: segEntries,
         };
-        await backend.put(
-          segPath,
-          sealFile({
-            key: keys.kData,
-            epoch: keys.epoch,
-            domainTag: 'index-seg',
-            targetPath: segPath,
-            plaintext: Buffer.from(JSON.stringify(segData), 'utf8'),
-          }),
-        );
+        const sealedSeg = sealFile({
+          key: keys.kData,
+          epoch: keys.epoch,
+          domainTag: 'index-seg',
+          targetPath: segPath,
+          plaintext: Buffer.from(JSON.stringify(segData), 'utf8'),
+        });
+        await backend.put(segPath, sealedSeg);
+        bytesTransferred += sealedSeg.length;
 
         const headPath = `indices/${cfg.deviceId}/head.enc`;
         const headData: IndexHead = {
@@ -1275,16 +1629,15 @@ export class SyncEngine {
           updatedAt: Date.now(),
           hlc: clock.current(),
         };
-        await backend.put(
-          headPath,
-          sealFile({
-            key: keys.kData,
-            epoch: keys.epoch,
-            domainTag: 'index-head',
-            targetPath: headPath,
-            plaintext: Buffer.from(JSON.stringify(headData), 'utf8'),
-          }),
-        );
+        const sealedHead = sealFile({
+          key: keys.kData,
+          epoch: keys.epoch,
+          domainTag: 'index-head',
+          targetPath: headPath,
+          plaintext: Buffer.from(JSON.stringify(headData), 'utf8'),
+        });
+        await backend.put(headPath, sealedHead);
+        bytesTransferred += sealedHead.length;
       }
 
       const st = clock.exportState();
@@ -1321,15 +1674,18 @@ export class SyncEngine {
       }
 
       this.broadcast({ e: 'sync.status', status: this.status() });
-      emitProgress({
-        phase: 'done',
-        label: 'Готово',
-        pullTotal,
-        pullDone,
-        pushTotal,
-        pushDone,
-        merged,
-      });
+      emitProgress(
+        {
+          phase: 'done',
+          label: 'Готово',
+          pullTotal,
+          pullDone,
+          pushTotal,
+          pushDone,
+          merged,
+        },
+        true,
+      );
       return stats;
     } catch (err: any) {
       const msg = String(err?.message || 'Sync failed');

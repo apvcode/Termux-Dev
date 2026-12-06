@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">
+  <rect x="18" y="18" width="72" height="72" rx="16" ry="16" fill="#000000" />
+  <g transform="translate(7.33 11.92) scale(0.3394)" fill="none">
+    <!-- d: the bowl and the stem -->
+    <path
+      d="M141.5,144.5 A38.5,38.5 0 1 1 64.5,144.5 A38.5,38.5 0 1 1 141.5,144.5 Z"
+      stroke="#FFFFFF"
+      stroke-width="16"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M141.5,65 L141.5,183"
+      stroke="#FFFFFF"
+      stroke-width="16"
+      stroke-linecap="round"
+    />
+    <!-- x: its foot stands on the same baseline as the d -->
+    <path
+      d="M170,141 L212,183 M212,141 L170,183"
+      stroke="#9A9A9A"
+      stroke-width="15"
+      stroke-linecap="round"
+    />
+  </g>
+</svg>
