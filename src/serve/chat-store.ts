@@ -31,15 +31,20 @@ export interface ChatRecord {
 export interface ChatStep {
   id: string;
   name: string;
+  kind?: 'search' | 'read' | 'file' | 'memory' | 'skill' | 'history' | 'mcp' | 'terminal';
   label: string;
   status: 'running' | 'done' | 'error';
   detail?: string;
+  note?: string;
+  at?: number;
 }
 
 export interface ChatSource {
   title: string;
   url: string;
+  host?: string;
   snippet?: string;
+  opened?: boolean;
 }
 
 export interface ChatUsage {

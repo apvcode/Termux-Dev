@@ -9,7 +9,12 @@ import {
   SplashOverlay,
   WelcomeCeremonyOverlay,
 } from '../Ceremony';
-import { MarkdownView } from '../MarkdownView';
+import { MarkdownView, StreamingMarkdownView } from '../MarkdownView';
+import {
+  LiveAssistantStatus,
+  SourcesListModal,
+  ThinkingTimelineModal,
+} from '../../features/chat/ChatMessageParts';
 import { useChatStore } from '../../stores/chatStore';
 import { LANGUAGES } from '../../i18n';
 
@@ -138,6 +143,129 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
     expect(finalState.streaming).toBeNull();
     expect(finalState.activePath[1]?.content).toBe('Ответ готов.');
     expect(finalState.activePath[1]?.status).toBe('complete');
+
+    // Hydration from inflight payload + live snapshot + beginStreaming + sources
+    useChatStore.getState().beginStreaming('c1', 'a2');
+    expect(useChatStore.getState().streaming?.messageId).toBe('a2');
+    useChatStore.getState().applyChatEvent({
+      e: 'chat.stream',
+      chatId: 'c1',
+      messageId: 'a2',
+      kind: 'sources',
+      sources: [{ title: 'Docs', url: 'https://example.org/docs', host: 'example.org', opened: true }],
+    });
+    expect(useChatStore.getState().streaming?.sources).toHaveLength(1);
+    expect(useChatStore.getState().streaming?.sources[0]?.opened).toBe(true);
+
+    useChatStore.getState().clearActiveChat();
+    useChatStore.getState().loadChatPayload({
+      chat: {
+        id: 'c1',
+        title: 'Тест',
+        titleFinal: true,
+        spaceKind: null,
+        spaceId: null,
+        spaceName: null,
+        model: null,
+        selectedChildren: {},
+        pinned: false,
+        archived: false,
+        locked: false,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+      messages: [msg1, msg2],
+      attachments: [],
+      activePath: [msg1, msg2],
+      siblingsMap: {},
+      live: {
+        messageId: 'a1',
+        content: 'Частичный',
+        reasoning: 'Анализ',
+        steps: [{ id: 's1', name: 'web_search', kind: 'search', label: 'Поиск', status: 'running', at: 2 }],
+        sources: [{ title: 'Site', url: 'https://site.test', host: 'site.test', opened: false }],
+      },
+    });
+    const hydrated = useChatStore.getState();
+    expect(hydrated.streaming?.messageId).toBe('a1');
+    expect(hydrated.streaming?.content).toBe('Частичный');
+    expect(hydrated.streaming?.steps[0]?.kind).toBe('search');
+    expect(hydrated.streaming?.sources).toHaveLength(1);
+  });
+
+  it('renders live status, chronological thinking timeline, grouped sources, and streaming markdown safely', () => {
+    const streamMdHtml = renderToStaticMarkup(
+      React.createElement(StreamingMarkdownView, {
+        text: 'Первый абзац\n\nВторой абзац',
+        streaming: true,
+        serif: true,
+      }),
+    );
+    expect(streamMdHtml).toContain('devx-md-stream');
+
+    const statusHtml = renderToStaticMarkup(
+      React.createElement(LiveAssistantStatus, {
+        streaming: true,
+        hasContent: false,
+        reasoning: '**Проверяю файлы**',
+        steps: [
+          {
+            id: 's1',
+            name: 'web_search',
+            kind: 'search',
+            label: 'Поиск в интернете',
+            detail: 'рыбченкова',
+            status: 'running',
+            at: 0,
+          },
+        ],
+        sources: [{ title: 'Example', url: 'https://example.com', host: 'example.com', opened: false }],
+        onOpenThinking: () => {},
+        onOpenSources: () => {},
+      }),
+    );
+    expect(statusHtml).toContain('devx-live-status-btn');
+    expect(statusHtml).toContain('devx-favicon-stack');
+    expect(statusHtml).toContain('Просмотрено сайтов: 1');
+
+    const thinkingHtml = renderToStaticMarkup(
+      React.createElement(ThinkingTimelineModal, {
+        open: true,
+        onClose: () => {},
+        reasoning: 'Первый шаг мысли. Второй шаг после инструмента.',
+        steps: [
+          {
+            id: 's1',
+            name: 'search_chats',
+            kind: 'history',
+            label: 'Ищу в чатах',
+            detail: 'русский язык',
+            note: 'Русский язык на завтра',
+            status: 'done',
+            at: 19,
+          },
+        ],
+        streaming: false,
+        durationSec: 4,
+      }),
+    );
+    expect(thinkingHtml).toContain('devx-thinking-timeline');
+    expect(thinkingHtml).toContain('Ищу в чатах');
+    expect(thinkingHtml).toContain('русский язык');
+
+    const sourcesHtml = renderToStaticMarkup(
+      React.createElement(SourcesListModal, {
+        sources: [
+          { title: 'Read Doc', url: 'https://rusneb.ru/doc', host: 'rusneb.ru', opened: true },
+          { title: 'Search Hit', url: 'https://forms.app/hit', host: 'forms.app', opened: false },
+        ],
+        onClose: () => {},
+      }),
+    );
+    expect(sourcesHtml).toContain('Прочитано');
+    expect(sourcesHtml).toContain('Найдено');
+    expect(sourcesHtml).toContain('rusneb.ru');
+    expect(sourcesHtml).toContain('forms.app');
   });
 
   it('has zero WebKitGTK flicker hazards in global.css, index.html, tauri.conf.json, and main.rs', () => {

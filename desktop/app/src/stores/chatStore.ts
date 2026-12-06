@@ -52,15 +52,20 @@ export interface ChatRecord {
 export interface ChatStep {
   id: string;
   name: string;
+  kind?: 'search' | 'read' | 'file' | 'memory' | 'skill' | 'history' | 'mcp' | 'terminal';
   label: string;
   status: 'running' | 'done' | 'error';
   detail?: string;
+  note?: string;
+  at?: number;
 }
 
 export interface ChatSource {
   title: string;
   url: string;
+  host?: string;
   snippet?: string;
+  opened?: boolean;
 }
 
 export interface MessageRecord {
@@ -116,7 +121,18 @@ export interface StreamingState {
   content: string;
   reasoning: string;
   steps: ChatStep[];
+  sources: ChatSource[];
+  startedAt?: number;
   pendingQuestion: PendingChatQuestion | null;
+}
+
+export interface ChatLiveSnapshot {
+  messageId: string;
+  content: string;
+  reasoning: string;
+  steps: ChatStep[];
+  sources: ChatSource[];
+  startedAt?: number;
 }
 
 export interface ChatFullPayload {
@@ -125,6 +141,7 @@ export interface ChatFullPayload {
   attachments: AttachmentRecord[];
   activePath: MessageRecord[];
   siblingsMap: Record<string, string[]>;
+  live?: ChatLiveSnapshot | null;
 }
 
 interface ChatStoreState {
@@ -148,6 +165,7 @@ interface ChatStoreState {
   setWebSearchEnabled: (enabled: boolean) => void;
   setLoadingChat: (loading: boolean) => void;
   setErrorBanner: (msg: string | null) => void;
+  beginStreaming: (chatId: string, messageId: string) => void;
   loadChatPayload: (payload: ChatFullPayload) => void;
   clearActiveChat: () => void;
   clearPendingQuestion: () => void;
@@ -187,24 +205,82 @@ export const useChatStore = create<ChatStoreState>((set) => ({
   setLoadingChat: (loadingChat) => set({ loadingChat }),
   setErrorBanner: (errorBanner) => set({ errorBanner }),
 
+  beginStreaming: (chatId, messageId) =>
+    set((state) => {
+      if (!chatId || !messageId) return state;
+      if (state.streaming && state.streaming.chatId === chatId && state.streaming.messageId === messageId) {
+        return state;
+      }
+      return {
+        streaming: {
+          chatId,
+          messageId,
+          content: '',
+          reasoning: '',
+          steps: [],
+          sources: [],
+          startedAt: Date.now(),
+          pendingQuestion: null,
+        },
+      };
+    }),
+
   loadChatPayload: (payload) =>
     set((state) => {
       const attMap: Record<string, AttachmentRecord> = {};
       for (const att of payload.attachments || []) {
         attMap[att.id] = att;
       }
-      const sameStream =
-        state.streaming && state.streaming.chatId === payload.chat.id ? state.streaming : null;
+      const path = payload.activePath || [];
+      const lastMsg = path[path.length - 1];
+      const live = payload.live;
+      let nextStream: StreamingState | null = null;
+      if (state.streaming && state.streaming.chatId === payload.chat.id) {
+        const local = state.streaming;
+        if (live && live.messageId === local.messageId) {
+          nextStream = {
+            ...local,
+            content: local.content.length >= live.content.length ? local.content : live.content,
+            reasoning: local.reasoning.length >= live.reasoning.length ? local.reasoning : live.reasoning,
+            steps: local.steps.length >= live.steps.length ? local.steps : live.steps,
+            sources: (local.sources?.length ?? 0) >= live.sources.length ? local.sources : live.sources,
+            startedAt: local.startedAt ?? live.startedAt,
+          };
+        } else {
+          nextStream = local;
+        }
+      } else if (live && lastMsg && lastMsg.id === live.messageId && lastMsg.status === 'inflight') {
+        nextStream = {
+          chatId: payload.chat.id,
+          messageId: live.messageId,
+          content: live.content,
+          reasoning: live.reasoning,
+          steps: live.steps,
+          sources: live.sources,
+          startedAt: live.startedAt,
+          pendingQuestion: null,
+        };
+      } else if (lastMsg && lastMsg.role === 'assistant' && lastMsg.status === 'inflight') {
+        nextStream = {
+          chatId: payload.chat.id,
+          messageId: lastMsg.id,
+          content: lastMsg.content || '',
+          reasoning: lastMsg.reasoning?.text || '',
+          steps: lastMsg.steps || [],
+          sources: lastMsg.sources || [],
+          pendingQuestion: null,
+        };
+      }
       return {
         activeChatId: payload.chat.id,
         activeChat: payload.chat,
         messages: payload.messages || [],
-        activePath: payload.activePath || [],
+        activePath: path,
         siblingsMap: payload.siblingsMap || {},
         attachmentsById: attMap,
         loadingChat: false,
         errorBanner: null,
-        streaming: sameStream,
+        streaming: nextStream,
       };
     }),
 
@@ -244,10 +320,19 @@ export const useChatStore = create<ChatStoreState>((set) => ({
               content: '',
               reasoning: '',
               steps: [],
+              sources: [],
+              startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : Date.now(),
               pendingQuestion: null,
             };
 
       switch (ev.kind) {
+        case 'start':
+          return {
+            streaming: {
+              ...current,
+              startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : current.startedAt ?? Date.now(),
+            },
+          };
         case 'reasoning':
           return {
             streaming: {
@@ -274,6 +359,15 @@ export const useChatStore = create<ChatStoreState>((set) => ({
             streaming: {
               ...current,
               steps: nextSteps,
+            },
+          };
+        }
+        case 'sources': {
+          const nextSources = Array.isArray(ev.sources) ? (ev.sources as ChatSource[]) : [];
+          return {
+            streaming: {
+              ...current,
+              sources: nextSources,
             },
           };
         }

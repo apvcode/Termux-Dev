@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconArrowsVertical,
   IconBolt,
@@ -49,22 +49,34 @@ export const REGENERATE_MODIFIERS: Record<RegenerateKind, string | null> = {
   retry: null,
 };
 
-export function classifyToolStep(rawLabel: string): {
+export function classifyToolStep(
+  rawLabel: string,
+  kind?: ChatStep['kind'],
+): {
   label: string;
   icon: React.ComponentType<{ size?: number; stroke?: number }>;
 } {
+  if (kind === 'search') return { label: 'Поиск в интернете', icon: IconWorldSearch };
+  if (kind === 'read') return { label: 'Читаю сайт', icon: IconWorldWww };
+  if (kind === 'memory') return { label: 'Память', icon: IconNotebook };
+  if (kind === 'history') return { label: 'Ищу в чатах', icon: IconSearch };
+  if (kind === 'skill') return { label: 'Читаю навык', icon: IconBolt };
+  if (kind === 'mcp') return { label: 'Использую MCP-сервер', icon: IconBrain };
+  if (kind === 'file') return { label: 'Смотрю файл', icon: IconFileText };
+  if (kind === 'terminal') return { label: 'Терминал и Python', icon: IconTerminal2 };
+
   const s = rawLabel.toLowerCase();
   if (s.includes('web_search') || s.includes('поиск в интернете') || s.includes('search')) {
     return { label: 'Поиск в интернете', icon: IconWorldSearch };
   }
-  if (s.includes('fetch_url') || s.includes('страниц') || s.includes('http')) {
-    return { label: 'Читаю страницу', icon: IconWorldWww };
+  if (s.includes('fetch_url') || s.includes('страниц') || s.includes('сайт') || s.includes('http')) {
+    return { label: 'Читаю сайт', icon: IconWorldWww };
   }
   if (s.includes('memory') || s.includes('памят')) {
     return { label: 'Память', icon: IconNotebook };
   }
-  if (s.includes('search_chats') || s.includes('чатам') || s.includes('истори')) {
-    return { label: 'Поиск по чатам', icon: IconSearch };
+  if (s.includes('search_chats') || s.includes('чат') || s.includes('истори')) {
+    return { label: 'Ищу в чатах', icon: IconSearch };
   }
   if (s.includes('skill') || s.includes('навык')) {
     return { label: 'Читаю навык', icon: IconBolt };
@@ -78,21 +90,176 @@ export function classifyToolStep(rawLabel: string): {
   return { label: rawLabel || 'Работаю…', icon: IconTerminal2 };
 }
 
+const HEADLINE_FILLERS_RE =
+  /^(okay|ok|alright|well|so|now|let me|let's|first|next|then|i need to|i will|i'll|хорошо|ладно|итак|ну|давай|сейчас|теперь|сначала|далее|так|посмотрим|проверим)[,:\s]+/i;
+
 function extractThinkingHeadline(reasoning: string): string {
-  const clean = reasoning.trim();
+  const clean = reasoning.slice(-3000).trim();
   if (!clean) return trStatic('Думает…');
-  const boldMatches = Array.from(clean.matchAll(/\*\*([^*\n]{3,60})\*\*/g));
+  const boldMatches = Array.from(clean.matchAll(/\*\*([^*\n]{3,70})\*\*/g));
   if (boldMatches.length > 0) {
     return boldMatches[boldMatches.length - 1][1].trim();
   }
   const sentences = clean
     .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.replace(/^[#*\-\s>]+/, '').trim())
+    .map((s) => s.replace(/^[#*\-\s>]+/, '').replace(HEADLINE_FILLERS_RE, '').trim())
     .filter((s) => s.length >= 6);
   const last = sentences[sentences.length - 1];
   if (!last) return trStatic('Думает…');
-  const words = last.split(/\s+/).slice(0, 6).join(' ');
+  const words = last.split(/\s+/).slice(0, 5).join(' ');
   return words.length < last.length ? `${words}…` : words;
+}
+
+function extractHost(url: string, explicitHost?: string): string {
+  if (explicitHost) return explicitHost;
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return url;
+  }
+}
+
+function useThrottledHeadline(reasoning: string, active: boolean): string {
+  const candidate = useMemo(() => extractThinkingHeadline(reasoning), [reasoning]);
+  const [shown, setShown] = useState(candidate);
+  const lastChangedRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!active) {
+      setShown(candidate);
+      lastChangedRef.current = 0;
+      return;
+    }
+    if (!reasoning.trim()) {
+      setShown(candidate);
+      return;
+    }
+    const now = performance.now();
+    const elapsed = now - lastChangedRef.current;
+    if (lastChangedRef.current === 0 || elapsed >= 2200) {
+      setShown(candidate);
+      lastChangedRef.current = now;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShown(candidate);
+      lastChangedRef.current = performance.now();
+    }, 2200 - elapsed);
+    return () => window.clearTimeout(timer);
+  }, [candidate, active, reasoning]);
+
+  return shown;
+}
+
+function useHeldStep(
+  steps: ChatStep[],
+  reasoningLen: number,
+  hasText: boolean,
+  streaming: boolean,
+): ChatStep | null {
+  const [held, setHeld] = useState<ChatStep | null>(null);
+  const heldAtRef = useRef<number>(0);
+  const endedReasoningLenRef = useRef<number>(0);
+  const prevStatusRef = useRef<string | null>(null);
+
+  const running = useMemo(
+    () => [...steps].reverse().find((s) => s.status === 'running') ?? null,
+    [steps],
+  );
+  const latestDone = useMemo(
+    () => (running ? running : steps.length > 0 ? steps[steps.length - 1] : null),
+    [running, steps],
+  );
+
+  useEffect(() => {
+    if (!streaming) {
+      setHeld(null);
+      prevStatusRef.current = null;
+      return;
+    }
+    if (running) {
+      if (!held || held.id !== running.id || held.status !== running.status || held.note !== running.note) {
+        const now = performance.now();
+        const age = now - heldAtRef.current;
+        if (!held || held.id === running.id || age >= 1200) {
+          setHeld(running);
+          heldAtRef.current = now;
+          prevStatusRef.current = running.status;
+          return;
+        }
+        const t = window.setTimeout(() => {
+          setHeld(running);
+          heldAtRef.current = performance.now();
+          prevStatusRef.current = running.status;
+        }, 1200 - age);
+        return () => window.clearTimeout(t);
+      }
+      return;
+    }
+
+    if (latestDone) {
+      if (!held || held.id !== latestDone.id) {
+        setHeld(latestDone);
+        heldAtRef.current = performance.now();
+        endedReasoningLenRef.current = reasoningLen;
+        prevStatusRef.current = latestDone.status;
+        return;
+      }
+      if (held.id === latestDone.id && prevStatusRef.current === 'running' && latestDone.status !== 'running') {
+        setHeld(latestDone);
+        endedReasoningLenRef.current = reasoningLen;
+        prevStatusRef.current = latestDone.status;
+      }
+    }
+
+    if (!held) return;
+    if (hasText || reasoningLen > endedReasoningLenRef.current + 36) {
+      const elapsed = performance.now() - heldAtRef.current;
+      const wait = Math.max(0, 1400 - elapsed);
+      const t = window.setTimeout(() => setHeld(null), wait);
+      return () => window.clearTimeout(t);
+    }
+
+    const capLeft = Math.max(0, 5800 - (performance.now() - heldAtRef.current));
+    const capTimer = window.setTimeout(() => setHeld(null), capLeft);
+    return () => window.clearTimeout(capTimer);
+  }, [steps, running, latestDone, held, reasoningLen, hasText, streaming]);
+
+  return held;
+}
+
+export function SiteFavicon({
+  url,
+  host,
+  size = 20,
+}: {
+  url: string;
+  host?: string;
+  size?: number;
+}) {
+  const [failed, setFailed] = useState(false);
+  const cleanHost = extractHost(url, host);
+
+  return (
+    <span
+      className="devx-site-favicon"
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      {!failed && cleanHost ? (
+        <img
+          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(cleanHost)}&sz=64`}
+          alt=""
+          width={Math.round(size * 0.68)}
+          height={Math.round(size * 0.68)}
+          loading="lazy"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <IconWorld size={Math.round(size * 0.6)} stroke={1.75} />
+      )}
+    </span>
+  );
 }
 
 export function FlyingUserBubble({
@@ -102,29 +269,55 @@ export function FlyingUserBubble({
   isLatest: boolean;
   children: React.ReactNode;
 }) {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const bgRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
-    if (!isLatest || !ref.current) return;
+    if (!isLatest || !wrapRef.current || !contentRef.current) return;
     const from = consumeSendFlight();
     if (!from) return;
-    const el = ref.current;
-    const to = el.getBoundingClientRect();
-    const dx = from.left + from.width * 0.35 - to.left;
-    const dy = from.top - to.top;
+    const wrap = wrapRef.current;
+    const content = contentRef.current;
+    const bg = bgRef.current;
+    const to = wrap.getBoundingClientRect();
+    const dx = from.left + Math.min(from.width * 0.35, 140) - (to.left + 18);
+    const dy = from.top + (from.height - 22) * 0.5 - (to.top + 12);
     if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
-    el.animate(
+
+    content.animate(
       [
-        { transform: `translate(${dx}px, ${dy}px) scale(0.94)`, opacity: 0.72 },
-        { transform: 'translate(0, 0) scale(1)', opacity: 1 },
+        {
+          transform: `translate(${dx}px, ${dy}px)`,
+          opacity: 0.84,
+        },
+        {
+          transform: 'translate(0, 0)',
+          opacity: 1,
+        },
       ],
-      { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      { duration: 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' },
     );
+
+    if (bg) {
+      bg.animate(
+        [
+          { transform: 'scale(0.86, 0.72)', opacity: 0, offset: 0 },
+          { transform: 'scale(0.88, 0.78)', opacity: 0.08, offset: 0.12 },
+          { transform: 'scale(1, 1)', opacity: 1, offset: 0.78 },
+          { transform: 'scale(1, 1)', opacity: 1, offset: 1 },
+        ],
+        { duration: 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' },
+      );
+    }
   }, [isLatest]);
 
   return (
-    <div ref={ref} className="devx-msg-user">
-      {children}
+    <div ref={wrapRef} className="devx-msg-user">
+      <div ref={bgRef} className="devx-msg-user-bg" aria-hidden="true" />
+      <div ref={contentRef} className="devx-msg-user-inner">
+        {children}
+      </div>
     </div>
   );
 }
@@ -158,42 +351,112 @@ export function FoldedUserText({ text }: { text: string }) {
   );
 }
 
+export function SitesSummaryRow({
+  sources,
+  onOpenSources,
+  compact = false,
+}: {
+  sources: ChatSource[];
+  onOpenSources: () => void;
+  compact?: boolean;
+}) {
+  const lang = useAppLang();
+  const uniqueShown = useMemo(() => {
+    const byHost = new Map<string, ChatSource>();
+    for (const src of sources) {
+      const h = extractHost(src.url, src.host);
+      byHost.set(h, src);
+    }
+    return Array.from(byHost.values()).slice(-6);
+  }, [sources]);
+
+  if (sources.length === 0) return null;
+
+  return (
+    <button
+      type="button"
+      className={`devx-sites-line${compact ? ' compact' : ''}`}
+      onClick={onOpenSources}
+    >
+      <span className="devx-favicon-stack" aria-hidden="true">
+        {uniqueShown.map((src, i) => (
+          <span
+            key={extractHost(src.url, src.host)}
+            className="devx-favicon-item"
+            style={{ zIndex: uniqueShown.length - i }}
+          >
+            <SiteFavicon url={src.url} host={src.host} size={compact ? 19 : 22} />
+          </span>
+        ))}
+      </span>
+      <span key={sources.length} className="devx-sites-count">
+        {tr(lang, 'Просмотрено сайтов: {0}', sources.length)}
+      </span>
+      {compact && (
+        <IconChevronRight size={14} stroke={1.8} style={{ color: 'var(--devx-text-disabled)' }} />
+      )}
+    </button>
+  );
+}
+
 export function LiveAssistantStatus({
   streaming,
+  hasContent,
   reasoning,
   steps,
   sources,
   onOpenThinking,
+  onOpenSources,
 }: {
   streaming: boolean;
+  hasContent: boolean;
   reasoning: string;
   steps: ChatStep[];
   sources: ChatSource[];
   onOpenThinking: () => void;
+  onOpenSources: () => void;
 }) {
   const lang = useAppLang();
-  const runningStep = [...steps].reverse().find((s) => s.status === 'running') ?? steps[steps.length - 1];
+  const heldStep = useHeldStep(steps, reasoning.length, hasContent, streaming);
+  const headline = useThrottledHeadline(reasoning, streaming);
   const hasAnyThinking = Boolean(reasoning.trim() || steps.length > 0);
-  const show = streaming && hasAnyThinking;
+  const tappable = Boolean(heldStep || hasAnyThinking);
+  const show = streaming;
 
-  const activeInfo = runningStep ? classifyToolStep(runningStep.label) : null;
+  const activeInfo = heldStep ? classifyToolStep(heldStep.label, heldStep.kind) : null;
   const StepIcon = activeInfo?.icon;
-  const textLabel = activeInfo
-    ? `${tr(lang, activeInfo.label)}${runningStep?.detail ? ` · ${runningStep.detail}` : ''}`
-    : tr(lang, extractThinkingHeadline(reasoning));
+  const statusText = activeInfo
+    ? `${tr(lang, activeInfo.label)}${heldStep?.detail ? ` · ${heldStep.detail}` : ''}`
+    : hasAnyThinking
+      ? tr(lang, headline)
+      : '';
+  const showSitesRow = sources.length > 0 && (heldStep !== null || !hasContent);
 
   return (
     <div className={`devx-live-status-wrap${show ? '' : ' collapsed'}`}>
       <div className="devx-live-status-inner">
-        <button type="button" className="devx-live-status-btn" onClick={onOpenThinking}>
-          {StepIcon ? <StepIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={18} />}
-          <span>{textLabel}</span>
-          <IconChevronRight size={15} stroke={1.8} style={{ color: 'var(--devx-text-disabled)' }} />
+        <button
+          type="button"
+          className={`devx-live-status-btn${tappable ? ' clickable' : ''}`}
+          onClick={tappable ? onOpenThinking : undefined}
+          disabled={!tappable}
+        >
+          <span key={activeInfo ? `step-${heldStep?.kind || heldStep?.name}` : 'sparkle'} className="devx-live-icon-slot">
+            {StepIcon ? <StepIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={19} />}
+          </span>
+          {statusText && (
+            <span key={statusText} className="devx-live-status-label">
+              {statusText}
+            </span>
+          )}
+          {tappable && (
+            <IconChevronRight size={15} stroke={1.8} style={{ color: 'var(--devx-text-disabled)', flexShrink: 0 }} />
+          )}
         </button>
 
-        {sources.length > 0 && (
-          <div className="devx-session-meta" style={{ marginBottom: 8, paddingLeft: 4 }}>
-            {tr(lang, 'Просмотрено сайтов: {0}', sources.length)}
+        {showSitesRow && (
+          <div className="devx-sites-line-wrap">
+            <SitesSummaryRow sources={sources} onOpenSources={onOpenSources} />
           </div>
         )}
       </div>
@@ -391,64 +654,138 @@ export function AssistantOverflowMenu({
   );
 }
 
-export function ThinkingTimelineModal({
+type ThinkingTimelineItem =
+  | { type: 'words'; key: string; text: string }
+  | { type: 'step'; key: string; step: ChatStep };
+
+function buildThinkingTimeline(reasoning: string, steps: ChatStep[]): ThinkingTimelineItem[] {
+  const sorted = [...steps].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  if (!reasoning) {
+    return sorted.map((step, i) => ({ type: 'step', key: `s-${step.id}-${i}`, step }));
+  }
+
+  const out: ThinkingTimelineItem[] = [];
+  let cursor = 0;
+  const emitText = (raw: string, baseKey: string) => {
+    const trimmed = raw.trim();
+    if (trimmed) out.push({ type: 'words', key: baseKey, text: trimmed });
+  };
+
+  sorted.forEach((step, idx) => {
+    const cut = Math.max(cursor, Math.min(reasoning.length, step.at ?? 0));
+    if (cut > cursor) {
+      emitText(reasoning.slice(cursor, cut), `w-${idx}-${cursor}`);
+      cursor = cut;
+    }
+    out.push({ type: 'step', key: `s-${step.id}-${idx}`, step });
+  });
+
+  if (cursor < reasoning.length) {
+    emitText(reasoning.slice(cursor), `w-tail-${cursor}`);
+  }
+  return out;
+}
+
+export const ThinkingTimelineModal = memo(function ThinkingTimelineModal({
   open,
   onClose,
   reasoning,
   steps,
   durationSec,
+  streaming = false,
 }: {
   open: boolean;
   onClose: () => void;
   reasoning: string;
   steps: ChatStep[];
   durationSec?: number;
+  streaming?: boolean;
 }) {
   const lang = useAppLang();
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const followRef = useRef(true);
+
+  const timeline = useMemo(() => buildThinkingTimeline(reasoning, steps), [reasoning, steps]);
+
+  useEffect(() => {
+    if (!open) return;
+    followRef.current = true;
+    const el = bodyRef.current;
+    if (!el) return;
+    const raf = window.requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !streaming || !followRef.current) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    const raf = window.requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, streaming, reasoning, steps.length]);
+
   return (
-    <AndroidModal open={open} title={tr(lang, 'Размышления')} onClose={onClose} width={560}>
-      {durationSec ? (
-        <div className="devx-session-meta" style={{ marginBottom: 4 }}>
-          {tr(lang, 'Размышлял {0} с', durationSec)}
-        </div>
-      ) : null}
+    <AndroidModal open={open} title={tr(lang, 'Размышления')} onClose={onClose} width={580}>
+      <div
+        ref={bodyRef}
+        className="devx-thinking-scroll"
+        onScroll={() => {
+          const el = bodyRef.current;
+          if (!el) return;
+          followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}
+      >
+        {streaming ? (
+          <div className="devx-thinking-head">
+            <ThinkingSparkle size={18} />
+          </div>
+        ) : durationSec ? (
+          <div className="devx-session-meta" style={{ marginBottom: 4 }}>
+            {tr(lang, 'Размышлял {0} с', durationSec)}
+          </div>
+        ) : null}
 
-      {steps.length > 0 && (
-        <div className="devx-android-group">
-          {steps.map((st, idx) => {
-            const info = classifyToolStep(st.label);
-            const Icon = info.icon;
-            return (
-              <div key={st.id}>
-                {idx > 0 && <div className="devx-android-divider" />}
-                <div className="devx-android-static-row">
-                  <span className="devx-android-row-left">
-                    <span className="devx-android-row-icon">
-                      <Icon size={18} stroke={1.8} />
-                    </span>
-                    <div>
-                      <div className="devx-android-row-title">{tr(lang, info.label)}</div>
-                      {st.detail && <div className="devx-session-meta">{st.detail}</div>}
-                    </div>
+        {timeline.length === 0 ? (
+          <div className="devx-empty-note" style={{ padding: '24px 12px' }}>
+            {tr(lang, 'Нет записей размышлений.')}
+          </div>
+        ) : (
+          <div className="devx-thinking-timeline">
+            {timeline.map((item) => {
+              if (item.type === 'words') {
+                return (
+                  <div key={item.key} className="devx-thinking-chunk">
+                    <MarkdownView text={item.text} serif={false} />
+                  </div>
+                );
+              }
+              const st = item.step;
+              const info = classifyToolStep(st.label, st.kind);
+              const Icon = info.icon;
+              const running = st.status === 'running';
+              return (
+                <div key={item.key} className={`devx-thinking-step-row${running ? ' running' : ''}`}>
+                  <span className="devx-thinking-step-icon">
+                    <Icon size={18} stroke={1.85} />
                   </span>
+                  <div className="devx-thinking-step-body">
+                    <div className="devx-android-row-title">{tr(lang, info.label)}</div>
+                    {st.detail && <div className="devx-session-meta">{st.detail}</div>}
+                    {st.note && <div className="devx-thinking-step-note">{st.note}</div>}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {reasoning.trim() ? (
-        <div className="devx-android-group" style={{ padding: '14px 18px' }}>
-          <MarkdownView text={reasoning} serif={false} />
-        </div>
-      ) : steps.length === 0 ? (
-        <div className="devx-empty-note" style={{ padding: '24px 12px' }}>
-          {tr(lang, 'Нет записей размышлений.')} </div>
-      ) : null}
+              );
+            })}
+          </div>
+        )}
+      </div>
     </AndroidModal>
   );
-}
+});
 
 export function SelectTextModal({
   text,
@@ -479,28 +816,57 @@ export function SourcesListModal({
   onClose: () => void;
 }) {
   const lang = useAppLang();
-  return (
-    <AndroidModal open={sources !== null} title={tr(lang, 'Посещённые сайты')} onClose={onClose} width={520}>
-      <div className="devx-android-group">
-        {(sources ?? []).map((src, idx) => (
-          <div key={`${src.url}-${idx}`}>
-            {idx > 0 && <div className="devx-android-divider" />}
-            <a
-              href={src.url}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="devx-android-row"
-              style={{ textDecoration: 'none' }}
-            >
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div className="devx-android-row-title">{src.title || src.url}</div>
-                <div className="devx-session-meta">{src.url}</div>
+  const list = sources ?? [];
+  const openedList = useMemo(() => list.filter((s) => s.opened), [list]);
+  const foundList = useMemo(() => list.filter((s) => !s.opened), [list]);
+
+  const renderGroup = (title: string, items: ChatSource[]) => {
+    if (items.length === 0) return null;
+    return (
+      <div className="devx-sources-section">
+        <div className="devx-sources-section-title">{title}</div>
+        <div className="devx-android-group">
+          {items.map((src, idx) => {
+            const host = extractHost(src.url, src.host);
+            return (
+              <div key={`${src.url}-${idx}`}>
+                {idx > 0 && <div className="devx-android-divider" />}
+                <a
+                  href={src.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="devx-android-row devx-source-modal-row"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <SiteFavicon url={src.url} host={host} size={28} />
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="devx-android-row-title devx-source-row-title">
+                      {src.title && src.title !== src.url ? src.title : host}
+                    </div>
+                    <div className="devx-session-meta">{host}</div>
+                  </div>
+                  <IconExternalLink size={17} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
+                </a>
               </div>
-              <IconExternalLink size={17} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
-            </a>
-          </div>
-        ))}
+            );
+          })}
+        </div>
       </div>
+    );
+  };
+
+  return (
+    <AndroidModal open={sources !== null} title={tr(lang, 'Посещённые сайты')} onClose={onClose} width={540}>
+      {list.length === 0 ? (
+        <div className="devx-empty-note" style={{ padding: '24px 12px' }}>
+          {tr(lang, 'Сайтов нет')}
+        </div>
+      ) : (
+        <div className="devx-sources-modal-list">
+          {renderGroup(tr(lang, 'Прочитано'), openedList)}
+          {renderGroup(tr(lang, 'Найдено'), foundList)}
+        </div>
+      )}
     </AndroidModal>
   );
 }

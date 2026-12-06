@@ -125,6 +125,7 @@ const HomeComposer = memo(function HomeComposer({
   const [homeAttachments, setHomeAttachments] = useState<DraftAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [sendPulse, setSendPulse] = useState(false);
   const homeFileInputRef = useRef<HTMLInputElement | null>(null);
   const homeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -152,8 +153,16 @@ const HomeComposer = memo(function HomeComposer({
     markComposerGlide();
     if (homeTextareaRef.current) {
       const rect = homeTextareaRef.current.getBoundingClientRect();
-      markSendFlight({ top: rect.top, left: rect.left, width: rect.width });
+      markSendFlight({
+        top: rect.top,
+        left: rect.left,
+        width: rect.width,
+        height: rect.height,
+        fromHome: true,
+      });
     }
+    setSendPulse(true);
+    window.setTimeout(() => setSendPulse(false), 380);
     setHomePrompt('');
     setHomeAttachments([]);
     void onSubmit(text, atts);
@@ -272,7 +281,7 @@ const HomeComposer = memo(function HomeComposer({
         sections={plusSections}
       />
 
-      <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}`}>
+      <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}>
         {homeAttachments.length > 0 && (
           <div className="devx-draft-att-list">
             {homeAttachments.map((f) => (
@@ -374,13 +383,13 @@ const HomeComposer = memo(function HomeComposer({
             />
 
             {sendingHome ? (
-              <button type="button" className="devx-circle-send stop" disabled>
+              <button type="button" className={`devx-circle-send stop${sendPulse ? ' launching' : ''}`} disabled>
                 <IconPlayerStop size={16} />
               </button>
             ) : (
               <button
                 type="button"
-                className="devx-circle-send"
+                className={`devx-circle-send${sendPulse ? ' launching' : ''}`}
                 disabled={(!homePrompt.trim() && homeAttachments.length === 0) || !connected}
                 onClick={handleSubmit}
                 title={tr(lang, 'Отправить')}
@@ -511,6 +520,7 @@ export function App() {
   const setActiveProjectId = useChatStore((st) => st.setActiveProjectId);
   const setLoadingChat = useChatStore((st) => st.setLoadingChat);
   const setChatErrorBanner = useChatStore((st) => st.setErrorBanner);
+  const beginStreaming = useChatStore((st) => st.beginStreaming);
   const loadChatPayload = useChatStore((st) => st.loadChatPayload);
   const clearActiveChat = useChatStore((st) => st.clearActiveChat);
   const applyChatEvent = useChatStore((st) => st.applyChatEvent);
@@ -638,13 +648,16 @@ export function App() {
         void refreshChatLists(client);
         const trimmed = initialPrompt?.trim();
         if (trimmed) {
-          await client.call('chat.send', {
+          const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.send', {
             chatId,
             text: trimmed,
             webSearch: webSearchEnabled,
             tools: true,
             terminal: localStorage.getItem('devx.cap.terminal') !== '0',
           });
+          if (sent?.assistantMessage?.id) {
+            beginStreaming(chatId, sent.assistantMessage.id);
+          }
           const updated = await client.call<ChatFullPayload>('chat.get', { chatId });
           loadChatPayload(updated);
           void refreshChatLists(client);
@@ -653,7 +666,7 @@ export function App() {
         setChatErrorBanner(err?.message || tr(lang, 'Не удалось создать чат с источниками'));
       }
     },
-    [loadChatPayload, refreshChatLists, setChatErrorBanner, switchWorkspaceMode, webSearchEnabled],
+    [beginStreaming, loadChatPayload, refreshChatLists, setChatErrorBanner, switchWorkspaceMode, webSearchEnabled],
   );
 
   const startProjectChat = useCallback(
@@ -981,7 +994,7 @@ export function App() {
           projectId: activeProjectId,
         });
         const chatId = created.chat.id;
-        await clientRef.current.call('chat.send', {
+        const sent = await clientRef.current.call<{ assistantMessage?: { id: string } }>('chat.send', {
           chatId,
           text,
           webSearch: webSearchEnabled,
@@ -993,6 +1006,9 @@ export function App() {
             dataBase64: a.dataBase64,
           })),
         });
+        if (sent?.assistantMessage?.id) {
+          beginStreaming(chatId, sent.assistantMessage.id);
+        }
         await openChat(chatId);
         void refreshChatLists(clientRef.current);
       } else {

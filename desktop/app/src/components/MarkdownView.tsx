@@ -1,4 +1,4 @@
-import { isValidElement, memo, useEffect, useId, useMemo, useState } from 'react';
+import { isValidElement, memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { IconCheck, IconCode, IconCopy, IconGraph, IconSend } from '@tabler/icons-react';
@@ -340,6 +340,163 @@ export const MarkdownView = memo(function MarkdownView({
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {text}
       </ReactMarkdown>
+    </div>
+  );
+});
+
+/**
+ * Splits markdown on blank-line boundaries outside fenced code blocks so
+ * finished leading blocks are memoized and never re-parsed during streaming.
+ */
+function splitCompletedMarkdownBlocks(text: string): { settled: string[]; tail: string } {
+  if (!text.includes('\n\n')) return { settled: [], tail: text };
+  const lines = text.split('\n');
+  const settled: string[] = [];
+  let buf: string[] = [];
+  let fence: string | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trimStart();
+    if (!fence) {
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        fence = trimmed.slice(0, 3);
+      }
+    } else if (trimmed.startsWith(fence)) {
+      fence = null;
+    }
+
+    if (!fence && line === '' && buf.length > 0 && i + 1 < lines.length) {
+      const next = lines[i + 1] ?? '';
+      // Avoid splitting mid-list / table / heading separation prematurely when tail continues cleanly
+      if (!/^\s*([-*+]|\d+\.)\s/.test(next) && !next.trimStart().startsWith('|')) {
+        settled.push(buf.join('\n'));
+        buf = [];
+        continue;
+      }
+    }
+    buf.push(line);
+  }
+
+  return { settled, tail: buf.join('\n') };
+}
+
+/**
+ * Snaps character cursor cleanly after UTF-16 surrogate pairs so emoji/multibyte never slice mid-point.
+ */
+function snapCodePoint(text: string, idx: number): number {
+  if (idx <= 0) return 0;
+  if (idx >= text.length) return text.length;
+  const code = text.charCodeAt(idx - 1);
+  if (code >= 0xd800 && code <= 0xdbff) return idx + 1;
+  return idx;
+}
+
+const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
+  text,
+  serif,
+  onFormSubmit,
+}: MarkdownViewProps) {
+  return (
+    <div className="devx-md-settled-block">
+      <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} />
+    </div>
+  );
+});
+
+/**
+ * Smooth adaptive streaming reveal matching Android RevealPace:
+ * buffers incoming token jumps and paces text smoothly (~30fps) so words flow in naturally.
+ */
+export const StreamingMarkdownView = memo(function StreamingMarkdownView({
+  text,
+  streaming,
+  serif = true,
+  onFormSubmit,
+}: MarkdownViewProps & { streaming: boolean }) {
+  const targetRef = useRef(text);
+  const streamingRef = useRef(streaming);
+  const shownLenRef = useRef(streaming ? 0 : text.length);
+  const speedRef = useRef(120);
+  const lastGrowthRef = useRef(0);
+  const prevLenRef = useRef(text.length);
+  const [shownLen, setShownLen] = useState(streaming ? 0 : text.length);
+
+  targetRef.current = text;
+  streamingRef.current = streaming;
+
+  if (text.length !== prevLenRef.current) {
+    if (text.length < shownLenRef.current) {
+      shownLenRef.current = text.length;
+    }
+    if (text.length > prevLenRef.current) {
+      lastGrowthRef.current = performance.now();
+    }
+    prevLenRef.current = text.length;
+  }
+
+  useEffect(() => {
+    if (!streaming && shownLenRef.current >= targetRef.current.length) {
+      setShownLen(targetRef.current.length);
+      return;
+    }
+
+    let lastTick = performance.now();
+    const id = window.setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.06, Math.max(0.008, (now - lastTick) / 1000));
+      lastTick = now;
+
+      const targetLen = targetRef.current.length;
+      const cur = shownLenRef.current;
+      if (cur >= targetLen) {
+        if (!streamingRef.current) {
+          window.clearInterval(id);
+        }
+        return;
+      }
+
+      const behind = targetLen - cur;
+      const growing = streamingRef.current && now - lastGrowthRef.current < 400;
+      const lagSec = streamingRef.current ? (growing ? 0.36 : 0.22) : 0.14;
+      const maxCps = streamingRef.current ? 3200 : 6400;
+      const wanted = Math.min(maxCps, Math.max(95, behind / lagSec));
+      speedRef.current += (wanted - speedRef.current) * (1 - Math.exp(-dt / 0.22));
+
+      const next = Math.min(targetLen, Math.ceil(cur + speedRef.current * dt));
+      if (next !== cur) {
+        shownLenRef.current = next;
+        setShownLen(next);
+      }
+    }, 32);
+
+    return () => window.clearInterval(id);
+  }, [streaming, text.length]);
+
+  const activeStreaming = streaming || shownLen < text.length;
+  const visibleText = activeStreaming
+    ? text.slice(0, snapCodePoint(text, Math.min(text.length, shownLen)))
+    : text;
+
+  const { settled, tail } = useMemo(
+    () => (activeStreaming ? splitCompletedMarkdownBlocks(visibleText) : { settled: [], tail: visibleText }),
+    [activeStreaming, visibleText],
+  );
+
+  if (!activeStreaming) {
+    return <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} />;
+  }
+
+  return (
+    <div className={`devx-md-stream${serif ? ' serif' : ''}`}>
+      {settled.map((block, idx) => (
+        <SettledMarkdownBlock key={idx} text={block} serif={serif} onFormSubmit={onFormSubmit} />
+      ))}
+      {tail && (
+        <div className="devx-md-live-tail">
+          <MarkdownView text={tail} serif={serif} onFormSubmit={onFormSubmit} />
+        </div>
+      )}
     </div>
   );
 });

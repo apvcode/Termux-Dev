@@ -691,7 +691,8 @@ export class CoreServer {
       case 'chat.get': {
         const data = this.chatStore.getChatData(String(params?.chatId ?? ''));
         if (!data) throw new Error('Chat not found');
-        return { handled: true, result: data };
+        const live = this.chatEngine.getLiveSnapshot(data.chat.id);
+        return { handled: true, result: live ? { ...data, live } : data };
       }
       case 'chat.update': {
         const chat = this.chatStore.updateChat(String(params?.chatId ?? ''), {

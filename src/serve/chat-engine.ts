@@ -2,6 +2,7 @@ import fs from 'fs';
 import { buildChatTools, executeChatTool } from './chat-tools.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
 import { customProviders } from '../core/custom-providers.js';
+import { configureWebSearch } from '../core/web-search.js';
 import { getModelContextInfo } from '../core/models.js';
 import type { LLMProvider, Message, ToolDefinition, TokenUsage } from '../core/types.js';
 import { createProvider } from '../providers/index.js';
@@ -122,6 +123,14 @@ function deriveAutoTitle(text: string): string {
   return firstLine.length > 60 ? `${firstLine.slice(0, 59)}…` : firstLine;
 }
 
+function extractUrlHost(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
 function parseWebSearchSources(raw: string): ChatSource[] {
   const sources: ChatSource[] = [];
   const blocks = raw.split(/\n{2,}/);
@@ -130,29 +139,63 @@ function parseWebSearchSources(raw: string): ChatSource[] {
     const urlMatch = block.match(/^URL:\s*(https?:\/\/\S+)$/m);
     const snippetMatch = block.match(/^Snippet:\s*(.+)$/ms);
     if (urlMatch) {
+      const url = urlMatch[1].trim();
       sources.push({
-        title: titleMatch ? titleMatch[1].trim() : urlMatch[1].trim(),
-        url: urlMatch[1].trim(),
+        title: titleMatch ? titleMatch[1].trim() : url,
+        url,
+        host: extractUrlHost(url),
         snippet: snippetMatch ? snippetMatch[1].trim() : undefined,
+        opened: false,
       });
     }
   }
   return sources;
 }
 
+function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
+  if (name === 'web_search') return 'search';
+  if (name === 'fetch_url' || name === 'source_add_sites') return 'read';
+  if (name.startsWith('memory_')) return 'memory';
+  if (name === 'search_chats' || name === 'read_chat') return 'history';
+  if (name === 'skill_read') return 'skill';
+  if (name === 'run_terminal') return 'terminal';
+  if (name.startsWith('mcp_')) return 'mcp';
+  return 'file';
+}
+
+function stepDetail(name: string, args: any): string | undefined {
+  if (name === 'web_search') return args?.query ? String(args.query).trim().slice(0, 80) : undefined;
+  if (name === 'fetch_url') return args?.url ? extractUrlHost(String(args.url).trim()) : undefined;
+  if (name === 'search_chats' || name === 'library_search' || name === 'sources_search' || name === 'memory_list') {
+    return args?.query ? String(args.query).trim().slice(0, 60) : undefined;
+  }
+  if (name === 'library_read') return (args?.name || args?.id) ? String(args.name || args.id).trim().slice(0, 60) : undefined;
+  if (name === 'skill_read') return args?.name ? String(args.name).trim().slice(0, 60) : undefined;
+  if (name === 'memory_save' || name === 'memory_update') return args?.text ? String(args.text).trim().slice(0, 60) : undefined;
+  if (name === 'run_terminal') {
+    const cmd = String(args?.command || '').trim();
+    if (!cmd) return 'Shell';
+    return /\bpython3?\b/i.test(cmd) ? 'Python' : cmd.slice(0, 60);
+  }
+  return undefined;
+}
+
 function toolLabel(name: string, args: any): string {
   if (name === 'web_search') {
-    return args?.query ? `Поиск: ${String(args.query).slice(0, 60)}` : 'Поиск в интернете';
+    return args?.query ? `Поиск в интернете · ${String(args.query).slice(0, 60)}` : 'Поиск в интернете';
   }
   if (name === 'fetch_url') {
-    return args?.url ? `Чтение: ${String(args.url).slice(0, 60)}` : 'Чтение веб-страницы';
+    return args?.url ? `Читаю сайт · ${extractUrlHost(String(args.url))}` : 'Читаю сайт';
   }
   if (name === 'ask_questions') return 'Уточняющие вопросы';
   if (name.startsWith('memory_')) return 'Память';
-  if (name === 'search_chats' || name === 'read_chat') return 'Поиск по чатам';
+  if (name === 'search_chats' || name === 'read_chat') return 'Ищу в чатах';
   if (name === 'skill_read') return 'Читаю навык';
-  if (name === 'library_search' || name.startsWith('source')) return 'Смотрю файл';
-  if (name === 'run_terminal') return 'Терминал и Python';
+  if (name === 'library_search' || name === 'library_read' || name.startsWith('source')) return 'Смотрю файл';
+  if (name === 'run_terminal') {
+    const cmd = String(args?.command || '').trim();
+    return /\bpython3?\b/i.test(cmd) ? 'Смотрю файл · Python' : 'Терминал и Python';
+  }
   return name;
 }
 
@@ -164,8 +207,32 @@ export class ChatEngine {
   private providerFactory: (config: any) => LLMProvider;
   private log: (line: string) => void;
   private activeRuns = new Map<string, AbortController>();
+  private liveStates = new Map<
+    string,
+    {
+      messageId: string;
+      content: string;
+      reasoning: string;
+      steps: ChatStep[];
+      sources: ChatSource[];
+      startedAt: number;
+    }
+  >();
   private pendingQuestions = new Map<string, PendingQuestion>();
   private nextQid = 1;
+
+  getLiveSnapshot(chatId: string) {
+    const s = this.liveStates.get(chatId);
+    if (!s) return null;
+    return {
+      messageId: s.messageId,
+      content: s.content,
+      reasoning: s.reasoning,
+      steps: [...s.steps],
+      sources: [...s.sources],
+      startedAt: s.startedAt,
+    };
+  }
 
   constructor(opts: ChatEngineOptions) {
     this.store = opts.store;
@@ -561,25 +628,109 @@ export class ChatEngine {
     let reasoning = '';
     const steps: ChatStep[] = [];
     const sources: ChatSource[] = [];
-    const seenUrls = new Set<string>();
+    const sourceIdxByUrl = new Map<string, number>();
     const totalUsage: TokenUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 };
     const startedAt = Date.now();
 
+    const syncLive = () => {
+      this.liveStates.set(chatId, {
+        messageId: assistantMessageId,
+        content,
+        reasoning,
+        steps,
+        sources,
+        startedAt,
+      });
+    };
+    syncLive();
+    this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'start', startedAt });
+
+    const emitSources = () => {
+      this.broadcast({
+        e: 'chat.stream',
+        chatId,
+        messageId: assistantMessageId,
+        kind: 'sources',
+        sources: [...sources],
+      });
+    };
+
     const addSource = (src: ChatSource) => {
-      if (!src.url || seenUrls.has(src.url)) return;
-      seenUrls.add(src.url);
-      sources.push(src);
+      if (!src.url) return;
+      const existingIdx = sourceIdxByUrl.get(src.url);
+      if (existingIdx !== undefined) {
+        const prev = sources[existingIdx];
+        const nextOpened = Boolean(prev.opened || src.opened);
+        const betterTitle =
+          src.title && src.title !== src.url
+            ? src.title
+            : prev.title && prev.title !== prev.url
+              ? prev.title
+              : src.host || prev.host || src.url;
+        if (nextOpened !== Boolean(prev.opened) || betterTitle !== prev.title) {
+          sources[existingIdx] = {
+            ...prev,
+            title: betterTitle,
+            host: prev.host || src.host || extractUrlHost(src.url),
+            snippet: prev.snippet || src.snippet,
+            opened: nextOpened,
+          };
+          syncLive();
+          emitSources();
+        }
+        return;
+      }
+      sourceIdxByUrl.set(src.url, sources.length);
+      sources.push({
+        ...src,
+        host: src.host || extractUrlHost(src.url),
+        opened: Boolean(src.opened),
+      });
+      syncLive();
+      emitSources();
     };
 
     try {
       const cfg = this.loadRuntimeConfig(selectedProvider, selectedModel);
+      configureWebSearch(cfg);
       const provider = this.providerFactory(cfg);
 
       for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
         if (ctrl.signal.aborted) break;
 
+        if (turn > 0 && content && !content.endsWith('\n\n')) {
+          const sep = content.endsWith('\n') ? '\n' : '\n\n';
+          content += sep;
+          syncLive();
+          this.broadcast({
+            e: 'chat.stream',
+            chatId,
+            messageId: assistantMessageId,
+            kind: 'delta',
+            delta: sep,
+          });
+        }
+        if (turn > 0 && reasoning && !reasoning.endsWith('\n\n')) {
+          const rSep = reasoning.endsWith('\n') ? '\n' : '\n\n';
+          reasoning += rSep;
+          syncLive();
+          this.broadcast({
+            e: 'chat.stream',
+            chatId,
+            messageId: assistantMessageId,
+            kind: 'reasoning',
+            delta: rSep,
+          });
+        }
+
         let turnText = '';
-        let turnResponse: { content: string | null; toolCalls?: any[]; usage?: TokenUsage; thinkingBlocks?: any[] } | null = null;
+        let turnResponse: {
+          content: string | null;
+          reasoning?: string;
+          toolCalls?: any[];
+          usage?: TokenUsage;
+          thinkingBlocks?: any[];
+        } | null = null;
 
         if (typeof provider.chatStream === 'function') {
           const gen = provider.chatStream({
@@ -596,6 +747,7 @@ export class ChatEngine {
             const chunk = next.value;
             if (chunk.type === 'reasoning_delta' && chunk.delta) {
               reasoning += chunk.delta;
+              syncLive();
               this.broadcast({
                 e: 'chat.stream',
                 chatId,
@@ -606,6 +758,7 @@ export class ChatEngine {
             } else if (chunk.type === 'content_delta' && chunk.delta) {
               turnText += chunk.delta;
               content += chunk.delta;
+              syncLive();
               this.broadcast({
                 e: 'chat.stream',
                 chatId,
@@ -614,6 +767,29 @@ export class ChatEngine {
                 delta: chunk.delta,
               });
             }
+          }
+          if (!turnText && turnResponse?.content) {
+            turnText = turnResponse.content;
+            content += turnResponse.content;
+            syncLive();
+            this.broadcast({
+              e: 'chat.stream',
+              chatId,
+              messageId: assistantMessageId,
+              kind: 'delta',
+              delta: turnResponse.content,
+            });
+          }
+          if (turnResponse?.reasoning && !reasoning) {
+            reasoning += turnResponse.reasoning;
+            syncLive();
+            this.broadcast({
+              e: 'chat.stream',
+              chatId,
+              messageId: assistantMessageId,
+              kind: 'reasoning',
+              delta: turnResponse.reasoning,
+            });
           }
         } else {
           turnResponse = await provider.chat({
@@ -624,6 +800,7 @@ export class ChatEngine {
           if (turnResponse.content) {
             turnText = turnResponse.content;
             content += turnResponse.content;
+            syncLive();
             this.broadcast({
               e: 'chat.stream',
               chatId,
@@ -663,10 +840,14 @@ export class ChatEngine {
             const step: ChatStep = {
               id: call.id || `step-${qid}`,
               name: call.name,
+              kind: classifyStepKind(call.name),
               label: toolLabel(call.name, args),
               status: 'running',
+              detail: stepDetail(call.name, args),
+              at: reasoning.length,
             };
             steps.push(step);
+            syncLive();
             this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
             this.broadcast({
               e: 'chat.stream',
@@ -682,6 +863,7 @@ export class ChatEngine {
             });
 
             step.status = 'done';
+            syncLive();
             this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
             const toolOutput =
               answers.length > 0
@@ -700,10 +882,14 @@ export class ChatEngine {
             const step: ChatStep = {
               id: call.id || `step-${steps.length + 1}`,
               name: call.name,
+              kind: classifyStepKind(call.name),
               label: toolLabel(call.name, args),
               status: 'running',
+              detail: stepDetail(call.name, args),
+              at: reasoning.length,
             };
             steps.push(step);
+            syncLive();
             this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
 
             let resultText = '';
@@ -711,12 +897,28 @@ export class ChatEngine {
               if (call.name === 'web_search') {
                 webSearchTool.validateArgs(args);
                 resultText = await webSearchTool.execute(args);
-                for (const src of parseWebSearchSources(resultText)) addSource(src);
+                const parsed = parseWebSearchSources(resultText);
+                for (const src of parsed) addSource(src);
+                if (parsed.length > 0) {
+                  const hosts = [...new Set(parsed.map((s) => s.host || extractUrlHost(s.url)))].slice(0, 4);
+                  step.note = `${parsed.length} · ${hosts.join(', ')}`;
+                }
               } else {
                 fetchUrlTool.validateArgs(args);
                 resultText = await fetchUrlTool.execute(args);
                 if (typeof args.url === 'string' && /^https?:\/\//i.test(args.url)) {
-                  addSource({ title: args.url, url: args.url });
+                  const url = args.url.trim();
+                  const host = extractUrlHost(url);
+                  const existing = sources.find((s) => s.url === url);
+                  addSource({
+                    title: existing?.title && existing.title !== url ? existing.title : host,
+                    url,
+                    host,
+                    opened: true,
+                  });
+                  if (existing?.title && existing.title !== url) {
+                    step.note = existing.title.slice(0, 90);
+                  }
                 }
               }
               step.status = 'done';
@@ -726,6 +928,7 @@ export class ChatEngine {
               resultText = `Error: ${step.detail}`;
             }
 
+            syncLive();
             this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
             llmMessages.push({
               role: 'tool',
@@ -740,16 +943,32 @@ export class ChatEngine {
             const step: ChatStep = {
               id: call.id || `step-${steps.length + 1}`,
               name: call.name,
+              kind: classifyStepKind(call.name),
               label: toolLabel(call.name, args),
               status: 'running',
+              detail: stepDetail(call.name, args),
+              at: reasoning.length,
             };
             steps.push(step);
+            syncLive();
             this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
 
             let resultText = '';
             try {
               const out = await executeChatTool(call.name, args, toolCtx);
               resultText = out ?? `Tool "${call.name}" is unavailable in this context.`;
+              if (call.name === 'library_search' || call.name === 'search_chats') {
+                const lines = resultText
+                  .split('\n')
+                  .map((l) => l.trim())
+                  .filter((l) => l.startsWith('- '));
+                if (lines.length > 0) {
+                  step.note = lines
+                    .slice(0, 3)
+                    .map((l) => l.slice(2).replace(/\s*\(id=[^)]+\).*$/, ''))
+                    .join(', ');
+                }
+              }
               step.status = 'done';
             } catch (toolErr: any) {
               step.status = 'error';
@@ -757,6 +976,7 @@ export class ChatEngine {
               resultText = `Error: ${step.detail}`;
             }
 
+            syncLive();
             this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
             llmMessages.push({
               role: 'tool',
@@ -827,6 +1047,9 @@ export class ChatEngine {
       this.broadcast({ e: 'chat.updated', chatId });
     } finally {
       this.pendingQuestions.delete(chatId);
+      if (this.liveStates.get(chatId)?.messageId === assistantMessageId) {
+        this.liveStates.delete(chatId);
+      }
       if (this.activeRuns.get(chatId) === ctrl) {
         this.activeRuns.delete(chatId);
       }

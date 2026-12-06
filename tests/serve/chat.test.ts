@@ -287,4 +287,65 @@ describe('CoreServer Stage 5a Chat Engine & RPC', () => {
     const blobFiles = fs.readdirSync(path.join(devxDir, 'blobs'));
     expect(blobFiles).toHaveLength(2);
   });
+
+  it('emits start event, preserves fallback non-streaming content, and enriches chat steps with kind/at', async () => {
+    let callCount = 0;
+    const provider: LLMProvider = {
+      id: 'fallback-and-tools-mock',
+      async chat() {
+        return { content: 'unused' };
+      },
+      async *chatStream() {
+        callCount += 1;
+        if (callCount === 1) {
+          yield { type: 'reasoning_delta', delta: 'Проверю прошлые чаты.' };
+          return {
+            content: null,
+            toolCalls: [{ id: 'tc1', name: 'search_chats', arguments: { query: 'hello' } }],
+          };
+        }
+        // Emulates chatStream non-streaming fallback yielding only final response without content_delta
+        return {
+          content: 'Ответ без content_delta сохранён!',
+        };
+      },
+    };
+
+    const devxDir = makeDevxDir();
+    const server = new CoreServer({
+      devxDir,
+      store: new RemoteStore(path.join(devxDir, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => provider,
+    });
+    const info = await server.start();
+    closers.push(() => server.stop());
+
+    const events: any[] = [];
+    const client = await CoreClient.connect({ info, clientType: 'desktop', name: 'TestUI' });
+    client.onGlobal = (ev) => events.push(ev);
+    closers.push(() => client.close());
+
+    const { chat } = await client.call<{ chat: any }>('chat.create', {});
+    const sent = await client.call<any>('chat.send', {
+      chatId: chat.id,
+      text: 'Найди в чатах hello',
+      tools: true,
+    });
+    expect(sent.assistantMessage?.id).toBeTruthy();
+
+    await until(() => events.some((e) => e.e === 'chat.stream' && e.chatId === chat.id && e.kind === 'done'));
+
+    const stream = events.filter((e) => e.e === 'chat.stream' && e.chatId === chat.id);
+    expect(stream.some((e) => e.kind === 'start')).toBe(true);
+    const stepEv = stream.find((e) => e.kind === 'step' && e.step?.status === 'done');
+    expect(stepEv?.step?.kind).toBe('history');
+    expect(stepEv?.step?.detail).toBe('hello');
+    expect(typeof stepEv?.step?.at).toBe('number');
+
+    const full = await client.call<any>('chat.get', { chatId: chat.id });
+    expect(full.activePath[1]?.content).toBe('Ответ без content_delta сохранён!');
+    expect(full.activePath[1]?.steps?.[0]?.kind).toBe('history');
+  });
 });

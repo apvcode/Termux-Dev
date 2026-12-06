@@ -1279,7 +1279,33 @@ body,
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: opacity 0.14s ease;
+  overflow: hidden;
+  transition: opacity 0.14s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
+}
+
+.devx-circle-send:active:not(:disabled) {
+  transform: scale(0.88);
+}
+
+.devx-circle-send.launching svg {
+  animation: devx-send-arrow-launch 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes devx-send-arrow-launch {
+  0% { transform: translateY(0); opacity: 1; }
+  45% { transform: translateY(-20px); opacity: 0; }
+  50% { transform: translateY(20px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+
+.devx-pill-composer.send-pulse {
+  animation: devx-composer-pulse 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes devx-composer-pulse {
+  0% { transform: scale(1); }
+  25% { transform: scale(0.985); }
+  100% { transform: scale(1); }
 }
 
 .devx-circle-send.stop {
@@ -2539,14 +2565,31 @@ body,
 }
 
 .devx-msg-user-wrap > .devx-msg-user {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
   max-width: min(76%, 540px);
-  background: var(--devx-card);
   color: var(--devx-text);
   padding: 12px 18px;
   border-radius: 24px;
+}
+
+.devx-msg-user-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 24px;
+  background: var(--devx-card);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.devx-msg-user-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .devx-user-text {
@@ -4931,21 +4974,315 @@ body,
 .devx-live-status-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 10px 4px 4px;
+  gap: 9px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 3px 8px 3px 2px;
   border: none;
   border-radius: 999px;
   background: transparent;
   color: var(--devx-text-secondary);
   font-family: var(--font-sans);
   font-size: 13.5px;
-  cursor: pointer;
-  margin-bottom: 6px;
+  cursor: default;
+  margin-bottom: 4px;
+  transition: background-color 0.16s ease, color 0.16s ease;
 }
 
-.devx-live-status-btn:hover {
+.devx-live-status-btn.clickable {
+  cursor: pointer;
+}
+
+.devx-live-status-btn.clickable:hover {
   background: rgba(128, 128, 128, 0.1);
   color: var(--devx-text);
+}
+
+.devx-live-icon-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--devx-text);
+  animation: devx-icon-morph-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes devx-icon-morph-in {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.devx-live-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: devx-status-word-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both,
+    devx-status-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes devx-status-word-in {
+  from {
+    opacity: 0.15;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes devx-status-breathe {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+
+.devx-sites-line-wrap {
+  padding-left: 2px;
+  margin-bottom: 8px;
+  animation: devx-sites-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes devx-sites-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.devx-sites-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 4px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--devx-text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.devx-sites-line.compact {
+  background: var(--devx-card);
+  border: 1px solid var(--devx-outline);
+  padding: 5px 10px 5px 6px;
+}
+
+.devx-sites-line:hover {
+  background: var(--devx-card-inner);
+  color: var(--devx-text);
+}
+
+.devx-favicon-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.devx-favicon-item {
+  display: inline-flex;
+  animation: devx-favicon-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-favicon-item + .devx-favicon-item {
+  margin-left: -7px;
+}
+
+@keyframes devx-favicon-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.45);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.devx-site-favicon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--devx-card-inner);
+  border: 1.5px solid var(--devx-bg);
+  color: var(--devx-text-secondary);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.devx-site-favicon img {
+  display: block;
+  border-radius: 50%;
+  object-fit: contain;
+}
+
+.devx-sites-count {
+  animation: devx-count-roll 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes devx-count-roll {
+  from {
+    opacity: 0.2;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.devx-sources-footer-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.devx-pin-tail-spacer {
+  min-height: 22vh;
+  flex-shrink: 0;
+  transition: min-height 0.35s ease;
+}
+
+/* Thinking Timeline Modal & Grouped Sources Modal */
+.devx-thinking-scroll {
+  max-height: min(62vh, 520px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 4px;
+}
+
+.devx-thinking-head {
+  display: flex;
+  align-items: center;
+  padding: 2px 0 4px;
+}
+
+.devx-thinking-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.devx-thinking-chunk {
+  padding: 2px 4px;
+  color: var(--devx-text-secondary);
+  font-size: 13.5px;
+  line-height: 21px;
+}
+
+.devx-thinking-step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--devx-card);
+  border: 1px solid var(--devx-outline);
+}
+
+.devx-thinking-step-row.running {
+  animation: devx-status-breathe 1.6s ease-in-out infinite;
+}
+
+.devx-thinking-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--devx-card-inner);
+  color: var(--devx-text);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.devx-thinking-step-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.devx-thinking-step-note {
+  font-size: 12px;
+  color: var(--devx-text-disabled);
+  word-break: break-word;
+}
+
+.devx-sources-modal-list {
+  max-height: min(62vh, 520px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.devx-sources-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.devx-sources-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--devx-text-secondary);
+  padding-left: 6px;
+}
+
+.devx-source-modal-row {
+  gap: 12px;
+}
+
+.devx-source-row-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Smooth Streaming Markdown Blocks */
+.devx-md-settled-block {
+  animation: devx-stream-block-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-md-settled-block + .devx-md-settled-block,
+.devx-md-settled-block + .devx-md-live-tail {
+  margin-top: 12px;
+}
+
+@keyframes devx-stream-block-in {
+  from {
+    opacity: 0.45;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @keyframes devx-copy-pop {
@@ -5180,11 +5517,14 @@ body,
   width: 100%;
   text-align: center;
   opacity: 0;
-  transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateY(8px);
+  transition: opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .devx-phrase-line.visible {
   opacity: 1;
+  transform: translateY(0);
 }
 
 /* Three-dot morphing sparkle (ThinkingSparkle) */

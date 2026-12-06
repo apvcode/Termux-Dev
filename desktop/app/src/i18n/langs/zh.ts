@@ -1176,6 +1176,11 @@ const messages: Record<string, string> = {
   "Nextcloud, NAS или любой сервер WebDAV: недельная копия загружается и туда": "Nextcloud、NAS 或任意 WebDAV 服务器：每周备份也会同步上传至该位置",
   "URL сервера WebDAV": "WebDAV 服务器 URL",
   "Vault: {0}… · Эпоха {1}": "Vault：{0}… · 世代 {1}",
-  "WebDAV отключён.": "WebDAV 已关闭。"
+  "WebDAV отключён.": "WebDAV 已关闭。",
+  "Читаю сайт": "正在读取网页",
+  "Ищу в чатах": "正在搜索聊天记录",
+  "Сайтов нет": "暂无网站",
+  "Прочитано": "已阅读",
+  "Найдено": "已找到"
 };
 export default messages;

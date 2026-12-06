@@ -6,7 +6,6 @@ import {
   IconChevronRight,
   IconCpu,
   IconEdit,
-  IconExternalLink,
   IconFile,
   IconFolder,
   IconPaperclip,
@@ -19,13 +18,12 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
-import { ThinkingSparkle } from '../../components/Ceremony';
 import {
   CommandPlusPopover,
   CommandPopoverSection,
   ModelPickerDropdown,
 } from '../../components/ComposerControls';
-import { MarkdownView } from '../../components/MarkdownView';
+import { StreamingMarkdownView } from '../../components/MarkdownView';
 import { useAgentStore } from '../../stores/agentStore';
 import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
 import { DraftAttachment, filesToDraftAttachments } from './attachments';
@@ -39,10 +37,11 @@ import {
   RegenerateKind,
   RegeneratePopupMenu,
   SelectTextModal,
+  SitesSummaryRow,
   SourcesListModal,
   ThinkingTimelineModal,
 } from './ChatMessageParts';
-import { consumeComposerGlide, markSendFlight } from './composerFlight';
+import { consumeComposerGlide, consumeFreshSendPin, markSendFlight } from './composerFlight';
 import { tr, useAppLang } from '../../i18n';
 
 interface ChatWorkspaceProps {
@@ -85,6 +84,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   const [draftFiles, setDraftFiles] = useState<DraftAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [sendPulse, setSendPulse] = useState(false);
   const [glideIn] = useState(() => consumeComposerGlide());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -114,8 +114,15 @@ const ChatComposerDock = memo(function ChatComposerDock({
     if ((!text && atts.length === 0) || sending || isStreaming) return;
     if (textareaRef.current) {
       const rect = textareaRef.current.getBoundingClientRect();
-      markSendFlight({ top: rect.top, left: rect.left, width: rect.width });
+      markSendFlight({
+        top: rect.top,
+        left: rect.left,
+        width: rect.width,
+        height: rect.height,
+      });
     }
+    setSendPulse(true);
+    window.setTimeout(() => setSendPulse(false), 380);
     setPrompt('');
     setDraftFiles([]);
     void onSend(text, atts);
@@ -160,7 +167,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
           sections={plusSections}
         />
 
-        <div className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}`}>
+        <div className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}>
           {draftFiles.length > 0 && (
             <div className="devx-draft-att-list">
               {draftFiles.map((f) => (
@@ -249,7 +256,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
               {isStreaming ? (
                 <button
                   type="button"
-                  className="devx-circle-send stop"
+                  className={`devx-circle-send stop${sendPulse ? ' launching' : ''}`}
                   onClick={onStop}
                   title={tr(lang, 'Остановить генерацию')}
                 >
@@ -258,7 +265,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
               ) : (
                 <button
                   type="button"
-                  className="devx-circle-send"
+                  className={`devx-circle-send${sendPulse ? ' launching' : ''}`}
                   disabled={(!prompt.trim() && draftFiles.length === 0) || sending}
                   onClick={handleSend}
                   title={tr(lang, 'Отправить')}
@@ -292,6 +299,7 @@ export function ChatWorkspace({
   const loadingChat = useChatStore((s) => s.loadingChat);
   const errorBanner = useChatStore((s) => s.errorBanner);
   const setErrorBanner = useChatStore((s) => s.setErrorBanner);
+  const beginStreaming = useChatStore((s) => s.beginStreaming);
   const loadChatPayload = useChatStore((s) => s.loadChatPayload);
   const clearPendingQuestion = useChatStore((s) => s.clearPendingQuestion);
 
@@ -303,13 +311,10 @@ export function ChatWorkspace({
   const [blobUrls, setBlobUrls] = useState<Record<string, string>>({});
   const [questionChoices, setQuestionChoices] = useState<Record<number, string>>({});
   const [questionCustom, setQuestionCustom] = useState<Record<number, string>>({});
-  const [thinkingModalData, setThinkingModalData] = useState<{
-    reasoning: string;
-    steps: any[];
-    sec?: number;
-  } | null>(null);
+  const [thinkingModalMsgId, setThinkingModalMsgId] = useState<string | null>(null);
   const [selectModalText, setSelectModalText] = useState<string | null>(null);
   const [sourcesModalList, setSourcesModalList] = useState<ChatSource[] | null>(null);
+  const [pinTailSpacer, setPinTailSpacer] = useState(false);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
@@ -327,10 +332,19 @@ export function ChatWorkspace({
   useEffect(() => {
     setEditingTitle(false);
     setEditingMsgId(null);
+    setThinkingModalMsgId(null);
     setQuestionChoices({});
     setQuestionCustom({});
     stickBottomRef.current = true;
+    setPinTailSpacer(consumeFreshSendPin());
   }, [activeChatId]);
+
+  useEffect(() => {
+    if (!streaming && pinTailSpacer) {
+      const t = window.setTimeout(() => setPinTailSpacer(false), 600);
+      return () => window.clearTimeout(t);
+    }
+  }, [streaming, pinTailSpacer]);
 
   useEffect(() => {
     setQuestionChoices({});
@@ -368,15 +382,25 @@ export function ChatWorkspace({
     const el = feedRef.current;
     if (!el || !stickBottomRef.current) return;
     let raf = 0;
-    raf = window.requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
-    });
+    const stepScroll = () => {
+      const target = el.scrollHeight - el.clientHeight;
+      const diff = target - el.scrollTop;
+      if (diff <= 1) return;
+      if (diff < 4 || diff > 950) {
+        el.scrollTop = target;
+      } else {
+        el.scrollTop += Math.max(2, diff * 0.34);
+        raf = window.requestAnimationFrame(stepScroll);
+      }
+    };
+    raf = window.requestAnimationFrame(stepScroll);
     return () => window.cancelAnimationFrame(raf);
   }, [
     activePath.length,
     streaming?.content,
     streaming?.reasoning,
     streaming?.steps.length,
+    streaming?.sources.length,
     streaming?.pendingQuestion?.qid,
   ]);
 
@@ -388,9 +412,11 @@ export function ChatWorkspace({
 
       setSending(true);
       setErrorBanner(null);
+      setPinTailSpacer(true);
+      stickBottomRef.current = true;
 
       try {
-        await client.call('chat.send', {
+        const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.send', {
           chatId: activeChatId,
           text,
           webSearch: webSearchEnabled,
@@ -402,6 +428,9 @@ export function ChatWorkspace({
             dataBase64: a.dataBase64,
           })),
         });
+        if (sent?.assistantMessage?.id) {
+          beginStreaming(activeChatId, sent.assistantMessage.id);
+        }
         await reloadCurrentChat();
         onRefreshLists();
         return true;
@@ -412,7 +441,18 @@ export function ChatWorkspace({
         setSending(false);
       }
     },
-    [activeChatId, client, onRefreshLists, reloadCurrentChat, sending, setErrorBanner, streaming, webSearchEnabled],
+    [
+      activeChatId,
+      beginStreaming,
+      client,
+      lang,
+      onRefreshLists,
+      reloadCurrentChat,
+      sending,
+      setErrorBanner,
+      streaming,
+      webSearchEnabled,
+    ],
   );
 
   const sendRef = useRef(sendMessage);
@@ -489,8 +529,10 @@ export function ChatWorkspace({
     if (!nextText) return;
     setEditingMsgId(null);
     setErrorBanner(null);
+    setPinTailSpacer(true);
+    stickBottomRef.current = true;
     try {
-      await client.call('chat.edit', {
+      const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.edit', {
         chatId: activeChatId,
         messageId: msg.id,
         text: nextText,
@@ -498,6 +540,9 @@ export function ChatWorkspace({
         tools: true,
         terminal: localStorage.getItem('devx.cap.terminal') !== '0',
       });
+      if (sent?.assistantMessage?.id) {
+        beginStreaming(activeChatId, sent.assistantMessage.id);
+      }
       await reloadCurrentChat();
     } catch (err: any) {
       setErrorBanner(err?.message || tr(lang, 'Не удалось отредактировать сообщение'));
@@ -507,9 +552,10 @@ export function ChatWorkspace({
   const regenerateMessage = async (msg: MessageRecord, kind: RegenerateKind = 'retry') => {
     if (isStreaming) return;
     setErrorBanner(null);
+    stickBottomRef.current = true;
     const modifier = REGENERATE_MODIFIERS[kind];
     try {
-      await client.call('chat.regenerate', {
+      const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.regenerate', {
         chatId: activeChatId,
         messageId: msg.id,
         webSearch: webSearchEnabled,
@@ -517,6 +563,9 @@ export function ChatWorkspace({
         terminal: localStorage.getItem('devx.cap.terminal') !== '0',
         ...(modifier ? { modifier } : {}),
       });
+      if (sent?.assistantMessage?.id) {
+        beginStreaming(activeChatId, sent.assistantMessage.id);
+      }
       await reloadCurrentChat();
     } catch (err: any) {
       setErrorBanner(err?.message || tr(lang, 'Не удалось перегенерировать ответ'));
@@ -650,6 +699,7 @@ export function ChatWorkspace({
           >
             <IconTrash size={16} />
           </button>
+          {pinTailSpacer && <div className="devx-pin-tail-spacer" aria-hidden="true" />}
         </div>
       </div>
 
@@ -664,12 +714,17 @@ export function ChatWorkspace({
           ) : (
             activePath.map((msg, msgIdx) => {
               const isLiveMsg = Boolean(streaming && streaming.messageId === msg.id);
+              const isInflight = isLiveMsg || msg.status === 'inflight';
               const displayContent = isLiveMsg ? streaming!.content : msg.content;
               const displayReasoning = isLiveMsg
                 ? streaming!.reasoning
                 : msg.reasoning?.text || '';
               const displaySteps = isLiveMsg ? streaming!.steps : msg.steps || [];
-              const displaySources = Array.isArray(msg.sources) ? msg.sources : [];
+              const displaySources = isLiveMsg
+                ? streaming!.sources.length > 0
+                  ? streaming!.sources
+                  : msg.sources || []
+                : msg.sources || [];
 
               if (msg.role === 'user') {
                 const atts = (msg.attachmentIds || [])
@@ -768,55 +823,39 @@ export function ChatWorkspace({
               return (
                 <div key={msg.id} className="devx-msg-assistant-wrap">
                   <LiveAssistantStatus
-                    streaming={isLiveMsg}
+                    streaming={isInflight}
+                    hasContent={Boolean(displayContent)}
                     reasoning={displayReasoning}
                     steps={displaySteps}
                     sources={displaySources}
-                    onOpenThinking={() =>
-                      setThinkingModalData({
-                        reasoning: displayReasoning,
-                        steps: displaySteps,
-                        sec: msg.reasoning?.durationSeconds,
-                      })
-                    }
+                    onOpenThinking={() => setThinkingModalMsgId(msg.id)}
+                    onOpenSources={() => setSourcesModalList(displaySources)}
                   />
 
                   {displayContent ? (
-                    <MarkdownView
+                    <StreamingMarkdownView
                       text={displayContent}
+                      streaming={isInflight}
                       serif
                       onFormSubmit={handleFormSubmit}
                     />
-                  ) : isLiveMsg && !hasThinking ? (
-                    <div className="devx-working-indicator">
-                      <ThinkingSparkle size={20} />
-                      <span>{tr(lang, 'Думает…')}</span>
-                    </div>
                   ) : null}
 
                   {msg.status === 'error' && msg.errorDetail && (
                     <div className="devx-inline-error">{msg.errorDetail}</div>
                   )}
 
-                  {displaySources.length > 0 && !isLiveMsg && (
-                    <div className="devx-sources-strip">
-                      {displaySources.map((src, idx) => (
-                        <a
-                          key={`${src.url}-${idx}`}
-                          href={src.url}
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          className="devx-source-pill"
-                          title={src.snippet || src.url}
-                        >
-                          <IconExternalLink size={12} />
-                          <span>{src.title}</span>
-                        </a>
-                      ))}
+                  {displaySources.length > 0 && !isInflight && (
+                    <div className="devx-sources-footer-row">
+                      <SitesSummaryRow
+                        sources={displaySources}
+                        onOpenSources={() => setSourcesModalList(displaySources)}
+                        compact
+                      />
                     </div>
                   )}
 
-                  {!isLiveMsg && (
+                  {!isInflight && (
                     <div className="devx-msg-actions">
                       {renderBranchPager(msg)}
                       <AnimatedCopyButton
@@ -830,13 +869,7 @@ export function ChatWorkspace({
                       <AssistantOverflowMenu
                         hasThinking={hasThinking}
                         hasSources={displaySources.length > 0}
-                        onOpenThinking={() =>
-                          setThinkingModalData({
-                            reasoning: displayReasoning,
-                            steps: displaySteps,
-                            sec: msg.reasoning?.durationSeconds,
-                          })
-                        }
+                        onOpenThinking={() => setThinkingModalMsgId(msg.id)}
                         onOpenSources={() => setSourcesModalList(displaySources)}
                         onSelectText={() => setSelectModalText(displayContent)}
                         onCopy={() => handleCopy(msg.id, displayContent)}
@@ -893,6 +926,7 @@ export function ChatWorkspace({
               </div>
             </div>
           )}
+          {pinTailSpacer && <div className="devx-pin-tail-spacer" aria-hidden="true" />}
         </div>
       </div>
 
@@ -920,13 +954,25 @@ export function ChatWorkspace({
         registerAddFiles={registerAddFiles}
       />
 
-      <ThinkingTimelineModal
-        open={thinkingModalData !== null}
-        onClose={() => setThinkingModalData(null)}
-        reasoning={thinkingModalData?.reasoning ?? ''}
-        steps={thinkingModalData?.steps ?? []}
-        durationSec={thinkingModalData?.sec}
-      />
+      {(() => {
+        const modalMsg = thinkingModalMsgId
+          ? activePath.find((m) => m.id === thinkingModalMsgId) ?? null
+          : null;
+        const modalLive = Boolean(modalMsg && streaming && streaming.messageId === modalMsg.id);
+        const modalReasoning = modalLive ? streaming!.reasoning : modalMsg?.reasoning?.text ?? '';
+        const modalSteps = modalLive ? streaming!.steps : modalMsg?.steps ?? [];
+        const modalSec = modalLive ? undefined : modalMsg?.reasoning?.durationSeconds;
+        return (
+          <ThinkingTimelineModal
+            open={thinkingModalMsgId !== null}
+            onClose={() => setThinkingModalMsgId(null)}
+            reasoning={modalReasoning}
+            steps={modalSteps}
+            durationSec={modalSec}
+            streaming={modalLive}
+          />
+        );
+      })()}
 
       <SelectTextModal text={selectModalText} onClose={() => setSelectModalText(null)} />
       <SourcesListModal sources={sourcesModalList} onClose={() => setSourcesModalList(null)} />

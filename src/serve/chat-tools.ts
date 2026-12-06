@@ -82,6 +82,17 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
         },
       },
       {
+        name: 'library_read',
+        description: 'Read a file from the user library by id or name.',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Library item id (from library_search)' },
+            name: { type: 'string', description: 'Optional filename if id is unknown' },
+          },
+        },
+      },
+      {
         name: 'skill_read',
         description: 'Read full instructions markdown for an enabled skill by name or slug.',
         parameters: {
@@ -372,6 +383,53 @@ export async function executeChatTool(
     return files
       .map((f) => `- ${f.name} (${f.kind}, ${f.size} bytes, id=${f.id})${f.summary ? `: ${f.summary}` : ''}`)
       .join('\n');
+  }
+
+  if (name === 'library_read' && pStore) {
+    const reqId = typeof args?.id === 'string' ? args.id.trim() : '';
+    const reqName = typeof args?.name === 'string' ? args.name.trim().toLowerCase() : '';
+    const all = pStore.listLibrary();
+    const entry = reqId
+      ? all.find((f) => f.id === reqId)
+      : reqName
+        ? all.find((f) => f.name.toLowerCase() === reqName || f.name.toLowerCase().includes(reqName))
+        : undefined;
+    if (!entry) return 'Library file not found.';
+    try {
+      const read = pStore.readLibraryFile({ id: entry.id });
+      if (read.kind === 'text' && typeof read.text === 'string') {
+        const truncated =
+          read.text.length > 32_000
+            ? `${read.text.slice(0, 32_000)}\n\n...[truncated ${read.text.length - 32_000} chars]`
+            : read.text;
+        return `File: ${entry.name} (${entry.mime}, ${entry.size} bytes)\n\n${truncated}`;
+      }
+      if (read.kind === 'image') {
+        return `Image file: ${entry.name} (${read.mime}, ${read.size} bytes).`;
+      }
+      const blobPath = entry.blobHash ? path.join(ctx.chatStore.blobsDir, entry.blobHash) : '';
+      if (entry.mime === 'application/pdf' || entry.name.toLowerCase().endsWith('.pdf')) {
+        const extracted = await new Promise<string>((resolve) => {
+          if (!blobPath || !fs.existsSync(blobPath)) {
+            resolve('');
+            return;
+          }
+          execFile('pdftotext', ['-layout', blobPath, '-'], { timeout: 10_000, maxBuffer: 512 * 1024 }, (err, stdout) => {
+            resolve(!err && stdout ? stdout.trim() : '');
+          });
+        });
+        if (extracted) {
+          const text =
+            extracted.length > 24_000
+              ? `${extracted.slice(0, 24_000)}\n\n...[truncated ${extracted.length - 24_000} chars]`
+              : extracted;
+          return `PDF file: ${entry.name} (${entry.size} bytes)\n\n${text}`;
+        }
+      }
+      return `Binary file: ${entry.name} (${read.mime}, ${read.size} bytes${blobPath ? `, path=${blobPath}` : ''}).${entry.summary ? ` Summary: ${entry.summary}` : ''}`;
+    } catch (err: any) {
+      return `Failed to read library file "${entry.name}": ${err?.message || 'error'}`;
+    }
   }
 
   if (name === 'skill_read' && pStore) {
