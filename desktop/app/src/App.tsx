@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatedChatTitle } from './components/AnimatedChatTitle';
 import {
   IconArchive,
   IconArrowLeft,
@@ -504,6 +505,8 @@ export function App() {
   const chats = useChatStore((st) => st.chats);
   const projects = useChatStore((st) => st.projects);
   const activeChatId = useChatStore((st) => st.activeChatId);
+  const activeChat = useChatStore((st) => st.activeChat);
+  const hasChatMessages = useChatStore((st) => Boolean(st.activeChatId && st.activePath.length > 0));
   const isChatStreamAwaiting = useChatStore((st) =>
     Boolean(
       st.activeChatId &&
@@ -545,7 +548,7 @@ export function App() {
     const syncPrefs = () => {
       try {
         document.documentElement.dataset.blur = localStorage.getItem('devx.blur') === '0' ? '0' : '1';
-        document.documentElement.dataset.glow = localStorage.getItem('devx.glow') === '0' ? '0' : '1';
+        document.documentElement.dataset.glow = localStorage.getItem('devx.glow') === '1' ? '1' : '0';
         setNickname(localStorage.getItem('devx.nickname') || '');
       } catch {}
     };
@@ -654,6 +657,7 @@ export function App() {
             webSearch: webSearchEnabled,
             tools: true,
             terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+            userName: nickname.trim(),
           });
           if (sent?.assistantMessage?.id) {
             beginStreaming(chatId, sent.assistantMessage.id);
@@ -1005,6 +1009,7 @@ export function App() {
             mime: a.mime,
             dataBase64: a.dataBase64,
           })),
+          userName: nickname.trim(),
         });
         if (sent?.assistantMessage?.id) {
           beginStreaming(chatId, sent.assistantMessage.id);
@@ -1152,6 +1157,9 @@ export function App() {
 
   const projectById = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
   const selectedProject = activeProjectId ? projectById.get(activeProjectId) ?? null : null;
+  const sidebarChats = selectedProject
+    ? chats.filter((c) => c.spaceId === selectedProject.id)
+    : chats.filter((c) => !c.spaceId);
 
   const statusDotClass = (item: SessionListItem) => {
     if (item.running) return 'running';
@@ -1165,7 +1173,7 @@ export function App() {
   const isAgentAwaiting = mode === 'agent' && screen === 'workspace' && (sendingHome || isAgentStreamAwaiting);
   const isHomeAmbient =
     screen === 'workspace' &&
-    ((mode === 'chat' && !activeChatId) || (mode === 'agent' && !activeSessionId));
+    ((mode === 'chat' && !hasChatMessages) || (mode === 'agent' && !activeSessionId));
 
   const mainContent = (
     <div className="devx-app-layers">
@@ -1265,12 +1273,12 @@ export function App() {
                   {selectedProject ? `${tr(lang, 'Чаты')} · ${selectedProject.name}` : tr(lang, 'Чаты')}
                 </div>
                 <div className="devx-session-list">
-                  {chats.length === 0 ? (
+                  {sidebarChats.length === 0 ? (
                     <div className="devx-session-empty">
                       {connState === 'connected' ? tr(lang, 'Чатов пока нет') : tr(lang, 'Ожидание подключения…')}
                     </div>
                   ) : (
-                    chats.map((item) => {
+                    sidebarChats.map((item) => {
                       const proj = item.spaceId ? projectById.get(item.spaceId) : null;
                       const checked = selectedChatIds.has(item.id);
                       return (
@@ -1306,7 +1314,10 @@ export function App() {
                                 style={{ background: proj.look?.color || '#3b82f6' }}
                               />
                             ) : null}
-                            <span className="devx-chat-row-title">{item.title || s.newChat}</span>
+                            <AnimatedChatTitle
+                              title={item.title || s.newChat}
+                              naming={Boolean(item.naming)}
+                            />
                           </button>
                           {!selectMode && (
                             <button
@@ -1381,14 +1392,16 @@ export function App() {
                   className="devx-link-btn"
                   style={{ fontSize: 12 }}
                   onClick={() => {
-                    if (selectedChatIds.size === chats.length) {
+                    if (selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0) {
                       setSelectedChatIds(new Set());
                     } else {
-                      setSelectedChatIds(new Set(chats.map((c) => c.id)));
+                      setSelectedChatIds(new Set(sidebarChats.map((c) => c.id)));
                     }
                   }}
                 >
-                  {selectedChatIds.size === chats.length ? tr(lang, 'Снять') : tr(lang, 'Все')}
+                  {selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0
+                    ? tr(lang, 'Снять')
+                    : tr(lang, 'Все')}
                 </button>
               </div>
               <button
@@ -1456,7 +1469,7 @@ export function App() {
           </div>
         )}
 
-        <header className="devx-minimal-topbar">
+        <header className={`devx-minimal-topbar${screen === 'workspace' && mode === 'chat' ? ' floating' : ''}`}>
           <div className="devx-mode-pills" role="tablist">
             <span className="devx-mode-pill-thumb" data-mode={mode} aria-hidden="true" />
             <button
@@ -1487,7 +1500,14 @@ export function App() {
             </button>
           </div>
 
-          <div className="devx-topbar-actions" />
+          <div className="devx-topbar-actions">
+            {screen === 'workspace' && mode === 'chat' && activeChat?.spaceName && (
+              <span className="devx-topbar-space-pill">
+                <IconFolder size={13} />
+                <span>{activeChat.spaceName}</span>
+              </span>
+            )}
+          </div>
         </header>
 
         {(() => {

@@ -121,9 +121,9 @@ export function SettingsView({
   });
   const [thinkingGlow, setThinkingGlow] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('devx.glow') !== '0';
+      return localStorage.getItem('devx.glow') === '1';
     } catch {
-      return true;
+      return false;
     }
   });
   const [notifyDone, setNotifyDone] = useState<boolean>(() => {

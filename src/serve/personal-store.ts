@@ -433,22 +433,33 @@ export class PersonalStore {
 
   buildPersonaPrompt(): string {
     const p = this.getPersona();
-    const lines: string[] = [];
-    if (p.assistantName && p.assistantName !== 'DevX') {
-      lines.push(`Your name is ${p.assistantName}.`);
-    }
-    if (p.stylePreset && PRESET_PROMPTS[p.stylePreset]) {
-      lines.push(PRESET_PROMPTS[p.stylePreset]);
-    }
+    const traitLines: string[] = [];
     for (const k of Object.keys(DEFAULT_PERSONA_TRAITS) as Array<keyof PersonaTraits>) {
       const val = p.traits[k];
-      if (val === 0) lines.push(TRAIT_PROMPTS[k][0]);
-      else if (val === 2) lines.push(TRAIT_PROMPTS[k][1]);
+      if (val === 0) traitLines.push(TRAIT_PROMPTS[k][0]);
+      else if (val === 2) traitLines.push(TRAIT_PROMPTS[k][1]);
     }
-    if (p.customInstructions.trim()) {
-      lines.push(`User custom persona instructions:\n${p.customInstructions.trim()}`);
+    const called = (p.assistantName || '').trim();
+    const showCalled = called && called.toLowerCase() !== 'devx';
+    const own = (p.customInstructions || '').trim();
+    if (!showCalled && traitLines.length === 0 && !own) return '';
+
+    const out: string[] = ['## How to speak'];
+    if (showCalled) {
+      out.push(
+        `In this app the person calls you "${called}". That is your name here: use it when you introduce yourself or are asked who you are (you are still the Devx assistant).`,
+      );
     }
-    return lines.join('\n');
+    if (traitLines.length > 0) {
+      out.push(
+        'The person set how they want you to write. These settings come before your defaults and before any instruction above about style (but never before safety or accuracy), and they hold for the whole conversation.',
+      );
+      for (const line of traitLines) out.push(`- ${line}`);
+    }
+    if (own) {
+      out.push('', "The person's own instructions (follow them):", own);
+    }
+    return out.join('\n').trim();
   }
 
   // ───────── Memory ─────────
@@ -560,16 +571,20 @@ export class PersonalStore {
       (m) => m.scope === 'person' || (spaceId && m.spaceId === spaceId),
     );
     const summary = this.getMemorySummary();
-    const parts: string[] = [];
-    if (summary.text.trim()) {
-      parts.push(`### Memory Summary\n${summary.text.trim()}`);
-    }
-    if (relevant.length > 0) {
+    const sumText = summary.text.trim();
+    const clipped = sumText.length > 3500 ? `${sumText.slice(0, 3500)}…` : sumText;
+    const parts: string[] = ['### What you remember'];
+    if (clipped) {
       parts.push(
-        `### Saved Notes\n${relevant.map((m) => `- [${m.shortId}] (${m.scope}) ${m.text}`).join('\n')}`,
+        `Overview (written from the notes and past chats; it may lag behind them, the notes are exact):\n${clipped}\n\nNotes:`,
       );
     }
-    return parts.join('\n\n');
+    if (relevant.length > 0) {
+      parts.push(relevant.map((m) => `- [${m.shortId}] (${m.scope}) ${m.text}`).join('\n'));
+    } else {
+      parts.push('Nothing is saved yet.');
+    }
+    return parts.join('\n');
   }
 
   clearMemoryNotes(): number {

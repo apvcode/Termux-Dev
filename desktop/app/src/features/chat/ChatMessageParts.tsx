@@ -421,15 +421,14 @@ export function LiveAssistantStatus({
   const headline = useThrottledHeadline(reasoning, streaming);
   const hasAnyThinking = Boolean(reasoning.trim() || steps.length > 0);
   const tappable = Boolean(heldStep || hasAnyThinking);
-  const show = streaming;
-
   const activeInfo = heldStep ? classifyToolStep(heldStep.label, heldStep.kind) : null;
   const StepIcon = activeInfo?.icon;
   const statusText = activeInfo
     ? `${tr(lang, activeInfo.label)}${heldStep?.detail ? ` · ${heldStep.detail}` : ''}`
     : hasAnyThinking
       ? tr(lang, headline)
-      : '';
+      : tr(lang, 'Думает…');
+  const show = streaming && (!hasContent || Boolean(heldStep) || hasAnyThinking);
   const showSitesRow = sources.length > 0 && (heldStep !== null || !hasContent);
 
   return (
@@ -437,7 +436,7 @@ export function LiveAssistantStatus({
       <div className="devx-live-status-inner">
         <button
           type="button"
-          className={`devx-live-status-btn${tappable ? ' clickable' : ''}`}
+          className={`devx-live-status-btn${tappable ? ' clickable' : ''}${heldStep?.status === 'running' ? ' running' : ''}`}
           onClick={tappable ? onOpenThinking : undefined}
           disabled={!tappable}
         >

@@ -435,45 +435,52 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
     prevLenRef.current = text.length;
   }
 
+  const active = streaming || shownLen < text.length;
+
   useEffect(() => {
-    if (!streaming && shownLenRef.current >= targetRef.current.length) {
-      setShownLen(targetRef.current.length);
+    if (!active) {
+      if (shownLenRef.current !== targetRef.current.length) {
+        shownLenRef.current = targetRef.current.length;
+        setShownLen(targetRef.current.length);
+      }
       return;
     }
 
+    let raf = 0;
     let lastTick = performance.now();
-    const id = window.setInterval(() => {
-      const now = performance.now();
-      const dt = Math.min(0.06, Math.max(0.008, (now - lastTick) / 1000));
+
+    const step = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
       lastTick = now;
 
       const targetLen = targetRef.current.length;
       const cur = shownLenRef.current;
-      if (cur >= targetLen) {
-        if (!streamingRef.current) {
-          window.clearInterval(id);
+
+      if (cur < targetLen) {
+        const behind = targetLen - cur;
+        const growing = streamingRef.current && now - lastGrowthRef.current < 400;
+        const lagSec = streamingRef.current ? (growing ? 0.42 : 0.24) : 0.16;
+        const maxCps = streamingRef.current ? 3200 : 6400;
+        const wanted = Math.min(maxCps, Math.max(90, behind / lagSec));
+        speedRef.current += (wanted - speedRef.current) * (1 - Math.exp(-dt / 0.22));
+
+        const next = Math.min(targetLen, Math.ceil(cur + speedRef.current * dt));
+        if (next !== cur) {
+          shownLenRef.current = next;
+          setShownLen(next);
         }
-        return;
       }
 
-      const behind = targetLen - cur;
-      const growing = streamingRef.current && now - lastGrowthRef.current < 400;
-      const lagSec = streamingRef.current ? (growing ? 0.36 : 0.22) : 0.14;
-      const maxCps = streamingRef.current ? 3200 : 6400;
-      const wanted = Math.min(maxCps, Math.max(95, behind / lagSec));
-      speedRef.current += (wanted - speedRef.current) * (1 - Math.exp(-dt / 0.22));
-
-      const next = Math.min(targetLen, Math.ceil(cur + speedRef.current * dt));
-      if (next !== cur) {
-        shownLenRef.current = next;
-        setShownLen(next);
+      if (streamingRef.current || shownLenRef.current < targetRef.current.length) {
+        raf = window.requestAnimationFrame(step);
       }
-    }, 32);
+    };
 
-    return () => window.clearInterval(id);
-  }, [streaming, text.length]);
+    raf = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(raf);
+  }, [active]);
 
-  const activeStreaming = streaming || shownLen < text.length;
+  const activeStreaming = active;
   const visibleText = activeStreaming
     ? text.slice(0, snapCodePoint(text, Math.min(text.length, shownLen)))
     : text;

@@ -737,6 +737,7 @@ export class CoreServer {
           terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
+          userName: typeof params?.userName === 'string' ? params.userName : undefined,
         });
         return { handled: true, result: res };
       }
@@ -751,6 +752,7 @@ export class CoreServer {
           terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
+          userName: typeof params?.userName === 'string' ? params.userName : undefined,
         });
         return { handled: true, result: res };
       }
@@ -764,6 +766,7 @@ export class CoreServer {
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
           modifier: typeof params?.modifier === 'string' ? params.modifier : undefined,
+          userName: typeof params?.userName === 'string' ? params.userName : undefined,
         });
         return { handled: true, result: res };
       }

@@ -268,14 +268,17 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
     expect(sourcesHtml).toContain('forms.app');
   });
 
-  it('has zero WebKitGTK flicker hazards in global.css, index.html, tauri.conf.json, and main.rs', () => {
+  it('keeps global.css and workspace components free of WebKitGTK flicker and scroll-lag hazards', () => {
     const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
     expect(css).not.toMatch(/backdrop-filter\s*:/);
     expect(css).not.toMatch(/filter\s*:\s*blur/);
     expect(css).not.toMatch(/mix-blend-mode\s*:/);
+    expect(css).not.toMatch(/mask-image\s*:/);
     expect(css).not.toMatch(/devx-msg-pop/);
     expect(css).not.toMatch(/devx-composer-aura/);
     expect(css).toContain('font-display: block;');
+    expect(css).toContain('.devx-chat-feed');
+    expect(css).toContain('.devx-chat-workspace::before');
     expect(css).toMatch(/\.devx-welcome-stage\s*\{[^}]*\}/);
     expect(css.match(/\.devx-welcome-stage\s*\{[^}]*\}/)?.[0]).not.toContain('translateZ(0)');
     expect(css.match(/\.devx-phrase-line\s*\{[^}]*\}/)?.[0]).not.toContain('translateZ(0)');
@@ -298,6 +301,12 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
 
     const appTsx = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/App.tsx'), 'utf8');
     expect(appTsx).toContain('{(!welcomeShown || irisOpening) && mainContent}');
+
+    const chatWs = fs.readFileSync(
+      path.join(DESKTOP_ROOT, 'app/src/features/chat/ChatWorkspace.tsx'),
+      'utf8',
+    );
+    expect(chatWs).not.toContain('devx-ws-header');
   });
 
   it('memoizes MarkdownView and isolates composer input state with rAF scrolling', () => {

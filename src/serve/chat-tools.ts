@@ -6,6 +6,7 @@ import { fetchUrlTool } from '../tools/web.js';
 import type { ChatStore } from './chat-store.js';
 import type { NotebookStore } from './notebook-store.js';
 import type { PersonalStore } from './personal-store.js';
+import { getGuideTopicText } from './system-prompt.js';
 
 export interface ChatToolContext {
   chatId: string;
@@ -319,6 +320,22 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
     );
   }
 
+  defs.push({
+    name: 'guide',
+    description:
+      'Get the exact format guide for rich answer blocks before using them: cards (forms/quizzes), pictures (svg/mermaid), study (column, given, numberline, element, morpheme, callout, steps, flashcard), or blocks (map, image, chart, timeline, compare, bars, collapse, quote, weather, timer, checklist, table, contact, link, apps, shop).',
+    parameters: {
+      type: 'object',
+      properties: {
+        topic: {
+          type: 'string',
+          description: 'Topic name: cards | pictures | study | blocks',
+        },
+      },
+      required: ['topic'],
+    },
+  });
+
   return defs;
 }
 
@@ -329,6 +346,10 @@ export async function executeChatTool(
 ): Promise<string | null> {
   const nbStore = ctx.notebookStore;
   const pStore = ctx.personalStore;
+
+  if (name === 'guide') {
+    return getGuideTopicText(String(args?.topic ?? ''));
+  }
 
   if (name === 'memory_save' && pStore) {
     const scope =

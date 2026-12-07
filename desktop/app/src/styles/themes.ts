@@ -255,8 +255,92 @@ export function resolvePalette(mode: ThemeId): Palette {
   return PALETTES[mode] ?? PALETTES.black;
 }
 
+const THEME_GLOW_TOKENS: Record<
+  Exclude<ThemeId, 'system'>,
+  { chatA: string; chatB: string; agentA: string; agentB: string; rim: string }
+> = {
+  black: {
+    chatA: 'rgba(120, 128, 255, 0.24)',
+    chatB: 'rgba(56, 189, 248, 0.12)',
+    agentA: 'rgba(20, 184, 166, 0.24)',
+    agentB: 'rgba(56, 189, 248, 0.12)',
+    rim: 'rgba(165, 180, 252, 0.26)',
+  },
+  gray: {
+    chatA: 'rgba(99, 102, 241, 0.16)',
+    chatB: 'rgba(56, 189, 248, 0.08)',
+    agentA: 'rgba(20, 184, 166, 0.18)',
+    agentB: 'rgba(56, 189, 248, 0.08)',
+    rim: 'rgba(148, 163, 184, 0.16)',
+  },
+  light: {
+    chatA: 'rgba(99, 102, 241, 0.13)',
+    chatB: 'rgba(56, 189, 248, 0.08)',
+    agentA: 'rgba(13, 148, 136, 0.14)',
+    agentB: 'rgba(56, 189, 248, 0.08)',
+    rim: 'rgba(99, 102, 241, 0.22)',
+  },
+  midnight: {
+    chatA: 'rgba(138, 180, 255, 0.24)',
+    chatB: 'rgba(99, 102, 241, 0.14)',
+    agentA: 'rgba(56, 189, 248, 0.24)',
+    agentB: 'rgba(45, 212, 191, 0.12)',
+    rim: 'rgba(138, 180, 255, 0.34)',
+  },
+  forest: {
+    chatA: 'rgba(122, 217, 160, 0.22)',
+    chatB: 'rgba(45, 212, 191, 0.12)',
+    agentA: 'rgba(52, 211, 153, 0.24)',
+    agentB: 'rgba(34, 211, 238, 0.10)',
+    rim: 'rgba(122, 217, 160, 0.32)',
+  },
+  dusk: {
+    chatA: 'rgba(196, 161, 255, 0.24)',
+    chatB: 'rgba(244, 114, 182, 0.12)',
+    agentA: 'rgba(167, 139, 250, 0.22)',
+    agentB: 'rgba(45, 212, 191, 0.12)',
+    rim: 'rgba(196, 161, 255, 0.34)',
+  },
+  ember: {
+    chatA: 'rgba(255, 184, 107, 0.22)',
+    chatB: 'rgba(248, 113, 113, 0.12)',
+    agentA: 'rgba(251, 146, 60, 0.22)',
+    agentB: 'rgba(45, 212, 191, 0.10)',
+    rim: 'rgba(255, 184, 107, 0.34)',
+  },
+  ocean: {
+    chatA: 'rgba(92, 225, 230, 0.22)',
+    chatB: 'rgba(56, 189, 248, 0.12)',
+    agentA: 'rgba(45, 212, 191, 0.24)',
+    agentB: 'rgba(92, 225, 230, 0.12)',
+    rim: 'rgba(92, 225, 230, 0.34)',
+  },
+  paper: {
+    chatA: 'rgba(180, 130, 70, 0.16)',
+    chatB: 'rgba(217, 119, 6, 0.08)',
+    agentA: 'rgba(13, 148, 136, 0.14)',
+    agentB: 'rgba(180, 130, 70, 0.08)',
+    rim: 'rgba(90, 58, 18, 0.24)',
+  },
+  sakura: {
+    chatA: 'rgba(236, 72, 153, 0.15)',
+    chatB: 'rgba(168, 85, 247, 0.09)',
+    agentA: 'rgba(194, 24, 91, 0.14)',
+    agentB: 'rgba(45, 212, 191, 0.09)',
+    rim: 'rgba(194, 24, 91, 0.26)',
+  },
+  mint: {
+    chatA: 'rgba(27, 122, 75, 0.16)',
+    chatB: 'rgba(20, 184, 166, 0.09)',
+    agentA: 'rgba(13, 148, 136, 0.18)',
+    agentB: 'rgba(27, 122, 75, 0.09)',
+    rim: 'rgba(27, 122, 75, 0.26)',
+  },
+};
+
 export function applyTheme(mode: ThemeId): Palette {
   const palette = resolvePalette(mode);
+  const glow = THEME_GLOW_TOKENS[palette.id] ?? THEME_GLOW_TOKENS.black;
   const root = document.documentElement;
   root.style.setProperty('--devx-bg', palette.bg);
   root.style.setProperty('--devx-drawer', palette.drawer);
@@ -271,6 +355,11 @@ export function applyTheme(mode: ThemeId): Palette {
   root.style.setProperty('--devx-success', palette.success);
   root.style.setProperty('--devx-warning', palette.warning);
   root.style.setProperty('--devx-danger', palette.danger);
+  root.style.setProperty('--devx-glow-chat-a', glow.chatA);
+  root.style.setProperty('--devx-glow-chat-b', glow.chatB);
+  root.style.setProperty('--devx-glow-agent-a', glow.agentA);
+  root.style.setProperty('--devx-glow-agent-b', glow.agentB);
+  root.style.setProperty('--devx-glow-rim', glow.rim);
   root.style.colorScheme = palette.light ? 'light' : 'dark';
   try {
     localStorage.setItem(STORAGE_KEY, mode);

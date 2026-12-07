@@ -1,20 +1,15 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconArrowUp,
-  IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconCpu,
   IconEdit,
   IconFile,
-  IconFolder,
   IconPaperclip,
-  IconPin,
-  IconPinnedFilled,
   IconPlayerStop,
   IconPlus,
   IconSend,
-  IconTrash,
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
@@ -23,6 +18,7 @@ import {
   CommandPopoverSection,
   ModelPickerDropdown,
 } from '../../components/ComposerControls';
+import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import { StreamingMarkdownView } from '../../components/MarkdownView';
 import { useAgentStore } from '../../stores/agentStore';
 import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
@@ -62,6 +58,8 @@ interface ChatComposerDockProps {
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<boolean>;
   onStop: () => void;
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+  feedRef?: React.RefObject<HTMLDivElement | null>;
+  contentKey?: string | number;
 }
 
 const ChatComposerDock = memo(function ChatComposerDock({
@@ -74,6 +72,8 @@ const ChatComposerDock = memo(function ChatComposerDock({
   onSend,
   onStop,
   registerAddFiles,
+  feedRef,
+  contentKey,
 }: ChatComposerDockProps) {
   const lang = useAppLang();
   const providers = useAgentStore((s) => s.providers);
@@ -88,6 +88,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   const [glideIn] = useState(() => consumeComposerGlide());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pillRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -167,7 +168,13 @@ const ChatComposerDock = memo(function ChatComposerDock({
           sections={plusSections}
         />
 
-        <div className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}>
+        <div
+          ref={pillRef}
+          className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}
+        >
+          {feedRef && (
+            <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
+          )}
           {draftFiles.length > 0 && (
             <div className="devx-draft-att-list">
               {draftFiles.map((f) => (
@@ -286,7 +293,7 @@ export function ChatWorkspace({
   defaultProvider = '',
   defaultModel = '',
   onRefreshLists,
-  onDeleted,
+  onDeleted: _onDeleted,
 }: ChatWorkspaceProps) {
   const lang = useAppLang();
   const activeChatId = useChatStore((s) => s.activeChatId);
@@ -303,8 +310,6 @@ export function ChatWorkspace({
   const loadChatPayload = useChatStore((s) => s.loadChatPayload);
   const clearPendingQuestion = useChatStore((s) => s.clearPendingQuestion);
 
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -314,11 +319,16 @@ export function ChatWorkspace({
   const [thinkingModalMsgId, setThinkingModalMsgId] = useState<string | null>(null);
   const [selectModalText, setSelectModalText] = useState<string | null>(null);
   const [sourcesModalList, setSourcesModalList] = useState<ChatSource[] | null>(null);
-  const [pinTailSpacer, setPinTailSpacer] = useState(false);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const lastUserRef = useRef<HTMLDivElement | null>(null);
+  const spacerRef = useRef<HTMLDivElement | null>(null);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
   const stickBottomRef = useRef(true);
+  const pinTurnRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
+  const autoScrollRafRef = useRef(0);
   const requestedHashesRef = useRef<Set<string>>(new Set());
 
   const reloadCurrentChat = useCallback(async () => {
@@ -329,22 +339,24 @@ export function ChatWorkspace({
     } catch {}
   }, [activeChatId, client, loadChatPayload]);
 
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = 0;
+    }
+  }, []);
+
   useEffect(() => {
-    setEditingTitle(false);
+    stopAutoScroll();
     setEditingMsgId(null);
     setThinkingModalMsgId(null);
     setQuestionChoices({});
     setQuestionCustom({});
     stickBottomRef.current = true;
-    setPinTailSpacer(consumeFreshSendPin());
-  }, [activeChatId]);
-
-  useEffect(() => {
-    if (!streaming && pinTailSpacer) {
-      const t = window.setTimeout(() => setPinTailSpacer(false), 600);
-      return () => window.clearTimeout(t);
-    }
-  }, [streaming, pinTailSpacer]);
+    pinTurnRef.current = consumeFreshSendPin();
+    lastScrollTopRef.current = 0;
+    if (spacerRef.current) spacerRef.current.style.height = '0px';
+  }, [activeChatId, stopAutoScroll]);
 
   useEffect(() => {
     setQuestionChoices({});
@@ -378,23 +390,64 @@ export function ChatWorkspace({
     }
   }, [activePath, attachmentsById, blobUrls, client]);
 
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    const spacer = spacerRef.current;
+    const userEl = lastUserRef.current;
+    if (!feed || !spacer) return;
+    if (!pinTurnRef.current || !userEl || userEl.offsetTop <= 96) {
+      if (spacer.style.height !== '0px') spacer.style.height = '0px';
+      return;
+    }
+    const curSpacer = spacer.offsetHeight;
+    const contentBottom = feed.scrollHeight - curSpacer - 146;
+    const turnHeight = Math.max(0, contentBottom - userEl.offsetTop);
+    const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
+    spacer.style.height = `${desired}px`;
+  }, [
+    activePath.length,
+    streaming?.content,
+    streaming?.reasoning,
+    streaming?.steps.length,
+    streaming?.sources.length,
+    streaming?.pendingQuestion?.qid,
+  ]);
+
+  useEffect(() => () => stopAutoScroll(), [stopAutoScroll]);
+
   useEffect(() => {
     const el = feedRef.current;
     if (!el || !stickBottomRef.current) return;
-    let raf = 0;
+    if (autoScrollRafRef.current) return;
+
     const stepScroll = () => {
-      const target = el.scrollHeight - el.clientHeight;
-      const diff = target - el.scrollTop;
-      if (diff <= 1) return;
-      if (diff < 4 || diff > 950) {
-        el.scrollTop = target;
-      } else {
-        el.scrollTop += Math.max(2, diff * 0.34);
-        raf = window.requestAnimationFrame(stepScroll);
+      autoScrollRafRef.current = 0;
+      const feed = feedRef.current;
+      if (!feed || !stickBottomRef.current) return;
+      const userEl = lastUserRef.current;
+      const spacer = spacerRef.current;
+      const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      let target = maxScroll;
+      if (pinTurnRef.current && userEl && userEl.offsetTop > 96 && spacer && spacer.offsetHeight > 0) {
+        target = Math.min(maxScroll, Math.max(0, userEl.offsetTop - 64));
       }
+      const diff = target - feed.scrollTop;
+      if (Math.abs(diff) <= 0.8) {
+        programmaticScrollRef.current = true;
+        feed.scrollTop = target;
+        lastScrollTopRef.current = feed.scrollTop;
+        programmaticScrollRef.current = false;
+        return;
+      }
+      const step = diff > 0 ? Math.max(0.8, diff * 0.16) : Math.min(-0.8, diff * 0.16);
+      programmaticScrollRef.current = true;
+      feed.scrollTop += step;
+      lastScrollTopRef.current = feed.scrollTop;
+      programmaticScrollRef.current = false;
+      autoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
     };
-    raf = window.requestAnimationFrame(stepScroll);
-    return () => window.cancelAnimationFrame(raf);
+
+    autoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
   }, [
     activePath.length,
     streaming?.content,
@@ -412,7 +465,7 @@ export function ChatWorkspace({
 
       setSending(true);
       setErrorBanner(null);
-      setPinTailSpacer(true);
+      pinTurnRef.current = true;
       stickBottomRef.current = true;
 
       try {
@@ -427,6 +480,7 @@ export function ChatWorkspace({
             mime: a.mime,
             dataBase64: a.dataBase64,
           })),
+          userName: localStorage.getItem('devx.nickname') || '',
         });
         if (sent?.assistantMessage?.id) {
           beginStreaming(activeChatId, sent.assistantMessage.id);
@@ -476,39 +530,25 @@ export function ChatWorkspace({
   const handleScroll = () => {
     const el = feedRef.current;
     if (!el) return;
-    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (programmaticScrollRef.current) {
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+    const prevTop = lastScrollTopRef.current;
+    const curTop = el.scrollTop;
+    lastScrollTopRef.current = curTop;
+
+    const distFromBottom = el.scrollHeight - curTop - el.clientHeight;
+    if (curTop < prevTop - 1) {
+      stickBottomRef.current = false;
+      stopAutoScroll();
+    } else if (distFromBottom <= 14) {
+      stickBottomRef.current = true;
+    }
   };
 
   const handleCopy = (_id: string, text: string) => {
     void navigator.clipboard?.writeText(text);
-  };
-
-  const saveTitle = async () => {
-    const trimmed = titleDraft.trim();
-    setEditingTitle(false);
-    if (!trimmed || trimmed === activeChat.title) return;
-    try {
-      await client.call('chat.update', { chatId: activeChatId, title: trimmed });
-      await reloadCurrentChat();
-      onRefreshLists();
-    } catch {}
-  };
-
-  const togglePin = async () => {
-    try {
-      await client.call('chat.update', { chatId: activeChatId, pinned: !activeChat.pinned });
-      await reloadCurrentChat();
-      onRefreshLists();
-    } catch {}
-  };
-
-  const deleteChat = async () => {
-    try {
-      await client.call('chat.delete', { chatId: activeChatId });
-      onDeleted(activeChatId);
-    } catch (err: any) {
-      setErrorBanner(err?.message || tr(lang, 'Не удалось удалить чат'));
-    }
   };
 
   const selectBranch = async (parentId: string | null, childId: string) => {
@@ -529,7 +569,7 @@ export function ChatWorkspace({
     if (!nextText) return;
     setEditingMsgId(null);
     setErrorBanner(null);
-    setPinTailSpacer(true);
+    pinTurnRef.current = true;
     stickBottomRef.current = true;
     try {
       const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.edit', {
@@ -539,6 +579,7 @@ export function ChatWorkspace({
         webSearch: webSearchEnabled,
         tools: true,
         terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+        userName: localStorage.getItem('devx.nickname') || '',
       });
       if (sent?.assistantMessage?.id) {
         beginStreaming(activeChatId, sent.assistantMessage.id);
@@ -562,6 +603,7 @@ export function ChatWorkspace({
         tools: true,
         terminal: localStorage.getItem('devx.cap.terminal') !== '0',
         ...(modifier ? { modifier } : {}),
+        userName: localStorage.getItem('devx.nickname') || '',
       });
       if (sent?.assistantMessage?.id) {
         beginStreaming(activeChatId, sent.assistantMessage.id);
@@ -638,74 +680,22 @@ export function ChatWorkspace({
         if (e.dataTransfer.files?.length) void addFilesRef.current?.(e.dataTransfer.files);
       }}
     >
-      <div className="devx-ws-header">
-        <div className="devx-ws-title-group">
-          {editingTitle ? (
-            <form
-              className="devx-title-edit"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveTitle();
-              }}
-            >
-              <input
-                type="text"
-                autoFocus
-                className="devx-input"
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={() => void saveTitle()}
-              />
-              <button type="submit" className="devx-icon-btn" title={tr(lang, 'Сохранить')}>
-                <IconCheck size={16} />
-              </button>
-            </form>
-          ) : (
-            <button
-              type="button"
-              className="devx-ws-title-btn"
-              onClick={() => {
-                setTitleDraft(activeChat.title);
-                setEditingTitle(true);
-              }}
-              title={tr(lang, 'Нажмите, чтобы переименовать')}
-            >
-              <span className="devx-ws-title">{activeChat.title || tr(lang, 'Новый чат')}</span>
-              <IconEdit size={14} className="devx-muted-icon" />
-            </button>
-          )}
-          {activeChat.spaceName && (
-            <span className="devx-ws-cwd">
-              <IconFolder size={13} />
-              <span>{activeChat.spaceName}</span>
-            </span>
-          )}
-        </div>
+      {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
 
-        <div className="devx-ws-actions">
-          <button
-            type="button"
-            className="devx-icon-btn"
-            onClick={() => void togglePin()}
-            title={activeChat.pinned ? tr(lang, 'Открепить') : tr(lang, 'Закрепить')}
-          >
-            {activeChat.pinned ? <IconPinnedFilled size={16} /> : <IconPin size={16} />}
-          </button>
-          <button
-            type="button"
-            className="devx-icon-btn devx-danger-text"
-            onClick={() => void deleteChat()}
-            title={tr(lang, 'Удалить чат')}
-          >
-            <IconTrash size={16} />
-          </button>
-          {pinTailSpacer && <div className="devx-pin-tail-spacer" aria-hidden="true" />}
-        </div>
-      </div>
-
-      {errorBanner && <div className="devx-error-banner">{errorBanner}</div>}
-
-      <div className="devx-feed" ref={feedRef} onScroll={handleScroll}>
+      <div
+        className="devx-feed devx-chat-feed"
+        ref={feedRef}
+        onScroll={handleScroll}
+        onWheel={(e) => {
+          if (e.deltaY < 0) {
+            stickBottomRef.current = false;
+            stopAutoScroll();
+          }
+        }}
+        onTouchStart={() => {
+          stopAutoScroll();
+        }}
+      >
         <div className="devx-feed-inner">
           {loadingChat && activePath.length === 0 ? (
             <div className="devx-feed-empty">{tr(lang, 'Загрузка чата…')}</div>
@@ -736,7 +726,11 @@ export function ChatWorkspace({
                   (msgIdx === activePath.length - 2 && activePath[activePath.length - 1]?.role === 'assistant');
 
                 return (
-                  <div key={msg.id} className="devx-msg-user-wrap">
+                  <div
+                    key={msg.id}
+                    ref={isLatestUser ? lastUserRef : undefined}
+                    className="devx-msg-user-wrap"
+                  >
                     <FlyingUserBubble isLatest={isLatestUser}>
                       {editingThis ? (
                         <div className="devx-user-edit-box">
@@ -926,7 +920,7 @@ export function ChatWorkspace({
               </div>
             </div>
           )}
-          {pinTailSpacer && <div className="devx-pin-tail-spacer" aria-hidden="true" />}
+          <div ref={spacerRef} className="devx-pin-tail-spacer" aria-hidden="true" />
         </div>
       </div>
 
@@ -952,6 +946,8 @@ export function ChatWorkspace({
         onSend={sendMessage}
         onStop={() => void stopGeneration()}
         registerAddFiles={registerAddFiles}
+        feedRef={feedRef}
+        contentKey={`${activeChatId ?? ''}:${activePath.length}:${streaming?.content?.length ?? 0}`}
       />
 
       {(() => {

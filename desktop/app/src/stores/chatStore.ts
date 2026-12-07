@@ -21,6 +21,7 @@ export interface ProjectRecord {
 export interface ChatListItem {
   id: string;
   title: string;
+  naming?: boolean;
   spaceId: string | null;
   spaceName: string | null;
   model: ModelRef | null;
@@ -37,6 +38,7 @@ export interface ChatRecord {
   id: string;
   title: string;
   titleFinal: boolean;
+  naming?: boolean;
   spaceKind: 'project' | null;
   spaceId: string | null;
   spaceName: string | null;

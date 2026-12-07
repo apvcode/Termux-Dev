@@ -19,8 +19,20 @@ import {
   MessageRecord,
   newId,
 } from './chat-store.js';
-import type { NotebookStore } from './notebook-store.js';
+import type { NotebookStore, NotebookRecord } from './notebook-store.js';
 import type { PersonalStore } from './personal-store.js';
+import {
+  BLOCKS_GUIDE,
+  CARDS_GUIDE,
+  CORE_PROMPT,
+  GUIDE_INDEX,
+  MEMORY_RULES,
+  NOTEBOOK_CITE_RULE,
+  NOTEBOOK_STUDY_RULES,
+  PICTURES_GUIDE,
+  SPACES_PROMPT,
+  STUDY_GUIDE,
+} from './system-prompt.js';
 
 export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?: string): any {
   let raw: any = {};
@@ -81,6 +93,7 @@ export interface SendMessageParams {
   terminal?: boolean;
   model?: string;
   provider?: string;
+  userName?: string;
 }
 
 export interface EditMessageParams {
@@ -93,6 +106,7 @@ export interface EditMessageParams {
   terminal?: boolean;
   model?: string;
   provider?: string;
+  userName?: string;
 }
 
 export interface RegenerateParams {
@@ -104,6 +118,7 @@ export interface RegenerateParams {
   model?: string;
   provider?: string;
   modifier?: string;
+  userName?: string;
 }
 
 const MAX_TOOL_TURNS = 8;
@@ -248,38 +263,148 @@ export class ChatEngine {
   }
 
   private buildSystemPrompt(opts: {
-    projectInstructions?: string;
-    notebookInstructions?: string;
+    userName?: string;
+    modelName?: string;
+    guidesAsTool: boolean;
+    allowSpaces: boolean;
+    project?: { name: string; description: string; instructions: string } | null;
+    notebook?: NotebookRecord | null;
     notebookSources?: string;
     personaPrompt?: string;
     memoryPrompt?: string;
     skillsPrompt?: string;
   }): string {
-    const base = [
-      'You are DevX, a helpful, accurate, and thoughtful AI assistant running in chat mode.',
-      'Format answers clearly using Markdown. Use ```mermaid code blocks when diagrams help explain a concept or workflow.',
-      'If you need clarifying choices from the user before giving a tailored answer, you may call the ask_questions tool.',
-      'In chat mode you do not have access to local filesystem or shell tools—do not claim to read or modify local workspace files unless attached in the conversation.',
+    const sections: string[] = [
+      opts.guidesAsTool
+        ? `${CORE_PROMPT}\n\n${GUIDE_INDEX}`
+        : `${CORE_PROMPT}\n\n${CARDS_GUIDE}\n\n${PICTURES_GUIDE}\n\n${STUDY_GUIDE}\n\n${BLOCKS_GUIDE}`,
     ];
+
+    const uName = (opts.userName ?? '').trim();
+    if (uName) {
+      sections.push(
+        `## The person\nThe user's name is ${uName}. Use it rarely and naturally, never in every message.`,
+      );
+    }
+
+    const mName = (opts.modelName ?? '').trim();
+    if (mName) {
+      sections.push(
+        `## The model\nThe model that is answering you now is "${mName}", chosen by the person in the app. You are the Devx assistant running on that model. If asked which model you are, say so plainly; do not claim to be a different model and do not say you cannot know.`,
+      );
+    }
+
+    if (opts.allowSpaces) {
+      sections.push(SPACES_PROMPT);
+    }
+
     if (opts.personaPrompt && opts.personaPrompt.trim()) {
-      base.push('', '## Persona & Style', opts.personaPrompt.trim());
+      sections.push(opts.personaPrompt.trim());
     }
-    if (opts.memoryPrompt && opts.memoryPrompt.trim()) {
-      base.push('', '## Remembered Facts', opts.memoryPrompt.trim());
-    }
+
     if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
-      base.push('', '## Enabled Skills', opts.skillsPrompt.trim());
+      sections.push(
+        `## Skills\nYou have skills: written guides for particular kinds of work. When the request matches a skill's description, follow it. Use the closest thing to what a guide asks that you can, and say so when something cannot be done.\n\n${opts.skillsPrompt.trim()}`,
+      );
     }
-    if (opts.projectInstructions && opts.projectInstructions.trim()) {
-      base.push('', '## Project Instructions', opts.projectInstructions.trim());
+
+    if (opts.project) {
+      const pLines: string[] = [
+        `## Project: ${opts.project.name.trim()}`,
+        `This conversation belongs to the person's project "${opts.project.name.trim()}". Keep the project in mind and help with it.`,
+      ];
+      if (opts.project.description?.trim()) {
+        pLines.push('', `What the project is: ${opts.project.description.trim()}`);
+      }
+      if (opts.project.instructions?.trim()) {
+        pLines.push(
+          '',
+          'Instructions from the person for this project (follow them):',
+          opts.project.instructions.trim(),
+        );
+      }
+      pLines.push(
+        '',
+        'You can change this project (name, icon, colour, description, instructions) with project_update: when the person asks, or suggest it once when it clearly fits. Fill in an empty description or instructions only with their agreement.',
+      );
+      sections.push(pLines.join('\n'));
     }
-    if (opts.notebookInstructions && opts.notebookInstructions.trim()) {
-      base.push('', '## Notebook Instructions', opts.notebookInstructions.trim());
+
+    if (opts.notebook) {
+      const nb = opts.notebook;
+      const isStudy = nb.kind === 'study';
+      const kindLabel = isStudy ? 'study notebook' : 'notebook';
+      const nbLines: string[] = [
+        `## Project: ${nb.name.trim()}`,
+        `This conversation belongs to the person's ${kindLabel} "${nb.name.trim()}".`,
+      ];
+      if (nb.description?.trim()) {
+        nbLines.push('', `What the ${kindLabel} is: ${nb.description.trim()}`);
+      }
+      if (nb.instructions?.trim()) {
+        nbLines.push(
+          '',
+          `Instructions from the person for this ${kindLabel} (follow them):`,
+          nb.instructions.trim(),
+        );
+      }
+      if (isStudy && nb.goal?.trim()) {
+        nbLines.push('', `The goal of the person: ${nb.goal.trim()}`);
+      }
+      if (opts.notebookSources && opts.notebookSources.trim()) {
+        nbLines.push(
+          '',
+          '### Enabled sources',
+          'The person added these. What they say is the first thing to rely on. Use sources_search to find relevant excerpts across all sources quickly.',
+          NOTEBOOK_CITE_RULE,
+          '',
+          opts.notebookSources.trim(),
+        );
+      } else {
+        nbLines.push(
+          '',
+          `This ${kindLabel} has no enabled sources yet. When it would help, suggest that the person adds files, notes or sites on its page.`,
+        );
+      }
+      nbLines.push(
+        '',
+        'You can also manage sources when the person asks: sources_search searches across all active sources at once, source_add_text keeps a text/note as a source. Keep the living cheatsheet updated with cheatsheet_update when key formulas, rules or reference notes are established or requested.',
+      );
+      if (nb.cheatsheet?.trim()) {
+        const preview = nb.cheatsheet.trim().slice(0, 600);
+        nbLines.push(
+          '',
+          '### Living cheatsheet (preview)',
+          nb.cheatsheet.length > 600 ? `${preview}\n...` : preview,
+        );
+      }
+      nbLines.push(
+        '',
+        '### The concept map',
+        'This notebook has a concept map that the person sees as a picture: the key ideas and how they connect. Keep it with study_graph (concepts with a one-line note, links with a short label like "is a kind of" or "needs").',
+      );
+      if (isStudy) {
+        nbLines.push('', NOTEBOOK_STUDY_RULES);
+        if (nb.lessons && nb.lessons.length > 0) {
+          const done = nb.lessons.filter((l) => l.status === 'done').length;
+          nbLines.push('', `### The plan now (${done} of ${nb.lessons.length} done)`);
+          nb.lessons.forEach((l, idx) => {
+            nbLines.push(`${idx + 1}. ${l.title} [${l.status}]${l.note ? ` - ${l.note}` : ''}`);
+          });
+          const next = nb.lessons.find((l) => l.status !== 'done');
+          if (next) nbLines.push(`Next: ${next.title}.`);
+        } else {
+          nbLines.push('', 'There is no plan yet.');
+        }
+      }
+      sections.push(nbLines.join('\n'));
     }
-    if (opts.notebookSources && opts.notebookSources.trim()) {
-      base.push('', '## Notebook Sources (Enabled)', opts.notebookSources.trim());
+
+    if (opts.memoryPrompt && opts.memoryPrompt.trim()) {
+      sections.push(`${MEMORY_RULES}\n\n${opts.memoryPrompt.trim()}`);
     }
-    return base.join('\n');
+
+    return sections.join('\n\n');
   }
 
   private buildPathToNode(messages: MessageRecord[], leafId: string): MessageRecord[] {
@@ -421,9 +546,15 @@ export class ChatEngine {
     };
     this.store.appendMessage(chatId, userMessage, true);
 
-    if (!data.chat.titleFinal && text) {
-      this.store.updateChat(chatId, { title: deriveAutoTitle(text), titleFinal: true });
+    const askedForTitle = text || (params.attachments || []).map((a) => a.name).filter(Boolean).join(', ');
+    if (!data.chat.titleFinal && askedForTitle) {
+      const titleBefore = data.chat.title;
+      this.store.updateChat(chatId, { titleFinal: true, naming: true });
       this.broadcast({ e: 'chat.list.updated' });
+      void this.generateTitleInBackground(chatId, titleBefore, askedForTitle, {
+        provider: params.provider ?? data.chat.model?.provider,
+        model: params.model ?? data.chat.model?.model,
+      });
     }
 
     const assistantMessage = this.createInflightAssistant(chatId, userId);
@@ -436,6 +567,7 @@ export class ChatEngine {
       terminal: params.terminal,
       provider: params.provider,
       model: params.model,
+      userName: params.userName,
     });
 
     return { userMessage, assistantMessage };
@@ -486,6 +618,7 @@ export class ChatEngine {
       terminal: params.terminal,
       provider: params.provider,
       model: params.model,
+      userName: params.userName,
     });
 
     return { userMessage, assistantMessage };
@@ -514,6 +647,7 @@ export class ChatEngine {
       provider: params.provider,
       model: params.model,
       modifier: params.modifier,
+      userName: params.userName,
     });
 
     return { assistantMessage };
@@ -544,6 +678,52 @@ export class ChatEngine {
     return msg;
   }
 
+  private async generateTitleInBackground(
+    chatId: string,
+    titleBefore: string,
+    question: string,
+    modelRef: { provider?: string; model?: string },
+  ): Promise<void> {
+    const prompt =
+      'Write a very short title (at most 5 words) for a conversation that begins with the message below, in the same language as the message. Say what it is about, not what is asked of the assistant. Answer with the title only: no quotes, no full stop.\n\n' +
+      `Message: ${question.slice(0, 700)}`;
+
+    let generated = '';
+    try {
+      const cfg = this.loadRuntimeConfig(modelRef.provider, modelRef.model);
+      const provider = this.providerFactory(cfg);
+      const res = await provider.chat({
+        messages: [{ role: 'user', content: prompt }],
+      });
+      const firstLine = String(res?.content ?? '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.length > 0);
+      if (firstLine) {
+        generated = firstLine
+          .replace(/^["«».*#\s]+|["«».*#\s]+$/g, '')
+          .trim()
+          .slice(0, 60);
+      }
+    } catch {
+      generated = '';
+    } finally {
+      const latest = this.store.getChatData(chatId);
+      if (latest) {
+        const finalTitle =
+          latest.chat.title === titleBefore
+            ? generated || deriveAutoTitle(question)
+            : latest.chat.title;
+        this.store.updateChat(chatId, {
+          ...(latest.chat.title === titleBefore ? { title: finalTitle } : {}),
+          naming: false,
+        });
+        this.broadcast({ e: 'chat.list.updated' });
+        this.broadcast({ e: 'chat.updated', chatId });
+      }
+    }
+  }
+
   private async runAssistantTurn(opts: {
     chatId: string;
     userMessageId: string;
@@ -554,6 +734,7 @@ export class ChatEngine {
     provider?: string;
     model?: string;
     modifier?: string;
+    userName?: string;
   }): Promise<void> {
     const { chatId, userMessageId, assistantMessageId } = opts;
     const ctrl = new AbortController();
@@ -587,16 +768,6 @@ export class ChatEngine {
       ? this.personalStore.collectSkillsPrompt(userText, project?.id ?? null)
       : '';
 
-    const systemPrompt = this.buildSystemPrompt({
-      projectInstructions: project?.instructions,
-      notebookInstructions: notebook?.instructions,
-      notebookSources,
-      personaPrompt,
-      memoryPrompt,
-      skillsPrompt,
-    }) + (opts.modifier ? `\n\n## Regenerate Instruction\n${opts.modifier}` : '');
-    const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
-
     const selectedProvider =
       opts.provider ?? data.chat.model?.provider ?? project?.defaultModel?.provider ?? notebook?.defaultModel?.provider;
     const selectedModel =
@@ -606,6 +777,20 @@ export class ChatEngine {
       opts.tools === true ||
       Boolean(notebook) ||
       (process.env.DEVX_DESKTOP === '1' && opts.tools !== false);
+
+    const systemPrompt = this.buildSystemPrompt({
+      userName: opts.userName,
+      modelName: selectedModel,
+      guidesAsTool: enableRichTools,
+      allowSpaces: !project && !notebook && !data.chat.temporary,
+      project,
+      notebook,
+      notebookSources,
+      personaPrompt,
+      memoryPrompt,
+      skillsPrompt,
+    }) + (opts.modifier ? `\n\n## Regenerate Instruction\n${opts.modifier}` : '');
+    const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
     const toolCtx = {
       chatId,
       spaceId: data.chat.spaceId ?? null,

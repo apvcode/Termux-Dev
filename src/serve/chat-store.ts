@@ -14,6 +14,7 @@ export interface ChatRecord {
   kind: 'chat';
   title: string;
   titleFinal: boolean;
+  naming?: boolean;
   spaceKind: 'project' | 'ideas' | 'study' | null;
   spaceId: string | null;
   spaceName: string | null;
@@ -121,6 +122,7 @@ export interface ChatFilePayload {
 export interface ChatListItem {
   id: string;
   title: string;
+  naming?: boolean;
   spaceId: string | null;
   spaceName: string | null;
   model: ModelRef | null;
@@ -413,6 +415,7 @@ export class ChatStore {
       out.push({
         id: chat.id,
         title: chat.title,
+        ...(chat.naming ? { naming: true } : {}),
         spaceId: chat.spaceId,
         spaceName: chat.spaceName,
         model: chat.model,
@@ -531,7 +534,7 @@ export class ChatStore {
 
   updateChat(
     id: string,
-    patch: Partial<Pick<ChatRecord, 'title' | 'titleFinal' | 'pinned' | 'archived' | 'locked' | 'model'>> & { projectId?: string | null },
+    patch: Partial<Pick<ChatRecord, 'title' | 'titleFinal' | 'naming' | 'pinned' | 'archived' | 'locked' | 'model'>> & { projectId?: string | null },
   ): ChatRecord | null {
     const payload = this.readChatFile(id);
     if (!payload) return null;
@@ -545,6 +548,7 @@ export class ChatStore {
     } else if (patch.titleFinal !== undefined) {
       chat.titleFinal = patch.titleFinal;
     }
+    if (patch.naming !== undefined) chat.naming = Boolean(patch.naming);
     if (patch.pinned !== undefined) chat.pinned = Boolean(patch.pinned);
     if (patch.archived !== undefined) chat.archived = Boolean(patch.archived);
     if (patch.locked !== undefined) chat.locked = Boolean(patch.locked);
