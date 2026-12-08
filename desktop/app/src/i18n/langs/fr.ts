@@ -1461,5 +1461,15 @@ const messages: Record<string, string> = {
   "Фото, видео, документы и любые файлы": "Photos, vidéos, documents et tout autre fichier",
   "Спросить DevX": "Demander à DevX",
   "Цитата DevX": "Citation DevX",
+  "Очень высокий": "Très élevé",
+  "Максимум": "Maximum",
+  "без рассуждений": "sans raisonnement",
+  "лёгкие рассуждения": "raisonnement léger",
+  "сбалансированно": "équilibré",
+  "глубокие рассуждения": "raisonnement profond",
+  "очень глубокие рассуждения": "raisonnement très profond",
+  "максимальные рассуждения": "raisonnement maximal",
+  "Эта модель всегда рассуждает, настройки у неё нет.": "Ce modèle raisonne toujours et n'a pas de réglage.",
+  "Поиск моделей…": "Rechercher des modèles…",
 };
 export default messages;

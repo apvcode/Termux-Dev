@@ -19,6 +19,7 @@ export interface ChatRecord {
   spaceId: string | null;
   spaceName: string | null;
   model: ModelRef | null;
+  reasoningEffort?: string | null;
   selectedChildren: Record<string, string>;
   pinned: boolean;
   archived: boolean;
@@ -538,6 +539,7 @@ export class ChatStore {
     spaceId?: string | null;
     spaceName?: string | null;
     model?: ModelRef | null;
+    reasoningEffort?: string | null;
     temporary?: boolean;
   } = {}): ChatRecord {
     const now = Date.now();
@@ -557,6 +559,7 @@ export class ChatStore {
       spaceId,
       spaceName,
       model: input.model ?? project?.defaultModel ?? null,
+      reasoningEffort: input.reasoningEffort ?? project?.reasoningEffort ?? null,
       selectedChildren: {},
       pinned: false,
       archived: false,
@@ -573,7 +576,7 @@ export class ChatStore {
   updateChat(
     id: string,
     patch: Partial<
-      Pick<ChatRecord, 'title' | 'titleFinal' | 'naming' | 'pinned' | 'archived' | 'locked' | 'model' | 'spaceId' | 'spaceKind' | 'spaceName'>
+      Pick<ChatRecord, 'title' | 'titleFinal' | 'naming' | 'pinned' | 'archived' | 'locked' | 'model' | 'reasoningEffort' | 'spaceId' | 'spaceKind' | 'spaceName'>
     > & { projectId?: string | null },
   ): ChatRecord | null {
     const payload = this.readChatFile(id);
@@ -593,6 +596,7 @@ export class ChatStore {
     if (patch.archived !== undefined) chat.archived = Boolean(patch.archived);
     if (patch.locked !== undefined) chat.locked = Boolean(patch.locked);
     if (patch.model !== undefined) chat.model = patch.model;
+    if (patch.reasoningEffort !== undefined) chat.reasoningEffort = patch.reasoningEffort;
     if (patch.projectId !== undefined) {
       if (patch.projectId === null) {
         chat.spaceId = null;

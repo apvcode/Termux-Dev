@@ -48,6 +48,7 @@ export interface ChatRecord {
   spaceId: string | null;
   spaceName: string | null;
   model: ModelRef | null;
+  reasoningEffort?: string | null;
   selectedChildren: Record<string, string>;
   pinned: boolean;
   archived: boolean;

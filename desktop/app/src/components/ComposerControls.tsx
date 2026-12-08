@@ -7,12 +7,15 @@ import {
   IconFlame,
   IconFolder,
   IconPlus,
+  IconRefresh,
   IconSearch,
   IconShieldCheck,
+  IconSparkles,
+  IconX,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../api/coreClient';
 import { tr, useAppLang } from '../i18n';
-import type { ModelInfo, ProviderInfo, SessionState } from '../stores/agentStore';
+import { useAgentStore, type ModelInfo, type ProviderInfo, type SessionState } from '../stores/agentStore';
 
 export type AgentExecMode = 'agent' | 'yolo' | 'extra';
 
@@ -157,7 +160,45 @@ export const AgentModeDropdown = memo(function AgentModeDropdown({
   );
 });
 
-/** Right-aligned upward popover for selecting provider, model, and optional reasoning effort. */
+function getEffortLabel(lang: ReturnType<typeof useAppLang>, lvl: string): string {
+  switch (lvl) {
+    case 'off':
+      return tr(lang, 'Выкл.');
+    case 'low':
+      return tr(lang, 'Низкий');
+    case 'normal':
+      return tr(lang, 'Средний');
+    case 'high':
+      return tr(lang, 'Высокий');
+    case 'xhigh':
+      return tr(lang, 'Очень высокий');
+    case 'max':
+      return tr(lang, 'Максимум');
+    default:
+      return lvl;
+  }
+}
+
+function getEffortMeaning(lang: ReturnType<typeof useAppLang>, lvl: string): string {
+  switch (lvl) {
+    case 'off':
+      return tr(lang, 'без рассуждений');
+    case 'low':
+      return tr(lang, 'лёгкие рассуждения');
+    case 'normal':
+      return tr(lang, 'сбалансированно');
+    case 'high':
+      return tr(lang, 'глубокие рассуждения');
+    case 'xhigh':
+      return tr(lang, 'очень глубокие рассуждения');
+    case 'max':
+      return tr(lang, 'максимальные рассуждения');
+    default:
+      return lvl;
+  }
+}
+
+/** Right-aligned upward popover for selecting model (grouped by provider) and reasoning effort, styled like DevX Android. */
 export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   client,
   currentModel,
@@ -193,57 +234,148 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
     if (controlledOpen === undefined) setInternalOpen(next);
   };
 
-  const [selectedProvider, setSelectedProvider] = useState<string>(currentProvider || '');
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   useDismissiblePopover(open, () => setOpen(false), rootRef);
 
-  useEffect(() => {
-    if (currentProvider) setSelectedProvider(currentProvider);
-  }, [currentProvider]);
+  const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
+  const setModelsByProvider = useAgentStore((s) => s.setModelsByProvider);
 
-  const fetchModels = async (providerId?: string) => {
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      return;
+    }
+    if (!rendered) return;
+    setClosing(true);
+    const t = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+      setQuery('');
+    }, 170);
+    return () => window.clearTimeout(t);
+  }, [open, rendered]);
+
+  const fetchAllModels = async (force = false) => {
     if (!client) return;
-    setLoading(true);
+    setRefreshing(true);
     try {
-      const res = await client.call<{ models: ModelInfo[] }>(
-        'models.list',
-        providerId ? { provider: providerId } : {},
+      const allRes = await client.call<{ providers: Array<{ id: string; models: ModelInfo[] }> }>(
+        'models.listAll',
+        force ? { force: true } : {},
       );
-      onModelsLoaded(Array.isArray(res?.models) ? res.models : []);
+      if (Array.isArray(allRes?.providers)) {
+        const prevMap = useAgentStore.getState().modelsByProvider;
+        const nextMap: Record<string, ModelInfo[]> = { ...prevMap };
+        for (const item of allRes.providers) {
+          if (Array.isArray(item.models) && (item.models.length > 0 || !nextMap[item.id])) {
+            nextMap[item.id] = item.models;
+          }
+        }
+        setModelsByProvider(nextMap);
+        if (currentProvider && Array.isArray(nextMap[currentProvider])) {
+          onModelsLoaded(nextMap[currentProvider]);
+        }
+        return;
+      }
     } catch {
-      // Keep current model fallback visible even if endpoint is unreachable.
+      // Fallback to single-provider list if models.listAll is unavailable on an older host.
+      try {
+        const res = await client.call<{ models: ModelInfo[] }>(
+          'models.list',
+          currentProvider ? { provider: currentProvider, ...(force ? { force: true } : {}) } : {},
+        );
+        const list = Array.isArray(res?.models) ? res.models : [];
+        onModelsLoaded(list);
+        if (currentProvider) {
+          useAgentStore.getState().setProviderModels(currentProvider, list);
+        }
+      } catch {
+        // Keep cached models visible even if endpoint is unreachable.
+      }
     } finally {
-      setLoading(false);
+      setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    if (!open) {
-      setQuery('');
-      return;
-    }
-    if (models.length === 0 && client) {
-      void fetchModels(selectedProvider || currentProvider);
+    if (!open || !client) return;
+    const hasAnyCached =
+      Object.values(modelsByProvider).some((arr) => arr.length > 0) || models.length > 0;
+    if (!hasAnyCached) {
+      void fetchAllModels(false);
     }
   }, [open]);
 
-  const modelChoices = useMemo(() => {
-    const base =
-      currentModel && !models.some((m) => m.id === currentModel)
-        ? [{ id: currentModel, name: currentModel, context: null }, ...models]
-        : models;
+  const providerGroups = useMemo(() => {
+    const groups: Array<{ providerId: string; providerName: string; models: ModelInfo[] }> = [];
+    const seenProviders = new Set<string>();
     const q = query.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (m) => m.id.toLowerCase().includes(q) || (m.name && m.name.toLowerCase().includes(q)),
-    );
-  }, [models, currentModel, query]);
 
-  const activeChoice = modelChoices.find((m) => m.id === currentModel);
+    const pushGroup = (providerId: string, providerName: string, list: ModelInfo[]) => {
+      if (seenProviders.has(providerId)) return;
+      seenProviders.add(providerId);
+      const withCurrent =
+        currentModel &&
+        (providerId === currentProvider || (!currentProvider && groups.length === 0)) &&
+        !list.some((m) => m.id === currentModel)
+          ? [{ id: currentModel, name: currentModel, context: null }, ...list]
+          : list;
+      const filtered = !q
+        ? withCurrent
+        : withCurrent.filter(
+            (m) =>
+              m.id.toLowerCase().includes(q) ||
+              (m.name && m.name.toLowerCase().includes(q)) ||
+              providerName.toLowerCase().includes(q),
+          );
+      if (filtered.length > 0) {
+        groups.push({ providerId, providerName, models: filtered });
+      }
+    };
+
+    for (const p of providers) {
+      const cached = modelsByProvider[p.id];
+      const fallback = p.id === currentProvider ? models : [];
+      const list = cached && cached.length > 0 ? cached : fallback;
+      if (list.length > 0 || p.id === currentProvider) {
+        pushGroup(p.id, p.name, list);
+      }
+    }
+
+    if (groups.length === 0 && (models.length > 0 || currentModel)) {
+      pushGroup(currentProvider || '', currentProvider || tr(lang, 'Модели'), models);
+    }
+
+    return groups;
+  }, [providers, modelsByProvider, models, currentProvider, currentModel, query, lang]);
+
+  const activeChoice = useMemo(() => {
+    const provList = currentProvider ? modelsByProvider[currentProvider] : undefined;
+    const fromProv = provList?.find((m) => m.id === currentModel);
+    if (fromProv) return fromProv;
+    return models.find((m) => m.id === currentModel);
+  }, [modelsByProvider, models, currentProvider, currentModel]);
+
   const triggerLabel = activeChoice?.name || currentModel || tr(lang, 'Выбрать модель');
-  const effortTag = effort?.supported ? effort.level || 'auto' : null;
+  const effortLevelKey = effort?.supported ? effort.level || 'auto' : null;
+  const effortTag =
+    effort?.supported && effort.level && effort.level !== 'off'
+      ? getEffortLabel(lang, effort.level)
+      : null;
+
+  const prevEffortRef = useRef<string | null | undefined>(undefined);
+  const [effortAnimSeq, setEffortAnimSeq] = useState(0);
+  useEffect(() => {
+    if (prevEffortRef.current !== undefined && prevEffortRef.current !== effortLevelKey) {
+      setEffortAnimSeq((n) => n + 1);
+    }
+    prevEffortRef.current = effortLevelKey;
+  }, [effortLevelKey]);
 
   return (
     <div className="devx-popover-anchor" ref={rootRef}>
@@ -257,105 +389,149 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
         title={currentModel || tr(lang, 'Выбрать модель')}
       >
         <span className="devx-model-trigger-name">{triggerLabel}</span>
-        {effortTag && <span className="devx-model-trigger-effort">{effortTag}</span>}
+        {effortTag && (
+          <span className="devx-model-trigger-sep" aria-hidden="true" />
+        )}
+        {effortTag && (
+          <span
+            key={effortAnimSeq}
+            className={`devx-model-trigger-effort level-${effortLevelKey ?? 'auto'}${effortAnimSeq > 0 ? ' animating' : ''}`}
+          >
+            {effortTag}
+          </span>
+        )}
         <IconChevronDown size={13} className={`devx-caret ${open ? 'rot' : ''}`} />
       </button>
 
-      {open && (
-        <div className="devx-popover-menu devx-model-popover" role="dialog" aria-label={tr(lang, 'Выбор модели')}>
-          {providers.length > 0 && (
-            <div className="devx-model-providers">
-              {providers.map((p) => {
-                const active = (selectedProvider || currentProvider) === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`devx-provider-pill ${active ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedProvider(p.id);
-                      void fetchModels(p.id);
-                    }}
-                  >
-                    {p.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {models.length > 6 && (
-            <div className="devx-model-search">
-              <IconSearch size={13} />
-              <input
-                type="text"
-                autoFocus
-                placeholder={tr(lang, 'Поиск модели…')}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
-          )}
-
-          <div className="devx-model-list">
-            {loading && modelChoices.length === 0 ? (
-              <div className="devx-model-empty">{tr(lang, 'Загрузка моделей…')}</div>
-            ) : modelChoices.length === 0 ? (
-              <div className="devx-model-empty">{tr(lang, 'Модели не найдены')}</div>
-            ) : (
-              modelChoices.map((m) => {
-                const active = m.id === currentModel;
-                const ctxStr = formatContextSize(m.context);
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={`devx-popover-item compact ${active ? 'active' : ''}`}
-                    onClick={() => {
-                      setOpen(false);
-                      void onSelectModel(m.id, selectedProvider || currentProvider);
-                    }}
-                  >
-                    <span className="devx-popover-item-body">
-                      <span className="devx-popover-item-title">{m.name || m.id}</span>
-                      {m.name && m.name !== m.id && (
-                        <span className="devx-popover-item-desc">{m.id}</span>
+      {rendered && (
+        <div
+          className={`devx-popover-menu devx-model-popover ${closing ? 'closing' : 'opening'}`}
+          role="dialog"
+          aria-label={tr(lang, 'Выбор модели')}
+        >
+          {effort && (effort.supported || effort.alwaysOn) && onSelectEffort && (
+            <div className="devx-effort-section devx-effort-footer">
+              {!effort.supported ? (
+                <div className="devx-effort-always-on">
+                  <IconSparkles size={13} />
+                  <span>{tr(lang, 'Эта модель всегда рассуждает, настройки у неё нет.')}</span>
+                </div>
+              ) : (
+                <>
+                  <div className="devx-effort-header">
+                    <span className="devx-effort-label">{tr(lang, 'Уровень рассуждений')}</span>
+                  </div>
+                  <div className="devx-effort-pills">
+                    <button
+                      type="button"
+                      className={`devx-effort-pill ${!effort.level ? 'active' : ''}`}
+                      onClick={() => void onSelectEffort(null)}
+                    >
+                      {tr(lang, 'Авто')}
+                    </button>
+                    {effort.levels.map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        className={`devx-effort-pill ${effort.level === lvl ? 'active' : ''}`}
+                        onClick={() => void onSelectEffort(lvl)}
+                      >
+                        {getEffortLabel(lang, lvl)}
+                      </button>
+                    ))}
+                  </div>
+                  <div className={`devx-effort-meaning-wrap ${effort.level ? 'shown' : ''}`}>
+                    <div className="devx-effort-meaning-inner">
+                      {effort.level && (
+                        <span key={effort.level} className="devx-effort-meaning">
+                          {getEffortMeaning(lang, effort.level)}
+                        </span>
                       )}
-                    </span>
-                    {ctxStr && <span className="devx-model-ctx">{ctxStr}</span>}
-                    <span className="devx-popover-item-check">
-                      {active && <IconCheck size={14} />}
-                    </span>
-                  </button>
-                );
-              })
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="devx-model-search">
+            <IconSearch size={14} className="devx-model-search-icon" />
+            <input
+              type="text"
+              autoFocus
+              placeholder={tr(lang, 'Поиск моделей…')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                className="devx-model-search-btn"
+                onClick={() => setQuery('')}
+                title={tr(lang, 'Очистить')}
+              >
+                <IconX size={13} />
+              </button>
+            )}
+            {client && (
+              <button
+                type="button"
+                className={`devx-model-search-btn ${refreshing ? 'spinning' : ''}`}
+                onClick={() => void fetchAllModels(true)}
+                disabled={refreshing}
+                title={tr(lang, 'Обновить список моделей')}
+              >
+                <IconRefresh size={13} />
+              </button>
             )}
           </div>
 
-          {effort?.supported && onSelectEffort && (
-            <div className="devx-effort-footer">
-              <span className="devx-effort-label">{tr(lang, 'Рассуждение')}</span>
-              <div className="devx-effort-pills">
-                <button
-                  type="button"
-                  className={`devx-effort-pill ${!effort.level ? 'active' : ''}`}
-                  onClick={() => void onSelectEffort(null)}
-                >
-                  auto
-                </button>
-                {effort.levels.map((lvl) => (
-                  <button
-                    key={lvl}
-                    type="button"
-                    className={`devx-effort-pill ${effort.level === lvl ? 'active' : ''}`}
-                    onClick={() => void onSelectEffort(lvl)}
-                  >
-                    {lvl}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          <div className="devx-model-list">
+            {refreshing && providerGroups.length === 0 ? (
+              <div className="devx-model-empty">{tr(lang, 'Загрузка моделей…')}</div>
+            ) : providerGroups.length === 0 ? (
+              <div className="devx-model-empty">{tr(lang, 'Модели не найдены')}</div>
+            ) : (
+              providerGroups.map((group) => (
+                <div key={group.providerId || '__default'} className="devx-model-group">
+                  {group.providerName && (
+                    <div className="devx-model-group-title">{group.providerName}</div>
+                  )}
+                  {group.models.map((m) => {
+                    const active =
+                      m.id === currentModel &&
+                      (!currentProvider || !group.providerId || group.providerId === currentProvider);
+                    const ctxStr = formatContextSize(m.context);
+                    return (
+                      <button
+                        key={`${group.providerId}:${m.id}`}
+                        type="button"
+                        className={`devx-popover-item compact devx-model-row ${active ? 'active' : ''}`}
+                        onClick={() => {
+                          setOpen(false);
+                          void onSelectModel(m.id, group.providerId || currentProvider);
+                        }}
+                      >
+                        <span className="devx-popover-item-body">
+                          <span className="devx-popover-item-title">{m.name || m.id}</span>
+                          {m.name && m.name !== m.id && (
+                            <span className="devx-popover-item-desc">{m.id}</span>
+                          )}
+                        </span>
+                        {m.viaAnthropic && (
+                          <span className="devx-model-badge">Anthropic</span>
+                        )}
+                        {ctxStr && <span className="devx-model-ctx">{ctxStr}</span>}
+                        <span className="devx-popover-item-check">
+                          {active && <IconCheck size={14} />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
     </div>

@@ -88,6 +88,31 @@ export interface ModelInfo {
   name: string;
   context: number | null;
   viaAnthropic?: boolean;
+  effort?: {
+    supported: boolean;
+    levels: string[];
+    alwaysOn: boolean;
+  };
+}
+
+const MODELS_CACHE_KEY = 'devx.modelsCache.v1';
+
+function readModelsCache(): Record<string, ModelInfo[]> {
+  try {
+    const raw = localStorage.getItem(MODELS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, ModelInfo[]>;
+    }
+  } catch {}
+  return {};
+}
+
+function writeModelsCache(map: Record<string, ModelInfo[]>): void {
+  try {
+    localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify(map));
+  } catch {}
 }
 
 interface AgentStoreState {
@@ -104,6 +129,7 @@ interface AgentStoreState {
   commands: SlashCommand[];
   providers: ProviderInfo[];
   models: ModelInfo[];
+  modelsByProvider: Record<string, ModelInfo[]>;
   seq: number;
   loadingSession: boolean;
   errorBanner: string | null;
@@ -114,6 +140,8 @@ interface AgentStoreState {
   setCommands: (commands: SlashCommand[]) => void;
   setProviders: (providers: ProviderInfo[]) => void;
   setModels: (models: ModelInfo[]) => void;
+  setModelsByProvider: (map: Record<string, ModelInfo[]>) => void;
+  setProviderModels: (providerId: string, models: ModelInfo[]) => void;
   appendSystemNotice: (text: string) => void;
   loadSnapshot: (sessionId: string, snap: any, seq: number) => void;
   applyEvent: (sessionId: string, n: number, ev: any) => void;
@@ -134,6 +162,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   commands: [],
   providers: [],
   models: [],
+  modelsByProvider: readModelsCache(),
   seq: 0,
   loadingSession: false,
   errorBanner: null,
@@ -144,6 +173,16 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   setCommands: (commands) => set({ commands }),
   setProviders: (providers) => set({ providers }),
   setModels: (models) => set({ models }),
+  setModelsByProvider: (map) => {
+    writeModelsCache(map);
+    set({ modelsByProvider: map });
+  },
+  setProviderModels: (providerId, models) =>
+    set((state) => {
+      const next = { ...state.modelsByProvider, [providerId]: models };
+      writeModelsCache(next);
+      return { modelsByProvider: next, models };
+    }),
   appendSystemNotice: (text) =>
     set((state) => ({
       items: [...state.items, { k: 'note', text }],

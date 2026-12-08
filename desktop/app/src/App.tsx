@@ -102,11 +102,13 @@ interface HomeComposerProps {
   recentDirs: string[];
   defaultProvider: string;
   defaultModel: string;
+  defaultEffort: string | null;
   onSetAgentExecMode: (mode: AgentExecMode) => void;
   onToggleAgentPlanMode: () => void;
   onSelectHomeCwd: (cwd: string) => void;
   onOpenFolderPicker: () => void;
   onSelectDefaultModel: (model: string, provider?: string) => void | Promise<void>;
+  onSelectDefaultEffort: (level: string | null) => void | Promise<void>;
   onSubmit: (prompt: string, attachments: DraftAttachment[]) => Promise<void>;
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
 }
@@ -123,17 +125,58 @@ const HomeComposer = memo(function HomeComposer({
   recentDirs,
   defaultProvider,
   defaultModel,
+  defaultEffort,
   onSetAgentExecMode,
   onToggleAgentPlanMode,
   onSelectHomeCwd,
   onOpenFolderPicker,
   onSelectDefaultModel,
+  onSelectDefaultEffort,
   onSubmit,
   registerAddFiles,
 }: HomeComposerProps) {
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
+  const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
   const setModels = useAgentStore((s) => s.setModels);
+  const [fallbackCaps, setFallbackCaps] = useState<{ supported: boolean; levels: string[]; alwaysOn: boolean } | null>(null);
+
+  const cachedModelEffort = useMemo(() => {
+    const provModels = defaultProvider ? modelsByProvider[defaultProvider] : undefined;
+    const hit = provModels?.find((m) => m.id === defaultModel) ?? models.find((m) => m.id === defaultModel);
+    return hit?.effort ?? null;
+  }, [defaultModel, defaultProvider, models, modelsByProvider]);
+
+  useEffect(() => {
+    if (cachedModelEffort || !client || !connected || !defaultModel) {
+      setFallbackCaps(null);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .call<{ supported: boolean; levels: string[]; alwaysOn: boolean }>('reasoning.caps', {
+        model: defaultModel,
+        ...(defaultProvider ? { provider: defaultProvider } : {}),
+      })
+      .then((res) => {
+        if (!cancelled && res) setFallbackCaps(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cachedModelEffort, client, connected, defaultModel, defaultProvider]);
+
+  const effectiveCaps = cachedModelEffort ?? fallbackCaps;
+  const homeEffortState = useMemo(() => {
+    if (!effectiveCaps) return null;
+    return {
+      supported: effectiveCaps.supported,
+      levels: effectiveCaps.levels,
+      level: defaultEffort && effectiveCaps.levels.includes(defaultEffort) ? defaultEffort : null,
+      alwaysOn: effectiveCaps.alwaysOn,
+    };
+  }, [defaultEffort, effectiveCaps]);
 
   const projects = useChatStore((s) => s.projects);
   const notebooks = useNotebookStore((s) => s.notebooks);
@@ -478,6 +521,8 @@ const HomeComposer = memo(function HomeComposer({
               providers={providers}
               models={models}
               onModelsLoaded={setModels}
+              effort={homeEffortState}
+              onSelectEffort={onSelectDefaultEffort}
               open={modelPickerOpen}
               onOpenChange={setModelPickerOpen}
               disabled={!connected}
@@ -583,6 +628,13 @@ export function App() {
   const [agentPlanMode, setAgentPlanMode] = useState(false);
   const [defaultProvider, setDefaultProvider] = useState<string>('');
   const [defaultModel, setDefaultModel] = useState<string>('');
+  const [defaultEffort, setDefaultEffort] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('devx.chatEffort') || null;
+    } catch {
+      return null;
+    }
+  });
   const [sendingHome, setSendingHome] = useState(false);
 
   const clientRef = useRef<DesktopCoreClient | null>(null);
@@ -988,6 +1040,27 @@ export function App() {
             const currentProv = list.find((p: any) => p.current)?.id || res?.settings?.provider || '';
             if (currentProv) setDefaultProvider(String(currentProv));
             if (res?.settings?.model) setDefaultModel(String(res.settings.model));
+            // Preload all configured providers' models in the background so the picker opens instantaneously.
+            void client
+              .call<{ providers: Array<{ id: string; models: any[] }> }>('models.listAll')
+              .then((allRes) => {
+                if (!Array.isArray(allRes?.providers)) return;
+                const prevMap = useAgentStore.getState().modelsByProvider;
+                const nextMap: Record<string, any[]> = { ...prevMap };
+                for (const item of allRes.providers) {
+                  if (Array.isArray(item.models) && item.models.length > 0) {
+                    nextMap[item.id] = item.models;
+                  } else if (!nextMap[item.id]) {
+                    nextMap[item.id] = [];
+                  }
+                }
+                useAgentStore.getState().setModelsByProvider(nextMap);
+                const activeProv = String(currentProv || '');
+                if (activeProv && Array.isArray(nextMap[activeProv])) {
+                  setModels(nextMap[activeProv]);
+                }
+              })
+              .catch(() => {});
           })
           .catch(() => {});
         if (pendingCwdRef.current) {
@@ -1153,6 +1226,7 @@ export function App() {
       if (mode === 'chat') {
         const created = await clientRef.current.call<{ chat: ChatRecord }>('chat.create', {
           projectId: activeProjectId,
+          ...(defaultEffort ? { reasoningEffort: defaultEffort } : {}),
         });
         const chatId = created.chat.id;
         loadChatPayload({
@@ -1219,6 +1293,14 @@ export function App() {
       setSendingHome(false);
     }
   };
+
+  const updateDefaultEffort = useCallback((level: string | null) => {
+    setDefaultEffort(level);
+    try {
+      if (level) localStorage.setItem('devx.chatEffort', level);
+      else localStorage.removeItem('devx.chatEffort');
+    } catch {}
+  }, []);
 
   const updateDefaultModel = useCallback(
     async (model: string, provider?: string) => {
@@ -1882,11 +1964,13 @@ export function App() {
                 recentDirs={recentDirs}
                 defaultProvider={defaultProvider}
                 defaultModel={defaultModel}
+                defaultEffort={defaultEffort}
                 onSetAgentExecMode={setAgentExecMode}
                 onToggleAgentPlanMode={() => setAgentPlanMode((v) => !v)}
                 onSelectHomeCwd={setHomeCwd}
                 onOpenFolderPicker={() => setFolderPickerOpen(true)}
                 onSelectDefaultModel={updateDefaultModel}
+                onSelectDefaultEffort={updateDefaultEffort}
                 onSubmit={submitHomeComposer}
                 registerAddFiles={registerHomeAddFiles}
               />

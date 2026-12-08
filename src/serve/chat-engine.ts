@@ -36,7 +36,7 @@ import {
   STUDY_GUIDE,
 } from './system-prompt.js';
 
-export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?: string): any {
+export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?: string, reasoningEffort?: string | null): any {
   let raw: any = {};
   try {
     raw = JSON.parse(fs.readFileSync(CONFIG_PATH(), 'utf8'));
@@ -73,6 +73,9 @@ export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?
     const info = getModelContextInfo(model);
     next.maxContextTokens = typeof own === 'number' && own >= 1024 ? own : info.limit;
   }
+  if (reasoningEffort !== undefined) {
+    next.effortOverride = reasoningEffort === null ? '' : reasoningEffort;
+  }
   return next;
 }
 
@@ -95,6 +98,7 @@ export interface SendMessageParams {
   terminal?: boolean;
   model?: string;
   provider?: string;
+  reasoningEffort?: string | null;
   userName?: string;
 }
 
@@ -108,6 +112,7 @@ export interface EditMessageParams {
   terminal?: boolean;
   model?: string;
   provider?: string;
+  reasoningEffort?: string | null;
   userName?: string;
 }
 
@@ -119,6 +124,7 @@ export interface RegenerateParams {
   terminal?: boolean;
   model?: string;
   provider?: string;
+  reasoningEffort?: string | null;
   modifier?: string;
   userName?: string;
 }
@@ -260,8 +266,8 @@ export class ChatEngine {
     this.log = opts.log ?? (() => {});
   }
 
-  private loadRuntimeConfig(overrideProvider?: string, overrideModel?: string): any {
-    return loadServeRuntimeConfig(overrideProvider, overrideModel);
+  private loadRuntimeConfig(overrideProvider?: string, overrideModel?: string, reasoningEffort?: string | null): any {
+    return loadServeRuntimeConfig(overrideProvider, overrideModel, reasoningEffort);
   }
 
   private buildSystemPrompt(opts: {
@@ -597,6 +603,7 @@ export class ChatEngine {
       terminal: params.terminal,
       provider: params.provider,
       model: params.model,
+      reasoningEffort: params.reasoningEffort,
       userName: params.userName,
     });
 
@@ -648,6 +655,7 @@ export class ChatEngine {
       terminal: params.terminal,
       provider: params.provider,
       model: params.model,
+      reasoningEffort: params.reasoningEffort,
       userName: params.userName,
     });
 
@@ -676,6 +684,7 @@ export class ChatEngine {
       terminal: params.terminal,
       provider: params.provider,
       model: params.model,
+      reasoningEffort: params.reasoningEffort,
       modifier: params.modifier,
       userName: params.userName,
     });
@@ -856,6 +865,7 @@ export class ChatEngine {
     terminal?: boolean;
     provider?: string;
     model?: string;
+    reasoningEffort?: string | null;
     modifier?: string;
     userName?: string;
   }): Promise<void> {
@@ -901,6 +911,10 @@ export class ChatEngine {
       opts.provider ?? data.chat.model?.provider ?? project?.defaultModel?.provider ?? notebook?.defaultModel?.provider;
     const selectedModel =
       opts.model ?? data.chat.model?.model ?? project?.defaultModel?.model ?? notebook?.defaultModel?.model;
+    const selectedEffort =
+      opts.reasoningEffort !== undefined
+        ? opts.reasoningEffort
+        : (data.chat.reasoningEffort ?? project?.reasoningEffort ?? notebook?.reasoningEffort);
 
     const systemPrompt = this.buildSystemPrompt({
       userName: opts.userName,
@@ -1001,7 +1015,7 @@ export class ChatEngine {
     };
 
     try {
-      const cfg = this.loadRuntimeConfig(selectedProvider, selectedModel);
+      const cfg = this.loadRuntimeConfig(selectedProvider, selectedModel, selectedEffort);
       configureWebSearch(cfg);
       const provider = this.providerFactory(cfg);
 

@@ -12,6 +12,7 @@ import { clearChatIndexCache, loadChatIndex, searchEntries } from '../core/chat-
 import { ALL_PROVIDERS } from '../cli/providers.js';
 import { addCustomProvider, checkBaseUrl, customProviders, removeCustomProvider } from '../core/custom-providers.js';
 import { anthropicOnlyModels, formatFromBaseUrl, refreshFormats } from '../core/formats.js';
+import { effectiveReasoning } from '../core/reasoning.js';
 import { hostIdOf } from './crypto.js';
 import { Link, Peer, acceptLink } from './secure.js';
 import { DirectServer, listenDirect } from './links.js';
@@ -223,6 +224,7 @@ export class RemoteHost {
   private sessions = new Set<OpenSession>();
   private uploads = new Map<string, Upload>();
   private tokens = new Map<string, number>();
+  private modelsCache = new Map<string, { models: Array<{ id: string; name: string; context: number | null; viaAnthropic?: boolean; effort?: { supported: boolean; levels: string[]; alwaysOn: boolean } }>; at: number }>();
   private reaper: NodeJS.Timeout | null = null;
   private startedAt = Date.now();
   private workerFactory: WorkerFactory;
@@ -526,7 +528,8 @@ export class RemoteHost {
       case 'session.detach': { const s = this.byId(p.s); if (s) { s.peers.delete(ctx); ctx.attached.delete(s); this.dropIfEmpty(s); } return {}; }
       case 'session.delete': return this.deleteSession(String(p.id));
       case 'dirs.list': return this.listDirs(p.path);
-      case 'models.list': return this.listModels(p.provider);
+      case 'models.list': return this.listModels(p.provider, p?.force === true);
+      case 'models.listAll': return this.listAllModels(p?.force === true);
       case 'providers.list': return this.listProviders();
       case 'provider.add': {
         const name = String(p.name ?? '').trim();
@@ -935,9 +938,14 @@ export class RemoteHost {
     return { providers: out, available, current: { provider: c.provider, model: c.model } };
   }
 
-  private async listModels(providerId?: string) {
+  private async listModels(providerId?: string, force = false) {
     const c = await this.readConfig();
     const id = providerId || c.provider;
+    const now = Date.now();
+    const cached = this.modelsCache.get(id);
+    if (!force && cached && now - cached.at < 300_000) {
+      return { provider: id, models: cached.models, cached: true };
+    }
     const listed = ALL_PROVIDERS.find((p) => p.value === id);
     const baseUrl: string = c.baseUrls?.[id] || customProviders(c)[id]?.baseUrl || listed?.baseUrl || c.baseUrl;
     const apiKey: string = c.apiKeys?.[id] ?? (id === c.provider ? c.apiKey : '') ?? '';
@@ -947,17 +955,46 @@ export class RemoteHost {
       headers['anthropic-version'] = '2023-06-01';
       if (apiKey) headers['x-api-key'] = apiKey;
     } else if (apiKey && apiKey !== 'no-key' && apiKey !== 'ollama') headers.Authorization = `Bearer ${apiKey}`;
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/models`, { headers, signal: AbortSignal.timeout(15_000) }).catch((e) => { throw new Error(`Cannot reach the provider: ${e.message}`); });
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/models`, { headers, signal: AbortSignal.timeout(10_000) }).catch((e) => { throw new Error(`Cannot reach the provider: ${e.message}`); });
     if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'The provider rejected the API key.' : `The provider answered HTTP ${res.status}.`);
     const data: any = await res.json().catch(() => ({}));
-    const models: Array<{ id: string; name: string; context: number | null; viaAnthropic?: boolean }> = (Array.isArray(data?.data) ? data.data : []).map((m: any) => ({ id: String(m.id), name: m.name || m.display_name || m.id, context: m.context_length || m.max_context_length || m.limit?.context || null }));
-    // A gateway lists its Claude models only in the Anthropic format, with the same key: ask for that list too, as the terminal does.
+    const rawModels: Array<{ id: string; name: string; context: number | null; viaAnthropic?: boolean }> = (Array.isArray(data?.data) ? data.data : []).map((m: any) => ({ id: String(m.id), name: m.name || m.display_name || m.id, context: m.context_length || m.max_context_length || m.limit?.context || null }));
+    // Refresh wire formats in the background (without blocking model list display) and merge any known Anthropic-only models.
     if (c.probeEndpoints !== false) {
-      await refreshFormats({ baseUrl, apiKey }, { force: true }).catch(() => null);
-      const known = new Set(models.map((m) => m.id.toLowerCase()));
-      for (const mid of anthropicOnlyModels(baseUrl)) if (!known.has(mid.toLowerCase())) models.push({ id: mid, name: mid, context: null, viaAnthropic: true });
+      void refreshFormats({ baseUrl, apiKey }).catch(() => null);
+      const known = new Set(rawModels.map((m) => m.id.toLowerCase()));
+      for (const mid of anthropicOnlyModels(baseUrl)) if (!known.has(mid.toLowerCase())) rawModels.push({ id: mid, name: mid, context: null, viaAnthropic: true });
     }
+    const models = rawModels.map((m) => {
+      const { caps } = effectiveReasoning({ ...c, model: m.id, baseUrl });
+      return {
+        ...m,
+        effort: { supported: caps.supported, levels: [...caps.levels], alwaysOn: !!caps.alwaysOn },
+      };
+    });
+    this.modelsCache.set(id, { models, at: Date.now() });
     return { provider: id, models };
+  }
+
+  private async listAllModels(force = false) {
+    const { providers } = await this.listProviders();
+    const targets = providers.filter((p) => p.hasKey || p.custom || p.current || p.id === 'ollama' || p.id === 'lmstudio');
+    const results = await Promise.allSettled(targets.map((p) => this.listModels(p.id, force)));
+    return {
+      providers: targets.map((p, idx) => {
+        const r = results[idx];
+        if (r.status === 'fulfilled') {
+          return { id: p.id, name: p.name, current: p.current, models: r.value.models };
+        }
+        return {
+          id: p.id,
+          name: p.name,
+          current: p.current,
+          models: this.modelsCache.get(p.id)?.models ?? [],
+          error: r.reason?.message || 'Failed to load models',
+        };
+      }),
+    };
   }
 
   private async addProvider(p: { name: string; baseUrl: string; apiKey?: string }) {
@@ -967,6 +1004,7 @@ export class RemoteHost {
     if (!name) throw new Error('Give the provider a name.');
     let id = '';
     await patchGlobalConfig((c) => { id = addCustomProvider(c, { name, baseUrl: url.url, apiKey: String(p.apiKey ?? '') || 'no-key' }, ALL_PROVIDERS.map((x) => x.value)); });
+    this.modelsCache.delete(id);
     return { id };
   }
 
@@ -977,12 +1015,14 @@ export class RemoteHost {
       if (listed && !customProviders(c)[p.id]) c.baseUrls = { ...(c.baseUrls || {}), [p.id]: c.baseUrls?.[p.id] || listed.baseUrl };
       if (c.provider === p.id) c.apiKey = String(p.apiKey);
     });
+    this.modelsCache.delete(p.id);
     return {};
   }
 
   private async removeProvider(id: string) {
     let removed = false;
     await patchGlobalConfig((c) => { removed = removeCustomProvider(c, id).removed; });
+    this.modelsCache.delete(id);
     return { removed };
   }
 

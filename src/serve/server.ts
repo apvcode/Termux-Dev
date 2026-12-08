@@ -15,6 +15,7 @@ import { NotebookStore } from './notebook-store.js';
 import { PersonalStore } from './personal-store.js';
 import { SyncEngine } from '../sync/engine.js';
 import { plainLine } from '../core/plain-text.js';
+import { effectiveReasoning } from '../core/reasoning.js';
 import { installCapabilities } from '../core/capabilities.js';
 import { customProviders } from '../core/custom-providers.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
@@ -790,6 +791,7 @@ export class CoreServer {
           spaceId: nb ? nb.id : undefined,
           spaceName: nb ? nb.name : undefined,
           model: params?.model ?? nb?.defaultModel ?? null,
+          reasoningEffort: params?.reasoningEffort !== undefined ? params.reasoningEffort : nb?.reasoningEffort ?? undefined,
           temporary: params?.temporary === true,
         });
         this.host.broadcastLocal({ e: 'chat.list.updated' });
@@ -815,6 +817,7 @@ export class CoreServer {
           archived: typeof params?.archived === 'boolean' ? params.archived : undefined,
           locked: typeof params?.locked === 'boolean' ? params.locked : undefined,
           model: params?.model !== undefined ? params.model : undefined,
+          reasoningEffort: params?.reasoningEffort !== undefined ? params.reasoningEffort : undefined,
           projectId: params?.projectId !== undefined ? params.projectId : undefined,
           spaceId: spaceIdRaw !== undefined ? spaceIdRaw : undefined,
           spaceKind:
@@ -863,6 +866,7 @@ export class CoreServer {
           terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
+          reasoningEffort: params?.reasoningEffort !== undefined ? params.reasoningEffort : undefined,
           userName: typeof params?.userName === 'string' ? params.userName : undefined,
         });
         return { handled: true, result: res };
@@ -878,6 +882,7 @@ export class CoreServer {
           terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
+          reasoningEffort: params?.reasoningEffort !== undefined ? params.reasoningEffort : undefined,
           userName: typeof params?.userName === 'string' ? params.userName : undefined,
         });
         return { handled: true, result: res };
@@ -891,6 +896,7 @@ export class CoreServer {
           terminal: typeof params?.terminal === 'boolean' ? params.terminal : undefined,
           model: typeof params?.model === 'string' ? params.model : undefined,
           provider: typeof params?.provider === 'string' ? params.provider : undefined,
+          reasoningEffort: params?.reasoningEffort !== undefined ? params.reasoningEffort : undefined,
           modifier: typeof params?.modifier === 'string' ? params.modifier : undefined,
           userName: typeof params?.userName === 'string' ? params.userName : undefined,
         });
@@ -908,6 +914,22 @@ export class CoreServer {
       case 'chat.stop': {
         const stopped = this.chatEngine.stop(String(params?.chatId ?? ''));
         return { handled: true, result: { stopped } };
+      }
+      case 'reasoning.caps': {
+        const cfg = loadServeRuntimeConfig(
+          typeof params?.provider === 'string' ? params.provider : undefined,
+          typeof params?.model === 'string' ? params.model : undefined,
+        );
+        const { caps, level } = effectiveReasoning({ ...cfg, effortOverride: undefined });
+        return {
+          handled: true,
+          result: {
+            supported: caps.supported,
+            levels: [...caps.levels],
+            alwaysOn: !!caps.alwaysOn,
+            level: level ?? null,
+          },
+        };
       }
       case 'chat.answer': {
         const ok = this.chatEngine.answerQuestion(

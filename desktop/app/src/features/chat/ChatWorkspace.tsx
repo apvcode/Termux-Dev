@@ -452,7 +452,9 @@ interface ChatComposerDockProps {
   client: DesktopCoreClient;
   currentModel: string;
   currentProvider?: string;
+  currentEffort?: string | null;
   onSelectModel: (model: string, provider?: string) => void | Promise<void>;
+  onSelectEffort?: (level: string | null) => void | Promise<void>;
   isStreaming: boolean;
   sending: boolean;
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<boolean>;
@@ -470,7 +472,9 @@ const ChatComposerDock = memo(function ChatComposerDock({
   client,
   currentModel,
   currentProvider,
+  currentEffort = null,
   onSelectModel,
+  onSelectEffort,
   isStreaming,
   sending,
   onSend,
@@ -486,7 +490,46 @@ const ChatComposerDock = memo(function ChatComposerDock({
   const lang = useAppLang();
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
+  const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
   const setModels = useAgentStore((s) => s.setModels);
+  const [fallbackCaps, setFallbackCaps] = useState<{ supported: boolean; levels: string[]; alwaysOn: boolean } | null>(null);
+
+  const cachedModelEffort = useMemo(() => {
+    const provModels = currentProvider ? modelsByProvider[currentProvider] : undefined;
+    const hit = provModels?.find((m) => m.id === currentModel) ?? models.find((m) => m.id === currentModel);
+    return hit?.effort ?? null;
+  }, [currentModel, currentProvider, models, modelsByProvider]);
+
+  useEffect(() => {
+    if (cachedModelEffort || !currentModel) {
+      setFallbackCaps(null);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .call<{ supported: boolean; levels: string[]; alwaysOn: boolean }>('reasoning.caps', {
+        model: currentModel,
+        ...(currentProvider ? { provider: currentProvider } : {}),
+      })
+      .then((res) => {
+        if (!cancelled && res) setFallbackCaps(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cachedModelEffort, client, currentModel, currentProvider]);
+
+  const effectiveCaps = cachedModelEffort ?? fallbackCaps;
+  const chatEffortState = useMemo(() => {
+    if (!effectiveCaps) return null;
+    return {
+      supported: effectiveCaps.supported,
+      levels: effectiveCaps.levels,
+      level: currentEffort && effectiveCaps.levels.includes(currentEffort) ? currentEffort : null,
+      alwaysOn: effectiveCaps.alwaysOn,
+    };
+  }, [currentEffort, effectiveCaps]);
   const projects = useChatStore((s) => s.projects);
   const notebooks = useNotebookStore((s) => s.notebooks);
 
@@ -787,6 +830,8 @@ const ChatComposerDock = memo(function ChatComposerDock({
                 providers={providers}
                 models={models}
                 onModelsLoaded={setModels}
+                effort={chatEffortState}
+                onSelectEffort={onSelectEffort}
                 open={modelPickerOpen}
                 onOpenChange={setModelPickerOpen}
                 onSelectModel={onSelectModel}
@@ -1621,6 +1666,7 @@ export function ChatWorkspace({
         client={client}
         currentModel={activeChat?.model?.model || defaultModel}
         currentProvider={activeChat?.model?.provider || defaultProvider}
+        currentEffort={activeChat?.reasoningEffort ?? null}
         onSelectModel={async (model, provider) => {
           if (!activeChatId) return;
           const nextProvider = provider || activeChat?.model?.provider || defaultProvider;
@@ -1632,6 +1678,18 @@ export function ChatWorkspace({
             await reloadCurrentChat();
           } catch (err: any) {
             setErrorBanner(err?.message ?? tr(lang, 'Не удалось сменить модель чата'));
+          }
+        }}
+        onSelectEffort={async (level) => {
+          if (!activeChatId) return;
+          try {
+            await client.call('chat.update', {
+              chatId: activeChatId,
+              reasoningEffort: level,
+            });
+            await reloadCurrentChat();
+          } catch (err: any) {
+            setErrorBanner(err?.message ?? tr(lang, 'Не удалось изменить глубину рассуждения'));
           }
         }}
         isStreaming={isStreaming}
