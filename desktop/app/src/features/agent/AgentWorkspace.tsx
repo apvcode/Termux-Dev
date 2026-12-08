@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { IconCheck, IconEdit, IconFolder, IconLoader2, IconTerminal2, IconTrash, IconX } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
@@ -38,10 +38,17 @@ export function AgentWorkspace({
   const [titleDraft, setTitleDraft] = useState('');
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
+  const prevSessionIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (activeSessionId === prevSessionIdRef.current) return;
+    prevSessionIdRef.current = activeSessionId;
     setEditingTitle(false);
     stickBottomRef.current = true;
+    const el = feedRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [activeSessionId]);
 
   useEffect(() => {
@@ -52,7 +59,7 @@ export function AgentWorkspace({
       el.scrollTop = el.scrollHeight;
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [items.length, liveText, liveReasoning, pendingPerm?.id, pendingAsk?.id, pendingPlan?.id]);
+  }, [activeSessionId, items.length, liveText, liveReasoning, pendingPerm?.id, pendingAsk?.id, pendingPlan?.id]);
 
   if (!activeSessionId || !sessionState) return null;
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconBook2,
   IconFile,
@@ -36,6 +36,131 @@ function HighlightText({ text, query }: { text: string; query: string }) {
   );
 }
 
+const SEARCH_SPRING_EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+function AnimatedSearchChatRows({
+  items,
+  query,
+  lang,
+  onSelectChat,
+  onClose,
+}: {
+  items: ChatListItem[];
+  query: string;
+  lang: ReturnType<typeof useAppLang>;
+  onSelectChat: (chatId: string) => void;
+  onClose: () => void;
+}) {
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevTopsRef = useRef<Map<string, number>>(new Map());
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const initializedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const nextTops = new Map<string, number>();
+    for (const item of items) {
+      const el = rowRefs.current.get(item.id);
+      if (el) nextTops.set(item.id, el.getBoundingClientRect().top);
+    }
+
+    if (!initializedRef.current) {
+      prevTopsRef.current = nextTops;
+      seenIdsRef.current = new Set(items.map((i) => i.id));
+      initializedRef.current = true;
+      return;
+    }
+
+    let addedIdx = 0;
+    for (const item of items) {
+      const el = rowRefs.current.get(item.id);
+      if (!el || typeof el.animate !== 'function') {
+        seenIdsRef.current.add(item.id);
+        continue;
+      }
+
+      const prevTop = prevTopsRef.current.get(item.id);
+      const nextTop = nextTops.get(item.id);
+
+      if (prevTop !== undefined && nextTop !== undefined) {
+        const dy = prevTop - nextTop;
+        if (Math.abs(dy) >= 1 && Math.abs(dy) < 900) {
+          try {
+            el.animate(
+              [
+                { transform: `translate3d(0, ${dy}px, 0)` },
+                { transform: 'translate3d(0, 0, 0)' },
+              ],
+              { duration: 340, easing: SEARCH_SPRING_EASE },
+            );
+          } catch {}
+        }
+      } else if (!seenIdsRef.current.has(item.id)) {
+        const delay = Math.min(addedIdx * 24, 160);
+        addedIdx += 1;
+        try {
+          el.animate(
+            [
+              { opacity: 0, transform: 'translate3d(0, 10px, 0) scale(0.98)' },
+              { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+            ],
+            {
+              duration: 280,
+              delay,
+              easing: SEARCH_SPRING_EASE,
+              fill: 'backwards',
+            },
+          );
+        } catch {}
+      }
+      seenIdsRef.current.add(item.id);
+    }
+
+    // Keep seenIds synced to currently visible items so re-appearing chats animate in smoothly
+    seenIdsRef.current = new Set(items.map((i) => i.id));
+    prevTopsRef.current = nextTops;
+  }, [items]);
+
+  return (
+    <div className="devx-android-group">
+      {items.map((c, idx) => (
+        <div
+          key={c.id}
+          ref={(el) => {
+            if (el) rowRefs.current.set(c.id, el);
+            else rowRefs.current.delete(c.id);
+          }}
+          className="devx-search-chat-item"
+        >
+          {idx > 0 && <div className="devx-android-divider" />}
+          <button
+            type="button"
+            className="devx-android-row"
+            onClick={() => {
+              onSelectChat(c.id);
+              onClose();
+            }}
+          >
+            <span className="devx-android-row-left">
+              <span className="devx-android-row-icon">
+                {c.locked ? <IconLock size={19} stroke={1.8} /> : <IconMessage size={19} stroke={1.8} />}
+              </span>
+              <span className="devx-android-row-title">
+                <HighlightText text={c.title || tr(lang, 'Новый чат')} query={query} />
+              </span>
+            </span>
+            <span className="devx-session-meta">
+              {new Date(c.updatedAt || c.createdAt).toLocaleDateString(localeFor(lang), {
+                day: 'numeric',
+                month: 'short',
+              })}
+            </span>
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SearchScreen({
   open,
   client,
@@ -62,27 +187,49 @@ export function SearchScreen({
   onClose: () => void;
 }) {
   const lang = useAppLang();
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
   const [query, setQuery] = useState('');
   const [matchedChats, setMatchedChats] = useState<ChatListItem[]>([]);
   const [matchedFiles, setMatchedFiles] = useState<LibrarySearchItem[]>([]);
+  const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setQuery('');
-    const t = window.setTimeout(() => inputRef.current?.focus(), 80);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.clearTimeout(t);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open, onClose]);
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      setQuery('');
+      setMatchedChats([]);
+      setMatchedFiles([]);
+      setSearching(false);
+      const t = window.setTimeout(() => inputRef.current?.focus(), 80);
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          onClose();
+        }
+      };
+      window.addEventListener('keydown', onKey);
+      return () => {
+        window.clearTimeout(t);
+        window.removeEventListener('keydown', onKey);
+      };
+    }
+    if (rendered) {
+      setClosing(true);
+      closeTimerRef.current = window.setTimeout(() => {
+        closeTimerRef.current = null;
+        setRendered(false);
+        setClosing(false);
+      }, 190);
+    }
+  }, [open, rendered, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -90,23 +237,33 @@ export function SearchScreen({
     if (!q) {
       setMatchedChats([]);
       setMatchedFiles([]);
+      setSearching(false);
       return;
     }
+    // Immediate local title match so matching chats smoothly jump to position right away
+    const lq = q.toLowerCase();
+    setMatchedChats(chats.filter((c) => (c.title || '').toLowerCase().includes(lq)));
+    if (!client || !connected) {
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
     const timer = window.setTimeout(() => {
-      if (!client || !connected) {
-        const lq = q.toLowerCase();
-        setMatchedChats(chats.filter((c) => (c.title || '').toLowerCase().includes(lq)));
-        return;
-      }
       void Promise.all([
         client.call<{ chats: ChatListItem[] }>('chat.list', { search: q, archived: true }).catch(() => ({ chats: [] })),
         client.call<{ files: LibrarySearchItem[] }>('library.list', { search: q }).catch(() => ({ files: [] })),
       ]).then(([chatRes, libRes]) => {
+        if (cancelled) return;
         setMatchedChats(chatRes.chats ?? []);
         setMatchedFiles((libRes.files ?? []).slice(0, 12));
+        setSearching(false);
       });
     }, 150);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [query, open, client, connected, chats]);
 
   const matchedSpaces = useMemo(() => {
@@ -121,57 +278,23 @@ export function SearchScreen({
     return [...pHits, ...nHits];
   }, [query, projects, notebooks]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   const trimmed = query.trim();
+  const visibleChats = trimmed ? matchedChats : chats.slice(0, 30);
   const hasAny =
     matchedSpaces.length > 0 || matchedFiles.length > 0 || matchedChats.length > 0;
 
   return (
-    <div className="devx-search-overlay">
+    <div className={`devx-search-overlay${closing ? ' closing' : ''}`}>
+      <div className="devx-search-scrim-top" aria-hidden="true" />
       <div className="devx-search-results">
         <div className="devx-search-results-inner">
-          {!trimmed ? (
-            <>
-              <div className="devx-android-sec-label">{tr(lang, 'Недавние')}</div>
-              {chats.length === 0 ? (
-                <div className="devx-empty-note">{tr(lang, 'Чатов пока нет')}</div>
-              ) : (
-                <div className="devx-android-group">
-                  {chats.slice(0, 30).map((c, idx) => (
-                    <div key={c.id}>
-                      {idx > 0 && <div className="devx-android-divider" />}
-                      <button
-                        type="button"
-                        className="devx-android-row"
-                        onClick={() => {
-                          onSelectChat(c.id);
-                          onClose();
-                        }}
-                      >
-                        <span className="devx-android-row-left">
-                          <span className="devx-android-row-icon">
-                            {c.locked ? <IconLock size={19} stroke={1.8} /> : <IconMessage size={19} stroke={1.8} />}
-                          </span>
-                          <span className="devx-android-row-title">{c.title || tr(lang, 'Новый чат')}</span>
-                        </span>
-                        <span className="devx-session-meta">
-                          {new Date(c.updatedAt || c.createdAt).toLocaleDateString(localeFor(lang), {
-                            day: 'numeric',
-                            month: 'short',
-                          })}
-                        </span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : !hasAny ? (
+          {trimmed && !hasAny && !searching ? (
             <div className="devx-empty-note">{tr(lang, 'Ничего не найдено')}</div>
           ) : (
             <>
-              {matchedSpaces.length > 0 && (
+              {trimmed && matchedSpaces.length > 0 && (
                 <>
                   <div className="devx-android-sec-label">{tr(lang, 'Блокноты и проекты')}</div>
                   <div className="devx-android-group">
@@ -213,7 +336,7 @@ export function SearchScreen({
                 </>
               )}
 
-              {matchedFiles.length > 0 && (
+              {trimmed && matchedFiles.length > 0 && (
                 <>
                   <div className="devx-android-sec-label">{tr(lang, 'Файлы и источники')}</div>
                   <div className="devx-android-group">
@@ -254,41 +377,25 @@ export function SearchScreen({
                 </>
               )}
 
-              {matchedChats.length > 0 && (
+              {!trimmed && chats.length === 0 ? (
                 <>
-                  <div className="devx-android-sec-label">{tr(lang, 'Чаты')}</div>
-                  <div className="devx-android-group">
-                    {matchedChats.map((c, idx) => (
-                      <div key={c.id}>
-                        {idx > 0 && <div className="devx-android-divider" />}
-                        <button
-                          type="button"
-                          className="devx-android-row"
-                          onClick={() => {
-                            onSelectChat(c.id);
-                            onClose();
-                          }}
-                        >
-                          <span className="devx-android-row-left">
-                            <span className="devx-android-row-icon">
-                              {c.locked ? <IconLock size={19} stroke={1.8} /> : <IconMessage size={19} stroke={1.8} />}
-                            </span>
-                            <span className="devx-android-row-title">
-                              <HighlightText text={c.title || tr(lang, 'Новый чат')} query={trimmed} />
-                            </span>
-                          </span>
-                          <span className="devx-session-meta">
-                            {new Date(c.updatedAt || c.createdAt).toLocaleDateString(localeFor(lang), {
-                              day: 'numeric',
-                              month: 'short',
-                            })}
-                          </span>
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <div className="devx-android-sec-label">{tr(lang, 'Недавние')}</div>
+                  <div className="devx-empty-note">{tr(lang, 'Чатов пока нет')}</div>
                 </>
-              )}
+              ) : visibleChats.length > 0 ? (
+                <>
+                  <div className="devx-android-sec-label">
+                    {trimmed ? tr(lang, 'Чаты') : tr(lang, 'Недавние')}
+                  </div>
+                  <AnimatedSearchChatRows
+                    items={visibleChats}
+                    query={trimmed}
+                    lang={lang}
+                    onSelectChat={onSelectChat}
+                    onClose={onClose}
+                  />
+                </>
+              ) : null}
             </>
           )}
         </div>

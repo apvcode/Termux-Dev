@@ -430,6 +430,10 @@ body,
   pointer-events: auto;
 }
 
+.devx-minimal-topbar.floating > .devx-mode-pills.hidden {
+  pointer-events: none;
+}
+
 .devx-topbar-space-pill {
   display: inline-flex;
   align-items: center;
@@ -452,6 +456,19 @@ body,
   background: var(--devx-drawer);
   border: 1px solid color-mix(in srgb, var(--devx-outline) 55%, transparent);
   contain: layout style;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  visibility: visible;
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0.22s;
+}
+
+.devx-mode-pills.hidden {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.96);
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .devx-mode-pill-thumb {
@@ -607,7 +624,7 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 24px;
+  gap: 14px;
 }
 
 .devx-home-greeting {
@@ -879,6 +896,31 @@ body,
   position: relative;
   width: 100%;
   contain: layout style;
+}
+
+.devx-composer-topbar-slot {
+  height: 32px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0.18s;
+}
+
+.devx-composer-topbar-slot.active {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+  visibility: visible;
+}
+
+.devx-composer-topbar-slot > .devx-composer-topbar {
+  margin-bottom: 0;
 }
 
 .devx-composer-topbar {
@@ -6008,13 +6050,59 @@ body,
   background: var(--devx-bg);
   display: flex;
   flex-direction: column;
-  animation: devx-pane-in 0.18s ease-out both;
+  overflow: hidden;
+  animation: devx-search-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-search-overlay.closing {
+  pointer-events: none;
+  animation: devx-search-out 0.19s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes devx-search-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes devx-search-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.985);
+  }
+}
+
+.devx-search-scrim-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 64px;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--devx-bg) 16%,
+    color-mix(in srgb, var(--devx-bg) 78%, transparent) 58%,
+    transparent 100%
+  );
 }
 
 .devx-search-results {
+  position: relative;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 24px 24px 96px;
+  padding: 52px 24px 124px;
 }
 
 .devx-search-results-inner {
@@ -6025,10 +6113,53 @@ body,
   gap: 14px;
 }
 
+.devx-search-chat-item {
+  will-change: transform;
+}
+
 .devx-search-bottom {
-  padding: 12px 24px 20px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  padding: 36px 24px 22px;
   display: flex;
   justify-content: center;
+  pointer-events: none;
+  background: linear-gradient(
+    to top,
+    var(--devx-bg) 28%,
+    color-mix(in srgb, var(--devx-bg) 82%, transparent) 68%,
+    transparent 100%
+  );
+  animation: devx-search-bar-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-search-overlay.closing .devx-search-bottom {
+  animation: devx-search-bar-out 0.18s cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes devx-search-bar-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes devx-search-bar-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
 }
 
 .devx-search-bar-row {
@@ -6037,6 +6168,7 @@ body,
   display: flex;
   align-items: center;
   gap: 10px;
+  pointer-events: auto;
 }
 
 .devx-search-pill {
@@ -6047,8 +6179,9 @@ body,
   height: 52px;
   padding: 0 18px;
   border-radius: 999px;
-  background: var(--devx-card);
-  border: 1px solid var(--devx-outline);
+  background: color-mix(in srgb, var(--devx-card) 94%, transparent);
+  border: 1px solid color-mix(in srgb, var(--devx-outline) 82%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.22);
 }
 
 .devx-search-pill input {
@@ -6066,14 +6199,21 @@ body,
   width: 52px;
   height: 52px;
   border-radius: 50%;
-  border: 1px solid var(--devx-outline);
-  background: var(--devx-card);
+  border: 1px solid color-mix(in srgb, var(--devx-outline) 82%, transparent);
+  background: color-mix(in srgb, var(--devx-card) 94%, transparent);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.22);
   color: var(--devx-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+.devx-search-close:hover {
+  background: var(--devx-card);
+  transform: scale(1.04);
 }
 
 .devx-search-hit-hl {

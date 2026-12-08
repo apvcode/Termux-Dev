@@ -812,6 +812,8 @@ export function ChatWorkspace({
   const stickBottomRef = useRef(true);
   const showScrollBottomRef = useRef(false);
   const pinTurnRef = useRef(false);
+  const pendingInstantScrollRef = useRef(false);
+  const prevChatIdRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
   const autoScrollRafRef = useRef(0);
@@ -832,19 +834,25 @@ export function ChatWorkspace({
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (activeChatId === prevChatIdRef.current) return;
+    prevChatIdRef.current = activeChatId;
     stopAutoScroll();
-    setEditingMsgId(null);
-    setThinkingModalMsgId(null);
-    setQuestionChoices({});
-    setQuestionCustom({});
     stickBottomRef.current = true;
     showScrollBottomRef.current = false;
     setShowScrollBottom(false);
     pinTurnRef.current = consumeFreshSendPin();
+    pendingInstantScrollRef.current = Boolean(activeChatId) && !pinTurnRef.current;
     lastScrollTopRef.current = 0;
     if (spacerRef.current) spacerRef.current.style.height = '0px';
   }, [activeChatId, stopAutoScroll]);
+
+  useEffect(() => {
+    setEditingMsgId(null);
+    setThinkingModalMsgId(null);
+    setQuestionChoices({});
+    setQuestionCustom({});
+  }, [activeChatId]);
 
   useEffect(() => {
     setQuestionChoices({});
@@ -910,11 +918,28 @@ export function ChatWorkspace({
     streaming?.pendingQuestion?.qid,
   ]);
 
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!feed || !activeChatId || !pendingInstantScrollRef.current) return;
+    if (activeChat?.id !== activeChatId) return;
+    if (loadingChat && activePath.length === 0) return;
+
+    pendingInstantScrollRef.current = false;
+    stopAutoScroll();
+    const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
+    programmaticScrollRef.current = true;
+    feed.scrollTop = target;
+    lastScrollTopRef.current = feed.scrollTop;
+    programmaticScrollRef.current = false;
+    showScrollBottomRef.current = false;
+    setShowScrollBottom(false);
+  }, [activeChatId, activeChat?.id, activePath.length, loadingChat, stopAutoScroll]);
+
   useEffect(() => () => stopAutoScroll(), [stopAutoScroll]);
 
   useEffect(() => {
     const el = feedRef.current;
-    if (!el || !stickBottomRef.current) return;
+    if (!el || !stickBottomRef.current || pendingInstantScrollRef.current) return;
     if (autoScrollRafRef.current) return;
 
     const stepScroll = () => {

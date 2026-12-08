@@ -331,8 +331,8 @@ const HomeComposer = memo(function HomeComposer({
 
   return (
     <div className="devx-composer-shell home">
-      {mode === 'agent' && (
-        <div className="devx-composer-topbar devx-mode-control-in">
+      <div className={`devx-composer-topbar-slot${mode === 'agent' ? ' active' : ''}`} aria-hidden={mode !== 'agent'}>
+        <div className="devx-composer-topbar">
           <WorkspaceFolderDropdown
             currentCwd={homeCwd}
             recentDirs={recentDirs}
@@ -352,7 +352,7 @@ const HomeComposer = memo(function HomeComposer({
             </button>
           )}
         </div>
-      )}
+      </div>
 
       <CommandPlusPopover
         open={plusOpen}
@@ -1722,46 +1722,59 @@ export function App() {
           </div>
         )}
 
-        <header className={`devx-minimal-topbar${screen === 'workspace' && mode === 'chat' ? ' floating' : ''}`}>
-          <div className="devx-mode-pills" role="tablist">
-            <span className="devx-mode-pill-thumb" data-mode={mode} aria-hidden="true" />
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'chat'}
-              className={`devx-top-pill ${mode === 'chat' ? 'active' : ''}`}
-              onClick={() => {
-                switchWorkspaceMode('chat');
-                setScreen('workspace');
-              }}
-            >
-              <IconMessageCircle size={15} stroke={1.75} />
-              <span>{s.chatMode}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'agent'}
-              className={`devx-top-pill ${mode === 'agent' ? 'active' : ''}`}
-              onClick={() => {
-                switchWorkspaceMode('agent');
-                setScreen('workspace');
-              }}
-            >
-              <IconTerminal2 size={15} stroke={1.75} />
-              <span>{s.agentMode}</span>
-            </button>
-          </div>
+        {(() => {
+          const isHomeScreen =
+            screen === 'workspace' &&
+            (mode === 'chat' ? !activeChatId : !activeSessionId);
+          return (
+            <header className="devx-minimal-topbar floating">
+              <div
+                className={`devx-mode-pills${isHomeScreen ? '' : ' hidden'}`}
+                role="tablist"
+                aria-hidden={!isHomeScreen}
+              >
+                <span className="devx-mode-pill-thumb" data-mode={mode} aria-hidden="true" />
+                <button
+                  type="button"
+                  role="tab"
+                  tabIndex={isHomeScreen ? 0 : -1}
+                  aria-selected={mode === 'chat'}
+                  className={`devx-top-pill ${mode === 'chat' ? 'active' : ''}`}
+                  onClick={() => {
+                    switchWorkspaceMode('chat');
+                    setScreen('workspace');
+                  }}
+                >
+                  <IconMessageCircle size={15} stroke={1.75} />
+                  <span>{s.chatMode}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  tabIndex={isHomeScreen ? 0 : -1}
+                  aria-selected={mode === 'agent'}
+                  className={`devx-top-pill ${mode === 'agent' ? 'active' : ''}`}
+                  onClick={() => {
+                    switchWorkspaceMode('agent');
+                    setScreen('workspace');
+                  }}
+                >
+                  <IconTerminal2 size={15} stroke={1.75} />
+                  <span>{s.agentMode}</span>
+                </button>
+              </div>
 
-          <div className="devx-topbar-actions">
-            {screen === 'workspace' && mode === 'chat' && activeChat?.spaceName && (
-              <span className="devx-topbar-space-pill">
-                <IconFolder size={13} />
-                <span>{activeChat.spaceName}</span>
-              </span>
-            )}
-          </div>
-        </header>
+              <div className="devx-topbar-actions">
+                {screen === 'workspace' && mode === 'chat' && activeChat?.spaceName && (
+                  <span className="devx-topbar-space-pill">
+                    <IconFolder size={13} />
+                    <span>{activeChat.spaceName}</span>
+                  </span>
+                )}
+              </div>
+            </header>
+          );
+        })()}
 
         {(() => {
           const activeId = mode === 'chat' ? activeChatId : activeSessionId;
