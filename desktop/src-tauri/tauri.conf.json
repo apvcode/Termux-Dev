@@ -19,11 +19,12 @@
         "minWidth": 760,
         "minHeight": 540,
         "resizable": true,
+        "dragDropEnabled": false,
         "backgroundColor": "#000000"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:"
+      "csp": "default-src 'self'; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:"
     }
   },
   "bundle": {

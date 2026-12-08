@@ -102,7 +102,7 @@ const messages: Record<string, string> = {
   "Бодро, с юмором и эмодзи.": "Animado, con humor y emojis.",
   "Более неформально": "Más informal",
   "Более официально": "Más formal",
-  "Будут безвозвратно удалены все чаты, проекты, блокноты, библиотека, память, навыки, характер, сессии агента, провайдеры и API-ключи, серверы MCP и настройки синхронизации. После очистки приложение перезагрузится и откроет экран приветствия.": "Se eliminarán permanentemente todos los chats, proyectos, cuadernos, biblioteca, memoria, habilidades, personalidad, sesiones de agente, proveedores, claves API, servidores MCP y ajustes de sincronización. La app se reiniciará.",
+  "Будут безвозвратно удалены все чаты, проекты, блокноты, библиотека, память, навыки, характер, провайдеры и API-ключи, серверы MCP и настройки синхронизации. Чаты агента (DevX CLI) сохранятся. После очистки приложение перезагрузится и откроет экран приветствия.": "Se eliminarán permanentemente todos los chats, proyectos, cuadernos, biblioteca, memoria, habilidades, personalidad, proveedores, claves API, servidores MCP y ajustes de sincronización. Los chats del agente (DevX CLI) se conservarán. La app se reiniciará.",
   "Бумага": "Papel",
   "Быстро": "Rápido",
   "Быстро добавить": "Añadir rápido",
@@ -1457,5 +1457,9 @@ const messages: Record<string, string> = {
   "{0} м": "{0} min",
   "{0} ч": "{0} h",
   "{0} д": "{0} d",
+  "Перетащите файлы сюда": "Suelta los archivos aquí",
+  "Фото, видео, документы и любые файлы": "Fotos, videos, documentos y cualquier archivo",
+  "Спросить DevX": "Preguntar a DevX",
+  "Цитата DevX": "Cita de DevX",
 };
 export default messages;

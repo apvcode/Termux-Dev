@@ -1,5 +1,7 @@
 import type { DesktopCoreClient } from '../../api/coreClient';
 
+export const QUOTE_MIME = 'text/x-devx-quote';
+
 export interface DraftAttachment {
   id: string;
   name: string;
@@ -7,12 +9,90 @@ export interface DraftAttachment {
   size: number;
   dataBase64: string;
   isImage: boolean;
+  isVideo?: boolean;
+  isQuote?: boolean;
+  quoteText?: string;
+  durationSec?: number;
   previewUrl?: string;
 }
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_INLINE_DRAFT_BYTES = 64 * 1024 * 1024;
 const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
+
+const EXT_MIME_MAP: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  m4v: 'video/x-m4v',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  flac: 'audio/flac',
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  zip: 'application/zip',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
+  json: 'application/json',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  ts: 'text/plain',
+  tsx: 'text/plain',
+  js: 'text/javascript',
+  jsx: 'text/javascript',
+  py: 'text/x-python',
+  rs: 'text/rust',
+  kt: 'text/plain',
+  java: 'text/plain',
+  html: 'text/html',
+  css: 'text/css',
+  xml: 'application/xml',
+  yaml: 'text/yaml',
+  yml: 'text/yaml',
+};
+
+export function inferMimeFromName(name: string): string {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return '';
+  const ext = name.slice(dot + 1).toLowerCase();
+  return EXT_MIME_MAP[ext] || '';
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatDuration(seconds?: number): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.round(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 function readBlobAsBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -25,6 +105,124 @@ function readBlobAsBase64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
     reader.readAsDataURL(blob);
   });
+}
+
+function encodeUtf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function extractVideoPreview(file: File): Promise<{ previewUrl?: string; durationSec?: number }> {
+  return new Promise((resolve) => {
+    if (typeof document === 'undefined' || typeof URL === 'undefined') {
+      resolve({});
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    let settled = false;
+    const cleanup = () => {
+      video.removeAttribute('src');
+      video.load();
+      URL.revokeObjectURL(url);
+    };
+    const finish = (res: { previewUrl?: string; durationSec?: number }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      resolve(res);
+    };
+    const timer = window.setTimeout(() => finish({}), 1600);
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.onloadeddata = () => {
+      const targetTime = Number.isFinite(video.duration) && video.duration > 0.4 ? 0.2 : 0;
+      if (targetTime > 0) {
+        try {
+          video.currentTime = targetTime;
+          return;
+        } catch {
+          // Fall through to immediate draw
+        }
+      }
+      drawFrame();
+    };
+    const drawFrame = () => {
+      try {
+        const vw = video.videoWidth || 0;
+        const vh = video.videoHeight || 0;
+        const durationSec = Number.isFinite(video.duration) ? video.duration : undefined;
+        if (!vw || !vh) {
+          finish({ durationSec });
+          return;
+        }
+        const maxSide = 220;
+        const scale = Math.min(1, maxSide / Math.max(vw, vh));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(vw * scale));
+        canvas.height = Math.max(1, Math.round(vh * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish({ durationSec });
+          return;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        finish({ previewUrl: canvas.toDataURL('image/jpeg', 0.8), durationSec });
+      } catch {
+        finish({});
+      }
+    };
+    video.onseeked = drawFrame;
+    video.onerror = () => finish({});
+    video.src = url;
+  });
+}
+
+export function createQuoteAttachment(rawText: string): DraftAttachment | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  const dataBase64 = encodeUtf8Base64(trimmed);
+  return {
+    id: `quote-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: 'quote.txt',
+    mime: QUOTE_MIME,
+    size: new TextEncoder().encode(trimmed).length,
+    dataBase64,
+    isImage: false,
+    isQuote: true,
+    quoteText: trimmed,
+  };
+}
+
+export function extractClipboardFiles(clipboardData: DataTransfer | null | undefined): File[] {
+  if (!clipboardData) return [];
+  const out: File[] = [];
+  const seen = new Set<string>();
+  const push = (file: File | null | undefined) => {
+    if (!file) return;
+    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(file);
+  };
+  if (clipboardData.files) {
+    for (const f of Array.from(clipboardData.files)) push(f);
+  }
+  if (clipboardData.items) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === 'file') {
+        push(item.getAsFile());
+      }
+    }
+  }
+  return out;
 }
 
 export async function uploadBlobChunked(
@@ -49,16 +247,27 @@ export async function filesToDraftAttachments(files: FileList | File[]): Promise
   for (const file of arr) {
     if (file.size > MAX_INLINE_DRAFT_BYTES) continue;
     const dataBase64 = await readBlobAsBase64(file);
-    const mime = file.type || 'application/octet-stream';
+    const mime = file.type || inferMimeFromName(file.name) || 'application/octet-stream';
     const isImage = mime.startsWith('image/');
+    const isVideo = mime.startsWith('video/');
+    let previewUrl = isImage ? `data:${mime};base64,${dataBase64}` : undefined;
+    let durationSec: number | undefined;
+    if (isVideo) {
+      const videoMeta = await extractVideoPreview(file);
+      previewUrl = videoMeta.previewUrl;
+      durationSec = videoMeta.durationSec;
+    }
+    const ext = isImage ? (mime.split('/')[1]?.split('+')[0] || 'png') : 'bin';
     out.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      name: file.name || (isImage ? 'image.png' : 'file'),
+      name: file.name || (isImage ? `image.${ext}` : isVideo ? 'video.mp4' : 'file'),
       mime,
       size: file.size,
       dataBase64,
       isImage,
-      previewUrl: isImage ? `data:${mime};base64,${dataBase64}` : undefined,
+      isVideo,
+      durationSec,
+      previewUrl,
     });
   }
   return out;

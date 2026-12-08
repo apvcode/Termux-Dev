@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconActivity,
   IconArrowBackUp,
@@ -18,8 +18,10 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { consumeComposerGlide } from '../chat/composerFlight';
+import { useWindowPasteFiles } from '../../hooks/useFileDropAndPaste';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
+import { ComposerAttachmentBar } from '../../components/ComposerAttachmentBar';
 import {
   AgentModeDropdown,
   CommandPlusPopover,
@@ -29,7 +31,11 @@ import {
   ModelPickerDropdown,
 } from '../../components/ComposerControls';
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
-import { type DraftAttachment, filesToDraftAttachments } from '../chat/attachments';
+import {
+  type DraftAttachment,
+  extractClipboardFiles,
+  filesToDraftAttachments,
+} from '../chat/attachments';
 
 const BUILTIN_COMMANDS: SlashCommand[] = [
   { cmd: '/plan', desc: 'Переключить режим планирования (Plan)' },
@@ -67,6 +73,7 @@ export function Composer({
   onSend,
   onStop,
   onNotify,
+  registerAddFiles,
 }: {
   client: DesktopCoreClient;
   running: boolean;
@@ -75,6 +82,7 @@ export function Composer({
   onSend: (text: string, attachments: DraftAttachment[]) => void;
   onStop: () => void;
   onNotify: (msg: string) => void;
+  registerAddFiles?: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
 }) {
   const lang = useAppLang();
   const sessionState = useAgentStore((s) => s.sessionState);
@@ -98,10 +106,17 @@ export function Composer({
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 26), 200)}px`;
   }, [text]);
 
-  const addFiles = async (files: FileList | File[]) => {
+  const addFiles = useCallback(async (files: FileList | File[]) => {
     const added = await filesToDraftAttachments(files);
     if (added.length > 0) setDraftFiles((prev) => [...prev, ...added]);
-  };
+  }, []);
+
+  useEffect(() => {
+    registerAddFiles?.(addFiles);
+    return () => registerAddFiles?.(null);
+  }, [addFiles, registerAddFiles]);
+
+  useWindowPasteFiles(true, addFiles);
 
   const allCommands = useMemo(() => {
     const map = new Map<string, SlashCommand>();
@@ -289,27 +304,10 @@ export function Composer({
         )}
 
         <div className={`devx-pill-composer compact ${running ? 'generating' : ''}`}>
-          {draftFiles.length > 0 && (
-            <div className="devx-draft-att-list">
-              {draftFiles.map((f) => (
-                <div key={f.id} className="devx-draft-att-item">
-                  {f.isImage && f.previewUrl ? (
-                    <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
-                  ) : (
-                    <IconFile size={14} />
-                  )}
-                  <span className="devx-draft-att-name">{f.name}</span>
-                  <button
-                    type="button"
-                    className="devx-draft-att-rm"
-                    onClick={() => setDraftFiles((prev) => prev.filter((x) => x.id !== f.id))}
-                  >
-                    <IconX size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          <ComposerAttachmentBar
+            items={draftFiles}
+            onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}
+          />
 
           <div className="devx-composer-input-wrap">
             <span className={`devx-composer-placeholder${text ? ' hidden' : ''}`}>
@@ -325,8 +323,10 @@ export function Composer({
                 setSelectedIdx(0);
               }}
             onPaste={(e) => {
-              if (e.clipboardData?.files?.length) {
-                void addFiles(e.clipboardData.files);
+              const files = extractClipboardFiles(e.clipboardData);
+              if (files.length > 0) {
+                e.preventDefault();
+                void addFiles(files);
               }
             }}
             onKeyDown={(e) => {

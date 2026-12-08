@@ -77,7 +77,7 @@ describe('clearAll() for chat data preserves agent sessions', () => {
     expect(nb.id).toBeTruthy();
   });
 
-  it('data.clearAll RPC wipes chats, memory, providers config, MCP, sessions, devices, and sync state', async () => {
+  it('data.clearAll RPC wipes chats, memory, providers config, MCP, devices, and sync state while preserving agent sessions', async () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-wipe-all-'));
     tmpDirs.push(work);
     const devxDir = path.join(work, '.devx');
@@ -145,7 +145,7 @@ describe('clearAll() for chat data preserves agent sessions', () => {
     expect(fs.existsSync(configFile)).toBe(false);
     expect(fs.existsSync(`${configFile}.bak`)).toBe(false);
     expect(fs.existsSync(mcpFile)).toBe(false);
-    expect(fs.existsSync(path.join(sessionsDir, 'sess_wipe.json'))).toBe(false);
+    expect(fs.existsSync(path.join(sessionsDir, 'sess_wipe.json'))).toBe(true);
     expect(fs.existsSync(path.join(devxDir, 'sync-config.json'))).toBe(false);
     expect(fs.existsSync(path.join(devxDir, 'sync-vault'))).toBe(false);
     expect(fs.existsSync(path.join(devxDir, 'model-overrides.json'))).toBe(false);

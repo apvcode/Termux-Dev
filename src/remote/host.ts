@@ -328,7 +328,7 @@ export class RemoteHost {
     this.sessions.clear();
   }
 
-  /** Stops remote phone listeners/sessions and deletes all saved agent sessions and paired devices. */
+  /** Stops remote phone listeners/sessions and clears paired devices while preserving saved agent sessions. */
   async wipeAllSessionsAndRemote(): Promise<{ sessions: number; devices: number }> {
     for (const s of [...this.sessions]) {
       try {
@@ -354,12 +354,11 @@ export class RemoteHost {
     try { await this.direct?.close(); } catch {}
     this.direct = null;
 
-    const sessions = await SessionManager.deleteAllSessions();
     const devices = this.store.clearAll();
     clearChatIndexCache();
     this.broadcastGlobal({ e: 'sessions' });
     this.broadcastLocal({ e: 'remote.devices', devices: [] });
-    return { sessions, devices };
+    return { sessions: 0, devices };
   }
 
   private hooks() {

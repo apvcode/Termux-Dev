@@ -149,7 +149,6 @@ export function DataSecuritySection({
       useNotebookStore.getState().clearActiveNotebook();
       useNotebookStore.getState().setNotebooks([]);
       useAgentStore.getState().clearSession();
-      useAgentStore.getState().setSessions([]);
       useAgentStore.getState().setProviders([]);
       useAgentStore.getState().setModels([]);
       useAgentStore.getState().setCommands([]);
@@ -927,7 +926,7 @@ export function DataSecuritySection({
         width={420}
       >
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          {tr(lang, 'Будут безвозвратно удалены все чаты, проекты, блокноты, библиотека, память, навыки, характер, сессии агента, провайдеры и API-ключи, серверы MCP и настройки синхронизации. После очистки приложение перезагрузится и откроет экран приветствия.')} </div>
+          {tr(lang, 'Будут безвозвратно удалены все чаты, проекты, блокноты, библиотека, память, навыки, характер, провайдеры и API-ключи, серверы MCP и настройки синхронизации. Чаты агента (DevX CLI) сохранятся. После очистки приложение перезагрузится и откроет экран приветствия.')} </div>
         {clearError && (
           <div className="devx-hint-caption" style={{ color: 'var(--devx-danger)', padding: 0 }}>
             {clearError}

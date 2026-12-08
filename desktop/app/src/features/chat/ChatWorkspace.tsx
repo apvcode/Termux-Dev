@@ -11,10 +11,12 @@ import {
   IconPaperclip,
   IconPlayerStop,
   IconPlus,
+  IconQuote,
   IconSend,
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { ComposerAttachmentBar, DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import {
   CommandPlusPopover,
   CommandPopoverSection,
@@ -26,10 +28,17 @@ import {
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import { StreamingMarkdownView } from '../../components/MarkdownView';
+import { useFileDrop, useWindowPasteFiles } from '../../hooks/useFileDropAndPaste';
 import { useAgentStore } from '../../stores/agentStore';
 import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
 import { useNotebookStore } from '../../stores/notebookStore';
-import { DraftAttachment, filesToDraftAttachments } from './attachments';
+import {
+  createQuoteAttachment,
+  DraftAttachment,
+  extractClipboardFiles,
+  filesToDraftAttachments,
+  QUOTE_MIME,
+} from './attachments';
 import {
   AnimatedCopyButton,
   AssistantOverflowMenu,
@@ -63,27 +72,69 @@ function isImageAttachment(att: AttachmentRecord): boolean {
   );
 }
 
+function isQuoteAttachment(att: AttachmentRecord): boolean {
+  return att.mime === QUOTE_MIME;
+}
+
+function decodeDataUrlText(dataUrl?: string): string {
+  if (!dataUrl) return '';
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return '';
+  try {
+    const b64 = dataUrl.slice(comma + 1);
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  } catch {
+    return '';
+  }
+}
+
 const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
   atts,
   blobUrls,
   lang,
   onOpenLightbox,
   onDownload,
+  onOpenQuote,
 }: {
   atts: AttachmentRecord[];
   blobUrls: Record<string, string>;
   lang: ReturnType<typeof useAppLang>;
   onOpenLightbox: (src: string, name: string) => void;
   onDownload: (att: AttachmentRecord) => void;
+  onOpenQuote: (text: string) => void;
 }) {
   if (atts.length === 0) return null;
-  const mediaAtts = atts.filter(isImageAttachment);
-  const fileAtts = atts.filter((a) => !isImageAttachment(a));
+  const quoteAtts = atts.filter(isQuoteAttachment);
+  const mediaAtts = atts.filter((a) => !isQuoteAttachment(a) && isImageAttachment(a));
+  const fileAtts = atts.filter((a) => !isQuoteAttachment(a) && !isImageAttachment(a));
   const shownMedia = mediaAtts.slice(0, 6);
   const restMedia = mediaAtts.length - shownMedia.length;
 
   return (
     <div className="devx-msg-attachments-col">
+      {quoteAtts.map((att) => {
+        const quoteText = decodeDataUrlText(blobUrls[att.blobHash]);
+        return (
+          <button
+            key={att.id}
+            type="button"
+            className="devx-msg-quote-card"
+            onClick={() => {
+              if (quoteText) onOpenQuote(quoteText);
+              else void onDownload(att);
+            }}
+            title={quoteText || att.name}
+          >
+            <span className="devx-msg-quote-bar" aria-hidden="true" />
+            <span className="devx-msg-quote-text">
+              {quoteText ? quoteText.replace(/\s+/g, ' ').trim() : tr(lang, 'Цитата DevX')}
+            </span>
+          </button>
+        );
+      })}
       {shownMedia.length > 0 && (
         <div
           className={
@@ -268,6 +319,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             lang={lang}
             onOpenLightbox={onOpenLightbox}
             onDownload={onDownloadAttachment}
+            onOpenQuote={onSelectText}
           />
         )}
 
@@ -406,6 +458,7 @@ interface ChatComposerDockProps {
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<boolean>;
   onStop: () => void;
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+  registerAddDraft: (fn: ((draft: DraftAttachment) => void) | null) => void;
   feedRef?: React.RefObject<HTMLDivElement | null>;
   contentKey?: string | number;
   currentSpaceId?: string | null;
@@ -423,6 +476,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   onSend,
   onStop,
   registerAddFiles,
+  registerAddDraft,
   feedRef,
   contentKey,
   currentSpaceId,
@@ -463,10 +517,24 @@ const ChatComposerDock = memo(function ChatComposerDock({
     }
   }, []);
 
+  const addDraft = useCallback((draft: DraftAttachment) => {
+    setDraftFiles((prev) => [...prev, draft]);
+    window.setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 20);
+  }, []);
+
   useEffect(() => {
     registerAddFiles(addFiles);
     return () => registerAddFiles(null);
   }, [addFiles, registerAddFiles]);
+
+  useEffect(() => {
+    registerAddDraft(addDraft);
+    return () => registerAddDraft(null);
+  }, [addDraft, registerAddDraft]);
+
+  useWindowPasteFiles(true, addFiles);
 
   const handleSend = () => {
     const text = prompt.trim();
@@ -632,27 +700,10 @@ const ChatComposerDock = memo(function ChatComposerDock({
           {feedRef && (
             <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
           )}
-          {draftFiles.length > 0 && (
-            <div className="devx-draft-att-list">
-              {draftFiles.map((f) => (
-                <div key={f.id} className="devx-draft-att-item">
-                  {f.isImage && f.previewUrl ? (
-                    <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
-                  ) : (
-                    <FileTypeIcon name={f.name} size={20} strokeWidth={1.75} />
-                  )}
-                  <span className="devx-draft-att-name">{f.name}</span>
-                  <button
-                    type="button"
-                    className="devx-draft-att-rm"
-                    onClick={() => setDraftFiles((prev) => prev.filter((x) => x.id !== f.id))}
-                  >
-                    <IconX size={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          <ComposerAttachmentBar
+            items={draftFiles}
+            onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}
+          />
 
           <div className="devx-composer-input-wrap">
             <span className={`devx-composer-placeholder${prompt ? ' hidden' : ''}`}>
@@ -670,9 +721,10 @@ const ChatComposerDock = memo(function ChatComposerDock({
               onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? prompt.length)}
               onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? prompt.length)}
               onPaste={(e) => {
-                const items = e.clipboardData?.files;
-                if (items && items.length > 0) {
-                  void addFiles(items);
+                const files = extractClipboardFiles(e.clipboardData);
+                if (files.length > 0) {
+                  e.preventDefault();
+                  void addFiles(files);
                 }
               }}
               onKeyDown={(e) => {
@@ -809,6 +861,15 @@ export function ChatWorkspace({
   const lastUserRef = useRef<HTMLDivElement | null>(null);
   const spacerRef = useRef<HTMLDivElement | null>(null);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+  const addDraftRef = useRef<((draft: DraftAttachment) => void) | null>(null);
+  const [selectionPrompt, setSelectionPrompt] = useState<{
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const { dragActive: chatDragActive, dropProps: chatDropProps } = useFileDrop((files) => {
+    void addFilesRef.current?.(files);
+  });
   const stickBottomRef = useRef(true);
   const showScrollBottomRef = useRef(false);
   const pinTurnRef = useRef(false);
@@ -865,7 +926,12 @@ export function ChatWorkspace({
     for (const msg of activePath) {
       for (const attId of msg.attachmentIds || []) {
         const att = attachmentsById[attId];
-        if (att && isImageAttachment(att) && !blobUrls[att.blobHash] && !requestedHashesRef.current.has(att.blobHash)) {
+        if (
+          att &&
+          (isImageAttachment(att) || isQuoteAttachment(att)) &&
+          !blobUrls[att.blobHash] &&
+          !requestedHashesRef.current.has(att.blobHash)
+        ) {
           needed.push(att);
         }
       }
@@ -1057,6 +1123,84 @@ export function ChatWorkspace({
     },
     [],
   );
+
+  const registerAddDraft = useCallback(
+    (fn: ((draft: DraftAttachment) => void) | null) => {
+      addDraftRef.current = fn;
+    },
+    [],
+  );
+
+  const askWithQuote = useCallback((quotedText: string) => {
+    const draft = createQuoteAttachment(quotedText);
+    if (!draft) return;
+    addDraftRef.current?.(draft);
+    window.getSelection()?.removeAllRanges();
+    setSelectionPrompt(null);
+  }, []);
+
+  const updateSelectionPrompt = useCallback(() => {
+    const sel = window.getSelection();
+    const feedEl = feedRef.current;
+    if (!sel || sel.isCollapsed || !feedEl || sel.rangeCount === 0) {
+      setSelectionPrompt(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      setSelectionPrompt(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const startEl =
+      range.startContainer instanceof Element
+        ? range.startContainer
+        : range.startContainer.parentElement;
+    const endEl =
+      range.endContainer instanceof Element
+        ? range.endContainer
+        : range.endContainer.parentElement;
+    const startWrap = startEl?.closest('.devx-msg-assistant-wrap');
+    const endWrap = endEl?.closest('.devx-msg-assistant-wrap');
+    if (
+      !startWrap ||
+      !endWrap ||
+      !feedEl.contains(startWrap) ||
+      startEl?.closest('.devx-msg-actions') ||
+      endEl?.closest('.devx-msg-actions')
+    ) {
+      setSelectionPrompt(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) {
+      setSelectionPrompt(null);
+      return;
+    }
+    const top = rect.top > 76 ? rect.top - 42 : Math.min(window.innerHeight - 64, rect.bottom + 8);
+    const left = Math.min(Math.max(88, rect.left + rect.width / 2), window.innerWidth - 88);
+    setSelectionPrompt({ text, top, left });
+  }, []);
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        setSelectionPrompt(null);
+      }
+    };
+    const hide = () => setSelectionPrompt(null);
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('resize', hide);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('resize', hide);
+    };
+  }, []);
+
+  useEffect(() => {
+    setSelectionPrompt(null);
+  }, [activeChatId]);
 
   const isStreaming = Boolean(activeChatId && streaming && streaming.chatId === activeChatId);
   const hasFeed = Boolean(activeChatId && activeChat);
@@ -1347,17 +1491,19 @@ export function ChatWorkspace({
     <div className="devx-chat-layout">
       <div
         className="devx-workspace devx-chat-workspace"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          if (e.dataTransfer.files?.length) void addFilesRef.current?.(e.dataTransfer.files);
-        }}
+        {...chatDropProps}
       >
+      <DropZoneOverlay active={chatDragActive} />
       {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
 
       <div
         className="devx-feed devx-chat-feed"
         ref={feedRef}
+        onMouseUp={() => window.setTimeout(updateSelectionPrompt, 0)}
+        onKeyUp={() => window.setTimeout(updateSelectionPrompt, 0)}
+        onScroll={() => {
+          if (selectionPrompt) setSelectionPrompt(null);
+        }}
       >
         <div className="devx-feed-inner">
           {loadingChat && activePath.length === 0 ? (
@@ -1493,6 +1639,7 @@ export function ChatWorkspace({
         onSend={sendMessage}
         onStop={() => void stopGeneration()}
         registerAddFiles={registerAddFiles}
+        registerAddDraft={registerAddDraft}
         feedRef={feedRef}
         contentKey={`${activeChatId ?? ''}:${activePath.length}:${isStreaming ? 'live' : 'idle'}:${activePath[activePath.length - 1]?.content?.length ?? 0}:${Object.keys(blobUrls).length}`}
         currentSpaceId={activeChat?.spaceId ?? null}
@@ -1523,7 +1670,24 @@ export function ChatWorkspace({
         );
       })()}
 
-      <SelectTextModal text={selectModalText} onClose={() => setSelectModalText(null)} />
+      {selectionPrompt && (
+        <button
+          type="button"
+          className="devx-ask-selection-pill"
+          style={{ top: selectionPrompt.top, left: selectionPrompt.left }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => askWithQuote(selectionPrompt.text)}
+        >
+          <IconQuote size={14} />
+          <span>{tr(lang, 'Спросить DevX')}</span>
+        </button>
+      )}
+
+      <SelectTextModal
+        text={selectModalText}
+        onClose={() => setSelectModalText(null)}
+        onAskDevx={askWithQuote}
+      />
       <SourcesListModal sources={sourcesModalList} onClose={() => setSourcesModalList(null)} />
 
       {lightboxImage && (

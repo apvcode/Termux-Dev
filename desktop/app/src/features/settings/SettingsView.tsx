@@ -210,11 +210,8 @@ export function SettingsView({
     return () => window.removeEventListener('keydown', onKey);
   }, [onBack]);
 
-  const selectTheme = async (next: ThemeId) => {
+  const selectTheme = (next: ThemeId) => {
     onThemeChange(next);
-    if (client && connected) {
-      await client.call('settings.patch', { patch: { theme: next } }).catch(() => {});
-    }
   };
 
   const selectLanguage = async (next: LangId) => {

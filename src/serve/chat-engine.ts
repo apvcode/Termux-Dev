@@ -471,6 +471,13 @@ export class ChatEngine {
             path: att.name,
             dataUrl: `data:${att.mime || 'image/png'};base64,${buf.toString('base64')}`,
           });
+        } else if (att.mime === 'text/x-devx-quote') {
+          const quoteBody = buf
+            .toString('utf8')
+            .split('\n')
+            .map((line) => `> ${line}`)
+            .join('\n');
+          content = `[Quoted from the conversation:]\n${quoteBody}${content ? `\n\n${content}` : ''}`;
         } else if (att.kind === 'text') {
           let text = buf.toString('utf8');
           if (text.length > MAX_TEXT_ATTACHMENT_CHARS) {

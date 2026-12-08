@@ -946,20 +946,43 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
 export function SelectTextModal({
   text,
   onClose,
+  onAskDevx,
 }: {
   text: string | null;
   onClose: () => void;
+  onAskDevx?: (selected: string) => void;
 }) {
   const lang = useAppLang();
+  const areaRef = useRef<HTMLTextAreaElement | null>(null);
   return (
     <AndroidModal open={text !== null} title={tr(lang, 'Выделить текст')} onClose={onClose} width={560}>
       <textarea
+        ref={areaRef}
         readOnly
         className="devx-field-input devx-field-textarea"
         rows={14}
         value={text ?? ''}
         onFocus={(e) => e.currentTarget.select()}
       />
+      {onAskDevx && text && (
+        <div className="devx-user-edit-actions" style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className="devx-btn-primary"
+            onClick={() => {
+              const el = areaRef.current;
+              const picked =
+                el && el.selectionEnd > el.selectionStart
+                  ? el.value.slice(el.selectionStart, el.selectionEnd).trim()
+                  : text.trim();
+              if (picked) onAskDevx(picked);
+              onClose();
+            }}
+          >
+            {tr(lang, 'Спросить DevX')}
+          </button>
+        </div>
+      )}
     </AndroidModal>
   );
 }

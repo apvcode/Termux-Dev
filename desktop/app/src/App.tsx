@@ -33,6 +33,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
+import { ComposerAttachmentBar, DropZoneOverlay } from './components/ComposerAttachmentBar';
 import {
   AgentExecMode,
   AgentModeDropdown,
@@ -45,10 +46,15 @@ import {
   SpaceMentionPopover,
   WorkspaceFolderDropdown,
 } from './components/ComposerControls';
+import { useFileDrop, useWindowPasteFiles } from './hooks/useFileDropAndPaste';
 import { AgentWorkspace } from './features/agent/AgentWorkspace';
 import { FolderPickerModal } from './features/agent/FolderPickerModal';
 import { uploadFilesToCore } from './features/agent/uploadAgentFiles';
-import { DraftAttachment, filesToDraftAttachments } from './features/chat/attachments';
+import {
+  DraftAttachment,
+  extractClipboardFiles,
+  filesToDraftAttachments,
+} from './features/chat/attachments';
 import { ChatWorkspace } from './features/chat/ChatWorkspace';
 import { markComposerGlide, markSendFlight } from './features/chat/composerFlight';
 import { ProjectModal } from './features/chat/ProjectModal';
@@ -158,6 +164,8 @@ const HomeComposer = memo(function HomeComposer({
     registerAddFiles(addHomeFiles);
     return () => registerAddFiles(null);
   }, [addHomeFiles, registerAddFiles]);
+
+  useWindowPasteFiles(true, addHomeFiles);
 
   const handleSubmit = () => {
     const text = homePrompt.trim();
@@ -370,29 +378,10 @@ const HomeComposer = memo(function HomeComposer({
       )}
 
       <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}>
-        {homeAttachments.length > 0 && (
-          <div className="devx-draft-att-list">
-            {homeAttachments.map((f) => (
-              <div key={f.id} className="devx-draft-att-item">
-                {f.isImage && f.previewUrl ? (
-                  <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
-                ) : (
-                  <IconFile size={14} />
-                )}
-                <span className="devx-draft-att-name">{f.name}</span>
-                <button
-                  type="button"
-                  className="devx-draft-att-rm"
-                  onClick={() =>
-                    setHomeAttachments((prev) => prev.filter((x) => x.id !== f.id))
-                  }
-                >
-                  <IconX size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+        <ComposerAttachmentBar
+          items={homeAttachments}
+          onRemove={(id) => setHomeAttachments((prev) => prev.filter((x) => x.id !== id))}
+        />
 
         <div className="devx-composer-input-wrap">
           <span className={`devx-composer-placeholder${homePrompt ? ' hidden' : ''}`}>
@@ -413,8 +402,10 @@ const HomeComposer = memo(function HomeComposer({
             onClick={(e) => setHomeCaretPos(e.currentTarget.selectionStart ?? homePrompt.length)}
             onKeyUp={(e) => setHomeCaretPos(e.currentTarget.selectionStart ?? homePrompt.length)}
             onPaste={(e) => {
-              if (e.clipboardData?.files?.length) {
-                void addHomeFiles(e.clipboardData.files);
+              const files = extractClipboardFiles(e.clipboardData);
+              if (files.length > 0) {
+                e.preventDefault();
+                void addHomeFiles(files);
               }
             }}
             onKeyDown={(e) => {
@@ -597,6 +588,9 @@ export function App() {
   const clientRef = useRef<DesktopCoreClient | null>(null);
   const pendingCwdRef = useRef<string | null>(null);
   const addHomeFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+  const { dragActive: homeDragActive, dropProps: homeDropProps } = useFileDrop((files) => {
+    void addHomeFilesRef.current?.(files);
+  });
   const splashStartedAtRef = useRef<number>(performance.now());
   const splashExitedRef = useRef<boolean>(false);
 
@@ -989,8 +983,6 @@ export function App() {
               setLang(l);
               saveLang(l);
             }
-            const t = res?.settings?.theme as ThemeId | undefined;
-            if (t && (t === 'system' || t in PALETTES)) setTheme(t);
             const list = Array.isArray(provRes?.providers) ? provRes.providers : [];
             if (list.length > 0) setProviders(list);
             const currentProv = list.find((p: any) => p.current)?.id || res?.settings?.provider || '';
@@ -1088,8 +1080,6 @@ export function App() {
           setLang(l);
           saveLang(l);
         }
-        const t = e.settings.theme as ThemeId | undefined;
-        if (t && (t === 'system' || t in PALETTES)) setTheme(t);
         if (typeof e.settings.provider === 'string') setDefaultProvider(e.settings.provider);
         if (typeof e.settings.model === 'string') setDefaultModel(e.settings.model);
       }
@@ -1851,16 +1841,9 @@ export function App() {
         ) : (
           <section
             className="devx-home-stage"
-            onDragOver={(e) => {
-              e.preventDefault();
-            }}
-            onDrop={(e) => {
-              if (e.dataTransfer.files?.length) {
-                e.preventDefault();
-                void addHomeFilesRef.current?.(e.dataTransfer.files);
-              }
-            }}
+            {...homeDropProps}
           >
+            <DropZoneOverlay active={homeDragActive} />
             <div className="devx-home-center">
               <RotatingGreeting
                 lang={lang}

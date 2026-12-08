@@ -1,11 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { IconCheck, IconEdit, IconFolder, IconLoader2, IconTerminal2, IconTrash, IconX } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
+import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import { ThinkingSparkle } from '../../components/Ceremony';
 import { MarkdownView } from '../../components/MarkdownView';
 import { ReasoningBlock } from '../../components/ReasoningBlock';
 import { ToolCard } from '../../components/ToolCard';
+import { useFileDrop } from '../../hooks/useFileDropAndPaste';
 import { useAgentStore } from '../../stores/agentStore';
 import type { DraftAttachment } from '../chat/attachments';
 import { Composer } from './Composer';
@@ -39,6 +41,13 @@ export function AgentWorkspace({
   const feedRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
   const prevSessionIdRef = useRef<string | null>(null);
+  const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+  const { dragActive, dropProps } = useFileDrop((files) => {
+    void addFilesRef.current?.(files);
+  });
+  const registerAddFiles = useCallback((fn: ((files: FileList | File[]) => Promise<void>) | null) => {
+    addFilesRef.current = fn;
+  }, []);
 
   useLayoutEffect(() => {
     if (activeSessionId === prevSessionIdRef.current) return;
@@ -199,7 +208,8 @@ export function AgentWorkspace({
   };
 
   return (
-    <div className="devx-workspace">
+    <div className="devx-workspace" {...dropProps}>
+      <DropZoneOverlay active={dragActive} />
       <div className="devx-ws-header">
         <div className="devx-ws-title-block">
           {editingTitle ? (
@@ -419,6 +429,7 @@ export function AgentWorkspace({
         onSend={(t, atts) => void sendText(t, atts)}
         onStop={() => void client.call('session.stop', { s: activeSessionId })}
         onNotify={setErrorBanner}
+        registerAddFiles={registerAddFiles}
       />
     </div>
   );
