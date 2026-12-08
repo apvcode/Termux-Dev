@@ -389,7 +389,7 @@ export function UnifiedSpacePage({
       }
       if (nextLesson) {
         chips.push({
-          label: tr(lang, 'Урок: {0}', nextLesson.title.slice(0, 28)),
+          label: tr(lang, 'Урок: {0}', nextLesson.title.slice(0, 26)),
           action: () =>
             onStartChat(tr(lang, 'Проведи со мной урок «{0}» по шагам и с практикой.', nextLesson.title)),
         });
@@ -405,7 +405,7 @@ export function UnifiedSpacePage({
     const latestSource = activeSources[activeSources.length - 1];
     if (latestSource) {
       chips.push({
-        label: tr(lang, 'Разобрать {0}', latestSource.title.slice(0, 26)),
+        label: tr(lang, 'Разобрать {0}', latestSource.title.slice(0, 22)),
         action: () =>
           onStartChat(
             tr(lang, 'Выдели главные мысли из источника «{0}» и предложи, что разобрать дальше.', latestSource.title),

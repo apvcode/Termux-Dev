@@ -404,6 +404,7 @@ export class PersonalStore {
   readonly memorySummaryFile: string;
   readonly skillsFile: string;
   readonly libraryFile: string;
+  readonly libraryHiddenFile: string;
   readonly modelOverridesFile: string;
   readonly trashFile: string;
   readonly thumbsDir: string;
@@ -421,6 +422,7 @@ export class PersonalStore {
     this.memorySummaryFile = path.join(devxDir, 'memory-summary.json');
     this.skillsFile = path.join(devxDir, 'skills.json');
     this.libraryFile = path.join(devxDir, 'library.json');
+    this.libraryHiddenFile = path.join(devxDir, 'library-hidden.json');
     this.modelOverridesFile = path.join(devxDir, 'model-overrides.json');
     this.trashFile = path.join(devxDir, 'trash.json');
     this.thumbsDir = path.join(devxDir, 'thumbs');
@@ -1088,9 +1090,38 @@ export class PersonalStore {
     writeAtomic(this.libraryFile, JSON.stringify(files, null, 2));
   }
 
+  private readLibraryHidden(): { ids: Record<string, number>; blobs: Record<string, number> } {
+    const raw = readJsonSafe<{ ids?: Record<string, number>; blobs?: Record<string, number> } | null>(
+      this.libraryHiddenFile,
+      null,
+    );
+    return {
+      ids: raw?.ids && typeof raw.ids === 'object' ? raw.ids : {},
+      blobs: raw?.blobs && typeof raw.blobs === 'object' ? raw.blobs : {},
+    };
+  }
+
+  private writeLibraryHidden(hidden: { ids: Record<string, number>; blobs: Record<string, number> }): void {
+    writeAtomic(this.libraryHiddenFile, JSON.stringify(hidden, null, 2));
+  }
+
+  private isHiddenInLibrary(
+    id: string,
+    blobHash: string | null | undefined,
+    ts: number,
+    hidden: { ids: Record<string, number>; blobs: Record<string, number> },
+  ): boolean {
+    if (typeof hidden.ids[id] === 'number') return true;
+    if (blobHash && typeof hidden.blobs[blobHash] === 'number' && ts <= hidden.blobs[blobHash]) {
+      return true;
+    }
+    return false;
+  }
+
   listLibrary(opts: { search?: string; kind?: LibraryKind | 'all' } = {}): LibraryFileRecord[] {
     const byKey = new Map<string, LibraryFileRecord>();
     const nowFallback = Date.now();
+    const hidden = this.readLibraryHidden();
 
     const upsert = (entry: LibraryFileRecord) => {
       const normalizedFirst = validTs(entry.firstSeenAt) ?? validTs(entry.updatedAt) ?? nowFallback;
@@ -1155,6 +1186,7 @@ export class PersonalStore {
           validTs(full.chat.updatedAt) ??
           nowFallback;
         const updatedAt = validTs(att.updatedAt) ?? msgTime ?? createdAt;
+        if (this.isHiddenInLibrary(att.id, att.blobHash, updatedAt, hidden)) continue;
         const attSummary = typeof (att as any).summary === 'string' ? (att as any).summary : '';
         upsert({
           schemaVersion: 1,
@@ -1193,6 +1225,7 @@ export class PersonalStore {
           if (src.deletedAt) continue;
           const createdAt = validTs(src.createdAt) ?? nbTime;
           const updatedAt = validTs(src.updatedAt) ?? createdAt;
+          if (this.isHiddenInLibrary(src.id, src.blobHash, updatedAt, hidden)) continue;
           upsert({
             schemaVersion: 1,
             type: 'LibraryFile',
@@ -1535,19 +1568,69 @@ export class PersonalStore {
       }
     }
 
-    const matchQuery = everywhere && resolvedBlob
-      ? { id: targetId, blobHash: resolvedBlob }
-      : { id: targetId };
+    // Never mutate or delete chats, messages, message attachments, or notebook sources
+    // when removing an item from Library; only hide matching derived entries from Library.
+    const hidden = this.readLibraryHidden();
+    const now = Date.now();
+    let hiddenChanged = false;
+    let hiddenDerivedCount = 0;
 
-    const affectedChatIds = this.chatStore.deleteAttachment(matchQuery);
-    const affectedNotebookIds = this.notebookStore
-      ? this.notebookStore.deleteSourceByMatch(matchQuery)
-      : [];
+    for (const chatSummary of this.chatStore.listChats({ archived: true })) {
+      if (chatSummary.locked) continue;
+      const full = this.chatStore.getChatData(chatSummary.id);
+      if (!full || full.chat.locked) continue;
+      const msgAt = new Map<string, number>();
+      for (const m of full.messages) msgAt.set(m.id, m.createdAt);
+
+      for (const att of full.attachments) {
+        if (att.deletedAt || att.mime === 'text/x-devx-quote') continue;
+        const msgTime = validTs(msgAt.get(att.ownerId));
+        const createdAt =
+          validTs(att.createdAt) ?? msgTime ?? validTs(full.chat.createdAt) ?? validTs(full.chat.updatedAt) ?? now;
+        const updatedAt = validTs(att.updatedAt) ?? msgTime ?? createdAt;
+        if (this.isHiddenInLibrary(att.id, att.blobHash, updatedAt, hidden)) continue;
+        const matches =
+          att.id === targetId || (everywhere && Boolean(resolvedBlob) && att.blobHash === resolvedBlob);
+        if (matches) {
+          hidden.ids[att.id] = now;
+          hiddenChanged = true;
+          hiddenDerivedCount++;
+        }
+      }
+    }
+
+    if (this.notebookStore) {
+      for (const nb of this.notebookStore.listNotebooks(true)) {
+        const nbTime = validTs(nb.updatedAt) ?? validTs(nb.createdAt) ?? now;
+        for (const src of this.notebookStore.listSources(nb.id)) {
+          if (src.deletedAt) continue;
+          const createdAt = validTs(src.createdAt) ?? nbTime;
+          const updatedAt = validTs(src.updatedAt) ?? createdAt;
+          if (this.isHiddenInLibrary(src.id, src.blobHash, updatedAt, hidden)) continue;
+          const matches =
+            src.id === targetId || (everywhere && Boolean(resolvedBlob) && src.blobHash === resolvedBlob);
+          if (matches) {
+            hidden.ids[src.id] = now;
+            hiddenChanged = true;
+            hiddenDerivedCount++;
+          }
+        }
+      }
+    }
+
+    if (everywhere && resolvedBlob && (deletedStandalone || hiddenDerivedCount > 0)) {
+      hidden.blobs[resolvedBlob] = now;
+      hiddenChanged = true;
+    }
+
+    if (hiddenChanged) {
+      this.writeLibraryHidden(hidden);
+    }
 
     return {
-      deleted: deletedStandalone || affectedChatIds.length > 0 || affectedNotebookIds.length > 0,
-      affectedChatIds,
-      affectedNotebookIds,
+      deleted: deletedStandalone || hiddenDerivedCount > 0,
+      affectedChatIds: [],
+      affectedNotebookIds: [],
     };
   }
 
@@ -1606,6 +1689,7 @@ export class PersonalStore {
       this.memorySummaryFile,
       this.skillsFile,
       this.libraryFile,
+      this.libraryHiddenFile,
       this.modelOverridesFile,
       this.trashFile,
     ]) {

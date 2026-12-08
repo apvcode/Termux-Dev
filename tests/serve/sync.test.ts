@@ -1224,4 +1224,65 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
     expect(syncedFile.blobHash).toBe(uploaded.hash);
     expect(serverB.chatStore.blobSize(uploaded.hash)).toBe(totalSize);
   });
+
+  it('guards against silent mass Chat wipe even when a Notebook or new Chat remains locally', async () => {
+    const dirA = makeDir('mass-guard-a-');
+    const dirB = makeDir('mass-guard-b-');
+    const vaultFolder = makeDir('mass-guard-vault-');
+    const cfgA = path.join(dirA, 'devxrc.json');
+    const cfgB = path.join(dirB, 'devxrc.json');
+    fs.writeFileSync(cfgA, JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+    fs.writeFileSync(cfgB, JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+
+    const serverA = new CoreServer({
+      devxDir: dirA,
+      configPath: cfgA,
+      store: new RemoteStore(path.join(dirA, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const serverB = new CoreServer({
+      devxDir: dirB,
+      configPath: cfgB,
+      store: new RemoteStore(path.join(dirB, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const infoA = await serverA.start();
+    const infoB = await serverB.start();
+    closers.push(() => serverA.stop(), () => serverB.stop());
+
+    const clientA = await CoreClient.connect({ info: infoA, clientType: 'desktop', name: 'PC-A' });
+    const clientB = await CoreClient.connect({ info: infoB, clientType: 'desktop', name: 'PC-B' });
+    closers.push(() => clientA.close(), () => clientB.close());
+
+    await clientA.call('sync.configure', { backend: { type: 'folder', path: vaultFolder }, deviceName: 'A' });
+    const chatIds: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const created = await clientA.call<{ chat: any }>('chat.create', { title: `Guard Chat ${i}` });
+      chatIds.push(created.chat.id);
+    }
+    await clientA.call('notebook.create', { name: 'Guard NB', kind: 'study' });
+    await clientA.call('sync.now');
+
+    const pair = await clientA.call<{ code: string }>('sync.pair.export');
+    await clientB.call('sync.pair.import', { code: pair.code, folderPath: vaultFolder, deviceName: 'B' });
+    expect((await clientB.call<{ chats: any[] }>('chat.list', { archived: true })).chats).toHaveLength(6);
+
+    // Simulate silent local loss of all 6 chats on A (with only 1 new chat + surviving notebook left)
+    for (const id of chatIds) serverA.chatStore.deleteChat(id);
+    await clientA.call('chat.create', { title: 'Replacement Chat' });
+
+    await clientA.call('sync.now');
+    await clientB.call('sync.now');
+
+    const stateA = JSON.parse(fs.readFileSync(path.join(dirA, 'sync-state.json'), 'utf8'));
+    for (const id of chatIds) {
+      expect(stateA.envelopes[`Chat:${id}`]?.deleted).not.toBe(true);
+    }
+    const chatsB = (await clientB.call<{ chats: any[] }>('chat.list', { archived: true })).chats;
+    for (const id of chatIds) {
+      expect(chatsB.some((c) => c.id === id)).toBe(true);
+    }
+  });
 });

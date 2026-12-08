@@ -15,7 +15,7 @@ import { hexToTint, SpaceGlyph } from '../../components/SpaceLook';
 import { tr, useAppLang } from '../../i18n';
 import type { ChatListItem, ProjectRecord } from '../../stores/chatStore';
 import type { SourceRecord, SpaceMemoryNote } from '../../stores/notebookStore';
-import { PillButton, SettingsToast } from '../settings/SettingsPrimitives';
+import { AndroidModal, PillButton, SettingsToast } from '../settings/SettingsPrimitives';
 import { normalizeSpaceFromProject, resolveTintColor } from '../spaces/spaceHelpers';
 import { UnifiedSpacePage } from '../spaces/UnifiedSpacePage';
 
@@ -55,6 +55,7 @@ export function ProjectsView({
   const [search, setSearch] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ProjectRecord | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind?: 'info' | 'error' } | null>(null);
 
   const loadProjectDetail = useCallback(
@@ -348,7 +349,10 @@ export function ProjectsView({
                         <button
                           type="button"
                           className="devx-nb-menu-item danger"
-                          onClick={() => void deleteProject(proj.id)}
+                          onClick={() => {
+                            setMenuId(null);
+                            setDeleteTarget(proj);
+                          }}
                         >
                           <IconTrash size={14} />
                           <span>{tr(lang, 'Удалить')}</span>
@@ -377,6 +381,37 @@ export function ProjectsView({
           })}
         </div>
       )}
+
+      <AndroidModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={tr(lang, 'Удалить проект?')}
+        width={420}
+      >
+        {deleteTarget && (
+          <div className="devx-sp-modal-col">
+            <div style={{ fontSize: 14, color: 'var(--devx-text-secondary)', lineHeight: 1.5 }}>
+              <b>{deleteTarget.name}</b> — {tr(lang, 'будет перемещено в корзину (чаты останутся доступными).')}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <PillButton variant="ghost" onClick={() => setDeleteTarget(null)}>
+                {tr(lang, 'Отмена')}
+              </PillButton>
+              <PillButton
+                variant="danger"
+                onClick={() => {
+                  const id = deleteTarget.id;
+                  setDeleteTarget(null);
+                  void deleteProject(id);
+                }}
+              >
+                <IconTrash size={14} />
+                <span>{tr(lang, 'Удалить')}</span>
+              </PillButton>
+            </div>
+          </div>
+        )}
+      </AndroidModal>
     </section>
   );
 }

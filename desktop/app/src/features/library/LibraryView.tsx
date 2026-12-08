@@ -141,7 +141,8 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
   const [uploading, setUploading] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [menuId, setMenuId] = useState<string | null>(null);
+  const [menuState, setMenuState] = useState<{ item: LibraryFileItem; x: number; y: number } | null>(null);
+  const [deleteConfirmItems, setDeleteConfirmItems] = useState<LibraryFileItem[] | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
   const [usesItem, setUsesItem] = useState<LibraryFileItem | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
@@ -153,8 +154,18 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const requestedThumbsRef = useRef<Set<string>>(new Set());
+  const thumbsRef = useRef<Record<string, string | null>>({});
+  thumbsRef.current = thumbs;
+  const mountedRef = useRef(true);
   const filterTrackRef = useRef<HTMLDivElement | null>(null);
   const chipRefs = useRef<Partial<Record<FilterGroup, HTMLButtonElement | null>>>({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadFiles = useCallback(async () => {
     if (!client || !connected) return;
@@ -179,21 +190,55 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
       if (
         ev?.e === 'library.updated' ||
         ev?.e === 'chat.list.updated' ||
-        ev?.e === 'notebook.list.updated'
+        ev?.e === 'notebook.list.updated' ||
+        ev?.e === 'sync.updated'
       ) {
+        if (ev?.e === 'sync.updated') {
+          setThumbs((prev) => {
+            let changed = false;
+            const next: Record<string, string | null> = {};
+            for (const [k, v] of Object.entries(prev)) {
+              if (v === null) {
+                requestedThumbsRef.current.delete(k);
+                changed = true;
+              } else {
+                next[k] = v;
+              }
+            }
+            return changed ? next : prev;
+          });
+        }
         void loadFiles();
       }
     });
   }, [client, connected, loadFiles]);
 
+  const openCardMenu = useCallback((item: LibraryFileItem, rawX: number, rawY: number) => {
+    const menuW = 220;
+    const menuH = 220;
+    const x = Math.max(8, Math.min(rawX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(rawY, window.innerHeight - menuH - 8));
+    setMenuState({ item, x, y });
+  }, []);
+
   useEffect(() => {
-    if (!menuId) return;
+    if (!menuState) return;
     const onDown = (e: MouseEvent) => {
-      if (!(e.target as HTMLElement | null)?.closest('.devx-pop-menu')) setMenuId(null);
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest('.devx-lib-context-menu') && !target?.closest('.devx-lib-card-menu-btn')) {
+        setMenuState(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuState(null);
     };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [menuId]);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menuState]);
 
   const counts = useMemo(() => {
     const out: Record<FilterGroup, number> = {
@@ -259,13 +304,16 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
   }, [syncFilterThumb]);
 
   useEffect(() => {
-    if (!client || !connected) return;
+    if (!client || !connected) {
+      requestedThumbsRef.current.clear();
+      return;
+    }
     let cancelled = false;
     const queue = visibleFiles.filter(
       (f) =>
         hasRenderableThumb(f) &&
         f.blobHash &&
-        thumbs[f.blobHash] === undefined &&
+        thumbsRef.current[f.blobHash] === undefined &&
         !requestedThumbsRef.current.has(f.blobHash),
     );
     if (queue.length === 0) return;
@@ -297,11 +345,11 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               dataUrl = fb?.dataUrl ?? null;
             }
           }
-          if (!cancelled) {
+          if (mountedRef.current) {
             setThumbs((prev) => ({ ...prev, [hash]: dataUrl }));
           }
         } catch {
-          if (!cancelled) {
+          if (mountedRef.current) {
             setThumbs((prev) => ({ ...prev, [hash]: null }));
           }
         }
@@ -311,7 +359,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     return () => {
       cancelled = true;
     };
-  }, [visibleFiles, client, connected, thumbs]);
+  }, [visibleFiles, client, connected]);
 
   const uploadFiles = async (fileList: FileList) => {
     if (!client || !connected) return;
@@ -467,11 +515,13 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     }
   };
 
-  const deleteSelected = async () => {
-    if (!client || selectedIds.size === 0) return;
-    const targets = files.filter((f) => selectedIds.has(f.id));
+  const deleteSelected = async (explicitTargets?: LibraryFileItem[]) => {
+    if (!client) return;
+    const targets = explicitTargets ?? files.filter((f) => selectedIds.has(f.id));
+    if (targets.length === 0) return;
     let deletedCount = 0;
     let firstError: string | null = null;
+    const deletedIds = new Set<string>();
     for (const item of targets) {
       try {
         const res = await client.call<{ deleted?: boolean }>('library.delete', {
@@ -479,13 +529,20 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
           blobHash: item.blobHash || undefined,
           everywhere: true,
         });
-        if (res?.deleted !== false) deletedCount++;
+        if (res?.deleted !== false) {
+          deletedCount++;
+          deletedIds.add(item.id);
+        }
       } catch (err: any) {
         if (!firstError) firstError = err?.message || tr(lang, 'Не удалось удалить файл');
       }
     }
-    setSelectedIds(new Set());
-    setSelectMode(false);
+    if (preview && deletedIds.has(preview.item.id)) setPreview(null);
+    if (usesItem && deletedIds.has(usesItem.id)) setUsesItem(null);
+    if (!explicitTargets) {
+      setSelectedIds(new Set());
+      setSelectMode(false);
+    }
     await loadFiles();
     if (firstError && deletedCount === 0) {
       setToast({ msg: firstError, kind: 'error' });
@@ -493,6 +550,8 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
       setToast({ msg: tr(lang, 'Не удалось удалить выбранные файлы.'), kind: 'error' });
     } else if (deletedCount < targets.length) {
       setToast({ msg: tr(lang, 'Удалено файлов: {0} из {1}', deletedCount, targets.length), kind: 'info' });
+    } else if (targets.length === 1) {
+      setToast({ msg: tr(lang, 'Файл удалён.'), kind: 'info' });
     } else {
       setToast({ msg: tr(lang, 'Удалено файлов: {0}', deletedCount), kind: 'info' });
     }
@@ -600,7 +659,12 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         </label>
       </div>
 
-      <div className="devx-lib-scroll">
+      <div
+        className="devx-lib-scroll"
+        onScroll={() => {
+          if (menuState) setMenuState(null);
+        }}
+      >
         {loading && files.length === 0 ? (
           <div className="devx-empty-note">{tr(lang, 'Загрузка…')}</div>
         ) : visibleFiles.length === 0 ? (
@@ -628,8 +692,13 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               return (
                 <div
                   key={item.id}
-                  className={`devx-lib-card${checked ? ' selected' : ''}${menuId === item.id ? ' menu-open' : ''}`}
+                  className={`devx-lib-card${checked ? ' selected' : ''}${menuState?.item.id === item.id ? ' menu-open' : ''}`}
                   style={{ animationDelay: `${Math.min(idx * 22, 220)}ms` }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openCardMenu(item, e.clientX, e.clientY);
+                  }}
                   onClick={() => {
                     if (selectMode) {
                       setSelectedIds((prev) => {
@@ -648,6 +717,8 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                       <img
                         src={thumbUrl}
                         alt={item.name}
+                        loading="lazy"
+                        decoding="async"
                         className={`devx-lib-thumb-img${item.kind === 'pdf' ? ' is-pdf' : ''}`}
                       />
                     ) : (
@@ -695,81 +766,18 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                           <button
                             type="button"
                             className="devx-lib-card-menu-btn"
-                            onClick={() => setMenuId((cur) => (cur === item.id ? null : item.id))}
+                            onClick={(e) => {
+                              if (menuState?.item.id === item.id) {
+                                setMenuState(null);
+                              } else {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                openCardMenu(item, rect.right - 216, rect.bottom + 6);
+                              }
+                            }}
                             aria-label={tr(lang, 'Действия')}
                           >
                             <IconDotsVertical size={15} />
                           </button>
-
-                          {menuId === item.id && (
-                            <div className="devx-pop-menu-list" style={{ right: 0 }}>
-                              <button
-                                type="button"
-                                className="devx-pop-menu-item"
-                                onClick={() => {
-                                  setMenuId(null);
-                                  void openPreview(item);
-                                }}
-                              >
-                                <IconFileText size={16} />
-                                <span>{tr(lang, 'Открыть')}</span>
-                              </button>
-                              {item.url && (
-                                <button
-                                  type="button"
-                                  className="devx-pop-menu-item"
-                                  onClick={() => {
-                                    setMenuId(null);
-                                    window.open(item.url!, '_blank', 'noreferrer');
-                                  }}
-                                >
-                                  <IconExternalLink size={16} />
-                                  <span>{tr(lang, 'Открыть сайт')}</span>
-                                </button>
-                              )}
-                              {item.blobHash && (
-                                <button
-                                  type="button"
-                                  className="devx-pop-menu-item"
-                                  onClick={() => {
-                                    setMenuId(null);
-                                    void downloadFile(item);
-                                  }}
-                                >
-                                  <IconDownload size={16} />
-                                  <span>{tr(lang, 'Скачать')}</span>
-                                </button>
-                              )}
-                              {item.uses.length > 0 && onOpenChat && (
-                                <button
-                                  type="button"
-                                  className="devx-pop-menu-item"
-                                  onClick={() => {
-                                    setMenuId(null);
-                                    if (item.uses.length === 1) {
-                                      onOpenChat(item.uses[0].chatId);
-                                    } else {
-                                      setUsesItem(item);
-                                    }
-                                  }}
-                                >
-                                  <IconMessageCircle size={16} />
-                                  <span>{item.uses.length === 1 ? tr(lang, 'Открыть чат') : tr(lang, 'Где использован')}</span>
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="devx-pop-menu-item danger"
-                                onClick={() => {
-                                  setMenuId(null);
-                                  void removeFile(item);
-                                }}
-                              >
-                                <IconTrash size={16} />
-                                <span>{tr(lang, 'Удалить')}</span>
-                              </button>
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>
@@ -784,6 +792,87 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
           </div>
         )}
       </div>
+
+      {menuState && (
+        <div
+          className="devx-pop-menu-list devx-lib-context-menu"
+          style={{ left: menuState.x, top: menuState.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="devx-pop-menu-item"
+            onClick={() => {
+              const targetItem = menuState.item;
+              setMenuState(null);
+              void openPreview(targetItem);
+            }}
+          >
+            <IconFileText size={16} />
+            <span>{tr(lang, 'Открыть')}</span>
+          </button>
+          {menuState.item.url && (
+            <button
+              type="button"
+              className="devx-pop-menu-item"
+              onClick={() => {
+                const targetUrl = menuState.item.url!;
+                setMenuState(null);
+                window.open(targetUrl, '_blank', 'noreferrer');
+              }}
+            >
+              <IconExternalLink size={16} />
+              <span>{tr(lang, 'Открыть сайт')}</span>
+            </button>
+          )}
+          {menuState.item.blobHash && (
+            <button
+              type="button"
+              className="devx-pop-menu-item"
+              onClick={() => {
+                const targetItem = menuState.item;
+                setMenuState(null);
+                void downloadFile(targetItem);
+              }}
+            >
+              <IconDownload size={16} />
+              <span>{tr(lang, 'Скачать')}</span>
+            </button>
+          )}
+          {menuState.item.uses.length > 0 && onOpenChat && (
+            <button
+              type="button"
+              className="devx-pop-menu-item"
+              onClick={() => {
+                const targetItem = menuState.item;
+                setMenuState(null);
+                if (targetItem.uses.length === 1) {
+                  onOpenChat(targetItem.uses[0].chatId);
+                } else {
+                  setUsesItem(targetItem);
+                }
+              }}
+            >
+              <IconMessageCircle size={16} />
+              <span>
+                {menuState.item.uses.length === 1 ? tr(lang, 'Открыть чат') : tr(lang, 'Где использован')}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="devx-pop-menu-item danger"
+            onClick={() => {
+              const targetItem = menuState.item;
+              setMenuState(null);
+              setDeleteConfirmItems([targetItem]);
+            }}
+          >
+            <IconTrash size={16} />
+            <span>{tr(lang, 'Удалить')}</span>
+          </button>
+        </div>
+      )}
 
       {selectMode && (
         <div className="devx-lib-sel-bar">
@@ -800,7 +889,10 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
           <PillButton
             variant="danger"
             disabled={selectedIds.size === 0}
-            onClick={() => void deleteSelected()}
+            onClick={() => {
+              const targets = files.filter((f) => selectedIds.has(f.id));
+              if (targets.length > 0) setDeleteConfirmItems(targets);
+            }}
           >
             {tr(lang, 'Удалить')}
           </PillButton>
@@ -888,7 +980,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               variant="danger"
               onClick={() => {
                 const target = preview.item;
-                void removeFile(target);
+                setDeleteConfirmItems([target]);
               }}
             >
               <IconTrash size={16} />
@@ -944,6 +1036,41 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               </button>
             </div>
           ))}
+        </div>
+      </AndroidModal>
+
+      <AndroidModal
+        open={Boolean(deleteConfirmItems && deleteConfirmItems.length > 0)}
+        title={
+          deleteConfirmItems && deleteConfirmItems.length > 1
+            ? tr(lang, 'Удалить выбранные файлы ({0})?', deleteConfirmItems.length)
+            : deleteConfirmItems?.[0]?.name || tr(lang, 'Удалить файл?')
+        }
+        onClose={() => setDeleteConfirmItems(null)}
+        width={420}
+      >
+        <div className="devx-hint-caption" style={{ padding: 0 }}>
+          {tr(lang, 'Файл будет убран только из библиотеки. Чаты, сообщения и вложения в переписках останутся на месте.')}
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <PillButton variant="ghost" onClick={() => setDeleteConfirmItems(null)}>
+            {tr(lang, 'Отмена')}
+          </PillButton>
+          <PillButton
+            variant="danger"
+            onClick={() => {
+              const targets = deleteConfirmItems ?? [];
+              setDeleteConfirmItems(null);
+              if (targets.length === 1 && !selectMode) {
+                void removeFile(targets[0]);
+              } else if (targets.length > 0) {
+                void deleteSelected(targets);
+              }
+            }}
+          >
+            <IconTrash size={16} />
+            <span>{tr(lang, 'Удалить')}</span>
+          </PillButton>
         </div>
       </AndroidModal>
 

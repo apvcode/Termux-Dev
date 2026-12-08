@@ -28,6 +28,7 @@ export function ProjectModal({
   const [color, setColor] = useState(project?.look?.color ?? SPACE_COLORS[1]);
   const [icon, setIcon] = useState(project?.look?.icon ?? 'folder');
   const [busy, setBusy] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   const submit = async (e: React.FormEvent) => {
@@ -175,7 +176,7 @@ export function ProjectModal({
 
         <div className="devx-modal-foot" style={{ padding: '8px 0 0', borderTop: 'none' }}>
           {project && onDeleted ? (
-            <PillButton variant="danger" disabled={busy} onClick={() => void remove()}>
+            <PillButton variant="danger" disabled={busy} onClick={() => setConfirmDeleteOpen(true)}>
               <IconTrash size={14} />
               <span>{tr(lang, 'Удалить')}</span>
             </PillButton>
@@ -192,6 +193,39 @@ export function ProjectModal({
           </div>
         </div>
       </form>
+
+      <AndroidModal
+        open={confirmDeleteOpen && Boolean(project)}
+        onClose={() => {
+          if (!busy) setConfirmDeleteOpen(false);
+        }}
+        title={tr(lang, 'Удалить проект?')}
+        width={420}
+      >
+        {project && (
+          <div className="devx-sp-modal-col">
+            <div style={{ fontSize: 14, color: 'var(--devx-text-secondary)', lineHeight: 1.5 }}>
+              <b>{project.name}</b> — {tr(lang, 'будет перемещено в корзину (чаты останутся доступными).')}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <PillButton variant="ghost" disabled={busy} onClick={() => setConfirmDeleteOpen(false)}>
+                {tr(lang, 'Отмена')}
+              </PillButton>
+              <PillButton
+                variant="danger"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmDeleteOpen(false);
+                  void remove();
+                }}
+              >
+                <IconTrash size={14} />
+                <span>{tr(lang, 'Удалить')}</span>
+              </PillButton>
+            </div>
+          </div>
+        )}
+      </AndroidModal>
     </AndroidModal>
   );
 }

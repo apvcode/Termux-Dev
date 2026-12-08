@@ -6582,6 +6582,8 @@ body,
   min-height: 0;
   overflow-y: auto;
   padding: 4px 2px 28px;
+  contain: layout style;
+  will-change: scroll-position;
 }
 
 .devx-lib-empty-anim {
@@ -6602,18 +6604,16 @@ body,
   display: flex;
   flex-direction: column;
   cursor: pointer;
+  contain: layout style paint;
   animation: devx-lib-card-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
   transition:
-    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 0.18s ease,
-    background 0.18s ease,
-    box-shadow 0.2s ease;
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s ease;
 }
 
 .devx-lib-card:hover {
   transform: translateY(-2px);
   border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
 }
 
 .devx-lib-card:active {
@@ -6894,6 +6894,12 @@ body,
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.devx-lib-context-menu {
+  position: fixed;
+  right: auto;
+  z-index: 120;
 }
 
 .devx-pop-menu-item,

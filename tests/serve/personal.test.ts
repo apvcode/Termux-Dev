@@ -311,6 +311,16 @@ describe('CoreServer Stage 5c Persona, Memory, Skills & Library', () => {
     expect(delEverywhere.deleted).toBe(true);
     const finalLib = await client.call<{ files: any[] }>('library.list', {});
     expect(finalLib.files).toHaveLength(0);
+
+    // 6. Deleting from library must never delete chats, messages, message attachments, or notebook sources
+    const chatAfter = await client.call<{ chat: any; messages: any[]; attachments: any[] }>('chat.get', {
+      chatId: chat.id,
+    });
+    expect(chatAfter.chat.id).toBe(chat.id);
+    expect(chatAfter.messages.length).toBeGreaterThanOrEqual(4);
+    expect(chatAfter.attachments.length).toBe(2);
+    const nbAfter = await client.call<{ sources: any[] }>('notebook.get', { notebookId: notebook.id });
+    expect(nbAfter.sources).toHaveLength(1);
   });
 
   it('matches Android library parity: excludes quotes & locked chats, classifies URL sources as site, and avoids Invalid Date', async () => {

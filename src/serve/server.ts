@@ -154,6 +154,7 @@ export class CoreServer {
   private peerSyncLastEmitAt = 0;
   private peerSyncIdleTimer: NodeJS.Timeout | null = null;
   private peerAutoPullTimer: NodeJS.Timeout | null = null;
+  private peerTransferGen = 0;
   private peerProgress: any = null;
   private sockets = new Set<WebSocket>();
   private externalWatchers: fsSync.FSWatcher[] = [];
@@ -1680,22 +1681,14 @@ export class CoreServer {
       this.externalWatchers = [];
       this.vaultWatcher = null;
       this.chatEngine.stopAll();
-        const chatStats = this.chatStore.clearAll();
-        const notebookStats = this.notebookStore.clearAll();
-        const personalStats = this.personalStore.clearAll();
-        this.clearPeerSyncSession();
-        this.syncEngine.resetLocalSyncState();
+        const chatStats = this.chatStore.clearChatsOnly();
         this.host.broadcastLocal({ e: 'chat.list.updated' });
-        this.host.broadcastLocal({ e: 'project.list.updated' });
-        this.host.broadcastLocal({ e: 'notebook.list.updated' });
         return {
           handled: true,
           result: {
             ok: true,
             cleared: {
               ...chatStats,
-              ...notebookStats,
-              ...personalStats,
             },
           },
         };
@@ -2196,6 +2189,11 @@ export class CoreServer {
     if (this.peerAutoPullTimer) clearTimeout(this.peerAutoPullTimer);
     this.peerAutoPullTimer = setTimeout(() => {
       this.peerAutoPullTimer = null;
+      if (this.peerUploads.size > 0) {
+        this.schedulePeerVaultPull(ctx);
+        return;
+      }
+      const genAtStart = this.peerTransferGen;
       const vaultDir = path.join(this.devxDir, 'sync-vault');
       void (async () => {
         try {
@@ -2211,16 +2209,20 @@ export class CoreServer {
             this.host.broadcastLocal({ e: 'project.list.updated' });
             this.host.broadcastLocal({ e: 'notebook.list.updated' });
           }
-          this.host.broadcastLocal({
-            e: 'sync.updated',
-            stats,
-            status: { ...st, activePeerName: null, syncing: false, progress: null },
-            deviceName: ctx.name,
-          });
+          if (this.peerTransferGen === genAtStart && this.peerUploads.size === 0) {
+            this.host.broadcastLocal({
+              e: 'sync.updated',
+              stats,
+              status: { ...st, activePeerName: null, syncing: false, progress: null },
+              deviceName: ctx.name,
+            });
+          }
         } catch {}
-        this.clearPeerSyncSession(true);
+        if (this.peerTransferGen === genAtStart && this.peerUploads.size === 0) {
+          this.clearPeerSyncSession(true);
+        }
       })();
-    }, 1600);
+    }, 8000);
     this.peerAutoPullTimer.unref?.();
   }
 
@@ -2230,6 +2232,7 @@ export class CoreServer {
     bytes: number,
     filesCount: number,
   ): void {
+    this.peerTransferGen += 1;
     const peerLabel = ctx.name || 'Телефон';
     if (this.activeSyncPeerName !== peerLabel) {
       this.activeSyncPeerName = peerLabel;
@@ -2408,7 +2411,10 @@ export class CoreServer {
           }
           this.peerUploads.delete(key);
           await backend.put(entry.path, Buffer.concat(ordered));
-          this.schedulePeerVaultPull(ctx);
+          this.recordPeerTransfer(ctx, 'pulling', 0, 1);
+          if (!entry.path.startsWith('blobs/')) {
+            this.schedulePeerVaultPull(ctx);
+          }
         }
         return { handled: true, result: { ok: true } };
       }

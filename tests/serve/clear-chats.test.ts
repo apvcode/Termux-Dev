@@ -155,4 +155,49 @@ describe('clearAll() for chat data preserves agent sessions', () => {
     const provAfter = await client.call<{ providers: any[] }>('providers.list');
     expect(provAfter.providers).toEqual([]);
   });
+
+  it('data.clearChats clears only chat files while preserving projects, notebooks, blobs, memory, skills, and persona', async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-clear-chats-only-'));
+    tmpDirs.push(work);
+    const devxDir = path.join(work, '.devx');
+    const configFile = path.join(work, 'devxrc.json');
+    fs.mkdirSync(devxDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(configFile, JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+
+    const server = new CoreServer({
+      devxDir,
+      configPath: configFile,
+      store: new RemoteStore(path.join(devxDir, 'remote')),
+      port: 0,
+      withControl: false,
+      withRemote: false,
+    });
+    const info = await server.start();
+    closers.push(() => server.stop());
+
+    const client = await CoreClient.connect({ devxDir, info, clientType: 'desktop', name: 'TestUI' });
+    closers.push(() => client.close());
+
+    const proj = await client.call<{ project: any }>('project.create', { name: 'Keep Project' });
+    const nb = await client.call<{ notebook: any }>('notebook.create', { name: 'Keep Notebook', kind: 'study' });
+    await client.call('notebook.source.add', {
+      notebookId: nb.notebook.id,
+      kind: 'text',
+      title: 'Keep Source',
+      text: 'Important source body',
+    });
+    await client.call('chat.create', { title: 'Delete Chat 1', projectId: proj.project.id });
+    await client.call('memory.create', { text: 'Keep Fact', scope: 'person' });
+    const libUp = await client.call<{ file: any }>('library.upload', { name: 'keep.txt', text: 'Keep Lib' });
+
+    const res = await client.call<{ ok: boolean }>('data.clearChats', { confirm: true });
+    expect(res.ok).toBe(true);
+
+    expect(server.chatStore.listChats({ archived: true })).toEqual([]);
+    expect(server.chatStore.listProjects(true)).toHaveLength(1);
+    expect(server.notebookStore.listNotebooks(true)).toHaveLength(1);
+    expect(server.notebookStore.listSources(nb.notebook.id)).toHaveLength(1);
+    expect(server.personalStore.listMemory()).toHaveLength(1);
+    expect(server.personalStore.listLibrary().some((f) => f.id === libUp.file.id)).toBe(true);
+  });
 });

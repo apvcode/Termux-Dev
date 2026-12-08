@@ -20,7 +20,7 @@ import {
   NotebookRecord,
   useNotebookStore,
 } from '../../stores/notebookStore';
-import { PillButton, SettingsToast } from '../settings/SettingsPrimitives';
+import { AndroidModal, PillButton, SettingsToast } from '../settings/SettingsPrimitives';
 import { normalizeSpaceFromNotebook, resolveTintColor } from '../spaces/spaceHelpers';
 import { UnifiedSpacePage } from '../spaces/UnifiedSpacePage';
 import { NotebookModal } from './NotebookModal';
@@ -132,6 +132,7 @@ export function NotebooksView({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingNotebook, setEditingNotebook] = useState<NotebookRecord | null>(null);
   const [cardMenuId, setCardMenuId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<NotebookRecord | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind?: 'info' | 'error' } | null>(null);
   const importPkgInputRef = useRef<HTMLInputElement>(null);
 
@@ -489,7 +490,10 @@ export function NotebooksView({
                         <button
                           type="button"
                           className="devx-nb-menu-item danger"
-                          onClick={() => void deleteNotebookById(nb.id)}
+                          onClick={() => {
+                            setCardMenuId(null);
+                            setDeleteTarget(nb);
+                          }}
                         >
                           <IconTrash size={14} />
                           <span>{tr(lang, 'Удалить')}</span>
@@ -542,6 +546,37 @@ export function NotebooksView({
           onDeleted={() => onRefreshList()}
         />
       )}
+
+      <AndroidModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={tr(lang, 'Удалить блокнот?')}
+        width={420}
+      >
+        {deleteTarget && (
+          <div className="devx-sp-modal-col">
+            <div style={{ fontSize: 14, color: 'var(--devx-text-secondary)', lineHeight: 1.5 }}>
+              <b>{deleteTarget.name}</b> — {tr(lang, 'будет перемещено в корзину (чаты останутся доступными).')}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <PillButton variant="ghost" onClick={() => setDeleteTarget(null)}>
+                {tr(lang, 'Отмена')}
+              </PillButton>
+              <PillButton
+                variant="danger"
+                onClick={() => {
+                  const id = deleteTarget.id;
+                  setDeleteTarget(null);
+                  void deleteNotebookById(id);
+                }}
+              >
+                <IconTrash size={14} />
+                <span>{tr(lang, 'Удалить')}</span>
+              </PillButton>
+            </div>
+          </div>
+        )}
+      </AndroidModal>
     </section>
   );
 }

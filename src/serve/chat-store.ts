@@ -806,8 +806,18 @@ export class ChatStore {
     this.ensureSafeId(project.id, 'projectId');
     const list = this.readProjectsRaw();
     const idx = list.findIndex((p) => p.id === project.id);
-    if (idx >= 0) list[idx] = { ...project, deletedAt: null };
-    else list.push({ ...project, deletedAt: null });
+    const prev = idx >= 0 ? list[idx] : undefined;
+    const merged: ProjectRecord = {
+      ...(prev ?? ({} as ProjectRecord)),
+      ...project,
+      schemaVersion: 1,
+      type: 'Project',
+      id: project.id,
+      name: project.name || prev?.name || `Project-${project.id}`,
+      deletedAt: null,
+    };
+    if (idx >= 0) list[idx] = merged;
+    else list.push(merged);
     this.writeProjectsRaw(list);
   }
 
@@ -949,6 +959,18 @@ export class ChatStore {
       affectedChatIds.push(payload.chat.id);
     }
     return affectedChatIds;
+  }
+
+  /** Deletes only chat files while preserving projects, blobs, notebooks, and personal data. */
+  clearChatsOnly(): { chats: number } {
+    let chats = 0;
+    try {
+      for (const file of fs.readdirSync(this.chatsDir)) {
+        if (file.endsWith('.json')) chats++;
+        fs.rmSync(path.join(this.chatsDir, file), { recursive: true, force: true });
+      }
+    } catch {}
+    return { chats };
   }
 
   /** Deletes all chats, projects, and chat blobs while leaving agent sessions untouched. */

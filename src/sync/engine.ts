@@ -1440,66 +1440,89 @@ export class SyncEngine {
       }
     }
 
-    // Check deletions -> tombstones (safeguard against mass wipe when local store is emptied)
-    let prevLivePrimary = 0;
+    // Check deletions -> tombstones (per-type safeguard against mass wipe when local store is emptied/partial)
+    const primaryTypes: RecordType[] = ['Chat', 'Project', 'Notebook'];
+    const prevCounts: Record<string, number> = { Chat: 0, Project: 0, Notebook: 0 };
+    const curCounts: Record<string, number> = { Chat: 0, Project: 0, Notebook: 0 };
+
     for (const prev of Object.values(state.envelopes)) {
-      if (!prev.deleted && (prev.type === 'Chat' || prev.type === 'Notebook' || prev.type === 'Project')) {
-        prevLivePrimary += 1;
+      if (!prev.deleted && primaryTypes.includes(prev.type) && isRecordAllowed(prev.type, prev.id, cats)) {
+        prevCounts[prev.type] += 1;
       }
     }
-    let curLivePrimary = 0;
     for (const item of current.values()) {
-      if (item.type === 'Chat' || item.type === 'Notebook' || item.type === 'Project') {
-        curLivePrimary += 1;
+      if (primaryTypes.includes(item.type) && isRecordAllowed(item.type, item.id, cats)) {
+        curCounts[item.type] += 1;
       }
     }
 
-    if (prevLivePrimary >= 5 && curLivePrimary === 0) {
-      this.log(`mass deletion safeguard triggered (${prevLivePrimary} -> 0): skipping tombstone emission`);
-    } else {
-      for (const [key, prev] of Object.entries(state.envelopes)) {
-        if (prev.deleted || current.has(key)) continue;
-        if (!isRecordAllowed(prev.type, prev.id, cats)) continue;
-        const hlc = clock.tick();
-        state.envelopes[key] = {
-          id: prev.id,
-          type: prev.type,
-          hlc,
-          deviceId,
-          deleted: true,
-          deletedAt: Date.now(),
-          schemaVersion: 1,
-          payload: null,
-        };
-        dirtyKeys.add(key);
+    const safeguardedTypes = new Set<RecordType>();
+    for (const type of primaryTypes) {
+      const prev = prevCounts[type] || 0;
+      const cur = curCounts[type] || 0;
+      if (prev >= 5 && (cur === 0 || prev - cur >= Math.max(5, Math.ceil(prev * 0.5)))) {
+        safeguardedTypes.add(type);
+        this.log(`mass deletion safeguard triggered for ${type} (${prev} -> ${cur}): skipping tombstone emission`);
       }
+    }
 
-      // Backfill tombstones for items already in local Trash that never had a tombstone recorded
-      for (const trashItem of this.personalStore.listTrash()) {
-        const type: RecordType | null =
-          trashItem.kind === 'chat'
-            ? 'Chat'
-            : trashItem.kind === 'project'
-              ? 'Project'
-              : trashItem.kind === 'notebook'
-                ? 'Notebook'
-                : null;
-        if (!type) continue;
-        const key = `${type}:${trashItem.id}`;
-        if (current.has(key) || state.envelopes[key] || !isRecordAllowed(type, trashItem.id, cats)) continue;
-        const deletedAt = Number(trashItem.deletedAt) || Date.now();
-        state.envelopes[key] = {
-          id: trashItem.id,
-          type,
-          hlc: formatHlc(deletedAt, 0, deviceId),
-          deviceId,
-          deleted: true,
-          deletedAt,
-          schemaVersion: 1,
-          payload: null,
-        };
-        dirtyKeys.add(key);
+    for (const [key, prev] of Object.entries(state.envelopes)) {
+      if (prev.deleted || current.has(key)) continue;
+      if (!isRecordAllowed(prev.type, prev.id, cats)) continue;
+      if (safeguardedTypes.has(prev.type)) continue;
+      if (prev.type === 'Message' && safeguardedTypes.has('Chat')) continue;
+      if (
+        (prev.type === 'Flashcard' || prev.type === 'ConceptMap') &&
+        safeguardedTypes.has('Notebook')
+      ) {
+        continue;
       }
+      if (prev.type === 'Source') {
+        const spaceId = String(prev.payload?.spaceId ?? prev.payload?.notebookId ?? '');
+        const belongsToProtectedSpace =
+          (safeguardedTypes.has('Notebook') && (!spaceId || !state.envelopes[`Project:${spaceId}`])) ||
+          (safeguardedTypes.has('Project') && Boolean(spaceId && state.envelopes[`Project:${spaceId}`]));
+        if (belongsToProtectedSpace) continue;
+      }
+      const hlc = clock.tick();
+      state.envelopes[key] = {
+        id: prev.id,
+        type: prev.type,
+        hlc,
+        deviceId,
+        deleted: true,
+        deletedAt: Date.now(),
+        schemaVersion: 1,
+        payload: null,
+      };
+      dirtyKeys.add(key);
+    }
+
+    // Backfill tombstones for items already in local Trash that never had a tombstone recorded
+    for (const trashItem of this.personalStore.listTrash()) {
+      const type: RecordType | null =
+        trashItem.kind === 'chat'
+          ? 'Chat'
+          : trashItem.kind === 'project'
+            ? 'Project'
+            : trashItem.kind === 'notebook'
+              ? 'Notebook'
+              : null;
+      if (!type || safeguardedTypes.has(type)) continue;
+      const key = `${type}:${trashItem.id}`;
+      if (current.has(key) || state.envelopes[key] || !isRecordAllowed(type, trashItem.id, cats)) continue;
+      const deletedAt = Number(trashItem.deletedAt) || Date.now();
+      state.envelopes[key] = {
+        id: trashItem.id,
+        type,
+        hlc: formatHlc(deletedAt, 0, deviceId),
+        deviceId,
+        deleted: true,
+        deletedAt,
+        schemaVersion: 1,
+        payload: null,
+      };
+      dirtyKeys.add(key);
     }
 
     return dirtyKeys;

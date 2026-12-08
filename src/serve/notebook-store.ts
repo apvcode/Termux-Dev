@@ -11,6 +11,7 @@ export interface StudyLesson {
   title: string;
   status: 'todo' | 'doing' | 'done';
   note?: string;
+  doneDay?: number;
 }
 
 export interface StudyExamRecord {
@@ -1047,8 +1048,18 @@ export class NotebookStore {
     this.ensureSafeId(nb.id, 'notebookId');
     const list = this.readNotebooksRaw();
     const idx = list.findIndex((n) => n.id === nb.id);
-    if (idx >= 0) list[idx] = { ...nb, deletedAt: null };
-    else list.push({ ...nb, deletedAt: null });
+    const prev = idx >= 0 ? list[idx] : undefined;
+    const merged: NotebookRecord = {
+      ...(prev ?? ({} as NotebookRecord)),
+      ...nb,
+      schemaVersion: 1,
+      type: 'Notebook',
+      id: nb.id,
+      name: nb.name || prev?.name || `Notebook-${nb.id}`,
+      deletedAt: null,
+    };
+    if (idx >= 0) list[idx] = merged;
+    else list.push(merged);
     this.writeNotebooksRaw(list);
   }
 
