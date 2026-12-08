@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  IconArrowDown,
   IconArrowUp,
+  IconBook2,
   IconChevronLeft,
   IconChevronRight,
   IconCpu,
+  IconDownload,
   IconEdit,
-  IconFile,
   IconPaperclip,
   IconPlayerStop,
   IconPlus,
@@ -16,12 +18,17 @@ import { DesktopCoreClient } from '../../api/coreClient';
 import {
   CommandPlusPopover,
   CommandPopoverSection,
+  extractAtMentionQuery,
   ModelPickerDropdown,
+  SpaceMentionCandidate,
+  SpaceMentionPopover,
 } from '../../components/ComposerControls';
+import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import { StreamingMarkdownView } from '../../components/MarkdownView';
 import { useAgentStore } from '../../stores/agentStore';
 import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
+import { useNotebookStore } from '../../stores/notebookStore';
 import { DraftAttachment, filesToDraftAttachments } from './attachments';
 import {
   AnimatedCopyButton,
@@ -35,7 +42,7 @@ import {
   SelectTextModal,
   SitesSummaryRow,
   SourcesListModal,
-  ThinkingTimelineModal,
+  ThinkingSidePanel,
 } from './ChatMessageParts';
 import { consumeComposerGlide, consumeFreshSendPin, markSendFlight } from './composerFlight';
 import { tr, useAppLang } from '../../i18n';
@@ -47,6 +54,347 @@ interface ChatWorkspaceProps {
   onRefreshLists: () => void;
   onDeleted: (chatId: string) => void;
 }
+
+function isImageAttachment(att: AttachmentRecord): boolean {
+  return (
+    att.kind === 'image' ||
+    Boolean(att.mime && att.mime.toLowerCase().startsWith('image/')) ||
+    /\.(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(att.name || '')
+  );
+}
+
+const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
+  atts,
+  blobUrls,
+  lang,
+  onOpenLightbox,
+  onDownload,
+}: {
+  atts: AttachmentRecord[];
+  blobUrls: Record<string, string>;
+  lang: ReturnType<typeof useAppLang>;
+  onOpenLightbox: (src: string, name: string) => void;
+  onDownload: (att: AttachmentRecord) => void;
+}) {
+  if (atts.length === 0) return null;
+  const mediaAtts = atts.filter(isImageAttachment);
+  const fileAtts = atts.filter((a) => !isImageAttachment(a));
+  const shownMedia = mediaAtts.slice(0, 6);
+  const restMedia = mediaAtts.length - shownMedia.length;
+
+  return (
+    <div className="devx-msg-attachments-col">
+      {shownMedia.length > 0 && (
+        <div
+          className={
+            shownMedia.length === 1
+              ? 'devx-msg-media-group single'
+              : 'devx-msg-media-group grid'
+          }
+        >
+          {shownMedia.map((att, idx) => {
+            const url = blobUrls[att.blobHash];
+            const extraCount = idx === shownMedia.length - 1 && restMedia > 0 ? restMedia : 0;
+            if (!url) {
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  className="devx-att-file-pill"
+                  onClick={() => void onDownload(att)}
+                  title={tr(lang, 'Скачать')}
+                >
+                  <FileTypeIcon name={att.name} size={24} strokeWidth={1.75} className="devx-att-file-icon" />
+                  <span className="devx-att-file-name">{att.name}</span>
+                </button>
+              );
+            }
+            return (
+              <button
+                key={att.id}
+                type="button"
+                className={
+                  shownMedia.length === 1 ? 'devx-msg-media-single' : 'devx-msg-media-tile'
+                }
+                onClick={() => onOpenLightbox(url, att.name)}
+                title={att.name}
+              >
+                <img src={url} alt={att.name} loading="lazy" decoding="async" />
+                {extraCount > 0 && (
+                  <span className="devx-msg-media-more">+{extraCount}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {fileAtts.length > 0 && (
+        <div className="devx-att-file-list">
+          {fileAtts.map((att) => (
+            <button
+              key={att.id}
+              type="button"
+              className="devx-att-file-pill"
+              onClick={() => void onDownload(att)}
+              title={tr(lang, 'Скачать')}
+            >
+              <FileTypeIcon name={att.name} size={24} strokeWidth={1.75} className="devx-att-file-icon" />
+              <span className="devx-att-file-name">{att.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+const BranchPager = memo(function BranchPager({
+  msgId,
+  parentId,
+  siblings,
+  onSelectBranch,
+}: {
+  msgId: string;
+  parentId: string | null;
+  siblings: string[];
+  onSelectBranch: (parentId: string | null, childId: string) => void;
+}) {
+  const lang = useAppLang();
+  if (siblings.length <= 1) return null;
+  const idx = siblings.indexOf(msgId);
+  if (idx < 0) return null;
+  return (
+    <div className="devx-branch-pager">
+      <button
+        type="button"
+        className="devx-branch-btn"
+        disabled={idx <= 0}
+        onClick={() => onSelectBranch(parentId, siblings[idx - 1])}
+        title={tr(lang, 'Предыдущая ветка')}
+      >
+        <IconChevronLeft size={14} />
+      </button>
+      <span className="devx-branch-label">
+        {idx + 1} / {siblings.length}
+      </span>
+      <button
+        type="button"
+        className="devx-branch-btn"
+        disabled={idx >= siblings.length - 1}
+        onClick={() => onSelectBranch(parentId, siblings[idx + 1])}
+        title={tr(lang, 'Следующая ветка')}
+      >
+        <IconChevronRight size={14} />
+      </button>
+    </div>
+  );
+});
+
+interface ChatMessageRowProps {
+  msg: MessageRecord;
+  attachments: AttachmentRecord[];
+  blobUrls: Record<string, string>;
+  siblings: string[];
+  isLatestUser: boolean;
+  isLiveMsg: boolean;
+  isInflight: boolean;
+  isAnyStreaming: boolean;
+  displayContent: string;
+  displayReasoning: string;
+  displaySteps: MessageRecord['steps'];
+  displaySources: ChatSource[];
+  editingThis: boolean;
+  editDraft: string;
+  rowRef?: React.Ref<HTMLDivElement>;
+  onSelectBranch: (parentId: string | null, childId: string) => void;
+  onCopy: (id: string, text: string) => void;
+  onStartEdit: (msg: MessageRecord) => void;
+  onEditDraftChange: (value: string) => void;
+  onCancelEdit: () => void;
+  onSubmitEdit: (msg: MessageRecord) => void;
+  onRegenerate: (msg: MessageRecord, kind: RegenerateKind) => void;
+  onOpenThinking: (msgId: string) => void;
+  onOpenSources: (sources: ChatSource[]) => void;
+  onSelectText: (text: string) => void;
+  onFormSubmit: (formattedAnswer: string) => void;
+  onOpenLightbox: (src: string, name: string) => void;
+  onDownloadAttachment: (att: AttachmentRecord) => void;
+}
+
+const EMPTY_SOURCES: ChatSource[] = [];
+const EMPTY_STEPS: NonNullable<MessageRecord['steps']> = [];
+const EMPTY_ATTS: AttachmentRecord[] = [];
+const EMPTY_SIBLINGS: string[] = [];
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  msg,
+  attachments,
+  blobUrls,
+  siblings,
+  isLatestUser,
+  isInflight,
+  isAnyStreaming,
+  displayContent,
+  displayReasoning,
+  displaySteps,
+  displaySources,
+  editingThis,
+  editDraft,
+  rowRef,
+  onSelectBranch,
+  onCopy,
+  onStartEdit,
+  onEditDraftChange,
+  onCancelEdit,
+  onSubmitEdit,
+  onRegenerate,
+  onOpenThinking,
+  onOpenSources,
+  onSelectText,
+  onFormSubmit,
+  onOpenLightbox,
+  onDownloadAttachment,
+}: ChatMessageRowProps) {
+  const lang = useAppLang();
+
+  if (msg.role === 'user') {
+    const showBubble = editingThis || Boolean(msg.content.trim());
+    return (
+      <div ref={rowRef} className="devx-msg-user-wrap">
+        {!editingThis && attachments.length > 0 && (
+          <MessageAttachmentsBlock
+            atts={attachments}
+            blobUrls={blobUrls}
+            lang={lang}
+            onOpenLightbox={onOpenLightbox}
+            onDownload={onDownloadAttachment}
+          />
+        )}
+
+        {showBubble && (
+          <FlyingUserBubble isLatest={isLatestUser}>
+            {editingThis ? (
+              <div className="devx-user-edit-box">
+                <textarea
+                  className="devx-input"
+                  rows={3}
+                  value={editDraft}
+                  onChange={(e) => onEditDraftChange(e.target.value)}
+                  autoFocus
+                />
+                <div className="devx-user-edit-actions">
+                  <button type="button" className="devx-ghost-pill" onClick={onCancelEdit}>
+                    {tr(lang, 'Отмена')}
+                  </button>
+                  <button
+                    type="button"
+                    className="devx-btn-primary"
+                    disabled={!editDraft.trim() || isAnyStreaming}
+                    onClick={() => onSubmitEdit(msg)}
+                  >
+                    {tr(lang, 'Сохранить и отправить')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <FoldedUserText text={msg.content} />
+            )}
+          </FlyingUserBubble>
+        )}
+
+        {!editingThis && (
+          <div className="devx-msg-actions user">
+            <BranchPager
+              msgId={msg.id}
+              parentId={msg.parentId}
+              siblings={siblings}
+              onSelectBranch={onSelectBranch}
+            />
+            {msg.content && (
+              <AnimatedCopyButton onCopy={() => onCopy(msg.id, msg.content)} title={tr(lang, 'Копировать')} />
+            )}
+            <button
+              type="button"
+              className="devx-msg-act-btn"
+              disabled={isAnyStreaming}
+              onClick={() => onStartEdit(msg)}
+              title={tr(lang, 'Редактировать (создаст новую ветку)')}
+            >
+              <IconEdit size={14} />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const steps = displaySteps ?? EMPTY_STEPS;
+  const hasThinking = Boolean(displayReasoning.trim() || steps.length > 0);
+
+  return (
+    <div className="devx-msg-assistant-wrap">
+      <LiveAssistantStatus
+        streaming={isInflight}
+        hasContent={Boolean(displayContent)}
+        reasoning={displayReasoning}
+        steps={steps}
+        sources={displaySources}
+        onOpenThinking={() => onOpenThinking(msg.id)}
+        onOpenSources={() => onOpenSources(displaySources)}
+      />
+
+      {displayContent ? (
+        <StreamingMarkdownView
+          text={displayContent}
+          streaming={isInflight}
+          serif
+          onFormSubmit={onFormSubmit}
+        />
+      ) : null}
+
+      {msg.status === 'error' && msg.errorDetail && (
+        <div className="devx-inline-error">{msg.errorDetail}</div>
+      )}
+
+      {displaySources.length > 0 && !isInflight && (
+        <div className="devx-sources-footer-row">
+          <SitesSummaryRow
+            sources={displaySources}
+            onOpenSources={() => onOpenSources(displaySources)}
+            compact
+          />
+        </div>
+      )}
+
+      {!isInflight && (
+        <div className="devx-msg-actions">
+          <BranchPager
+            msgId={msg.id}
+            parentId={msg.parentId}
+            siblings={siblings}
+            onSelectBranch={onSelectBranch}
+          />
+          <AnimatedCopyButton
+            onCopy={() => onCopy(msg.id, displayContent)}
+            title={tr(lang, 'Копировать ответ')}
+          />
+          <RegeneratePopupMenu
+            disabled={isAnyStreaming}
+            onPick={(kind) => onRegenerate(msg, kind)}
+          />
+          <AssistantOverflowMenu
+            hasThinking={hasThinking}
+            hasSources={displaySources.length > 0}
+            onOpenThinking={() => onOpenThinking(msg.id)}
+            onOpenSources={() => onOpenSources(displaySources)}
+            onSelectText={() => onSelectText(displayContent)}
+            onCopy={() => onCopy(msg.id, displayContent)}
+          />
+        </div>
+      )}
+    </div>
+  );
+});
 
 interface ChatComposerDockProps {
   client: DesktopCoreClient;
@@ -60,6 +408,9 @@ interface ChatComposerDockProps {
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
   feedRef?: React.RefObject<HTMLDivElement | null>;
   contentKey?: string | number;
+  currentSpaceId?: string | null;
+  showScrollBottom?: boolean;
+  onScrollToBottom?: () => void;
 }
 
 const ChatComposerDock = memo(function ChatComposerDock({
@@ -74,13 +425,20 @@ const ChatComposerDock = memo(function ChatComposerDock({
   registerAddFiles,
   feedRef,
   contentKey,
+  currentSpaceId,
+  showScrollBottom = false,
+  onScrollToBottom,
 }: ChatComposerDockProps) {
   const lang = useAppLang();
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
   const setModels = useAgentStore((s) => s.setModels);
+  const projects = useChatStore((s) => s.projects);
+  const notebooks = useNotebookStore((s) => s.notebooks);
 
   const [prompt, setPrompt] = useState('');
+  const [caretPos, setCaretPos] = useState(0);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [draftFiles, setDraftFiles] = useState<DraftAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -89,6 +447,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pillRef = useRef<HTMLDivElement | null>(null);
+  const scrollBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -129,6 +488,54 @@ const ChatComposerDock = memo(function ChatComposerDock({
     void onSend(text, atts);
   };
 
+  const activeMention = useMemo(() => extractAtMentionQuery(prompt, caretPos), [prompt, caretPos]);
+
+  const mentionCandidates = useMemo<SpaceMentionCandidate[]>(() => {
+    if (!activeMention) return [];
+    const q = activeMention.query.trim().toLowerCase();
+    const list: SpaceMentionCandidate[] = [
+      ...notebooks
+        .filter((nb) => !nb.archived && nb.id !== currentSpaceId)
+        .map((nb) => ({
+          id: nb.id,
+          name: nb.name,
+          kind: nb.kind,
+          color: nb.look?.color,
+        })),
+      ...projects
+        .filter((p) => !p.archived && p.id !== currentSpaceId)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          kind: 'project' as const,
+          color: p.look?.color,
+        })),
+    ];
+    return list
+      .filter((it) => !q || it.name.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [activeMention, currentSpaceId, notebooks, projects]);
+
+  const pickMention = useCallback(
+    (item: SpaceMentionCandidate) => {
+      if (!activeMention) return;
+      const inserted = `@${item.name} `;
+      const nextText = prompt.slice(0, activeMention.start) + inserted + prompt.slice(activeMention.end);
+      const nextCaret = activeMention.start + inserted.length;
+      setPrompt(nextText);
+      setCaretPos(nextCaret);
+      setMentionIdx(0);
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [activeMention, prompt],
+  );
+
   const plusSections: CommandPopoverSection[] = useMemo(
     () => [
       {
@@ -141,6 +548,32 @@ const ChatComposerDock = memo(function ChatComposerDock({
             icon: <IconPaperclip size={15} />,
             onSelect: () => fileInputRef.current?.click(),
           },
+          ...(notebooks.length + projects.length > 0
+            ? [
+                {
+                  id: 'mention',
+                  label: tr(lang, 'Упомянуть (@)'),
+                  desc: tr(lang, 'Подключить блокнот или проект через @'),
+                  icon: <IconBook2 size={15} />,
+                  onSelect: () => {
+                    const el = textareaRef.current;
+                    const pos = el?.selectionStart ?? prompt.length;
+                    const prefix = pos > 0 && !/\s$/.test(prompt.slice(0, pos)) ? ' @' : '@';
+                    const nextText = prompt.slice(0, pos) + prefix + prompt.slice(pos);
+                    const nextPos = pos + prefix.length;
+                    setPrompt(nextText);
+                    setCaretPos(nextPos);
+                    setMentionIdx(0);
+                    window.requestAnimationFrame(() => {
+                      if (el) {
+                        el.focus();
+                        el.setSelectionRange(nextPos, nextPos);
+                      }
+                    });
+                  },
+                },
+              ]
+            : []),
         ],
       },
       {
@@ -168,6 +601,30 @@ const ChatComposerDock = memo(function ChatComposerDock({
           sections={plusSections}
         />
 
+        {!plusOpen && mentionCandidates.length > 0 && (
+          <SpaceMentionPopover
+            open
+            items={mentionCandidates}
+            selectedIdx={mentionIdx >= mentionCandidates.length ? 0 : mentionIdx}
+            onPick={pickMention}
+          />
+        )}
+
+        <button
+          type="button"
+          ref={scrollBtnRef}
+          className={`devx-scroll-bottom-btn${showScrollBottom ? ' visible' : ''}`}
+          onClick={onScrollToBottom}
+          tabIndex={showScrollBottom ? 0 : -1}
+          aria-hidden={!showScrollBottom}
+          title={tr(lang, 'Вниз')}
+        >
+          {feedRef && (
+            <FrostedGlassCanvas feedRef={feedRef} pillRef={scrollBtnRef} contentKey={contentKey} />
+          )}
+          <IconArrowDown size={18} stroke={2.1} className="devx-scroll-bottom-icon" />
+        </button>
+
         <div
           ref={pillRef}
           className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}
@@ -182,7 +639,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
                   {f.isImage && f.previewUrl ? (
                     <img src={f.previewUrl} alt={f.name} className="devx-draft-att-img" />
                   ) : (
-                    <IconFile size={14} />
+                    <FileTypeIcon name={f.name} size={20} strokeWidth={1.75} />
                   )}
                   <span className="devx-draft-att-name">{f.name}</span>
                   <button
@@ -205,7 +662,13 @@ const ChatComposerDock = memo(function ChatComposerDock({
               className="devx-home-textarea"
               rows={1}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => {
+                setPrompt(e.target.value);
+                setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                setMentionIdx(0);
+              }}
+              onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? prompt.length)}
+              onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? prompt.length)}
               onPaste={(e) => {
                 const items = e.clipboardData?.files;
                 if (items && items.length > 0) {
@@ -214,6 +677,23 @@ const ChatComposerDock = memo(function ChatComposerDock({
               }}
               onKeyDown={(e) => {
                 if (plusOpen) return;
+                if (mentionCandidates.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    pickMention(mentionCandidates[mentionIdx] || mentionCandidates[0]);
+                    return;
+                  }
+                }
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   handleSend();
@@ -307,6 +787,9 @@ export function ChatWorkspace({
   const errorBanner = useChatStore((s) => s.errorBanner);
   const setErrorBanner = useChatStore((s) => s.setErrorBanner);
   const beginStreaming = useChatStore((s) => s.beginStreaming);
+  const enqueueOptimisticTurn = useChatStore((s) => s.enqueueOptimisticTurn);
+  const reconcileSentTurn = useChatStore((s) => s.reconcileSentTurn);
+  const rollbackOptimisticTurn = useChatStore((s) => s.rollbackOptimisticTurn);
   const loadChatPayload = useChatStore((s) => s.loadChatPayload);
   const clearPendingQuestion = useChatStore((s) => s.clearPendingQuestion);
 
@@ -319,12 +802,15 @@ export function ChatWorkspace({
   const [thinkingModalMsgId, setThinkingModalMsgId] = useState<string | null>(null);
   const [selectModalText, setSelectModalText] = useState<string | null>(null);
   const [sourcesModalList, setSourcesModalList] = useState<ChatSource[] | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const lastUserRef = useRef<HTMLDivElement | null>(null);
   const spacerRef = useRef<HTMLDivElement | null>(null);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
   const stickBottomRef = useRef(true);
+  const showScrollBottomRef = useRef(false);
   const pinTurnRef = useRef(false);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
@@ -353,6 +839,8 @@ export function ChatWorkspace({
     setQuestionChoices({});
     setQuestionCustom({});
     stickBottomRef.current = true;
+    showScrollBottomRef.current = false;
+    setShowScrollBottom(false);
     pinTurnRef.current = consumeFreshSendPin();
     lastScrollTopRef.current = 0;
     if (spacerRef.current) spacerRef.current.style.height = '0px';
@@ -369,7 +857,7 @@ export function ChatWorkspace({
     for (const msg of activePath) {
       for (const attId of msg.attachmentIds || []) {
         const att = attachmentsById[attId];
-        if (att && att.kind === 'image' && !blobUrls[att.blobHash] && !requestedHashesRef.current.has(att.blobHash)) {
+        if (att && isImageAttachment(att) && !blobUrls[att.blobHash] && !requestedHashesRef.current.has(att.blobHash)) {
           needed.push(att);
         }
       }
@@ -389,6 +877,15 @@ export function ChatWorkspace({
         });
     }
   }, [activePath, attachmentsById, blobUrls, client]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxImage]);
 
   useLayoutEffect(() => {
     const feed = feedRef.current;
@@ -467,9 +964,13 @@ export function ChatWorkspace({
       setErrorBanner(null);
       pinTurnRef.current = true;
       stickBottomRef.current = true;
+      const { tempUserId, tempAssistantId } = enqueueOptimisticTurn(activeChatId, text);
 
       try {
-        const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.send', {
+        const sent = await client.call<{
+          userMessage?: MessageRecord;
+          assistantMessage?: MessageRecord;
+        }>('chat.send', {
           chatId: activeChatId,
           text,
           webSearch: webSearchEnabled,
@@ -482,13 +983,20 @@ export function ChatWorkspace({
           })),
           userName: localStorage.getItem('devx.nickname') || '',
         });
-        if (sent?.assistantMessage?.id) {
-          beginStreaming(activeChatId, sent.assistantMessage.id);
+        reconcileSentTurn(
+          activeChatId,
+          tempUserId,
+          tempAssistantId,
+          sent?.userMessage,
+          sent?.assistantMessage,
+        );
+        if (attachmentsToSend.length > 0) {
+          void reloadCurrentChat();
         }
-        await reloadCurrentChat();
         onRefreshLists();
         return true;
       } catch (err: any) {
+        rollbackOptimisticTurn(activeChatId, tempUserId, tempAssistantId);
         setErrorBanner(err?.message || tr(lang, 'Не удалось отправить сообщение'));
         return false;
       } finally {
@@ -497,11 +1005,13 @@ export function ChatWorkspace({
     },
     [
       activeChatId,
-      beginStreaming,
       client,
+      enqueueOptimisticTurn,
       lang,
       onRefreshLists,
+      reconcileSentTurn,
       reloadCurrentChat,
+      rollbackOptimisticTurn,
       sending,
       setErrorBanner,
       streaming,
@@ -523,96 +1033,264 @@ export function ChatWorkspace({
     [],
   );
 
-  if (!activeChatId || !activeChat) return null;
+  const isStreaming = Boolean(activeChatId && streaming && streaming.chatId === activeChatId);
+  const hasFeed = Boolean(activeChatId && activeChat);
 
-  const isStreaming = Boolean(streaming && streaming.chatId === activeChatId);
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!hasFeed || !el) return;
 
-  const handleScroll = () => {
+    const onScroll = () => {
+      const curTop = el.scrollTop;
+      const distFromBottom = el.scrollHeight - curTop - el.clientHeight;
+      const nextShow = distFromBottom > 140;
+      if (nextShow !== showScrollBottomRef.current) {
+        showScrollBottomRef.current = nextShow;
+        setShowScrollBottom(nextShow);
+      }
+
+      if (programmaticScrollRef.current) {
+        lastScrollTopRef.current = curTop;
+        return;
+      }
+      const prevTop = lastScrollTopRef.current;
+      lastScrollTopRef.current = curTop;
+
+      if (curTop < prevTop - 1) {
+        stickBottomRef.current = false;
+        stopAutoScroll();
+        return;
+      }
+      if (!stickBottomRef.current && distFromBottom <= 14) {
+        stickBottomRef.current = true;
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) {
+        stickBottomRef.current = false;
+        stopAutoScroll();
+      }
+    };
+
+    const onTouchStart = () => {
+      stopAutoScroll();
+    };
+
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+    };
+  }, [hasFeed, activeChatId, stopAutoScroll]);
+
+  const scrollToBottomSmooth = useCallback(() => {
     const el = feedRef.current;
     if (!el) return;
-    if (programmaticScrollRef.current) {
+    stopAutoScroll();
+    pinTurnRef.current = false;
+    if (spacerRef.current && spacerRef.current.style.height !== '0px') {
+      spacerRef.current.style.height = '0px';
+    }
+    stickBottomRef.current = true;
+    const startTop = el.scrollTop;
+    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const distance = targetTop - startTop;
+    if (distance <= 2) {
+      programmaticScrollRef.current = true;
+      el.scrollTop = targetTop;
       lastScrollTopRef.current = el.scrollTop;
+      programmaticScrollRef.current = false;
+      showScrollBottomRef.current = false;
+      setShowScrollBottom(false);
       return;
     }
-    const prevTop = lastScrollTopRef.current;
-    const curTop = el.scrollTop;
-    lastScrollTopRef.current = curTop;
 
-    const distFromBottom = el.scrollHeight - curTop - el.clientHeight;
-    if (curTop < prevTop - 1) {
-      stickBottomRef.current = false;
-      stopAutoScroll();
-    } else if (distFromBottom <= 14) {
-      stickBottomRef.current = true;
-    }
-  };
+    const duration = Math.min(560, Math.max(280, distance * 0.28));
+    const startTime = performance.now();
 
-  const handleCopy = (_id: string, text: string) => {
+    const tick = (now: number) => {
+      const feed = feedRef.current;
+      if (!feed) {
+        autoScrollRafRef.current = 0;
+        return;
+      }
+      const t = Math.min(1, (now - startTime) / duration);
+      // Fast launch with smooth quartic ease-out deceleration near the end
+      const eased = 1 - Math.pow(1 - t, 4);
+      const currentTarget = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      const nextTop = startTop + (currentTarget - startTop) * eased;
+
+      programmaticScrollRef.current = true;
+      feed.scrollTop = nextTop;
+      lastScrollTopRef.current = feed.scrollTop;
+      programmaticScrollRef.current = false;
+
+      if (t >= 0.82 && showScrollBottomRef.current) {
+        showScrollBottomRef.current = false;
+        setShowScrollBottom(false);
+      }
+
+      if (t < 1) {
+        autoScrollRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        autoScrollRafRef.current = 0;
+        showScrollBottomRef.current = false;
+        setShowScrollBottom(false);
+      }
+    };
+
+    autoScrollRafRef.current = window.requestAnimationFrame(tick);
+  }, [stopAutoScroll]);
+
+  const handleDownloadAttachment = useCallback(
+    async (att: AttachmentRecord) => {
+      try {
+        let dataUrl = blobUrls[att.blobHash];
+        if (!dataUrl) {
+          const res = await client.call<{ dataUrl: string }>('blob.get', {
+            hash: att.blobHash,
+            mime: att.mime || 'application/octet-stream',
+          });
+          dataUrl = res?.dataUrl;
+        }
+        if (!dataUrl) return;
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = att.name || 'file';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch (err: any) {
+        setErrorBanner(err?.message || tr(lang, 'Не удалось скачать файл'));
+      }
+    },
+    [blobUrls, client, lang, setErrorBanner],
+  );
+
+  const handleCopy = useCallback((_id: string, text: string) => {
     void navigator.clipboard?.writeText(text);
-  };
+  }, []);
 
-  const selectBranch = async (parentId: string | null, childId: string) => {
-    try {
-      const payload = await client.call<ChatFullPayload>('chat.branch.select', {
-        chatId: activeChatId,
-        parentId,
-        childId,
-      });
-      loadChatPayload(payload);
-    } catch (err: any) {
-      setErrorBanner(err?.message || tr(lang, 'Не удалось переключить ветку'));
-    }
-  };
+  const selectBranch = useCallback(
+    async (parentId: string | null, childId: string) => {
+      try {
+        const payload = await client.call<ChatFullPayload>('chat.branch.select', {
+          chatId: activeChatId,
+          parentId,
+          childId,
+        });
+        loadChatPayload(payload);
+      } catch (err: any) {
+        setErrorBanner(err?.message || tr(lang, 'Не удалось переключить ветку'));
+      }
+    },
+    [activeChatId, client, lang, loadChatPayload, setErrorBanner],
+  );
 
-  const submitEdit = async (msg: MessageRecord) => {
-    const nextText = editDraft.trim();
-    if (!nextText) return;
+  const handleStartEdit = useCallback((msg: MessageRecord) => {
+    setEditingMsgId(msg.id);
+    setEditDraft(msg.content);
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
     setEditingMsgId(null);
-    setErrorBanner(null);
-    pinTurnRef.current = true;
-    stickBottomRef.current = true;
-    try {
-      const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.edit', {
-        chatId: activeChatId,
-        messageId: msg.id,
-        text: nextText,
-        webSearch: webSearchEnabled,
-        tools: true,
-        terminal: localStorage.getItem('devx.cap.terminal') !== '0',
-        userName: localStorage.getItem('devx.nickname') || '',
-      });
-      if (sent?.assistantMessage?.id) {
-        beginStreaming(activeChatId, sent.assistantMessage.id);
-      }
-      await reloadCurrentChat();
-    } catch (err: any) {
-      setErrorBanner(err?.message || tr(lang, 'Не удалось отредактировать сообщение'));
-    }
-  };
+  }, []);
 
-  const regenerateMessage = async (msg: MessageRecord, kind: RegenerateKind = 'retry') => {
-    if (isStreaming) return;
-    setErrorBanner(null);
-    stickBottomRef.current = true;
-    const modifier = REGENERATE_MODIFIERS[kind];
-    try {
-      const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.regenerate', {
-        chatId: activeChatId,
-        messageId: msg.id,
-        webSearch: webSearchEnabled,
-        tools: true,
-        terminal: localStorage.getItem('devx.cap.terminal') !== '0',
-        ...(modifier ? { modifier } : {}),
-        userName: localStorage.getItem('devx.nickname') || '',
-      });
-      if (sent?.assistantMessage?.id) {
-        beginStreaming(activeChatId, sent.assistantMessage.id);
+  const editDraftRef = useRef(editDraft);
+  editDraftRef.current = editDraft;
+
+  const handleSubmitEdit = useCallback(
+    (msg: MessageRecord) => {
+      const nextText = editDraftRef.current.trim();
+      if (!nextText || !activeChatId) return;
+      setEditingMsgId(null);
+      setErrorBanner(null);
+      pinTurnRef.current = true;
+      stickBottomRef.current = true;
+      void (async () => {
+        try {
+          const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.edit', {
+            chatId: activeChatId,
+            messageId: msg.id,
+            text: nextText,
+            webSearch: webSearchEnabled,
+            tools: true,
+            terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+            userName: localStorage.getItem('devx.nickname') || '',
+          });
+          if (sent?.assistantMessage?.id) {
+            beginStreaming(activeChatId, sent.assistantMessage.id);
+          }
+          await reloadCurrentChat();
+        } catch (err: any) {
+          setErrorBanner(err?.message || tr(lang, 'Не удалось отредактировать сообщение'));
+        }
+      })();
+    },
+    [activeChatId, beginStreaming, client, lang, reloadCurrentChat, setErrorBanner, webSearchEnabled],
+  );
+
+  const handleRegenerate = useCallback(
+    (msg: MessageRecord, kind: RegenerateKind = 'retry') => {
+      if (isStreaming || !activeChatId) return;
+      setErrorBanner(null);
+      stickBottomRef.current = true;
+      const modifier = REGENERATE_MODIFIERS[kind];
+      void (async () => {
+        try {
+          const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.regenerate', {
+            chatId: activeChatId,
+            messageId: msg.id,
+            webSearch: webSearchEnabled,
+            tools: true,
+            terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+            ...(modifier ? { modifier } : {}),
+            userName: localStorage.getItem('devx.nickname') || '',
+          });
+          if (sent?.assistantMessage?.id) {
+            beginStreaming(activeChatId, sent.assistantMessage.id);
+          }
+          await reloadCurrentChat();
+        } catch (err: any) {
+          setErrorBanner(err?.message || tr(lang, 'Не удалось перегенерировать ответ'));
+        }
+      })();
+    },
+    [activeChatId, beginStreaming, client, isStreaming, lang, reloadCurrentChat, setErrorBanner, webSearchEnabled],
+  );
+
+  const handleOpenLightbox = useCallback((src: string, name: string) => {
+    setLightboxImage({ src, name });
+  }, []);
+
+  const handleSelectBranch = useCallback(
+    (parentId: string | null, childId: string) => {
+      void selectBranch(parentId, childId);
+    },
+    [selectBranch],
+  );
+
+  const handleDownloadAtt = useCallback(
+    (att: AttachmentRecord) => {
+      void handleDownloadAttachment(att);
+    },
+    [handleDownloadAttachment],
+  );
+
+  const attachmentsByMsgId = useMemo(() => {
+    const out: Record<string, AttachmentRecord[]> = {};
+    for (const m of activePath) {
+      if (m.role === 'user' && m.attachmentIds?.length) {
+        const list = m.attachmentIds.map((id) => attachmentsById[id]).filter(Boolean);
+        if (list.length > 0) out[m.id] = list;
       }
-      await reloadCurrentChat();
-    } catch (err: any) {
-      setErrorBanner(err?.message || tr(lang, 'Не удалось перегенерировать ответ'));
     }
-  };
+    return out;
+  }, [activePath, attachmentsById]);
 
   const stopGeneration = async () => {
     try {
@@ -638,63 +1316,23 @@ export function ChatWorkspace({
     } catch {}
   };
 
-  const renderBranchPager = (msg: MessageRecord) => {
-    const key = msg.parentId ?? 'root';
-    const siblings = siblingsMap[key] ?? [];
-    if (siblings.length <= 1) return null;
-    const idx = siblings.indexOf(msg.id);
-    if (idx < 0) return null;
-    return (
-      <div className="devx-branch-pager">
-        <button
-          type="button"
-          className="devx-branch-btn"
-          disabled={idx <= 0}
-          onClick={() => void selectBranch(msg.parentId, siblings[idx - 1])}
-          title={tr(lang, 'Предыдущая ветка')}
-        >
-          <IconChevronLeft size={14} />
-        </button>
-        <span className="devx-branch-label">
-          {idx + 1} / {siblings.length}
-        </span>
-        <button
-          type="button"
-          className="devx-branch-btn"
-          disabled={idx >= siblings.length - 1}
-          onClick={() => void selectBranch(msg.parentId, siblings[idx + 1])}
-          title={tr(lang, 'Следующая ветка')}
-        >
-          <IconChevronRight size={14} />
-        </button>
-      </div>
-    );
-  };
+  if (!activeChatId || !activeChat) return null;
 
   return (
-    <div
-      className="devx-workspace devx-chat-workspace"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        if (e.dataTransfer.files?.length) void addFilesRef.current?.(e.dataTransfer.files);
-      }}
-    >
+    <div className="devx-chat-layout">
+      <div
+        className="devx-workspace devx-chat-workspace"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (e.dataTransfer.files?.length) void addFilesRef.current?.(e.dataTransfer.files);
+        }}
+      >
       {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
 
       <div
         className="devx-feed devx-chat-feed"
         ref={feedRef}
-        onScroll={handleScroll}
-        onWheel={(e) => {
-          if (e.deltaY < 0) {
-            stickBottomRef.current = false;
-            stopAutoScroll();
-          }
-        }}
-        onTouchStart={() => {
-          stopAutoScroll();
-        }}
       >
         <div className="devx-feed-inner">
           {loadingChat && activePath.length === 0 ? (
@@ -709,168 +1347,52 @@ export function ChatWorkspace({
               const displayReasoning = isLiveMsg
                 ? streaming!.reasoning
                 : msg.reasoning?.text || '';
-              const displaySteps = isLiveMsg ? streaming!.steps : msg.steps || [];
+              const displaySteps = isLiveMsg ? streaming!.steps : msg.steps ?? EMPTY_STEPS;
               const displaySources = isLiveMsg
                 ? streaming!.sources.length > 0
                   ? streaming!.sources
-                  : msg.sources || []
-                : msg.sources || [];
-
-              if (msg.role === 'user') {
-                const atts = (msg.attachmentIds || [])
-                  .map((id) => attachmentsById[id])
-                  .filter(Boolean);
-                const editingThis = editingMsgId === msg.id;
-                const isLatestUser =
-                  msgIdx === activePath.length - 1 ||
-                  (msgIdx === activePath.length - 2 && activePath[activePath.length - 1]?.role === 'assistant');
-
-                return (
-                  <div
-                    key={msg.id}
-                    ref={isLatestUser ? lastUserRef : undefined}
-                    className="devx-msg-user-wrap"
-                  >
-                    <FlyingUserBubble isLatest={isLatestUser}>
-                      {editingThis ? (
-                        <div className="devx-user-edit-box">
-                          <textarea
-                            className="devx-input"
-                            rows={3}
-                            value={editDraft}
-                            onChange={(e) => setEditDraft(e.target.value)}
-                            autoFocus
-                          />
-                          <div className="devx-user-edit-actions">
-                            <button
-                              type="button"
-                              className="devx-ghost-pill"
-                              onClick={() => setEditingMsgId(null)}
-                            >
-                              {tr(lang, 'Отмена')} </button>
-                            <button
-                              type="button"
-                              className="devx-btn-primary"
-                              disabled={!editDraft.trim() || isStreaming}
-                              onClick={() => void submitEdit(msg)}
-                            >
-                              {tr(lang, 'Сохранить и отправить')} </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <>
-                          {atts.length > 0 && (
-                            <div className="devx-msg-attachments">
-                              {atts.map((att) =>
-                                att.kind === 'image' ? (
-                                  blobUrls[att.blobHash] ? (
-                                    <img
-                                      key={att.id}
-                                      src={blobUrls[att.blobHash]}
-                                      alt={att.name}
-                                      className="devx-att-thumb"
-                                    />
-                                  ) : (
-                                    <div key={att.id} className="devx-att-chip">
-                                      <IconFile size={13} />
-                                      <span>{att.name}</span>
-                                    </div>
-                                  )
-                                ) : (
-                                  <div key={att.id} className="devx-att-chip">
-                                    <IconFile size={13} />
-                                    <span>{att.name}</span>
-                                  </div>
-                                ),
-                              )}
-                            </div>
-                          )}
-                          {msg.content && <FoldedUserText text={msg.content} />}
-                        </>
-                      )}
-                    </FlyingUserBubble>
-
-                    {!editingThis && (
-                      <div className="devx-msg-actions user">
-                        {renderBranchPager(msg)}
-                        <AnimatedCopyButton onCopy={() => handleCopy(msg.id, msg.content)} title={tr(lang, 'Копировать')} />
-                        <button
-                          type="button"
-                          className="devx-msg-act-btn"
-                          disabled={isStreaming}
-                          onClick={() => {
-                            setEditingMsgId(msg.id);
-                            setEditDraft(msg.content);
-                          }}
-                          title={tr(lang, 'Редактировать (создаст новую ветку)')}
-                        >
-                          <IconEdit size={14} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              }
-
-              const hasThinking = Boolean(displayReasoning.trim() || displaySteps.length > 0);
+                  : msg.sources ?? EMPTY_SOURCES
+                : msg.sources ?? EMPTY_SOURCES;
+              const atts = attachmentsByMsgId[msg.id] ?? EMPTY_ATTS;
+              const editingThis = editingMsgId === msg.id;
+              const isLatestUser =
+                msg.role === 'user' &&
+                (msgIdx === activePath.length - 1 ||
+                  (msgIdx === activePath.length - 2 && activePath[activePath.length - 1]?.role === 'assistant'));
+              const siblings = siblingsMap[msg.parentId ?? 'root'] ?? EMPTY_SIBLINGS;
 
               return (
-                <div key={msg.id} className="devx-msg-assistant-wrap">
-                  <LiveAssistantStatus
-                    streaming={isInflight}
-                    hasContent={Boolean(displayContent)}
-                    reasoning={displayReasoning}
-                    steps={displaySteps}
-                    sources={displaySources}
-                    onOpenThinking={() => setThinkingModalMsgId(msg.id)}
-                    onOpenSources={() => setSourcesModalList(displaySources)}
-                  />
-
-                  {displayContent ? (
-                    <StreamingMarkdownView
-                      text={displayContent}
-                      streaming={isInflight}
-                      serif
-                      onFormSubmit={handleFormSubmit}
-                    />
-                  ) : null}
-
-                  {msg.status === 'error' && msg.errorDetail && (
-                    <div className="devx-inline-error">{msg.errorDetail}</div>
-                  )}
-
-                  {displaySources.length > 0 && !isInflight && (
-                    <div className="devx-sources-footer-row">
-                      <SitesSummaryRow
-                        sources={displaySources}
-                        onOpenSources={() => setSourcesModalList(displaySources)}
-                        compact
-                      />
-                    </div>
-                  )}
-
-                  {!isInflight && (
-                    <div className="devx-msg-actions">
-                      {renderBranchPager(msg)}
-                      <AnimatedCopyButton
-                        onCopy={() => handleCopy(msg.id, displayContent)}
-                        title={tr(lang, 'Копировать ответ')}
-                      />
-                      <RegeneratePopupMenu
-                        disabled={isStreaming}
-                        onPick={(kind) => void regenerateMessage(msg, kind)}
-                      />
-                      <AssistantOverflowMenu
-                        hasThinking={hasThinking}
-                        hasSources={displaySources.length > 0}
-                        onOpenThinking={() => setThinkingModalMsgId(msg.id)}
-                        onOpenSources={() => setSourcesModalList(displaySources)}
-                        onSelectText={() => setSelectModalText(displayContent)}
-                        onCopy={() => handleCopy(msg.id, displayContent)}
-                      />
-                    </div>
-                  )}
-                </div>
+                <ChatMessageRow
+                  key={msg.id}
+                  msg={msg}
+                  attachments={atts}
+                  blobUrls={blobUrls}
+                  siblings={siblings}
+                  isLatestUser={isLatestUser}
+                  isLiveMsg={isLiveMsg}
+                  isInflight={isInflight}
+                  isAnyStreaming={isStreaming}
+                  displayContent={displayContent}
+                  displayReasoning={displayReasoning}
+                  displaySteps={displaySteps}
+                  displaySources={displaySources}
+                  editingThis={editingThis}
+                  editDraft={editingThis ? editDraft : ''}
+                  rowRef={isLatestUser ? lastUserRef : undefined}
+                  onSelectBranch={handleSelectBranch}
+                  onCopy={handleCopy}
+                  onStartEdit={handleStartEdit}
+                  onEditDraftChange={setEditDraft}
+                  onCancelEdit={handleCancelEdit}
+                  onSubmitEdit={handleSubmitEdit}
+                  onRegenerate={handleRegenerate}
+                  onOpenThinking={setThinkingModalMsgId}
+                  onOpenSources={setSourcesModalList}
+                  onSelectText={setSelectModalText}
+                  onFormSubmit={handleFormSubmit}
+                  onOpenLightbox={handleOpenLightbox}
+                  onDownloadAttachment={handleDownloadAtt}
+                />
               );
             })
           )}
@@ -947,8 +1469,12 @@ export function ChatWorkspace({
         onStop={() => void stopGeneration()}
         registerAddFiles={registerAddFiles}
         feedRef={feedRef}
-        contentKey={`${activeChatId ?? ''}:${activePath.length}:${streaming?.content?.length ?? 0}`}
+        contentKey={`${activeChatId ?? ''}:${activePath.length}:${isStreaming ? 'live' : 'idle'}:${activePath[activePath.length - 1]?.content?.length ?? 0}:${Object.keys(blobUrls).length}`}
+        currentSpaceId={activeChat?.spaceId ?? null}
+        showScrollBottom={showScrollBottom}
+        onScrollToBottom={scrollToBottomSmooth}
       />
+      </div>
 
       {(() => {
         const modalMsg = thinkingModalMsgId
@@ -957,13 +1483,15 @@ export function ChatWorkspace({
         const modalLive = Boolean(modalMsg && streaming && streaming.messageId === modalMsg.id);
         const modalReasoning = modalLive ? streaming!.reasoning : modalMsg?.reasoning?.text ?? '';
         const modalSteps = modalLive ? streaming!.steps : modalMsg?.steps ?? [];
+        const modalSources = modalLive ? streaming!.sources : modalMsg?.sources ?? [];
         const modalSec = modalLive ? undefined : modalMsg?.reasoning?.durationSeconds;
         return (
-          <ThinkingTimelineModal
+          <ThinkingSidePanel
             open={thinkingModalMsgId !== null}
             onClose={() => setThinkingModalMsgId(null)}
             reasoning={modalReasoning}
             steps={modalSteps}
+            sources={modalSources}
             durationSec={modalSec}
             streaming={modalLive}
           />
@@ -972,6 +1500,43 @@ export function ChatWorkspace({
 
       <SelectTextModal text={selectModalText} onClose={() => setSelectModalText(null)} />
       <SourcesListModal sources={sourcesModalList} onClose={() => setSourcesModalList(null)} />
+
+      {lightboxImage && (
+        <div
+          className="devx-lightbox-overlay"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="devx-lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div className="devx-lightbox-bar">
+              <span className="devx-lightbox-title">{lightboxImage.name}</span>
+              <div className="devx-lightbox-actions">
+                <a
+                  className="devx-ghost-pill"
+                  href={lightboxImage.src}
+                  download={lightboxImage.name}
+                  title={tr(lang, 'Скачать')}
+                >
+                  <IconDownload size={15} />
+                  <span>{tr(lang, 'Скачать')}</span>
+                </a>
+                <button
+                  type="button"
+                  className="devx-icon-btn"
+                  onClick={() => setLightboxImage(null)}
+                  title={tr(lang, 'Закрыть')}
+                >
+                  <IconX size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="devx-lightbox-body">
+              <img src={lightboxImage.src} alt={lightboxImage.name} />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

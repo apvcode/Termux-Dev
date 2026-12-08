@@ -598,4 +598,630 @@ describe('Stage 6 E2E 2-Device Sync (Folder & WebDAV)', () => {
     expect(parsedPcCfg.apiKeys?.openai).toBe('sk-peer-key-union');
     expect(parsedPcCfg.theme).toBe('oled');
   });
+
+  it('persists immediate tombstones on delete, blocks orphan Message resurrection, avoids attachment ping-pong, and propagates trash restore', async () => {
+    const dirA = makeDir('del-a-');
+    const dirB = makeDir('del-b-');
+    const vaultPath = makeDir('del-vault-');
+    const cfgA = path.join(dirA, 'cfg.json');
+    const cfgB = path.join(dirB, 'cfg.json');
+    fs.writeFileSync(cfgA, JSON.stringify({ provider: 'openai', model: 'gpt-5', apiKeys: { openai: 'k1' } }));
+    fs.writeFileSync(cfgB, JSON.stringify({ provider: 'openai', model: 'gpt-5', apiKeys: { openai: 'k1' } }));
+
+    const mockProvider: LLMProvider = {
+      id: 'sync-mock',
+      async chat(req) {
+        const last = [...req.messages].reverse().find((m) => m.role === 'user');
+        return { content: `Echo: ${last?.content}` };
+      },
+    };
+
+    const srvA = new CoreServer({
+      devxDir: dirA,
+      configPath: cfgA,
+      store: new RemoteStore(path.join(dirA, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => mockProvider,
+    });
+    const srvB = new CoreServer({
+      devxDir: dirB,
+      configPath: cfgB,
+      store: new RemoteStore(path.join(dirB, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => mockProvider,
+    });
+    const infoA = await srvA.start();
+    const infoB = await srvB.start();
+    closers.push(() => srvA.stop(), () => srvB.stop());
+
+    const eventsA: any[] = [];
+    const clientA = await CoreClient.connect({ info: infoA, clientType: 'desktop', name: 'PC-A' });
+    clientA.onGlobal = (e) => eventsA.push(e);
+    const clientB = await CoreClient.connect({ info: infoB, clientType: 'desktop', name: 'PC-B' });
+    closers.push(() => clientA.close(), () => clientB.close());
+
+    await clientA.call('sync.configure', { backend: { type: 'folder', path: vaultPath }, deviceName: 'A' });
+    const pair = await clientA.call<{ code: string }>('sync.pair.export');
+    await clientB.call('sync.pair.import', { code: pair.code, folderPath: vaultPath, deviceName: 'B' });
+
+    // Create chat with attachment on A and sync to B
+    const created = await clientA.call<{ chat: any }>('chat.create', { title: 'Keep Or Delete' });
+    await clientA.call('chat.send', {
+      chatId: created.chat.id,
+      text: 'With image attachment',
+      attachments: [{ name: 'pic.png', mime: 'image/png', dataBase64: Buffer.from('PNG_BYTES').toString('base64') }],
+    });
+    await until(() => eventsA.some((e) => e.e === 'chat.stream' && e.kind === 'done'));
+
+    await clientA.call('sync.now');
+    await clientB.call('sync.now');
+
+    // Repeat sync on both sides must settle with 0 attachment ping-pong churn
+    const secondB = await clientB.call<{ stats: any }>('sync.now');
+    expect(secondB.stats.pushed).toBe(0);
+    expect(secondB.stats.pulled).toBe(0);
+    const secondA = await clientA.call<{ stats: any }>('sync.now');
+    expect(secondA.stats.pushed).toBe(0);
+    expect(secondA.stats.pulled).toBe(0);
+
+    // Delete chat on B locally; B records tombstones in sync-state.json BEFORE running sync.now
+    await clientB.call('chat.delete', { chatId: created.chat.id });
+    const stateB = JSON.parse(fs.readFileSync(path.join(dirB, 'sync-state.json'), 'utf8'));
+    expect(stateB.envelopes[`Chat:${created.chat.id}`]?.deleted).toBe(true);
+    expect(Array.isArray(stateB.pendingPushKeys)).toBe(true);
+    expect(stateB.pendingPushKeys).toContain(`Chat:${created.chat.id}`);
+
+    // Now B receives an older offline message update from A while syncing: B pushes tombstone and deletes A too
+    await clientB.call('sync.now');
+    await clientA.call('sync.now');
+    const aAfter = await clientA.call<{ chats: any[] }>('chat.list', { archived: true });
+    const bAfter = await clientB.call<{ chats: any[] }>('chat.list', { archived: true });
+    expect(aAfter.chats.some((c) => c.id === created.chat.id)).toBe(false);
+    expect(bAfter.chats.some((c) => c.id === created.chat.id)).toBe(false);
+
+    // Restoring from Trash on B and syncing brings the chat back cleanly to both sides
+    await clientB.call('data.trash.restore', { id: created.chat.id });
+    await clientB.call('sync.now');
+    await clientA.call('sync.now');
+    const aRestored = await clientA.call<{ chats: any[] }>('chat.list', {});
+    expect(aRestored.chats.some((c) => c.id === created.chat.id && c.title === 'Keep Or Delete')).toBe(true);
+  });
+
+  it('skips orphan remote Messages belonging to a locally tombstoned Chat instead of spawning a ghost chat', async () => {
+    const dir = makeDir('orphan-msg-');
+    const vaultPath = makeDir('orphan-vault-');
+    const mockProvider: LLMProvider = {
+      id: 'sync-mock',
+      async chat(req) {
+        const last = [...req.messages].reverse().find((m) => m.role === 'user');
+        return { content: `Echo: ${last?.content}` };
+      },
+    };
+    const srv = new CoreServer({
+      devxDir: dir,
+      configPath: path.join(dir, 'cfg.json'),
+      store: new RemoteStore(path.join(dir, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => mockProvider,
+    });
+    const info = await srv.start();
+    closers.push(() => srv.stop());
+    const client = await CoreClient.connect({ info, clientType: 'desktop', name: 'PC' });
+    closers.push(() => client.close());
+
+    await client.call('sync.configure', { backend: { type: 'folder', path: vaultPath }, deviceName: 'PC' });
+    const chatRes = await client.call<{ chat: any }>('chat.create', { title: 'Ghost Check' });
+    const chatId = chatRes.chat.id;
+    await client.call('chat.delete', { chatId });
+    await client.call('sync.now');
+
+    // Simulate a remote peer directly pushing only an orphan Message for the tombstoned chat
+    const syncCfg = JSON.parse(fs.readFileSync(path.join(dir, 'sync-config.json'), 'utf8'));
+    const { deriveVaultKeys, opaqueId, sealFile } = await import('../../src/sync/crypto.js');
+    const { HlcClock } = await import('../../src/sync/hlc.js');
+    const { FolderSyncBackend } = await import('../../src/sync/backend.js');
+    const peerId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const backend = new FolderSyncBackend(vaultPath, peerId);
+    const srk = Buffer.from(syncCfg.srkBase64, 'base64');
+    const keys = deriveVaultKeys(srk, syncCfg.epoch || 1);
+    const clock = new HlcClock(peerId);
+    const msgId = 'msg-orphan-1';
+    const opId = opaqueId(keys.kBlobId, 'Message', msgId);
+    const hlc = clock.tick(Date.now() + 60_000);
+    const env = {
+      id: msgId,
+      type: 'Message',
+      hlc,
+      deviceId: peerId,
+      deleted: false,
+      schemaVersion: 1,
+      payload: {
+        id: msgId,
+        chatId,
+        parentId: null,
+        role: 'user',
+        content: 'Should not spawn ghost chat',
+        attachmentIds: [],
+        status: 'complete',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        _fh: { content: hlc },
+      },
+    };
+    const rPath = `records/Message/${opId.slice(0, 2)}/${opId}.enc`;
+    await backend.put(
+      rPath,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'rec:Message',
+        targetPath: rPath,
+        plaintext: Buffer.from(JSON.stringify(env), 'utf8'),
+      }),
+    );
+    await backend.put(
+      `indices/${peerId}/seg-000001.enc`,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'index-seg',
+        targetPath: `indices/${peerId}/seg-000001.enc`,
+        plaintext: Buffer.from(
+          JSON.stringify({
+            deviceId: peerId,
+            seq: 1,
+            entries: [{ type: 'Message', id: msgId, opaqueId: opId, hlc, deleted: false }],
+          }),
+          'utf8',
+        ),
+      }),
+    );
+    await backend.put(
+      `indices/${peerId}/head.enc`,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'index-head',
+        targetPath: `indices/${peerId}/head.enc`,
+        plaintext: Buffer.from(
+          JSON.stringify({ deviceId: peerId, lastSeq: 1, updatedAt: Date.now(), hlc }),
+          'utf8',
+        ),
+      }),
+    );
+
+    await client.call('sync.now');
+    const after = await client.call<{ chats: any[] }>('chat.list', { archived: true });
+    expect(after.chats.some((c) => c.id === chatId)).toBe(false);
+
+    // Cursor retry safeguard: if peer seg points to a missing record file, cursor stays back and retries later
+    const lateChatId = 'chat-late-record-1';
+    const lateOpId = opaqueId(keys.kBlobId, 'Chat', lateChatId);
+    const lateHlc = clock.tick(Date.now() + 90_000);
+    await backend.put(
+      `indices/${peerId}/seg-000002.enc`,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'index-seg',
+        targetPath: `indices/${peerId}/seg-000002.enc`,
+        plaintext: Buffer.from(
+          JSON.stringify({
+            deviceId: peerId,
+            seq: 2,
+            entries: [{ type: 'Chat', id: lateChatId, opaqueId: lateOpId, hlc: lateHlc, deleted: false }],
+          }),
+          'utf8',
+        ),
+      }),
+    );
+    await backend.put(
+      `indices/${peerId}/head.enc`,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'index-head',
+        targetPath: `indices/${peerId}/head.enc`,
+        plaintext: Buffer.from(
+          JSON.stringify({ deviceId: peerId, lastSeq: 2, updatedAt: Date.now(), hlc: lateHlc }),
+          'utf8',
+        ),
+      }),
+    );
+    await client.call('sync.now');
+    const stateBeforeRec = JSON.parse(fs.readFileSync(path.join(dir, 'sync-state.json'), 'utf8'));
+    expect(stateBeforeRec.cursors[peerId]).toBe(1);
+
+    const lateRecPath = `records/Chat/${lateOpId.slice(0, 2)}/${lateOpId}.enc`;
+    const lateEnv = {
+      id: lateChatId,
+      type: 'Chat',
+      hlc: lateHlc,
+      deviceId: peerId,
+      deleted: false,
+      schemaVersion: 1,
+      payload: {
+        schemaVersion: 1,
+        type: 'Chat',
+        id: lateChatId,
+        kind: 'chat',
+        title: 'Delayed Record Chat',
+        titleFinal: true,
+        spaceKind: null,
+        spaceId: null,
+        spaceName: null,
+        model: null,
+        selectedChildren: {},
+        pinned: false,
+        archived: false,
+        locked: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        _fh: { title: lateHlc },
+      },
+    };
+    await backend.put(
+      lateRecPath,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'rec:Chat',
+        targetPath: lateRecPath,
+        plaintext: Buffer.from(JSON.stringify(lateEnv), 'utf8'),
+      }),
+    );
+    await client.call('sync.now');
+    const stateAfterRec = JSON.parse(fs.readFileSync(path.join(dir, 'sync-state.json'), 'utf8'));
+    expect(stateAfterRec.cursors[peerId]).toBe(2);
+    const lateListed = await client.call<{ chats: any[] }>('chat.list', {});
+    expect(lateListed.chats.some((c) => c.id === lateChatId && c.title === 'Delayed Record Chat')).toBe(true);
+  });
+
+  it('preserves chat.updatedAt across non-message chat.update and chat.branch.select so old chats do not jump to the top', async () => {
+    const dir = makeDir('order-stable-');
+    const mockProvider: LLMProvider = {
+      id: 'order-mock',
+      async chat(req) {
+        const last = [...req.messages].reverse().find((m) => m.role === 'user');
+        return { content: `Reply: ${last?.content}` };
+      },
+    };
+    const srv = new CoreServer({
+      devxDir: dir,
+      configPath: path.join(dir, 'cfg.json'),
+      store: new RemoteStore(path.join(dir, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => mockProvider,
+    });
+    const info = await srv.start();
+    closers.push(() => srv.stop());
+
+    const events: any[] = [];
+    const client = await CoreClient.connect({ info, clientType: 'desktop', name: 'PC' });
+    client.onGlobal = (e) => events.push(e);
+    closers.push(() => client.close());
+
+    const cOld = await client.call<{ chat: any }>('chat.create', { title: 'Older Chat' });
+    await client.call('chat.send', { chatId: cOld.chat.id, text: 'first' });
+    await until(() => events.some((e) => e.e === 'chat.stream' && e.chatId === cOld.chat.id && e.kind === 'done'));
+    const beforeOld = await client.call<any>('chat.get', { chatId: cOld.chat.id });
+
+    await new Promise((r) => setTimeout(r, 20));
+    const cNew = await client.call<{ chat: any }>('chat.create', { title: 'Newer Chat' });
+
+    await new Promise((r) => setTimeout(r, 20));
+    await client.call('chat.update', {
+      chatId: cOld.chat.id,
+      model: { provider: 'openai', model: 'gpt-4o' },
+      title: 'Older Chat Renamed',
+    });
+    await client.call('chat.branch.select', {
+      chatId: cOld.chat.id,
+      parentId: null,
+      childId: beforeOld.activePath[0].id,
+    });
+
+    const afterOld = await client.call<any>('chat.get', { chatId: cOld.chat.id });
+    expect(afterOld.chat.updatedAt).toBe(beforeOld.chat.updatedAt);
+
+    const listed = await client.call<{ chats: any[] }>('chat.list', {});
+    expect(listed.chats.map((c) => c.id)).toEqual([cNew.chat.id, cOld.chat.id]);
+  });
+
+  it('deduplicates providers by normalized baseUrl, preserves readable names, and coalesces liveSync pushes', async () => {
+    const dir = makeDir('prov-live-');
+    const vaultPath = makeDir('prov-live-vault-');
+    const cfgFile = path.join(dir, 'cfg.json');
+    fs.writeFileSync(
+      cfgFile,
+      JSON.stringify({
+        provider: 'custom-inferhold',
+        model: 'gpt-6.2-sol',
+        baseUrls: {
+          'custom-inferhold': 'https://api.inferhold.com/v1',
+          deepseek: 'https://api.deepseek.com',
+        },
+        customProviders: {
+          'custom-inferhold': { name: 'Inferhold', baseUrl: 'https://api.inferhold.com/v1' },
+        },
+        apiKeys: { 'custom-inferhold': 'k-infer', deepseek: 'k-ds' },
+      }),
+    );
+
+    const srv = new CoreServer({
+      devxDir: dir,
+      configPath: cfgFile,
+      store: new RemoteStore(path.join(dir, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const info = await srv.start();
+    closers.push(() => srv.stop());
+
+    const syncEvents: any[] = [];
+    const client = await CoreClient.connect({ info, clientType: 'desktop', name: 'PC' });
+    client.onGlobal = (e) => syncEvents.push(e);
+    closers.push(() => client.close());
+
+    await client.call('sync.configure', { backend: { type: 'folder', path: vaultPath }, deviceName: 'PC' });
+    await client.call('sync.now');
+
+    // Simulate phone pushing UUID provider records with matching baseUrl / non-custom flag
+    const syncCfg = JSON.parse(fs.readFileSync(path.join(dir, 'sync-config.json'), 'utf8'));
+    const { deriveVaultKeys, opaqueId, sealFile } = await import('../../src/sync/crypto.js');
+    const { HlcClock } = await import('../../src/sync/hlc.js');
+    const { FolderSyncBackend } = await import('../../src/sync/backend.js');
+    const backend = new FolderSyncBackend(vaultPath, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+    const srk = Buffer.from(syncCfg.srkBase64, 'base64');
+    const keys = deriveVaultKeys(srk, syncCfg.epoch || 1);
+    const peerId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const clock = new HlcClock(peerId);
+
+    const uuidSame = '11111111-2222-3333-4444-555555555555';
+    const uuidNew = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+    const hlc1 = clock.tick(Date.now() + 60_000);
+    const hlc2 = clock.tick(Date.now() + 60_001);
+    const op1 = opaqueId(keys.kBlobId, 'Provider', uuidSame);
+    const op2 = opaqueId(keys.kBlobId, 'Provider', uuidNew);
+
+    const putProv = async (id: string, opId: string, hlc: string, fields: Record<string, any>) => {
+      const rPath = `records/Provider/${opId.slice(0, 2)}/${opId}.enc`;
+      await backend.put(
+        rPath,
+        sealFile({
+          key: keys.kData,
+          epoch: keys.epoch,
+          domainTag: 'rec:Provider',
+          targetPath: rPath,
+          plaintext: Buffer.from(
+            JSON.stringify({
+              id,
+              type: 'Provider',
+              hlc,
+              deviceId: peerId,
+              deleted: false,
+              schemaVersion: 1,
+              payload: { ...fields, _fh: { baseUrl: hlc, name: hlc } },
+            }),
+            'utf8',
+          ),
+        }),
+      );
+    };
+
+    await putProv(uuidSame, op1, hlc1, {
+      id: uuidSame,
+      name: uuidSame,
+      kind: 'openai',
+      baseUrl: 'https://api.inferhold.com/v1',
+      custom: false,
+      secretHash: null,
+    });
+    await putProv(uuidNew, op2, hlc2, {
+      id: uuidNew,
+      name: 'NewGW',
+      kind: 'openai',
+      baseUrl: 'https://api.newgw.example/v1',
+      custom: false,
+      secretHash: null,
+    });
+    await backend.put(
+      `indices/${peerId}/seg-000001.enc`,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'index-seg',
+        targetPath: `indices/${peerId}/seg-000001.enc`,
+        plaintext: Buffer.from(
+          JSON.stringify({
+            deviceId: peerId,
+            seq: 1,
+            entries: [
+              { type: 'Provider', id: uuidSame, opaqueId: op1, hlc: hlc1, deleted: false },
+              { type: 'Provider', id: uuidNew, opaqueId: op2, hlc: hlc2, deleted: false },
+            ],
+          }),
+          'utf8',
+        ),
+      }),
+    );
+    await backend.put(
+      `indices/${peerId}/head.enc`,
+      sealFile({
+        key: keys.kData,
+        epoch: keys.epoch,
+        domainTag: 'index-head',
+        targetPath: `indices/${peerId}/head.enc`,
+        plaintext: Buffer.from(
+          JSON.stringify({ deviceId: peerId, lastSeq: 1, updatedAt: Date.now(), hlc: hlc2 }),
+          'utf8',
+        ),
+      }),
+    );
+
+    await client.call('sync.now');
+    const updatedCfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    expect(updatedCfg.customProviders['custom-inferhold']?.name).toBe('Inferhold');
+    expect(updatedCfg.customProviders[uuidSame]).toBeUndefined();
+    expect(updatedCfg.baseUrls[uuidSame]).toBeUndefined();
+    expect(updatedCfg.customProviders[uuidNew]?.name).toBe('NewGW');
+
+    // Toggle liveSync via sync.live.set and verify rapid mutations coalesce into a single debounced push
+    const liveRes = await client.call<{ status: { liveSync: boolean } }>('sync.live.set', { liveSync: true });
+    expect(liveRes.status.liveSync).toBe(true);
+
+    const beforeSeq = JSON.parse(fs.readFileSync(path.join(dir, 'sync-state.json'), 'utf8')).localSeq;
+    const pCreated = await client.call<{ project: any }>('project.create', { name: 'Live Proj' });
+    const c1 = await client.call<{ chat: any }>('chat.create', { title: 'Live Chat 1', projectId: pCreated.project.id });
+    const c2 = await client.call<{ chat: any }>('chat.create', { title: 'Live Chat 2' });
+
+    await until(() => {
+      const st = JSON.parse(fs.readFileSync(path.join(dir, 'sync-state.json'), 'utf8'));
+      return (
+        Boolean(st.envelopes[`Project:${pCreated.project.id}`]) &&
+        Boolean(st.envelopes[`Chat:${c1.chat.id}`]) &&
+        Boolean(st.envelopes[`Chat:${c2.chat.id}`])
+      );
+    }, 5000);
+
+    const afterSt = JSON.parse(fs.readFileSync(path.join(dir, 'sync-state.json'), 'utf8'));
+    expect(afterSt.localSeq).toBe(beforeSeq + 1);
+  });
+
+  it('detaches chats on notebook delete and prevents tombstone resurrection', async () => {
+    const vaultFolder = makeDir('nb-del-vault-');
+    const dirA = makeDir('nb-del-a-');
+    const dirB = makeDir('nb-del-b-');
+    const cfgA = path.join(dirA, 'devxrc.json');
+    const cfgB = path.join(dirB, 'devxrc.json');
+    fs.writeFileSync(cfgA, JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+    fs.writeFileSync(cfgB, JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+
+    const serverA = new CoreServer({
+      devxDir: dirA,
+      configPath: cfgA,
+      store: new RemoteStore(path.join(dirA, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const serverB = new CoreServer({
+      devxDir: dirB,
+      configPath: cfgB,
+      store: new RemoteStore(path.join(dirB, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const infoA = await serverA.start();
+    const infoB = await serverB.start();
+    closers.push(() => serverA.stop(), () => serverB.stop());
+
+    const clientA = await CoreClient.connect({ info: infoA, clientType: 'desktop', name: 'PC-A' });
+    const clientB = await CoreClient.connect({ info: infoB, clientType: 'desktop', name: 'PC-B' });
+    closers.push(() => clientA.close(), () => clientB.close());
+
+    await clientA.call('sync.configure', { backend: { type: 'folder', path: vaultFolder }, deviceName: 'A' });
+    await clientA.call('sync.now');
+    const pair = await clientA.call<{ code: string }>('sync.pair.export');
+    await clientB.call('sync.pair.import', { code: pair.code, folderPath: vaultFolder, deviceName: 'B' });
+
+    const { notebook } = await clientA.call<{ notebook: any }>('notebook.create', { name: 'Study NB', kind: 'study' });
+    const { chat } = await clientA.call<{ chat: any }>('chat.create', { title: 'NB Chat', notebookId: notebook.id });
+
+    await clientA.call('sync.now');
+    await clientB.call('sync.now');
+
+    const chatOnB = await clientB.call<any>('chat.get', { chatId: chat.id });
+    expect(chatOnB.chat.spaceId).toBe(notebook.id);
+
+    // Delete notebook on A and ensure chats are detached on both A and B and notebook does not return
+    await clientA.call('notebook.delete', { notebookId: notebook.id });
+    const chatAfterDelOnA = await clientA.call<any>('chat.get', { chatId: chat.id });
+    expect(chatAfterDelOnA.chat.spaceId).toBeNull();
+
+    await clientA.call('sync.now');
+    await clientB.call('sync.now');
+    await clientA.call('sync.now');
+
+    const nbsA = await clientA.call<{ notebooks: any[] }>('notebook.list', { includeArchived: true });
+    const nbsB = await clientB.call<{ notebooks: any[] }>('notebook.list', { includeArchived: true });
+    expect(nbsA.notebooks.some((n) => n.id === notebook.id)).toBe(false);
+    expect(nbsB.notebooks.some((n) => n.id === notebook.id)).toBe(false);
+
+    const chatAfterDelOnB = await clientB.call<any>('chat.get', { chatId: chat.id });
+    expect(chatAfterDelOnB.chat.spaceId).toBeNull();
+    expect(chatAfterDelOnB.chat.spaceName).toBeNull();
+  });
+
+  it('syncs >16MB blobs using chunked manifest/parts without loading whole blob in one frame', async () => {
+    const dirA = makeDir('devx-sync-big-a');
+    const dirB = makeDir('devx-sync-big-b');
+    const vaultFolder = makeDir('devx-sync-big-vault');
+    const cfgA = path.join(dirA, 'devxrc.json');
+    const cfgB = path.join(dirB, 'devxrc.json');
+    fs.writeFileSync(cfgA, JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+    fs.writeFileSync(cfgB, JSON.stringify({ provider: 'openai', model: 'gpt-4o' }));
+
+    const serverA = new CoreServer({
+      devxDir: dirA,
+      configPath: cfgA,
+      store: new RemoteStore(path.join(dirA, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const serverB = new CoreServer({
+      devxDir: dirB,
+      configPath: cfgB,
+      store: new RemoteStore(path.join(dirB, 'remote')),
+      port: 0,
+      withControl: false,
+    });
+    const infoA = await serverA.start();
+    const infoB = await serverB.start();
+    closers.push(() => serverA.stop(), () => serverB.stop());
+
+    const clientA = await CoreClient.connect({ info: infoA, clientType: 'desktop', name: 'PC-A' });
+    const clientB = await CoreClient.connect({ info: infoB, clientType: 'desktop', name: 'PC-B' });
+    closers.push(() => clientA.close(), () => clientB.close());
+
+    await clientA.call('sync.configure', { backend: { type: 'folder', path: vaultFolder }, deviceName: 'A' });
+    await clientA.call('sync.now');
+    const pair = await clientA.call<{ code: string }>('sync.pair.export');
+    await clientB.call('sync.pair.import', { code: pair.code, folderPath: vaultFolder, deviceName: 'B' });
+
+    // Create a 17.5 MB file via chunked upload API (> 16 MB chunk threshold)
+    const totalSize = 17 * 1024 * 1024 + 512 * 1024;
+    const rawBuf = Buffer.alloc(totalSize);
+    for (let i = 0; i < totalSize; i += 4096) rawBuf.writeUInt32BE(i >>> 0, i);
+
+    const { uploadId } = await clientA.call<{ uploadId: string }>('blob.upload.begin', {});
+    const partSize = 4 * 1024 * 1024;
+    for (let off = 0; off < rawBuf.length; off += partSize) {
+      await clientA.call('blob.upload.chunk', {
+        uploadId,
+        dataBase64: rawBuf.subarray(off, Math.min(rawBuf.length, off + partSize)).toString('base64'),
+      });
+    }
+    const uploaded = await clientA.call<{ hash: string; size: number }>('blob.upload.finish', { uploadId });
+    expect(uploaded.size).toBe(totalSize);
+
+    await clientA.call('library.upload', {
+      name: 'huge-book.pdf',
+      mime: 'application/pdf',
+      blobHash: uploaded.hash,
+    });
+
+    await clientA.call('sync.now');
+    await clientB.call('sync.now');
+
+    const libB = await clientB.call<{ files: any[] }>('library.list', {});
+    const syncedFile = libB.files.find((f) => f.name === 'huge-book.pdf');
+    expect(syncedFile).toBeTruthy();
+    expect(syncedFile.size).toBe(totalSize);
+    expect(syncedFile.blobHash).toBe(uploaded.hash);
+    expect(serverB.chatStore.blobSize(uploaded.hash)).toBe(totalSize);
+  });
 });

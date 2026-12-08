@@ -1,3 +1,5 @@
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import type { LLMProvider } from '../core/types.js';
 import { createProvider } from '../providers/index.js';
 import { fetchUrlTool } from '../tools/web.js';
@@ -10,6 +12,8 @@ import {
   NotebookStore,
   SourceRecord,
 } from './notebook-store.js';
+
+const execFileAsync = promisify(execFile);
 
 export interface NotebookAIOptions {
   store: NotebookStore;
@@ -76,17 +80,92 @@ export class NotebookAI {
 
   private buildMaterialContext(notebookId: string): { title: string; material: string } {
     const nb = this.store.getNotebook(notebookId);
-    if (!nb) throw new Error('Notebook not found');
+    const space = nb ? null : this.store.getSpaceMeta(notebookId);
+    if (!nb && !space) throw new Error('Notebook not found');
 
-    const parts: string[] = [`Notebook: ${nb.name} (${nb.kind})`];
-    if (nb.description) parts.push(`Description: ${nb.description}`);
-    if (nb.goal) parts.push(`Goal: ${nb.goal}`);
-    if (nb.instructions) parts.push(`Instructions: ${nb.instructions}`);
+    const title = nb?.name ?? space!.name;
+    const kind = nb?.kind ?? space!.kind;
+    const desc = nb?.description ?? space!.description;
+    const goal = nb?.goal ?? '';
+    const instructions = nb?.instructions ?? space!.instructions;
+    const cheatsheet = nb?.cheatsheet ?? space!.cheatsheet;
+
+    const parts: string[] = [`Space: ${title} (${kind})`];
+    if (desc) parts.push(`Description: ${desc}`);
+    if (goal) parts.push(`Goal: ${goal}`);
+    if (instructions) parts.push(`Instructions: ${instructions}`);
     const sourcesText = this.store.collectEnabledSourcesContext(notebookId, 28_000);
     if (sourcesText) parts.push(`Enabled Sources:\n${sourcesText}`);
-    if (nb.cheatsheet.trim()) parts.push(`Cheatsheet:\n${nb.cheatsheet.trim().slice(0, 6000)}`);
+    if (cheatsheet.trim()) parts.push(`Cheatsheet:\n${cheatsheet.trim().slice(0, 6000)}`);
 
-    return { title: nb.name, material: parts.join('\n\n') };
+    return { title, material: parts.join('\n\n') };
+  }
+
+  async refreshSiteSource(spaceId: string, sourceId: string): Promise<SourceRecord> {
+    const { source } = this.store.readSourceText(spaceId, sourceId);
+    if (!source.url) throw new Error('Source has no URL');
+    const fetchedText = await fetchUrlTool.execute({ url: source.url });
+    return this.store.updateSourceContent(spaceId, sourceId, { text: fetchedText });
+  }
+
+  async summarizeSource(spaceId: string, sourceId: string): Promise<SourceRecord> {
+    const space = this.store.getSpaceMeta(spaceId);
+    const { source, text } = this.store.readSourceText(spaceId, sourceId);
+    let sample = text.trim();
+    if (source.kind === 'pdf' && source.blobHash) {
+      const pdfFile = this.store.blobPath(source.blobHash);
+      if (pdfFile) {
+        try {
+          const { stdout } = await execFileAsync('pdftotext', ['-f', '1', '-l', '4', pdfFile, '-'], {
+            timeout: 10_000,
+            maxBuffer: 512 * 1024,
+          });
+          if (stdout.trim()) sample = stdout.trim();
+        } catch {}
+      }
+    }
+    const snippet = sample.slice(0, 6000);
+    const cfg = this.loadConfig(space?.defaultModel?.provider, space?.defaultModel?.model);
+    const provider = this.providerFactory(cfg);
+    const resp = await provider.chat({
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Write a crisp, factual 1-2 sentence summary (max 240 chars) describing what this source contains. Match the language of the source/title (Russian if unclear). No markdown or bullet points.',
+        },
+        {
+          role: 'user',
+          content: `Title: ${source.title}\nKind: ${source.kind}${source.url ? `\nURL: ${source.url}` : ''}\n\nExcerpt:\n${snippet}`,
+        },
+      ],
+    });
+    const summary = String(resp.content || '').trim().replace(/\s+/g, ' ').slice(0, 260);
+    if (!summary) return source;
+    return this.store.updateSourceSummary(spaceId, sourceId, summary);
+  }
+
+  async refreshSpaceSummary(spaceId: string, extraNotes: string[] = []): Promise<string> {
+    const space = this.store.getSpaceMeta(spaceId);
+    if (!space) throw new Error('Space not found');
+    const { material } = this.buildMaterialContext(spaceId);
+    const notesBlock = extraNotes.length > 0 ? `\n\nKnowledge Notes:\n${extraNotes.join('\n')}` : '';
+    const cfg = this.loadConfig(space.defaultModel?.provider, space.defaultModel?.model);
+    const provider = this.providerFactory(cfg);
+    const resp = await provider.chat({
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Synthesize a concise overview (max 900 chars, plain Markdown) of this workspace/notebook: main goal, covered topics, key sources, and current focus. Use Russian if the content is in Russian, otherwise match content language.',
+        },
+        {
+          role: 'user',
+          content: `${material}${notesBlock}`,
+        },
+      ],
+    });
+    return String(resp.content || '').trim().slice(0, 1200);
   }
 
   async generateFlashcards(notebookId: string, count = 8): Promise<FlashcardRecord[]> {

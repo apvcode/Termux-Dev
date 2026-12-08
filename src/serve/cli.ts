@@ -4,8 +4,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import pc from 'picocolors';
 import { plainLine } from '../core/plain-text.js';
+import { ControlClient } from '../remote/control.js';
 import { CoreClient } from './client.js';
-import { defaultDevxDir, isPidAlive, probeServe, readServeInfo, removeServeInfo } from './discovery.js';
+import { defaultDevxDir, isPidAlive, probeServe, readServeInfo, removeServeInfo, writeServeInfo } from './discovery.js';
 import { CoreServer } from './server.js';
 
 const HELP = `
@@ -101,6 +102,30 @@ export async function runForegroundServe(args: string[], opts: { forceWithRemote
   }
   const flags = parseServeFlags(args);
   const log = makeFileLogger(devxDir);
+
+  let allowControl = true;
+  const ctrl = await ControlClient.connect(path.join(devxDir, 'remote')).catch(() => null);
+  if (ctrl) {
+    try {
+      const info = await ctrl.call('serve-info').catch(() => null);
+      if (info && typeof info.port === 'number' && info.port > 0 && info.token) {
+        writeServeInfo(info, devxDir);
+        const live = await probeServe(devxDir, 800);
+        if (live) {
+          console.error(`devx serve is already running via daemon (pid ${live.pid}, port ${live.port}).`);
+          return 0;
+        }
+      }
+      const status = await ctrl.call('status').catch(() => null);
+      if (status && typeof status.pid === 'number' && status.pid !== process.pid && isPidAlive(status.pid)) {
+        allowControl = false;
+        log(`remote daemon pid ${status.pid} owns control.sock; starting without overriding control.sock`);
+      }
+    } finally {
+      ctrl.close();
+    }
+  }
+
   let resolveDone!: () => void;
   const done = new Promise<void>((r) => { resolveDone = r; });
 
@@ -109,7 +134,7 @@ export async function runForegroundServe(args: string[], opts: { forceWithRemote
     port: flags.port,
     managedBy: flags.managedBy,
     withRemote: opts.forceWithRemote ? true : flags.withRemote,
-    withControl: true,
+    withControl: allowControl,
     devOrigin: flags.devOrigin,
     log,
     onStop: () => resolveDone(),

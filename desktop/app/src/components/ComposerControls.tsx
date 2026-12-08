@@ -1,6 +1,7 @@
 import { memo, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconBolt,
+  IconBook2,
   IconCheck,
   IconChevronDown,
   IconFlame,
@@ -586,6 +587,82 @@ export const CommandPlusPopover = memo(function CommandPlusPopover({
           </div>
         );
       })}
+    </div>
+  );
+});
+
+export interface SpaceMentionCandidate {
+  id: string;
+  name: string;
+  kind: 'study' | 'ideas' | 'project';
+  color?: string;
+}
+
+export function extractAtMentionQuery(
+  text: string,
+  caret: number,
+): { start: number; end: number; query: string } | null {
+  const before = text.slice(0, caret);
+  const match = before.match(/(?:^|\s)@([^\s@\n]{0,40})$/);
+  if (!match) return null;
+  const full = match[0];
+  const atOffset = full.lastIndexOf('@');
+  const start = before.length - full.length + atOffset;
+  return { start, end: caret, query: match[1] };
+}
+
+export const SpaceMentionPopover = memo(function SpaceMentionPopover({
+  open,
+  items,
+  selectedIdx,
+  onPick,
+}: {
+  open: boolean;
+  items: SpaceMentionCandidate[];
+  selectedIdx: number;
+  onPick: (item: SpaceMentionCandidate) => void;
+}) {
+  const lang = useAppLang();
+  if (!open || items.length === 0) return null;
+
+  return (
+    <div
+      className="devx-slash-popup"
+      role="listbox"
+      onMouseDown={(e) => {
+        e.preventDefault();
+      }}
+    >
+      {items.map((item, idx) => (
+        <button
+          key={`${item.kind}:${item.id}`}
+          type="button"
+          className={`devx-slash-item ${idx === selectedIdx ? 'active' : ''}`}
+          onClick={() => onPick(item)}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span
+              className="devx-project-dot"
+              style={{
+                background: item.color || 'var(--devx-accent)',
+                width: 8,
+                height: 8,
+                borderRadius: 999,
+                flexShrink: 0,
+              }}
+            />
+            {item.kind === 'project' ? <IconFolder size={15} /> : <IconBook2 size={15} />}
+            <span className="devx-slash-cmd">@{item.name}</span>
+          </span>
+          <span className="devx-slash-desc">
+            {item.kind === 'study'
+              ? tr(lang, 'Учебный блокнот')
+              : item.kind === 'ideas'
+                ? tr(lang, 'Блокнот')
+                : tr(lang, 'Проект')}
+          </span>
+        </button>
+      ))}
     </div>
   );
 });

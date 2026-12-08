@@ -1,9 +1,85 @@
+import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { promisify } from 'util';
 import { BUILTIN_SKILLS_DATA } from './builtin-skills.js';
 import { ChatStore, newId } from './chat-store.js';
 import type { NotebookStore } from './notebook-store.js';
+
+const execFileAsync = promisify(execFile);
+
+function validTs(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+async function runLimited<T>(tasks: Set<Promise<unknown>>, limit: number, fn: () => Promise<T>): Promise<T> {
+  while (tasks.size >= limit) {
+    await Promise.race(tasks).catch(() => {});
+  }
+  const p = fn().finally(() => {
+    tasks.delete(p);
+  });
+  tasks.add(p);
+  return p;
+}
+
+const MEMORY_PROMPT_CHARS = 4000;
+const SKILL_DESCRIPTION_CHARS = 240;
+
+function extractSearchStems(hint: string): string[] {
+  const words = (hint || '').toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const w of words) {
+    const stem = w.length >= 5 ? w.slice(0, -1) : w;
+    if (!seen.has(stem)) {
+      seen.add(stem);
+      out.push(stem);
+    }
+  }
+  return out;
+}
+
+function pickMemoryNotesForPrompt(
+  notes: MemoryNoteRecord[],
+  hint: string,
+  limit: number,
+): MemoryNoteRecord[] {
+  if (notes.length === 0) return [];
+  const byAge = [...notes].sort((a, b) => a.createdAt - b.createdAt);
+  const stems = extractSearchStems(hint);
+  let ranked: MemoryNoteRecord[];
+  if (stems.length === 0) {
+    ranked = [...byAge].reverse();
+  } else {
+    const idxById = new Map<string, number>();
+    byAge.forEach((n, i) => idxById.set(n.id, i));
+    const scored = byAge.map((n) => {
+      const lower = n.text.toLowerCase();
+      let hits = 0;
+      for (const s of stems) {
+        if (lower.includes(s)) hits++;
+      }
+      return {
+        note: n,
+        score: hits * 1000 + (idxById.get(n.id) ?? 0),
+      };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    ranked = scored.map((s) => s.note);
+  }
+
+  const kept: MemoryNoteRecord[] = [];
+  let used = 0;
+  for (const n of ranked) {
+    const len = n.text.length + 14;
+    if (used + len > limit && kept.length > 0) continue;
+    kept.push(n);
+    used += len;
+  }
+  return kept.sort((a, b) => a.createdAt - b.createdAt);
+}
 
 export type TraitLevel = 0 | 1 | 2;
 
@@ -301,7 +377,7 @@ function normalizeSlash(input: string | null | undefined): string | null {
 }
 
 export function classifyLibraryKind(mime: string, name: string, url?: string | null): LibraryKind {
-  if (url && !mime.startsWith('text/') && !mime.startsWith('image/')) return 'site';
+  if (typeof url === 'string' && url.trim().length > 0) return 'site';
   const m = mime.toLowerCase();
   const n = name.toLowerCase();
   if (m.startsWith('image/')) return 'image';
@@ -330,6 +406,10 @@ export class PersonalStore {
   readonly libraryFile: string;
   readonly modelOverridesFile: string;
   readonly trashFile: string;
+  readonly thumbsDir: string;
+  private thumbInflight = new Map<string, Promise<string | null>>();
+  private pdfInfoInflight = new Map<string, Promise<number>>();
+  private renderQueue = new Set<Promise<unknown>>();
 
   constructor(
     readonly devxDir: string,
@@ -343,6 +423,7 @@ export class PersonalStore {
     this.libraryFile = path.join(devxDir, 'library.json');
     this.modelOverridesFile = path.join(devxDir, 'model-overrides.json');
     this.trashFile = path.join(devxDir, 'trash.json');
+    this.thumbsDir = path.join(devxDir, 'thumbs');
   }
 
   private ensureSafeId(id: string, label = 'id'): string {
@@ -564,7 +645,7 @@ export class PersonalStore {
     return true;
   }
 
-  collectMemoryPrompt(spaceId?: string | null): string {
+  collectMemoryPrompt(spaceId?: string | null, hint = ''): string {
     if (!this.getMemorySettings().enabled) return '';
     const active = this.listMemory({ includeExpired: false });
     const relevant = active.filter(
@@ -580,7 +661,16 @@ export class PersonalStore {
       );
     }
     if (relevant.length > 0) {
-      parts.push(relevant.map((m) => `- [${m.shortId}] (${m.scope}) ${m.text}`).join('\n'));
+      const kept = pickMemoryNotesForPrompt(relevant, hint, MEMORY_PROMPT_CHARS);
+      parts.push(
+        kept
+          .map((m) => `- [${m.shortId}] (${m.scope}) ${m.text.replace(/\s*\n+\s*/g, ' ').trim()}`)
+          .join('\n'),
+      );
+      const hidden = relevant.length - kept.length;
+      if (hidden > 0) {
+        parts.push(`(${hidden} other notes are not shown here: memory_list shows all of them.)`);
+      }
     } else {
       parts.push('Nothing is saved yet.');
     }
@@ -939,27 +1029,52 @@ export class PersonalStore {
     return true;
   }
 
-  collectSkillsPrompt(userText?: string, projectId?: string | null): string {
+  collectSkillsPrompt(
+    userText?: string,
+    projectId?: string | null,
+    opts?: { compact?: boolean },
+  ): string {
     const all = this.listSkills().filter(
       (s) => s.scope !== 'project' || (projectId && s.projectId === projectId),
     );
     const trimmed = (userText ?? '').trim();
     const slashToken = trimmed.startsWith('/') ? trimmed.split(/\s+/)[0].toLowerCase() : '';
+    const compact = opts?.compact !== false;
 
     const active = all.filter(
       (s) => s.enabled || (slashToken && s.slashCommand?.toLowerCase() === slashToken),
     );
     if (active.length === 0) return '';
 
-    return active
-      .map((s) => {
-        const triggered = slashToken && s.slashCommand?.toLowerCase() === slashToken;
+    const fullBlocks: string[] = [];
+    const catalogLines: string[] = [];
+
+    for (const s of active) {
+      const triggered = Boolean(slashToken && s.slashCommand?.toLowerCase() === slashToken);
+      if (triggered || !compact) {
         const header = triggered
           ? `### Active Skill (INVOKED NOW via ${s.slashCommand}): ${s.name}`
           : `### Skill: ${s.name}${s.slashCommand ? ` (${s.slashCommand})` : ''}`;
-        return `${header}\n${s.description}\n${s.instructionsMarkdown}`.trim();
-      })
-      .join('\n\n');
+        fullBlocks.push(`${header}\n${s.description}\n${s.instructionsMarkdown}`.trim());
+      } else {
+        const rawDesc = (s.description || '').replace(/\s+/g, ' ').trim();
+        const desc =
+          rawDesc.length > SKILL_DESCRIPTION_CHARS
+            ? `${rawDesc.slice(0, SKILL_DESCRIPTION_CHARS)}...`
+            : rawDesc;
+        const slash = s.slashCommand ? ` (${s.slashCommand})` : '';
+        catalogLines.push(`- **${s.name}**${slash}${desc ? `: ${desc}` : ''}`);
+      }
+    }
+
+    const sections: string[] = [];
+    if (catalogLines.length > 0) {
+      sections.push(`Available skills:\n${catalogLines.join('\n')}`);
+    }
+    if (fullBlocks.length > 0) {
+      sections.push(fullBlocks.join('\n\n'));
+    }
+    return sections.join('\n\n');
   }
 
   // ───────── Library ─────────
@@ -975,13 +1090,18 @@ export class PersonalStore {
 
   listLibrary(opts: { search?: string; kind?: LibraryKind | 'all' } = {}): LibraryFileRecord[] {
     const byKey = new Map<string, LibraryFileRecord>();
+    const nowFallback = Date.now();
 
     const upsert = (entry: LibraryFileRecord) => {
+      const normalizedFirst = validTs(entry.firstSeenAt) ?? validTs(entry.updatedAt) ?? nowFallback;
+      const normalizedUpdated = validTs(entry.updatedAt) ?? normalizedFirst;
       const key = entry.blobHash ? `blob:${entry.blobHash}` : `id:${entry.id}`;
       const existing = byKey.get(key);
       if (!existing) {
         byKey.set(key, {
           ...entry,
+          firstSeenAt: normalizedFirst,
+          updatedAt: normalizedUpdated,
           uses: [...entry.uses],
           spaceIds: [...entry.spaceIds],
         });
@@ -1002,9 +1122,13 @@ export class PersonalStore {
           existing.spaceIds.push(sid);
         }
       }
-      existing.firstSeenAt = Math.min(existing.firstSeenAt, entry.firstSeenAt);
-      existing.updatedAt = Math.max(existing.updatedAt, entry.updatedAt);
+      existing.firstSeenAt = Math.min(existing.firstSeenAt, normalizedFirst);
+      existing.updatedAt = Math.max(existing.updatedAt, normalizedUpdated);
       if (!existing.summary && entry.summary) existing.summary = entry.summary;
+      if (!existing.url && entry.url) {
+        existing.url = entry.url;
+        existing.kind = classifyLibraryKind(existing.mime, existing.name, existing.url);
+      }
     };
 
     // 1. Standalone library uploads
@@ -1012,16 +1136,26 @@ export class PersonalStore {
       if (!rec.deletedAt) upsert(rec);
     }
 
-    // 2. Chat attachments
+    // 2. Chat attachments (exclude locked chats & quote markers to match Android Library)
     for (const chatSummary of this.chatStore.listChats({ archived: true })) {
+      if (chatSummary.locked) continue;
       const full = this.chatStore.getChatData(chatSummary.id);
-      if (!full) continue;
+      if (!full || full.chat.locked) continue;
       const msgAt = new Map<string, number>();
       for (const m of full.messages) msgAt.set(m.id, m.createdAt);
 
       for (const att of full.attachments) {
         if (att.deletedAt) continue;
-        const at = msgAt.get(att.ownerId) ?? att.createdAt;
+        if (att.mime === 'text/x-devx-quote') continue;
+        const msgTime = validTs(msgAt.get(att.ownerId));
+        const createdAt =
+          validTs(att.createdAt) ??
+          msgTime ??
+          validTs(full.chat.createdAt) ??
+          validTs(full.chat.updatedAt) ??
+          nowFallback;
+        const updatedAt = validTs(att.updatedAt) ?? msgTime ?? createdAt;
+        const attSummary = typeof (att as any).summary === 'string' ? (att as any).summary : '';
         upsert({
           schemaVersion: 1,
           type: 'LibraryFile',
@@ -1029,23 +1163,23 @@ export class PersonalStore {
           name: att.name,
           mime: att.mime,
           size: att.size,
-          kind: classifyLibraryKind(att.mime, att.name),
+          kind: classifyLibraryKind(att.mime, att.name, (att as any).url),
           origin: 'sent',
           blobHash: att.blobHash,
-          url: null,
-          summary: '',
-          summaryState: 'none',
+          url: typeof (att as any).url === 'string' && (att as any).url ? (att as any).url : null,
+          summary: attSummary,
+          summaryState: attSummary ? 'ready' : 'none',
           uses: [
             {
               chatId: full.chat.id,
               chatTitle: full.chat.title,
               messageId: att.ownerId,
-              at,
+              at: msgTime ?? updatedAt,
             },
           ],
           spaceIds: full.chat.spaceId ? [full.chat.spaceId] : [],
-          firstSeenAt: att.createdAt,
-          updatedAt: att.updatedAt,
+          firstSeenAt: createdAt,
+          updatedAt,
           deletedAt: null,
         });
       }
@@ -1054,8 +1188,11 @@ export class PersonalStore {
     // 3. Notebook sources
     if (this.notebookStore) {
       for (const nb of this.notebookStore.listNotebooks(true)) {
+        const nbTime = validTs(nb.updatedAt) ?? validTs(nb.createdAt) ?? nowFallback;
         for (const src of this.notebookStore.listSources(nb.id)) {
           if (src.deletedAt) continue;
+          const createdAt = validTs(src.createdAt) ?? nbTime;
+          const updatedAt = validTs(src.updatedAt) ?? createdAt;
           upsert({
             schemaVersion: 1,
             type: 'LibraryFile',
@@ -1071,8 +1208,8 @@ export class PersonalStore {
             summaryState: src.summary ? 'ready' : 'none',
             uses: [],
             spaceIds: [nb.id],
-            firstSeenAt: src.createdAt,
-            updatedAt: src.updatedAt,
+            firstSeenAt: createdAt,
+            updatedAt,
             deletedAt: null,
           });
         }
@@ -1083,13 +1220,18 @@ export class PersonalStore {
     const kindFilter = opts.kind && opts.kind !== 'all' ? opts.kind : null;
 
     return Array.from(byKey.values())
+      .map((item) => ({
+        ...item,
+        uses: [...item.uses].sort((a, b) => (validTs(b.at) ?? 0) - (validTs(a.at) ?? 0)),
+      }))
       .filter((item) => !kindFilter || item.kind === kindFilter)
-      .filter(
-        (item) =>
-          !q ||
-          item.name.toLowerCase().includes(q) ||
-          item.summary.toLowerCase().includes(q),
-      )
+      .filter((item) => {
+        if (!q) return true;
+        if (item.name.toLowerCase().includes(q)) return true;
+        if (item.summary.toLowerCase().includes(q)) return true;
+        if (item.url && item.url.toLowerCase().includes(q)) return true;
+        return item.uses.some((u) => u.chatTitle.toLowerCase().includes(q));
+      })
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
@@ -1097,20 +1239,29 @@ export class PersonalStore {
     name: string;
     mime?: string;
     dataBase64?: string;
+    blobHash?: string;
     text?: string;
     summary?: string;
   }): LibraryFileRecord {
     const name = path.basename(String(input.name || 'file')).slice(0, 180) || 'file';
     const mime = String(input.mime || 'application/octet-stream').slice(0, 120);
-    let buf: Buffer;
-    if (typeof input.dataBase64 === 'string' && input.dataBase64.length > 0) {
-      const clean = input.dataBase64.replace(/^data:[^;]+;base64,/, '');
-      buf = Buffer.from(clean, 'base64');
+    let hash: string;
+    let size: number;
+    if (typeof input.blobHash === 'string' && /^[0-9a-f]{64}$/.test(input.blobHash)) {
+      const existingSize = this.chatStore.blobSize(input.blobHash);
+      if (existingSize === null) throw new Error('File blob not found');
+      hash = input.blobHash;
+      size = existingSize;
     } else {
-      buf = Buffer.from(String(input.text ?? ''), 'utf8');
+      let buf: Buffer;
+      if (typeof input.dataBase64 === 'string' && input.dataBase64.length > 0) {
+        const clean = input.dataBase64.replace(/^data:[^;]+;base64,/, '');
+        buf = Buffer.from(clean, 'base64');
+      } else {
+        buf = Buffer.from(String(input.text ?? ''), 'utf8');
+      }
+      ({ hash, size } = this.chatStore.saveBlob(buf));
     }
-
-    const { hash, size } = this.chatStore.saveBlob(buf);
     const now = Date.now();
     const rec: LibraryFileRecord = {
       schemaVersion: 1,
@@ -1142,7 +1293,7 @@ export class PersonalStore {
     id?: string;
     blobHash?: string;
     mime?: string;
-  }): { kind: 'image' | 'text' | 'binary'; dataUrl?: string; text?: string; mime: string; size: number } {
+  }): { kind: 'image' | 'video' | 'pdf' | 'text' | 'binary'; dataUrl?: string; text?: string; mime: string; size: number } {
     let entry: LibraryFileRecord | undefined;
     if (opts.id) {
       entry = this.listLibrary().find((f) => f.id === opts.id);
@@ -1152,7 +1303,7 @@ export class PersonalStore {
 
     const hash = opts.blobHash || entry?.blobHash || '';
     const mime = opts.mime || entry?.mime || 'application/octet-stream';
-    const fileKind = entry?.kind ?? classifyLibraryKind(mime, entry?.name || 'file');
+    const fileKind = entry?.kind ?? classifyLibraryKind(mime, entry?.name || 'file', entry?.url);
 
     if (!hash) {
       return { kind: 'text', text: entry?.url ? `URL: ${entry.url}` : '', mime, size: entry?.size || 0 };
@@ -1164,10 +1315,187 @@ export class PersonalStore {
       const base64 = buf.toString('base64');
       return { kind: 'image', dataUrl: `data:${mime};base64,${base64}`, mime, size: buf.length };
     }
+    if (fileKind === 'video' || mime.startsWith('video/')) {
+      if (buf.length <= 32 * 1024 * 1024) {
+        const base64 = buf.toString('base64');
+        return { kind: 'video', dataUrl: `data:${mime};base64,${base64}`, mime, size: buf.length };
+      }
+      return { kind: 'binary', mime, size: buf.length };
+    }
+    if (fileKind === 'pdf' || mime === 'application/pdf') {
+      return { kind: 'pdf', mime, size: buf.length };
+    }
     if (fileKind === 'text' || fileKind === 'code' || fileKind === 'site' || mime.startsWith('text/')) {
       return { kind: 'text', text: buf.toString('utf8'), mime, size: buf.length };
     }
     return { kind: 'binary', mime, size: buf.length };
+  }
+
+  private resolveBlobAndKind(opts: {
+    id?: string;
+    blobHash?: string;
+    mime?: string;
+    kind?: string;
+    name?: string;
+  }): { hash: string; blobFile: string; mime: string; kind: LibraryKind } | null {
+    let entry: LibraryFileRecord | undefined;
+    if (opts.id) entry = this.listLibrary().find((f) => f.id === opts.id);
+    if (!entry && opts.blobHash) entry = this.listLibrary().find((f) => f.blobHash === opts.blobHash);
+    const hash = opts.blobHash || entry?.blobHash || '';
+    if (!hash) return null;
+    const blobFile = this.chatStore.blobPath(hash);
+    if (!blobFile) return null;
+    const mime = opts.mime || entry?.mime || 'application/octet-stream';
+    const name = opts.name || entry?.name || 'file';
+    const kind = (opts.kind as LibraryKind | undefined) || entry?.kind || classifyLibraryKind(mime, name, entry?.url);
+    return { hash, blobFile, mime, kind };
+  }
+
+  async getLibraryThumb(opts: {
+    id?: string;
+    blobHash?: string;
+    mime?: string;
+    kind?: string;
+    name?: string;
+  }): Promise<string | null> {
+    const resolved = this.resolveBlobAndKind(opts);
+    if (!resolved) return null;
+    const { hash, blobFile, mime, kind } = resolved;
+
+    if (kind === 'image' || mime.startsWith('image/')) {
+      try {
+        const buf = fs.readFileSync(blobFile);
+        return `data:${mime.startsWith('image/') ? mime : 'image/png'};base64,${buf.toString('base64')}`;
+      } catch {
+        return null;
+      }
+    }
+    if (kind !== 'pdf' && kind !== 'video') return null;
+
+    fs.mkdirSync(this.thumbsDir, { recursive: true, mode: 0o700 });
+    const cachedJpg = path.join(this.thumbsDir, `${hash}.jpg`);
+    if (fs.existsSync(cachedJpg)) {
+      try {
+        return `data:image/jpeg;base64,${fs.readFileSync(cachedJpg).toString('base64')}`;
+      } catch {}
+    }
+
+    const existing = this.thumbInflight.get(hash);
+    if (existing) return existing;
+
+    const job = runLimited(this.renderQueue, 3, async () => {
+      try {
+        if (fs.existsSync(cachedJpg)) {
+          return `data:image/jpeg;base64,${fs.readFileSync(cachedJpg).toString('base64')}`;
+        }
+        const tmpPrefix = path.join(this.thumbsDir, `.tmp-${hash}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`);
+        const tmpJpg = `${tmpPrefix}.jpg`;
+        try {
+          if (kind === 'pdf') {
+            await execFileAsync(
+              'pdftoppm',
+              ['-jpeg', '-jpegopt', 'quality=85', '-f', '1', '-l', '1', '-singlefile', '-scale-to', '480', blobFile, tmpPrefix],
+              { timeout: 15_000 },
+            );
+          } else {
+            try {
+              await execFileAsync(
+                'ffmpeg',
+                ['-y', '-ss', '0.25', '-i', blobFile, '-vframes', '1', '-vf', 'scale=480:-2', '-q:v', '4', tmpJpg],
+                { timeout: 15_000 },
+              );
+            } catch {
+              await execFileAsync(
+                'ffmpeg',
+                ['-y', '-ss', '0', '-i', blobFile, '-vframes', '1', '-vf', 'scale=480:-2', '-q:v', '4', tmpJpg],
+                { timeout: 15_000 },
+              );
+            }
+          }
+          if (fs.existsSync(tmpJpg) && fs.statSync(tmpJpg).size > 0) {
+            fs.renameSync(tmpJpg, cachedJpg);
+            return `data:image/jpeg;base64,${fs.readFileSync(cachedJpg).toString('base64')}`;
+          }
+        } catch {
+          try { fs.rmSync(tmpJpg, { force: true }); } catch {}
+        }
+        return null;
+      } finally {
+        this.thumbInflight.delete(hash);
+      }
+    });
+
+    this.thumbInflight.set(hash, job);
+    return job;
+  }
+
+  private async getPdfPageCount(hash: string, blobFile: string): Promise<number> {
+    const inflight = this.pdfInfoInflight.get(hash);
+    if (inflight) return inflight;
+    const job = (async () => {
+      try {
+        const { stdout } = await execFileAsync('pdfinfo', [blobFile], { timeout: 10_000 });
+        const match = stdout.match(/^Pages:\s+(\d+)/m);
+        return match ? Math.max(1, Number(match[1])) : 1;
+      } catch {
+        return 1;
+      } finally {
+        this.pdfInfoInflight.delete(hash);
+      }
+    })();
+    this.pdfInfoInflight.set(hash, job);
+    return job;
+  }
+
+  async getPdfPreviewPage(opts: {
+    id?: string;
+    blobHash?: string;
+    page?: number;
+  }): Promise<{ page: number; totalPages: number; dataUrl: string | null }> {
+    const resolved = this.resolveBlobAndKind({ ...opts, kind: 'pdf' });
+    if (!resolved) throw new Error('File blob not found');
+    const { hash, blobFile } = resolved;
+
+    const totalPages = await this.getPdfPageCount(hash, blobFile);
+    const reqPage = Math.max(1, Math.min(totalPages, Math.floor(Number(opts.page) || 1)));
+
+    fs.mkdirSync(this.thumbsDir, { recursive: true, mode: 0o700 });
+    const cachedPage = path.join(this.thumbsDir, `${hash}.p${reqPage}.jpg`);
+    if (fs.existsSync(cachedPage)) {
+      try {
+        return {
+          page: reqPage,
+          totalPages,
+          dataUrl: `data:image/jpeg;base64,${fs.readFileSync(cachedPage).toString('base64')}`,
+        };
+      } catch {}
+    }
+
+    const tmpPrefix = path.join(
+      this.thumbsDir,
+      `.tmp-${hash}-p${reqPage}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`,
+    );
+    const tmpJpg = `${tmpPrefix}.jpg`;
+    try {
+      await runLimited(this.renderQueue, 2, () =>
+        execFileAsync(
+          'pdftoppm',
+          ['-jpeg', '-jpegopt', 'quality=88', '-f', String(reqPage), '-l', String(reqPage), '-singlefile', '-scale-to', '1280', blobFile, tmpPrefix],
+          { timeout: 20_000 },
+        ),
+      );
+      if (fs.existsSync(tmpJpg) && fs.statSync(tmpJpg).size > 0) {
+        fs.renameSync(tmpJpg, cachedPage);
+        return {
+          page: reqPage,
+          totalPages,
+          dataUrl: `data:image/jpeg;base64,${fs.readFileSync(cachedPage).toString('base64')}`,
+        };
+      }
+    } catch {
+      try { fs.rmSync(tmpJpg, { force: true }); } catch {}
+    }
+    return { page: reqPage, totalPages, dataUrl: null };
   }
 
   deleteLibraryEntry(
@@ -1285,6 +1613,9 @@ export class PersonalStore {
         fs.rmSync(file, { force: true });
       } catch {}
     }
+    try {
+      fs.rmSync(this.thumbsDir, { recursive: true, force: true });
+    } catch {}
 
     return { memory, skills, library };
   }

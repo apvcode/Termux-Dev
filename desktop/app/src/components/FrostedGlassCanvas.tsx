@@ -3,13 +3,38 @@ import { memo, useEffect, useRef } from 'react';
 interface FrostedGlassCanvasProps {
   /** Scrollable feed container behind the floating composer. */
   feedRef: React.RefObject<HTMLDivElement | null>;
-  /** Composer pill container whose bounds clip the sampled region. */
-  pillRef: React.RefObject<HTMLDivElement | null>;
-  /** Changes whenever feed content length/updates change so backdrop refreshes cleanly. */
+  /** Composer pill or button container whose bounds clip the sampled region. */
+  pillRef: React.RefObject<HTMLElement | null>;
+  /** Changes whenever feed content length/updates change so blurred backdrop refreshes cleanly. */
   contentKey?: string | number;
 }
 
-function parseColorRgb(raw: string, fallback: [number, number, number]): [number, number, number] {
+type Rgb = [number, number, number];
+
+interface ThemeSnapshot {
+  bgRgb: Rgb;
+  cardRgb: Rgb;
+  drawerRgb: Rgb;
+  textRgb: Rgb;
+  baseRgb: Rgb;
+  isLight: boolean;
+  blurEnabled: boolean;
+}
+
+interface SampledBlock {
+  kind: 'user-bubble' | 'file-pill' | 'image' | 'card' | 'katex' | 'text';
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  radius: number;
+  isHeading?: boolean;
+  bgColor?: string;
+  accentColor?: string;
+  imgEl?: HTMLImageElement;
+}
+
+function parseColorRgb(raw: string, fallback: Rgb): Rgb {
   const s = raw.trim();
   if (s.startsWith('#')) {
     const hex = s.slice(1);
@@ -33,11 +58,7 @@ function parseColorRgb(raw: string, fallback: [number, number, number]): [number
   return fallback;
 }
 
-function mixRgb(
-  a: [number, number, number],
-  b: [number, number, number],
-  weightA: number,
-): [number, number, number] {
+function mixRgb(a: Rgb, b: Rgb, weightA: number): Rgb {
   const wB = 1 - weightA;
   return [
     Math.round(a[0] * weightA + b[0] * wB),
@@ -46,10 +67,50 @@ function mixRgb(
   ];
 }
 
+function readThemeSnapshot(): ThemeSnapshot {
+  const styles = getComputedStyle(document.documentElement);
+  const isLight = document.documentElement.style.colorScheme === 'light';
+  const blurEnabled = document.documentElement.dataset.blur !== '0';
+  const bgRgb = parseColorRgb(styles.getPropertyValue('--devx-bg'), isLight ? [255, 255, 255] : [22, 22, 22]);
+  const cardRgb = parseColorRgb(styles.getPropertyValue('--devx-card'), isLight ? [235, 235, 235] : [42, 42, 42]);
+  const drawerRgb = parseColorRgb(styles.getPropertyValue('--devx-drawer'), isLight ? [241, 241, 241] : [26, 26, 26]);
+  const textRgb = parseColorRgb(styles.getPropertyValue('--devx-text'), isLight ? [20, 20, 20] : [240, 240, 240]);
+  const baseRgb = mixRgb(cardRgb, drawerRgb, 0.55);
+  return { bgRgb, cardRgb, drawerRgb, textRgb, baseRgb, isLight, blurEnabled };
+}
+
+function fillRounded(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rw: number,
+  rh: number,
+  rx: number,
+) {
+  const r = Math.max(0, Math.min(rx, rw * 0.5, rh * 0.5));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, rw, rh, r);
+  } else {
+    ctx.rect(x, y, rw, rh);
+  }
+  ctx.fill();
+}
+
+function stepBlit(src: HTMLCanvasElement, dst: HTMLCanvasElement) {
+  const ctx = dst.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, dst.width, dst.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
+  ctx.drawImage(src, 0, 0, dst.width, dst.height);
+}
+
 /**
- * High-speed bilinear downscale-upscale frosted glass backdrop (matching Android Haze's
- * low-res inputScale technique). Produces real moving blurred wisps of scrolled messages
- * behind the composer bar in <0.2ms on WebKitGTK without CSS backdrop-filter lag.
+ * Freeze-free liquid glass composer backdrop for WebKitGTK.
+ * Pre-renders a single blurred bitmap of the entire chat feed when content/size changes,
+ * then moves ONLY CSS `transform: translate3d(0, -y, 0)` during scroll (zero canvas redraws
+ * and zero SHM texture re-uploads while scrolling).
  */
 export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
   feedRef,
@@ -60,246 +121,297 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
   const s0Ref = useRef<HTMLCanvasElement | null>(null);
   const s1Ref = useRef<HTMLCanvasElement | null>(null);
   const s2Ref = useRef<HTMLCanvasElement | null>(null);
-  const s3Ref = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     const display = canvasRef.current;
     const pill = pillRef.current;
     if (!display || !pill) return;
 
-    const ensureBuf = (ref: React.MutableRefObject<HTMLCanvasElement | null>, bw: number, bh: number) => {
-      if (!ref.current) {
-        const c = document.createElement('canvas');
-        c.width = bw;
-        c.height = bh;
-        ref.current = c;
-      }
+    const ensureSize = (
+      ref: React.MutableRefObject<HTMLCanvasElement | null>,
+      bw: number,
+      bh: number,
+    ) => {
+      if (!ref.current) ref.current = document.createElement('canvas');
+      if (ref.current.width !== bw) ref.current.width = bw;
+      if (ref.current.height !== bh) ref.current.height = bh;
       return ref.current;
     };
 
-    const s0 = ensureBuf(s0Ref, 240, 36);
-    const s1 = ensureBuf(s1Ref, 120, 18);
-    const s2 = ensureBuf(s2Ref, 60, 10);
-    const s3 = ensureBuf(s3Ref, 36, 6);
+    let theme = readThemeSnapshot();
+    let pillTopInFeedOffset = 0;
 
-    const fillRounded = (
-      ctx: CanvasRenderingContext2D,
-      x: number,
-      y: number,
-      rw: number,
-      rh: number,
-      rx: number,
-    ) => {
-      const r = Math.max(0, Math.min(rx, rw * 0.5, rh * 0.5));
-      ctx.beginPath();
-      if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(x, y, rw, rh, r);
-      } else {
-        ctx.rect(x, y, rw, rh);
-      }
-      ctx.fill();
+    const applyTransform = () => {
+      const sy = feedRef.current?.scrollTop ?? 0;
+      display.style.transform = `translate3d(0, ${-(sy + pillTopInFeedOffset).toFixed(1)}px, 0)`;
     };
 
-    const stepBlit = (src: HTMLCanvasElement, dst: HTMLCanvasElement) => {
-      const ctx = dst.getContext('2d');
-      if (!ctx) return;
-      ctx.clearRect(0, 0, dst.width, dst.height);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(src, 0, 0, dst.width, dst.height);
-    };
-
-    let raf = 0;
-
-    const renderFrost = () => {
-      raf = 0;
-      const dCtx = display.getContext('2d');
-      const x0 = s0.getContext('2d');
-      if (!dCtx || !x0) return;
-
-      const styles = getComputedStyle(document.documentElement);
-      const isLight = document.documentElement.style.colorScheme === 'light';
-      const blurEnabled = document.documentElement.dataset.blur !== '0';
-
-      const bgRgb = parseColorRgb(styles.getPropertyValue('--devx-bg'), isLight ? [255, 255, 255] : [22, 22, 22]);
-      const cardRgb = parseColorRgb(styles.getPropertyValue('--devx-card'), isLight ? [235, 235, 235] : [42, 42, 42]);
-      const drawerRgb = parseColorRgb(styles.getPropertyValue('--devx-drawer'), isLight ? [241, 241, 241] : [26, 26, 26]);
-      const textRgb = parseColorRgb(styles.getPropertyValue('--devx-text'), isLight ? [20, 20, 20] : [240, 240, 240]);
-
-      const baseRgb = mixRgb(cardRgb, drawerRgb, 0.55);
-      const w = display.width;
-      const h = display.height;
-
-      if (!blurEnabled) {
-        dCtx.fillStyle = `rgb(${baseRgb[0]}, ${baseRgb[1]}, ${baseRgb[2]})`;
-        dCtx.fillRect(0, 0, w, h);
-        return;
-      }
-
-      const sw = s0.width;
-      const sh = s0.height;
-      x0.clearRect(0, 0, sw, sh);
-      x0.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
-      x0.fillRect(0, 0, sw, sh);
-
+    const rebuildBackdrop = () => {
       const feed = feedRef.current;
       const feedInner = feed?.firstElementChild as HTMLElement | null;
       const pillRect = pill.getBoundingClientRect();
+      const pillW = Math.max(1, pillRect.width);
+      const pillH = Math.max(1, pillRect.height);
 
-      if (feed && feedInner && pillRect.width > 0 && pillRect.height > 0) {
-        const sx = sw / pillRect.width;
-        const sy = sh / pillRect.height;
-
-        const textRange = document.createRange();
-        const children = feedInner.children;
-        for (let i = 0; i < children.length; i++) {
-          const wrap = children[i] as HTMLElement;
-          if (wrap.classList.contains('devx-pin-tail-spacer') || wrap.classList.contains('devx-feed-empty')) {
-            continue;
-          }
-          const wr = wrap.getBoundingClientRect();
-          if (wr.height < 2 || wr.bottom < pillRect.top - 16 || wr.top > pillRect.bottom + 16) continue;
-
-          if (wrap.classList.contains('devx-msg-user-wrap')) {
-            const bubble = wrap.querySelector('.devx-msg-user') as HTMLElement | null;
-            const br = (bubble ?? wrap).getBoundingClientRect();
-            if (br.height >= 2 && br.bottom >= pillRect.top - 8 && br.top <= pillRect.bottom + 8) {
-              x0.fillStyle = `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`;
-              fillRounded(
-                x0,
-                (br.left - pillRect.left) * sx,
-                (br.top - pillRect.top) * sy,
-                Math.max(4, br.width * sx),
-                Math.max(3, br.height * sy),
-                20 * sy,
-              );
-              x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.06 : 0.09})`;
-              const padX = Math.min(18, br.width * 0.15);
-              const padY = Math.min(10, br.height * 0.2);
-              fillRounded(
-                x0,
-                (br.left + padX - pillRect.left) * sx,
-                (br.top + padY - pillRect.top) * sy,
-                Math.max(3, (br.width - padX * 2) * sx),
-                Math.max(2, (br.height - padY * 2) * sy),
-                6 * sy,
-              );
-            }
-          } else {
-            const blocks = wrap.querySelectorAll('p, li, h1, h2, h3, h4, blockquote, .devx-code-wrap, pre, table, .katex-display');
-            for (let b = 0; b < blocks.length; b++) {
-              const blk = blocks[b] as HTMLElement;
-              if (blk.tagName === 'PRE' && blk.closest('.devx-code-wrap')) continue;
-              const br = blk.getBoundingClientRect();
-              if (br.height < 2 || br.bottom < pillRect.top - 8 || br.top > pillRect.bottom + 8) continue;
-              const isCard = blk.tagName === 'PRE' || blk.tagName === 'TABLE' || blk.classList.contains('devx-code-wrap');
-              if (isCard) {
-                x0.fillStyle = `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`;
-                fillRounded(
-                  x0,
-                  (br.left - pillRect.left) * sx,
-                  (br.top - pillRect.top) * sy,
-                  Math.max(6, br.width * sx),
-                  Math.max(4, br.height * sy),
-                  10 * sy,
-                );
-                x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.06 : 0.08})`;
-                fillRounded(
-                  x0,
-                  (br.left + 12 - pillRect.left) * sx,
-                  (br.top + 10 - pillRect.top) * sy,
-                  Math.max(4, (br.width - 24) * sx),
-                  Math.max(2, (br.height - 20) * sy),
-                  4 * sy,
-                );
-              } else if (blk.classList.contains('katex-display')) {
-                x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.08 : 0.11})`;
-                fillRounded(
-                  x0,
-                  (br.left - pillRect.left) * sx,
-                  (br.top + 2 - pillRect.top) * sy,
-                  Math.max(6, br.width * sx),
-                  Math.max(2, (br.height - 4) * sy),
-                  4 * sy,
-                );
-              } else {
-                x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.075 : 0.11})`;
-                textRange.selectNodeContents(blk);
-                const rects = textRange.getClientRects();
-                if (rects.length > 0) {
-                  for (let r = 0; r < rects.length; r++) {
-                    const lr = rects[r];
-                    if (lr.width < 2 || lr.height < 2 || lr.bottom < pillRect.top - 8 || lr.top > pillRect.bottom + 8) {
-                      continue;
-                    }
-                    fillRounded(
-                      x0,
-                      (lr.left - pillRect.left) * sx,
-                      (lr.top + 1 - pillRect.top) * sy,
-                      Math.max(3, lr.width * sx),
-                      Math.max(2, Math.max(4, lr.height - 2) * sy),
-                      3 * sy,
-                    );
-                  }
-                }
-              }
-            }
-          }
+      if (!theme.blurEnabled || !feed || !feedInner) {
+        display.width = 8;
+        display.height = 8;
+        display.style.height = `${pillH}px`;
+        display.style.transform = 'translate3d(0, 0, 0)';
+        const dCtx = display.getContext('2d');
+        if (dCtx) {
+          dCtx.fillStyle = `rgb(${theme.baseRgb[0]}, ${theme.baseRgb[1]}, ${theme.baseRgb[2]})`;
+          dCtx.fillRect(0, 0, 8, 8);
         }
-        textRange.detach();
+        return;
       }
 
-      // Smooth 3-level Gaussian-like pyramid (down then step-by-step up) — zero facet artifacts
+      const feedRect = feed.getBoundingClientRect();
+      const scrollTop = feed.scrollTop;
+      const feedHeight = Math.max(pillH, feed.scrollHeight);
+      const pillLeftInFeed = pillRect.left - feedRect.left;
+      pillTopInFeedOffset = pillRect.top - feedRect.top;
+
+      // Collect block silhouettes once (never during scroll)
+      const blocks: SampledBlock[] = [];
+      const children = feedInner.children;
+      for (let i = 0; i < children.length; i++) {
+        const wrap = children[i] as HTMLElement;
+        if (wrap.classList.contains('devx-pin-tail-spacer') || wrap.classList.contains('devx-feed-empty')) {
+          continue;
+        }
+
+        if (wrap.classList.contains('devx-msg-user-wrap')) {
+          const mediaImgs = wrap.querySelectorAll('img');
+          for (let m = 0; m < mediaImgs.length; m++) {
+            const imgEl = mediaImgs[m] as HTMLImageElement;
+            const ir = imgEl.getBoundingClientRect();
+            if (ir.width < 4 || ir.height < 4) continue;
+            blocks.push({
+              kind: 'image',
+              left: ir.left - feedRect.left,
+              top: ir.top - feedRect.top + scrollTop,
+              width: ir.width,
+              height: ir.height,
+              radius: 18,
+              imgEl,
+            });
+          }
+
+          const filePills = wrap.querySelectorAll('.devx-att-file-pill, .devx-att-chip');
+          for (let f = 0; f < filePills.length; f++) {
+            const fr = (filePills[f] as HTMLElement).getBoundingClientRect();
+            if (fr.width < 4 || fr.height < 4) continue;
+            blocks.push({
+              kind: 'file-pill',
+              left: fr.left - feedRect.left,
+              top: fr.top - feedRect.top + scrollTop,
+              width: fr.width,
+              height: fr.height,
+              radius: 16,
+            });
+          }
+
+          const bubble = wrap.querySelector('.devx-msg-user') as HTMLElement | null;
+          if (bubble) {
+            const br = bubble.getBoundingClientRect();
+            if (br.width >= 4 && br.height >= 4) {
+              blocks.push({
+                kind: 'user-bubble',
+                left: br.left - feedRect.left,
+                top: br.top - feedRect.top + scrollTop,
+                width: br.width,
+                height: br.height,
+                radius: 22,
+              });
+            }
+          }
+          continue;
+        }
+
+        const els = wrap.querySelectorAll(
+          '.devx-callout-card, .devx-rich-card, .devx-code-wrap, .devx-md-table-card, .devx-math-block, pre, table, .katex-display, img, p, li, h1, h2, h3, h4, blockquote',
+        );
+        for (let b = 0; b < els.length; b++) {
+          const el = els[b] as HTMLElement;
+          if (el.tagName === 'PRE' && el.closest('.devx-code-wrap')) continue;
+          if (el.tagName === 'TABLE' && el.closest('.devx-md-table-card, .devx-rich-card')) continue;
+          const closestCard = el.closest('.devx-callout-card, .devx-rich-card, .devx-code-wrap, .devx-md-table-card');
+          if (closestCard && el !== closestCard) continue;
+
+          const br = el.getBoundingClientRect();
+          if (br.width < 4 || br.height < 4) continue;
+
+          const base = {
+            left: br.left - feedRect.left,
+            top: br.top - feedRect.top + scrollTop,
+            width: br.width,
+            height: br.height,
+          };
+
+          if (el.tagName === 'IMG') {
+            blocks.push({ kind: 'image', ...base, radius: 14, imgEl: el as HTMLImageElement });
+          } else if (
+            el.classList.contains('devx-callout-card') ||
+            el.classList.contains('devx-rich-card') ||
+            el.classList.contains('devx-code-wrap') ||
+            el.classList.contains('devx-md-table-card') ||
+            el.classList.contains('devx-math-block') ||
+            el.tagName === 'PRE' ||
+            el.tagName === 'TABLE'
+          ) {
+            const cs = getComputedStyle(el);
+            const bgColor =
+              cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : undefined;
+            const borderLeft =
+              cs.borderLeftColor && cs.borderLeftWidth !== '0px' ? cs.borderLeftColor : undefined;
+            blocks.push({ kind: 'card', ...base, radius: 14, bgColor, accentColor: borderLeft });
+          } else if (el.classList.contains('katex-display')) {
+            blocks.push({ kind: 'katex', ...base, radius: 8 });
+          } else {
+            blocks.push({
+              kind: 'text',
+              ...base,
+              radius: 10,
+              isHeading: /^H[1-4]$/.test(el.tagName),
+            });
+          }
+        }
+      }
+
+      // Render static blurred strip covering full feedHeight at low resolution
+      const cw = 128;
+      const syScale = Math.min(0.18, 1600 / feedHeight);
+      const ch = Math.max(16, Math.round(feedHeight * syScale));
+      const sx = cw / pillW;
+      const sy = ch / feedHeight;
+
+      const s0 = ensureSize(s0Ref, cw, ch);
+      const s1 = ensureSize(s1Ref, Math.max(28, Math.round(cw * 0.42)), Math.max(8, Math.round(ch * 0.42)));
+      const s2 = ensureSize(s2Ref, Math.max(18, Math.round(cw * 0.2)), Math.max(4, Math.round(ch * 0.2)));
+
+      const x0 = s0.getContext('2d');
+      if (!x0) return;
+
+      const { bgRgb, cardRgb, textRgb, isLight } = theme;
+      x0.clearRect(0, 0, cw, ch);
+      x0.fillStyle = `rgb(${bgRgb[0]}, ${bgRgb[1]}, ${bgRgb[2]})`;
+      x0.fillRect(0, 0, cw, ch);
+
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        const bx = (b.left - pillLeftInFeed) * sx;
+        const by = b.top * sy;
+        const bw = Math.max(3, b.width * sx);
+        const bh = Math.max(2, b.height * sy);
+
+        if (b.kind === 'image' && b.imgEl && b.imgEl.complete && b.imgEl.naturalWidth > 0) {
+          x0.save();
+          x0.beginPath();
+          if (typeof x0.roundRect === 'function') {
+            x0.roundRect(bx, by, bw, bh, Math.min(b.radius * sy, bw * 0.4, bh * 0.4));
+          } else {
+            x0.rect(bx, by, bw, bh);
+          }
+          x0.clip();
+          x0.drawImage(b.imgEl, bx, by, bw, bh);
+          x0.restore();
+        } else if (b.kind === 'user-bubble' || b.kind === 'file-pill') {
+          x0.fillStyle = `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`;
+          fillRounded(x0, bx, by, bw, bh, b.radius * sy);
+          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.14 : 0.18})`;
+          fillRounded(x0, bx + bw * 0.1, by + bh * 0.24, bw * 0.8, bh * 0.52, 4 * sy);
+        } else if (b.kind === 'card') {
+          x0.fillStyle = b.bgColor ?? `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`;
+          fillRounded(x0, bx, by, bw, bh, b.radius * sy);
+          if (b.accentColor) {
+            x0.fillStyle = b.accentColor;
+            fillRounded(x0, bx, by, Math.max(3, 6 * sx), bh, 2 * sy);
+          }
+          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.11 : 0.16})`;
+          fillRounded(x0, bx + 8 * sx, by + 6 * sy, Math.max(4, bw - 16 * sx), Math.max(2, bh - 12 * sy), 4 * sy);
+        } else if (b.kind === 'katex') {
+          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.15 : 0.22})`;
+          fillRounded(x0, bx + bw * 0.1, by + 1, bw * 0.8, Math.max(2, bh - 2), 4 * sy);
+        } else {
+          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${
+            b.isHeading ? (isLight ? 0.20 : 0.26) : isLight ? 0.14 : 0.19
+          })`;
+          fillRounded(x0, bx, by + 1, bw * 0.92, Math.max(2, bh - 2), 6 * sy);
+        }
+      }
+
+      // Smooth multi-stage down/upsample blur once (never during scroll)
       stepBlit(s0, s1);
       stepBlit(s1, s2);
-      stepBlit(s2, s3);
-      stepBlit(s3, s2);
       stepBlit(s2, s1);
       stepBlit(s1, s0);
 
-      dCtx.clearRect(0, 0, w, h);
-      dCtx.imageSmoothingEnabled = true;
-      dCtx.imageSmoothingQuality = 'high';
-      dCtx.drawImage(s0, 0, 0, w, h);
+      display.width = cw;
+      display.height = ch;
+      display.style.height = `${feedHeight}px`;
 
-      // Uniform Android-like frosted glaze tint on top (zero vertical gradient, zero harsh spots)
-      dCtx.fillStyle = `rgba(${baseRgb[0]}, ${baseRgb[1]}, ${baseRgb[2]}, ${isLight ? 0.72 : 0.64})`;
-      dCtx.fillRect(0, 0, w, h);
+      const dCtx = display.getContext('2d');
+      if (dCtx) {
+        dCtx.clearRect(0, 0, cw, ch);
+        dCtx.imageSmoothingEnabled = true;
+        dCtx.imageSmoothingQuality = 'medium';
+        dCtx.drawImage(s0, 0, 0, cw, ch);
+      }
+
+      applyTransform();
     };
 
-    const schedule = () => {
-      if (!raf) raf = window.requestAnimationFrame(renderFrost);
+    let scrollRaf = 0;
+    let rebuildRaf = 0;
+
+    const scheduleTransform = () => {
+      if (scrollRaf) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = 0;
+        applyTransform();
+      });
     };
 
-    renderFrost();
+    const scheduleRebuild = () => {
+      if (rebuildRaf) return;
+      rebuildRaf = window.requestAnimationFrame(() => {
+        rebuildRaf = 0;
+        rebuildBackdrop();
+      });
+    };
+
+    rebuildBackdrop();
 
     const feedEl = feedRef.current;
-    feedEl?.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule, { passive: true });
+    feedEl?.addEventListener('scroll', scheduleTransform, { passive: true });
+    feedEl?.addEventListener('load', scheduleRebuild, true);
+    window.addEventListener('resize', scheduleRebuild, { passive: true });
 
-    const ro = new ResizeObserver(schedule);
+    const ro = new ResizeObserver(scheduleRebuild);
     ro.observe(pill);
-    if (feedEl) ro.observe(feedEl);
 
-    const mo = new MutationObserver(schedule);
+    const mo = new MutationObserver(() => {
+      theme = readThemeSnapshot();
+      scheduleRebuild();
+    });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-blur'] });
 
     return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      feedEl?.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
+      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+      if (rebuildRaf) window.cancelAnimationFrame(rebuildRaf);
+      feedEl?.removeEventListener('scroll', scheduleTransform);
+      feedEl?.removeEventListener('load', scheduleRebuild, true);
+      window.removeEventListener('resize', scheduleRebuild);
       ro.disconnect();
       mo.disconnect();
     };
   }, [feedRef, pillRef, contentKey]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      width={320}
-      height={44}
-      className="devx-frost-canvas"
-      aria-hidden="true"
-    />
+    <div className="devx-glass-clip" aria-hidden="true">
+      <canvas ref={canvasRef} className="devx-frost-canvas" />
+      <div className="devx-glass-glaze" />
+    </div>
   );
 });

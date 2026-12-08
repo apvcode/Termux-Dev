@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatedChatTitle } from './components/AnimatedChatTitle';
+import { AnimatedSidebarChatList } from './components/AnimatedSidebarChatList';
+import { ConfirmDeleteModal, ConfirmDeleteTarget } from './components/ConfirmDeleteModal';
 import {
   IconArchive,
   IconArrowLeft,
@@ -37,7 +39,10 @@ import {
   CommandPlusPopover,
   CommandPopoverSection,
   execModeToSessionFlags,
+  extractAtMentionQuery,
   ModelPickerDropdown,
+  SpaceMentionCandidate,
+  SpaceMentionPopover,
   WorkspaceFolderDropdown,
 } from './components/ComposerControls';
 import { AgentWorkspace } from './features/agent/AgentWorkspace';
@@ -58,6 +63,8 @@ import { useAgentStore } from './stores/agentStore';
 import {
   ChatFullPayload,
   ChatListItem,
+  ChatRecord,
+  MessageRecord,
   ProjectRecord,
   useChatStore,
 } from './stores/chatStore';
@@ -122,7 +129,12 @@ const HomeComposer = memo(function HomeComposer({
   const models = useAgentStore((s) => s.models);
   const setModels = useAgentStore((s) => s.setModels);
 
+  const projects = useChatStore((s) => s.projects);
+  const notebooks = useNotebookStore((s) => s.notebooks);
+
   const [homePrompt, setHomePrompt] = useState('');
+  const [homeCaretPos, setHomeCaretPos] = useState(0);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [homeAttachments, setHomeAttachments] = useState<DraftAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -168,6 +180,46 @@ const HomeComposer = memo(function HomeComposer({
     setHomeAttachments([]);
     void onSubmit(text, atts);
   };
+
+  const activeMention = useMemo(
+    () => (mode === 'chat' ? extractAtMentionQuery(homePrompt, homeCaretPos) : null),
+    [mode, homePrompt, homeCaretPos],
+  );
+
+  const mentionCandidates = useMemo<SpaceMentionCandidate[]>(() => {
+    if (!activeMention) return [];
+    const q = activeMention.query.trim().toLowerCase();
+    const list: SpaceMentionCandidate[] = [
+      ...notebooks
+        .filter((nb) => !nb.archived)
+        .map((nb) => ({ id: nb.id, name: nb.name, kind: nb.kind, color: nb.look?.color })),
+      ...projects
+        .filter((p) => !p.archived)
+        .map((p) => ({ id: p.id, name: p.name, kind: 'project' as const, color: p.look?.color })),
+    ];
+    return list.filter((it) => !q || it.name.toLowerCase().includes(q)).slice(0, 8);
+  }, [activeMention, notebooks, projects]);
+
+  const pickMention = useCallback(
+    (item: SpaceMentionCandidate) => {
+      if (!activeMention) return;
+      const inserted = `@${item.name} `;
+      const nextText =
+        homePrompt.slice(0, activeMention.start) + inserted + homePrompt.slice(activeMention.end);
+      const nextCaret = activeMention.start + inserted.length;
+      setHomePrompt(nextText);
+      setHomeCaretPos(nextCaret);
+      setMentionIdx(0);
+      window.requestAnimationFrame(() => {
+        const el = homeTextareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [activeMention, homePrompt],
+  );
 
   const plusSections: CommandPopoverSection[] = useMemo(() => {
     if (mode === 'agent') {
@@ -227,6 +279,32 @@ const HomeComposer = memo(function HomeComposer({
             icon: <IconPaperclip size={15} />,
             onSelect: () => homeFileInputRef.current?.click(),
           },
+          ...(notebooks.length + projects.length > 0
+            ? [
+                {
+                  id: 'mention',
+                  label: tr(lang, 'Упомянуть (@)'),
+                  desc: tr(lang, 'Подключить блокнот или проект через @'),
+                  icon: <IconBook2 size={15} />,
+                  onSelect: () => {
+                    const el = homeTextareaRef.current;
+                    const pos = el?.selectionStart ?? homePrompt.length;
+                    const prefix = pos > 0 && !/\s$/.test(homePrompt.slice(0, pos)) ? ' @' : '@';
+                    const nextText = homePrompt.slice(0, pos) + prefix + homePrompt.slice(pos);
+                    const nextPos = pos + prefix.length;
+                    setHomePrompt(nextText);
+                    setHomeCaretPos(nextPos);
+                    setMentionIdx(0);
+                    window.requestAnimationFrame(() => {
+                      if (el) {
+                        el.focus();
+                        el.setSelectionRange(nextPos, nextPos);
+                      }
+                    });
+                  },
+                },
+              ]
+            : []),
         ],
       },
       {
@@ -282,6 +360,15 @@ const HomeComposer = memo(function HomeComposer({
         sections={plusSections}
       />
 
+      {!plusOpen && mentionCandidates.length > 0 && (
+        <SpaceMentionPopover
+          open
+          items={mentionCandidates}
+          selectedIdx={mentionIdx >= mentionCandidates.length ? 0 : mentionIdx}
+          onPick={pickMention}
+        />
+      )}
+
       <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}>
         {homeAttachments.length > 0 && (
           <div className="devx-draft-att-list">
@@ -318,7 +405,13 @@ const HomeComposer = memo(function HomeComposer({
             className="devx-home-textarea"
             rows={1}
             value={homePrompt}
-            onChange={(e) => setHomePrompt(e.target.value)}
+            onChange={(e) => {
+              setHomePrompt(e.target.value);
+              setHomeCaretPos(e.target.selectionStart ?? e.target.value.length);
+              setMentionIdx(0);
+            }}
+            onClick={(e) => setHomeCaretPos(e.currentTarget.selectionStart ?? homePrompt.length)}
+            onKeyUp={(e) => setHomeCaretPos(e.currentTarget.selectionStart ?? homePrompt.length)}
             onPaste={(e) => {
               if (e.clipboardData?.files?.length) {
                 void addHomeFiles(e.clipboardData.files);
@@ -326,6 +419,23 @@ const HomeComposer = memo(function HomeComposer({
             }}
             onKeyDown={(e) => {
               if (plusOpen) return;
+              if (mentionCandidates.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                  return;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault();
+                  pickMention(mentionCandidates[mentionIdx] || mentionCandidates[0]);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSubmit();
@@ -444,6 +554,8 @@ export function App() {
   // Chat context menu & multi-select
   const [selectMode, setSelectMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(() => new Set());
+  const [exitingChatIds, setExitingChatIds] = useState<Set<string>>(() => new Set());
+  const [chatListLoaded, setChatListLoaded] = useState(false);
   const [chatMenu, setChatMenu] = useState<{
     chat: ChatListItem;
     x: number;
@@ -452,6 +564,7 @@ export function App() {
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ChatListItem | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [deleteConfirm, setDeleteConfirm] = useState<ConfirmDeleteTarget | null>(null);
 
   // Ceremony, preferences & chat glow state
   const [nickname, setNickname] = useState<string>(() => {
@@ -525,6 +638,7 @@ export function App() {
   const setChatErrorBanner = useChatStore((st) => st.setErrorBanner);
   const beginStreaming = useChatStore((st) => st.beginStreaming);
   const loadChatPayload = useChatStore((st) => st.loadChatPayload);
+  const removeChatsByIds = useChatStore((st) => st.removeChatsByIds);
   const clearActiveChat = useChatStore((st) => st.clearActiveChat);
   const applyChatEvent = useChatStore((st) => st.applyChatEvent);
 
@@ -618,8 +732,10 @@ export function App() {
     setIrisOpening(false);
   }, []);
 
+  const refreshSeqRef = useRef(0);
   const refreshChatLists = useCallback(
     async (client: DesktopCoreClient, q = search, projId = activeProjectId) => {
+      const seq = ++refreshSeqRef.current;
       try {
         const [chatRes, projRes, nbRes] = await Promise.all([
           client.call<{ chats: ChatListItem[] }>('chat.list', {
@@ -629,20 +745,34 @@ export function App() {
           client.call<{ projects: ProjectRecord[] }>('project.list', {}),
           client.call<{ notebooks: NotebookListItem[] }>('notebook.list', {}).catch(() => ({ notebooks: [] })),
         ]);
+        if (seq !== refreshSeqRef.current) return;
         setChats(chatRes.chats ?? []);
         setProjects(projRes.projects ?? []);
         setNotebooks(nbRes.notebooks ?? []);
+        setChatListLoaded(true);
       } catch {}
     },
     [activeProjectId, search, setChats, setNotebooks, setProjects],
   );
+  const refreshListsLatestRef = useRef(refreshChatLists);
+  refreshListsLatestRef.current = refreshChatLists;
 
-  const startNotebookChat = useCallback(
-    async (notebookId: string, initialPrompt?: string) => {
+  const startSpaceChat = useCallback(
+    async (kind: 'notebook' | 'project', spaceId: string, initialPrompt?: string) => {
       const client = clientRef.current;
       if (!client) return;
+      if (kind === 'project' && !initialPrompt?.trim()) {
+        setActiveProjectId(spaceId);
+        switchWorkspaceMode('chat');
+        clearActiveChat();
+        setScreen('workspace');
+        return;
+      }
       try {
-        const res = await client.call<{ chat: { id: string } }>('chat.create', { notebookId });
+        const res = await client.call<{ chat: { id: string } }>(
+          'chat.create',
+          kind === 'notebook' ? { notebookId: spaceId } : { projectId: spaceId },
+        );
         const chatId = res.chat.id;
         const payload = await client.call<ChatFullPayload>('chat.get', { chatId });
         loadChatPayload(payload);
@@ -651,36 +781,65 @@ export function App() {
         void refreshChatLists(client);
         const trimmed = initialPrompt?.trim();
         if (trimmed) {
-          const sent = await client.call<{ assistantMessage?: { id: string } }>('chat.send', {
-            chatId,
-            text: trimmed,
-            webSearch: webSearchEnabled,
-            tools: true,
-            terminal: localStorage.getItem('devx.cap.terminal') !== '0',
-            userName: nickname.trim(),
-          });
-          if (sent?.assistantMessage?.id) {
-            beginStreaming(chatId, sent.assistantMessage.id);
+          const { tempUserId, tempAssistantId } = useChatStore
+            .getState()
+            .enqueueOptimisticTurn(chatId, trimmed);
+          try {
+            const sent = await client.call<{
+              userMessage?: MessageRecord;
+              assistantMessage?: MessageRecord;
+            }>('chat.send', {
+              chatId,
+              text: trimmed,
+              webSearch: webSearchEnabled,
+              tools: true,
+              terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+              userName: nickname.trim(),
+            });
+            useChatStore
+              .getState()
+              .reconcileSentTurn(
+                chatId,
+                tempUserId,
+                tempAssistantId,
+                sent?.userMessage,
+                sent?.assistantMessage,
+              );
+          } catch (sendErr) {
+            useChatStore.getState().rollbackOptimisticTurn(chatId, tempUserId, tempAssistantId);
+            throw sendErr;
           }
-          const updated = await client.call<ChatFullPayload>('chat.get', { chatId });
-          loadChatPayload(updated);
           void refreshChatLists(client);
         }
       } catch (err: any) {
-        setChatErrorBanner(err?.message || tr(lang, 'Не удалось создать чат с источниками'));
+        setChatErrorBanner(err?.message || tr(lang, 'Не удалось создать чат'));
       }
     },
-    [beginStreaming, loadChatPayload, refreshChatLists, setChatErrorBanner, switchWorkspaceMode, webSearchEnabled],
+    [
+      clearActiveChat,
+      lang,
+      loadChatPayload,
+      nickname,
+      refreshChatLists,
+      setActiveProjectId,
+      setChatErrorBanner,
+      switchWorkspaceMode,
+      webSearchEnabled,
+    ],
+  );
+
+  const startNotebookChat = useCallback(
+    async (notebookId: string, initialPrompt?: string) => {
+      await startSpaceChat('notebook', notebookId, initialPrompt);
+    },
+    [startSpaceChat],
   );
 
   const startProjectChat = useCallback(
-    (projectId: string) => {
-      setActiveProjectId(projectId);
-      switchWorkspaceMode('chat');
-      clearActiveChat();
-      setScreen('workspace');
+    async (projectId: string, initialPrompt?: string) => {
+      await startSpaceChat('project', projectId, initialPrompt);
     },
-    [clearActiveChat, setActiveProjectId, switchWorkspaceMode],
+    [startSpaceChat],
   );
 
   const openChat = useCallback(
@@ -901,13 +1060,21 @@ export function App() {
         }
       }
       if (e?.e === 'chat.updated' && e.chatId && useChatStore.getState().activeChatId === e.chatId) {
-        void client
-          .call<ChatFullPayload>('chat.get', { chatId: e.chatId })
-          .then((payload) => loadChatPayload(payload))
-          .catch(() => {});
+        const curSt = useChatStore.getState();
+        if (!(e.inflight && curSt.streaming && curSt.streaming.chatId === e.chatId)) {
+          void client
+            .call<ChatFullPayload>('chat.get', { chatId: e.chatId })
+            .then((payload) => loadChatPayload(payload))
+            .catch(() => {});
+        }
       }
-      if (e?.e === 'chat.list.updated' || e?.e === 'project.list.updated' || e?.e === 'notebook.list.updated') {
-        void refreshChatLists(client);
+      if (
+        e?.e === 'chat.list.updated' ||
+        e?.e === 'project.list.updated' ||
+        e?.e === 'notebook.list.updated' ||
+        e?.e === 'sync.updated'
+      ) {
+        void refreshListsLatestRef.current(client);
       }
       if (e?.e === 'notebook.updated' && e.notebookId && useNotebookStore.getState().activeNotebookId === e.notebookId) {
         void client
@@ -994,28 +1161,59 @@ export function App() {
     setSendingHome(true);
     try {
       if (mode === 'chat') {
-        const created = await clientRef.current.call<{ chat: { id: string } }>('chat.create', {
+        const created = await clientRef.current.call<{ chat: ChatRecord }>('chat.create', {
           projectId: activeProjectId,
         });
         const chatId = created.chat.id;
-        const sent = await clientRef.current.call<{ assistantMessage?: { id: string } }>('chat.send', {
-          chatId,
-          text,
-          webSearch: webSearchEnabled,
-          tools: true,
-          terminal: localStorage.getItem('devx.cap.terminal') !== '0',
-          attachments: atts.map((a) => ({
-            name: a.name,
-            mime: a.mime,
-            dataBase64: a.dataBase64,
-          })),
-          userName: nickname.trim(),
+        loadChatPayload({
+          chat: created.chat,
+          messages: [],
+          attachments: [],
+          activePath: [],
+          siblingsMap: {},
         });
-        if (sent?.assistantMessage?.id) {
-          beginStreaming(chatId, sent.assistantMessage.id);
+        switchWorkspaceMode('chat');
+        setScreen('workspace');
+        const { tempUserId, tempAssistantId } = useChatStore
+          .getState()
+          .enqueueOptimisticTurn(chatId, text);
+        try {
+          const sent = await clientRef.current.call<{
+            userMessage?: MessageRecord;
+            assistantMessage?: MessageRecord;
+          }>('chat.send', {
+            chatId,
+            text,
+            webSearch: webSearchEnabled,
+            tools: true,
+            terminal: localStorage.getItem('devx.cap.terminal') !== '0',
+            attachments: atts.map((a) => ({
+              name: a.name,
+              mime: a.mime,
+              dataBase64: a.dataBase64,
+            })),
+            userName: nickname.trim(),
+          });
+          useChatStore
+            .getState()
+            .reconcileSentTurn(
+              chatId,
+              tempUserId,
+              tempAssistantId,
+              sent?.userMessage,
+              sent?.assistantMessage,
+            );
+          if (atts.length > 0) {
+            void clientRef.current
+              .call<ChatFullPayload>('chat.get', { chatId })
+              .then((payload) => loadChatPayload(payload))
+              .catch(() => {});
+          }
+          void refreshChatLists(clientRef.current);
+        } catch (sendErr) {
+          useChatStore.getState().rollbackOptimisticTurn(chatId, tempUserId, tempAssistantId);
+          throw sendErr;
         }
-        await openChat(chatId);
-        void refreshChatLists(clientRef.current);
       } else {
         await openSession({
           cwd: homeCwd || undefined,
@@ -1103,29 +1301,76 @@ export function App() {
     });
   };
 
+  const animateAndRemoveChats = useCallback(
+    async (ids: string[], action: 'archive' | 'delete') => {
+      const client = clientRef.current;
+      if (!client || ids.length === 0) return;
+      setExitingChatIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 210));
+      const succeededIds: string[] = [];
+      let firstErr: string | null = null;
+      for (const id of ids) {
+        try {
+          if (action === 'archive') {
+            await client.call('chat.update', { chatId: id, archived: true });
+          } else {
+            await client.call('chat.delete', { chatId: id });
+          }
+          succeededIds.push(id);
+        } catch (err: any) {
+          if (!firstErr) firstErr = err?.message ? String(err.message) : null;
+        }
+      }
+      if (succeededIds.length > 0) {
+        removeChatsByIds(succeededIds);
+      }
+      setExitingChatIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+      if (succeededIds.length < ids.length) {
+        setChatErrorBanner(
+          firstErr ||
+            (action === 'delete' ? tr(lang, 'Не удалось удалить чат') : tr(lang, 'Не удалось переместить в архив')),
+        );
+      }
+      await refreshListsLatestRef.current(client);
+    },
+    [lang, removeChatsByIds, setChatErrorBanner],
+  );
+
   const batchArchiveSelected = async () => {
-    const client = clientRef.current;
-    if (!client || selectedChatIds.size === 0) return;
-    for (const id of selectedChatIds) {
-      await client.call('chat.update', { chatId: id, archived: true }).catch(() => {});
-      if (activeChatId === id) clearActiveChat();
-    }
+    const ids = Array.from(selectedChatIds);
+    if (ids.length === 0) return;
     setSelectMode(false);
     setSelectedChatIds(new Set());
-    void refreshChatLists(client);
+    await animateAndRemoveChats(ids, 'archive');
   };
 
-  const batchDeleteSelected = async () => {
-    const client = clientRef.current;
-    if (!client || selectedChatIds.size === 0) return;
-    for (const id of selectedChatIds) {
-      await client.call('chat.delete', { chatId: id }).catch(() => {});
-      if (activeChatId === id) clearActiveChat();
-    }
-    setSelectMode(false);
-    setSelectedChatIds(new Set());
-    void refreshChatLists(client);
+  const batchDeleteSelected = () => {
+    const ids = Array.from(selectedChatIds);
+    if (ids.length === 0) return;
+    const single = ids.length === 1 ? sidebarChats.find((c) => c.id === ids[0]) : undefined;
+    setDeleteConfirm({
+      ids,
+      title: single?.title || undefined,
+    });
   };
+
+  const confirmDeleteChats = useCallback(
+    (ids: string[]) => {
+      setDeleteConfirm(null);
+      setSelectMode(false);
+      setSelectedChatIds(new Set());
+      void animateAndRemoveChats(ids, 'delete');
+    },
+    [animateAndRemoveChats],
+  );
 
   const submitRenameChat = async () => {
     const client = clientRef.current;
@@ -1156,10 +1401,13 @@ export function App() {
   }, [settingsPhase, closeSettings]);
 
   const projectById = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
+  const notebookById = new Map<string, NotebookListItem>(notebooks.map((nb) => [nb.id, nb]));
   const selectedProject = activeProjectId ? projectById.get(activeProjectId) ?? null : null;
   const sidebarChats = selectedProject
     ? chats.filter((c) => c.spaceId === selectedProject.id)
-    : chats.filter((c) => !c.spaceId);
+    : chats.filter(
+        (c) => !c.spaceId || (!projectById.has(c.spaceId) && !notebookById.has(c.spaceId)),
+      );
 
   const statusDotClass = (item: SessionListItem) => {
     if (item.running) return 'running';
@@ -1278,64 +1526,69 @@ export function App() {
                       {connState === 'connected' ? tr(lang, 'Чатов пока нет') : tr(lang, 'Ожидание подключения…')}
                     </div>
                   ) : (
-                    sidebarChats.map((item) => {
-                      const proj = item.spaceId ? projectById.get(item.spaceId) : null;
-                      const checked = selectedChatIds.has(item.id);
-                      return (
-                        <div
-                          key={item.id}
-                          className="devx-sidebar-proj-wrap"
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            openChatMenuAt(item, e.clientX, e.clientY);
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className={`devx-chat-row ${activeChatId === item.id && screen === 'workspace' ? 'active' : ''}`}
-                            onClick={() => {
-                              if (selectMode) {
-                                toggleSelectChat(item.id);
-                              } else {
-                                void openChat(item.id);
-                              }
+                    <AnimatedSidebarChatList
+                      items={sidebarChats}
+                      scopeKey={selectedProject?.id ?? '__main__'}
+                      listLoaded={chatListLoaded}
+                      exitingIds={exitingChatIds}
+                      renderItem={(item) => {
+                        const proj = item.spaceId ? projectById.get(item.spaceId) : null;
+                        const checked = selectedChatIds.has(item.id);
+                        return (
+                          <div
+                            className="devx-sidebar-proj-wrap"
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              openChatMenuAt(item, e.clientX, e.clientY);
                             }}
                           >
-                            {selectMode && (
-                              <span className={`devx-select-dot${checked ? ' checked' : ''}`}>
-                                {checked && <IconCheck size={12} stroke={2.4} />}
-                              </span>
-                            )}
-                            {item.pinned ? (
-                              <IconPin size={13} className="devx-chat-pin-icon" />
-                            ) : proj ? (
-                              <span
-                                className="devx-project-dot"
-                                style={{ background: proj.look?.color || '#3b82f6' }}
-                              />
-                            ) : null}
-                            <AnimatedChatTitle
-                              title={item.title || s.newChat}
-                              naming={Boolean(item.naming)}
-                            />
-                          </button>
-                          {!selectMode && (
                             <button
                               type="button"
-                              className="devx-proj-edit-btn"
-                              title={tr(lang, 'Действия с чатом')}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                openChatMenuAt(item, rect.right + 4, rect.top);
+                              className={`devx-chat-row ${activeChatId === item.id && screen === 'workspace' ? 'active' : ''}`}
+                              onClick={() => {
+                                if (selectMode) {
+                                  toggleSelectChat(item.id);
+                                } else {
+                                  void openChat(item.id);
+                                }
                               }}
                             >
-                              <IconDotsVertical size={13} />
+                              {selectMode && (
+                                <span className={`devx-select-dot${checked ? ' checked' : ''}`}>
+                                  {checked && <IconCheck size={12} stroke={2.4} />}
+                                </span>
+                              )}
+                              {item.pinned ? (
+                                <IconPin size={13} className="devx-chat-pin-icon" />
+                              ) : proj ? (
+                                <span
+                                  className="devx-project-dot"
+                                  style={{ background: proj.look?.color || '#3b82f6' }}
+                                />
+                              ) : null}
+                              <AnimatedChatTitle
+                                title={item.title || s.newChat}
+                                naming={Boolean(item.naming)}
+                              />
                             </button>
-                          )}
-                        </div>
-                      );
-                    })
+                            {!selectMode && (
+                              <button
+                                type="button"
+                                className="devx-proj-edit-btn"
+                                title={tr(lang, 'Действия с чатом')}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  openChatMenuAt(item, rect.right + 4, rect.top);
+                                }}
+                              >
+                                <IconDotsVertical size={13} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }}
+                    />
                   )}
                 </div>
               </>
@@ -1419,7 +1672,7 @@ export function App() {
                 disabled={selectedChatIds.size === 0}
                 title={tr(lang, 'Удалить')}
                 style={{ color: selectedChatIds.size > 0 ? 'var(--devx-danger)' : undefined }}
-                onClick={() => void batchDeleteSelected()}
+                onClick={() => batchDeleteSelected()}
               >
                 <IconMessageOff size={17} stroke={1.85} />
               </button>
@@ -1530,7 +1783,9 @@ export function App() {
               if (clientRef.current) void refreshChatLists(clientRef.current);
             }}
             onOpenChat={(chatId) => void openChat(chatId)}
-            onStartProjectChat={(projectId) => startProjectChat(projectId)}
+            onStartProjectChat={(projectId, initialPrompt) =>
+              void startProjectChat(projectId, initialPrompt)
+            }
             onEditProject={(proj) => {
               setEditingProject(proj);
               setProjectModalOpen(true);
@@ -1775,14 +2030,9 @@ export function App() {
                 type="button"
                 className="devx-pop-menu-item"
                 onClick={() => {
-                  const client = clientRef.current;
                   const ch = chatMenu.chat;
                   setChatMenu(null);
-                  if (!client) return;
-                  void client.call('chat.update', { chatId: ch.id, archived: true }).then(() => {
-                    if (activeChatId === ch.id) clearActiveChat();
-                    return refreshChatLists(client);
-                  });
+                  void animateAndRemoveChats([ch.id], 'archive');
                 }}
               >
                 <IconArchive size={17} stroke={1.8} />
@@ -1793,14 +2043,9 @@ export function App() {
                 className="devx-pop-menu-item"
                 style={{ color: 'var(--devx-danger)' }}
                 onClick={() => {
-                  const client = clientRef.current;
                   const ch = chatMenu.chat;
                   setChatMenu(null);
-                  if (!client) return;
-                  void client.call('chat.delete', { chatId: ch.id }).then(() => {
-                    if (activeChatId === ch.id) clearActiveChat();
-                    return refreshChatLists(client);
-                  });
+                  setDeleteConfirm({ ids: [ch.id], title: ch.title || undefined });
                 }}
               >
                 <IconMessageOff size={17} stroke={1.8} />
@@ -1908,6 +2153,12 @@ export function App() {
           </PillButton>
         </div>
       </AndroidModal>
+
+      <ConfirmDeleteModal
+        target={deleteConfirm}
+        onCancel={() => setDeleteConfirm(null)}
+        onConfirm={confirmDeleteChats}
+      />
 
       {settingsPhase !== 'closed' && (
         <div className={`devx-settings-layer ${settingsPhase === 'leaving' ? 'leaving' : 'entering'}`}>

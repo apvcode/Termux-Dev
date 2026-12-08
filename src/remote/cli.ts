@@ -163,10 +163,48 @@ export async function runRemoteCli(args: string[]): Promise<number> {
         return 0;
       }
       case 'stop': {
+        const pidFile = path.join(remoteDir(), 'host.pid');
+        const readPid = () => {
+          try {
+            const n = Number(fs.readFileSync(pidFile, 'utf8').trim());
+            return Number.isInteger(n) && n > 0 ? n : null;
+          } catch {
+            return null;
+          }
+        };
+        const isAlive = (pid: number) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch (err: any) {
+            return err?.code === 'EPERM';
+          }
+        };
+        const pidBefore = readPid();
         const c = await ControlClient.connect();
-        if (!c) { console.log('\n  devx remote is not running.\n'); return 0; }
-        await c.call('stop').catch(() => null);
-        c.close();
+        if (c) {
+          await c.call('stop').catch(() => null);
+          c.close();
+          for (let i = 0; i < 30; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            const probe = await ControlClient.connect().catch(() => null);
+            if (!probe && (!pidBefore || !isAlive(pidBefore))) break;
+            probe?.close();
+          }
+        }
+        const remainingPid = readPid() ?? pidBefore;
+        if (remainingPid && remainingPid !== process.pid && isAlive(remainingPid)) {
+          try { process.kill(remainingPid, 'SIGTERM'); } catch {}
+          for (let i = 0; i < 30; i++) {
+            if (!isAlive(remainingPid)) break;
+            await new Promise((r) => setTimeout(r, 100));
+          }
+        }
+        try { fs.rmSync(pidFile, { force: true }); } catch {}
+        if (!c && !pidBefore) {
+          console.log('\n  devx remote is not running.\n');
+          return 0;
+        }
         console.log(`\n  ${pc.green('✓')} stopped\n`);
         return 0;
       }

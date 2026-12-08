@@ -1,10 +1,164 @@
 import { isValidElement, memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { IconCheck, IconCode, IconCopy, IconGraph, IconSend } from '@tabler/icons-react';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
+import hljs from 'highlight.js';
+import { IconCheck, IconCode, IconCopy, IconDownload, IconGraph, IconSend, IconTable } from '@tabler/icons-react';
 import { tr, useAppLang } from '../i18n';
+import { DevxInlineSpan, remarkDevxInline } from './blocks/InlineRichText';
+import { buildCsvFromRows, buildMarkdownTable, downloadCsvFile, extractTableFromDom } from './blocks/tableExport';
+import {
+  DevxAppsBlock,
+  DevxBarsBlock,
+  DevxChecklistBlock,
+  DevxCollapseBlock,
+  DevxCompareBlock,
+  DevxContactBlock,
+  DevxFileBlock,
+  DevxImageBlock,
+  DevxLinkBlock,
+  DevxQuoteBlock,
+  DevxReplyBlock,
+  DevxShopBlock,
+  DevxTableBlock,
+  DevxTimelineBlock,
+  DevxTimerBlock,
+  DevxWeatherBlock,
+  safeParseBlockJson,
+} from './blocks/RichAnswerBlocks';
+import {
+  DevxCardBlock,
+  DevxChartBlock,
+  DevxMapBlock,
+  SvgArtifactBlock,
+} from './blocks/InteractiveCardBlock';
+import {
+  DevxCalloutBlock,
+  DevxColumnBlock,
+  DevxElementBlock,
+  DevxFlashcardBlock,
+  DevxGivenBlock,
+  DevxMorphemeBlock,
+  DevxNumberlineBlock,
+  DevxStepsBlock,
+} from './blocks/StudyBlocks';
 
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS: any[] = [remarkGfm, remarkMath, remarkDevxInline];
+const REHYPE_PLUGINS: any[] = [rehypeKatex];
+
+function looksLikeMath(inner: string): boolean {
+  const s = inner.trim();
+  if (!s) return false;
+  if (s.length === 1 && /[A-Za-z\u0391-\u03A9\u03B1-\u03C9]/.test(s)) return true;
+  return /[\\^_=+\-*/<>{}()]/.test(s);
+}
+
+/**
+ * Matches Android MathExtract.kt preprocessing:
+ * supports \[...\], \(...\), bare LaTeX math environments, and spaced `$ x $`,
+ * while leaving fenced and inline code blocks untouched.
+ */
+export function preprocessDevxMarkdown(source: string): string {
+  if (!source.includes('$') && !source.includes('\\')) return source;
+
+  const codeChunks: string[] = [];
+  const protect = (input: string, re: RegExp) =>
+    input.replace(re, (match) => {
+      const idx = codeChunks.length;
+      codeChunks.push(match);
+      return `\uE000${idx}\uE001`;
+    });
+
+  let text = protect(source, /(```|~~~)[\s\S]*?(?:\1|$)/g);
+  text = protect(text, /`+[^`\n]+?`+/g);
+
+  // \[ ... \] -> display math $$ ... $$
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, inner) => `\n$$\n${String(inner).trim()}\n$$\n`);
+
+  // Bare \begin{align|equation|cases|pmatrix|...}...\end{...} outside delimiters -> display math
+  text = text.replace(
+    /(?<!\$\$[\t \n]*)\\begin\{(align\*?|aligned|equation\*?|gather\*?|multline\*?|cases|dcases|rcases|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|array|split|eqnarray\*?)\}[\s\S]*?\\end\{\1\}/g,
+    (match) => `\n$$\n${match.trim()}\n$$\n`,
+  );
+
+  // \( ... \) -> inline math $...$
+  text = text.replace(/\\\(([\s\S]+?)\\\)/g, (_m, inner) => `$${String(inner).trim()}$`);
+
+  // Spaced inline math: $ x + y $ -> $x + y$ (keeping currency "$5 and $10" intact)
+  text = text.replace(
+    /(?<![\\$\d])\$\s+([^$\n]+?)\s+\$(?![\d$])/g,
+    (match, inner) => (looksLikeMath(inner) ? `$${String(inner).trim()}$` : match),
+  );
+
+  return text.replace(/\uE000(\d+)\uE001/g, (_m, idx) => codeChunks[Number(idx)] ?? '');
+}
+
+function MarkdownTableBlock({ children }: { children?: React.ReactNode }) {
+  const lang = useAppLang();
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [exported, setExported] = useState(false);
+
+  const copyTable = () => {
+    const el = tableRef.current;
+    if (!el) return;
+    const { headers, rows } = extractTableFromDom(el);
+    const md = buildMarkdownTable(headers, rows);
+    if (!md) return;
+    void navigator.clipboard?.writeText(md).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  const exportCsv = () => {
+    const el = tableRef.current;
+    if (!el) return;
+    const { headers, rows } = extractTableFromDom(el);
+    if (headers.length === 0 && rows.length === 0) return;
+    const csv = buildCsvFromRows(headers, rows);
+    downloadCsvFile(`devx-table-${Date.now()}.csv`, csv);
+    setExported(true);
+    window.setTimeout(() => setExported(false), 1500);
+  };
+
+  return (
+    <div className="devx-md-table-card">
+      <div className="devx-md-table-header">
+        <span className="devx-md-table-title">
+          <IconTable size={14} />
+          <span>{tr(lang, 'Таблица')}</span>
+        </span>
+        <div className="devx-md-table-actions">
+          <button
+            type="button"
+            className="devx-copy-btn"
+            onClick={copyTable}
+            title={tr(lang, 'Копировать')}
+          >
+            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+            <span>{copied ? tr(lang, 'Скопировано') : tr(lang, 'Копировать')}</span>
+          </button>
+          <button
+            type="button"
+            className="devx-copy-btn"
+            onClick={exportCsv}
+            title={tr(lang, 'Экспорт CSV')}
+          >
+            {exported ? <IconCheck size={14} /> : <IconDownload size={14} />}
+            <span>{exported ? tr(lang, 'Экспортировано') : tr(lang, 'Экспорт CSV')}</span>
+          </button>
+        </div>
+      </div>
+      <div className="devx-md-table-scroll">
+        <table ref={tableRef}>{children}</table>
+      </div>
+    </div>
+  );
+}
 
 interface MarkdownViewProps {
   text: string;
@@ -246,34 +400,20 @@ function InlineFormBlock({
   );
 }
 
-function CodeBlock({
-  className,
-  children,
-  isBlockHint,
-  onFormSubmit,
-}: {
-  className?: string;
-  children?: React.ReactNode;
-  isBlockHint?: boolean;
-  onFormSubmit?: (formattedAnswer: string) => void;
-}) {
-  const _appLang = useAppLang();
+function PlainCodeCard({ raw, lang, appLang }: { raw: string; lang: string; appLang: any }) {
   const [copied, setCopied] = useState(false);
-  const raw = String(children ?? '').replace(/\n$/, '');
-  const lang = className?.replace(/^language-/, '').toLowerCase() ?? '';
-  const isBlock = Boolean(className) || raw.includes('\n') || Boolean(isBlockHint);
 
-  if (!isBlock) {
-    return <code className="devx-inline-code">{children}</code>;
-  }
-
-  if (lang === 'mermaid') {
-    return <MermaidBlock code={raw} />;
-  }
-
-  if (lang === 'devx-form' || lang === 'form') {
-    return <InlineFormBlock raw={raw} onFormSubmit={onFormSubmit} />;
-  }
+  const highlighted = useMemo(() => {
+    try {
+      if (lang && hljs.getLanguage(lang)) {
+        return hljs.highlight(raw, { language: lang, ignoreIllegals: true }).value;
+      }
+      if (!lang && raw.length <= 4000) {
+        return hljs.highlightAuto(raw).value;
+      }
+    } catch {}
+    return null;
+  }, [raw, lang]);
 
   const copy = () => {
     void navigator.clipboard?.writeText(raw).then(() => {
@@ -286,16 +426,169 @@ function CodeBlock({
     <div className="devx-code-wrap">
       <div className="devx-code-header">
         <span>{lang || 'text'}</span>
-        <button type="button" className="devx-copy-btn" onClick={copy} title={tr(_appLang, 'Копировать')}>
+        <button type="button" className="devx-copy-btn" onClick={copy} title={tr(appLang, 'Копировать')}>
           {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-          <span>{copied ? tr(_appLang, 'Скопировано') : tr(_appLang, 'Копировать')}</span>
+          <span>{copied ? tr(appLang, 'Скопировано') : tr(appLang, 'Копировать')}</span>
         </button>
       </div>
       <pre className="devx-code-pre">
-        <code>{raw}</code>
+        {highlighted ? (
+          <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
+        ) : (
+          <code>{raw}</code>
+        )}
       </pre>
     </div>
   );
+}
+
+const RICH_JSON_LANGS = new Set([
+  'devx-card',
+  'devx-chart',
+  'devx-map',
+  'devx-image',
+  'devx-weather',
+  'devx-timer',
+  'devx-checklist',
+  'devx-table',
+  'devx-contact',
+  'devx-link',
+  'devx-apps',
+  'devx-shop',
+  'devx-timeline',
+  'devx-compare',
+  'devx-bars',
+  'devx-collapse',
+  'devx-quote',
+  'devx-reply',
+  'devx-file',
+  'devx-column',
+  'devx-given',
+  'devx-numberline',
+  'devx-element',
+  'devx-morpheme',
+  'devx-callout',
+  'devx-steps',
+  'devx-flashcard',
+]);
+
+function CodeBlock({
+  className,
+  children,
+  isBlockHint,
+  onFormSubmit,
+}: {
+  className?: string;
+  children?: React.ReactNode;
+  isBlockHint?: boolean;
+  onFormSubmit?: (formattedAnswer: string) => void;
+}) {
+  const _appLang = useAppLang();
+  const raw = String(children ?? '').replace(/\n$/, '');
+  const lang = className?.replace(/^language-/, '').toLowerCase() ?? '';
+  const isBlock = Boolean(className) || raw.includes('\n') || Boolean(isBlockHint);
+
+  if (!isBlock) {
+    return <code className="devx-inline-code">{children}</code>;
+  }
+
+  if (lang === 'mermaid' || lang === 'devx-mermaid') {
+    return <MermaidBlock code={raw} />;
+  }
+
+  if (lang === 'latex' || lang === 'math' || lang === 'tex') {
+    try {
+      const html = katex.renderToString(raw, { displayMode: true, throwOnError: false });
+      return (
+        <div
+          className="devx-math-block"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      );
+    } catch {}
+  }
+
+  if (lang === 'svg') {
+    if (!raw.includes('</svg>')) {
+      return <div className="devx-rich-card devx-session-meta">{tr(_appLang, 'Рисуем SVG-иллюстрацию…')}</div>;
+    }
+    return <SvgArtifactBlock code={raw} />;
+  }
+
+  if (lang === 'devx-form' || lang === 'form') {
+    return <InlineFormBlock raw={raw} onFormSubmit={onFormSubmit} />;
+  }
+
+  if (RICH_JSON_LANGS.has(lang)) {
+    const data = safeParseBlockJson(raw);
+    if (data !== null) {
+      const renderMd = (t: string) => <MarkdownView text={t} serif={false} onFormSubmit={onFormSubmit} />;
+      switch (lang) {
+        case 'devx-card':
+          return (
+            <DevxCardBlock
+              data={data}
+              onSubmitAnswers={onFormSubmit}
+              renderCode={(code, codeLang) => <PlainCodeCard raw={code} lang={codeLang || 'text'} appLang={_appLang} />}
+            />
+          );
+        case 'devx-chart':
+          return <DevxChartBlock data={data} />;
+        case 'devx-map':
+          return <DevxMapBlock data={data} />;
+        case 'devx-image':
+          return <DevxImageBlock data={data} />;
+        case 'devx-weather':
+          return <DevxWeatherBlock data={data} />;
+        case 'devx-timer':
+          return <DevxTimerBlock data={data} />;
+        case 'devx-checklist':
+          return <DevxChecklistBlock raw={raw} data={data} />;
+        case 'devx-table':
+          return <DevxTableBlock data={data} />;
+        case 'devx-contact':
+          return <DevxContactBlock data={data} />;
+        case 'devx-link':
+          return <DevxLinkBlock data={data} />;
+        case 'devx-apps':
+          return <DevxAppsBlock data={data} />;
+        case 'devx-shop':
+          return <DevxShopBlock data={data} />;
+        case 'devx-timeline':
+          return <DevxTimelineBlock data={data} />;
+        case 'devx-compare':
+          return <DevxCompareBlock data={data} />;
+        case 'devx-bars':
+          return <DevxBarsBlock data={data} />;
+        case 'devx-collapse':
+          return <DevxCollapseBlock data={data} renderMd={renderMd} />;
+        case 'devx-quote':
+          return <DevxQuoteBlock data={data} />;
+        case 'devx-reply':
+          return <DevxReplyBlock data={data} onSend={onFormSubmit} />;
+        case 'devx-file':
+          return <DevxFileBlock data={data} />;
+        case 'devx-column':
+          return <DevxColumnBlock data={data} />;
+        case 'devx-given':
+          return <DevxGivenBlock data={data} renderMd={renderMd} />;
+        case 'devx-numberline':
+          return <DevxNumberlineBlock data={data} />;
+        case 'devx-element':
+          return <DevxElementBlock data={data} />;
+        case 'devx-morpheme':
+          return <DevxMorphemeBlock data={data} />;
+        case 'devx-callout':
+          return <DevxCalloutBlock data={data} renderMd={renderMd} />;
+        case 'devx-steps':
+          return <DevxStepsBlock data={data} renderMd={renderMd} />;
+        case 'devx-flashcard':
+          return <DevxFlashcardBlock data={data} renderMd={renderMd} />;
+      }
+    }
+  }
+
+  return <PlainCodeCard raw={raw} lang={lang} appLang={_appLang} />;
 }
 
 export const MarkdownView = memo(function MarkdownView({
@@ -303,6 +596,7 @@ export const MarkdownView = memo(function MarkdownView({
   serif = false,
   onFormSubmit,
 }: MarkdownViewProps) {
+  const normalizedText = useMemo(() => preprocessDevxMarkdown(text), [text]);
   const components = useMemo(
     () => ({
       pre({ children }: any) {
@@ -324,6 +618,12 @@ export const MarkdownView = memo(function MarkdownView({
           </CodeBlock>
         );
       },
+      table({ children }: any) {
+        return <MarkdownTableBlock>{children}</MarkdownTableBlock>;
+      },
+      span(props: any) {
+        return <DevxInlineSpan {...props} />;
+      },
       a(props: any) {
         return (
           <a {...props} target="_blank" rel="noreferrer noopener">
@@ -337,8 +637,8 @@ export const MarkdownView = memo(function MarkdownView({
 
   return (
     <div className={`devx-md ${serif ? 'devx-md-serif' : ''}`}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
-        {text}
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components}>
+        {normalizedText}
       </ReactMarkdown>
     </div>
   );

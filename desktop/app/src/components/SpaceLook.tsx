@@ -1,5 +1,6 @@
 import {
   IconAtom,
+  IconBolt,
   IconBook,
   IconBooks,
   IconBrain,
@@ -8,20 +9,30 @@ import {
   IconCalculator,
   IconChartBar,
   IconCode,
+  IconCoffee,
   IconCompass,
   IconCpu,
+  IconCurrencyDollar,
   IconDatabase,
+  IconDeviceGamepad2,
   IconFlask,
   IconFolder,
   IconGlobe,
+  IconHeart,
   IconLanguage,
   IconMusic,
+  IconNews,
   IconPalette,
+  IconPaw,
+  IconPlane,
   IconRocket,
   IconSchool,
+  IconShoppingCart,
   IconSparkles,
+  IconStar,
   IconTargetArrow,
   IconTerminal2,
+  IconTool,
   IconWriting,
 } from '@tabler/icons-react';
 
@@ -62,7 +73,22 @@ export const SPACE_ICONS: Array<{ id: string; label: string; Icon: typeof IconBo
   { id: 'palette', label: 'Дизайн', Icon: IconPalette },
   { id: 'music', label: 'Аудио', Icon: IconMusic },
   { id: 'sparkles', label: 'ИИ', Icon: IconSparkles },
+  { id: 'heart', label: 'Здоровье', Icon: IconHeart },
+  { id: 'plane', label: 'Путешествия', Icon: IconPlane },
+  { id: 'tool', label: 'Инструменты', Icon: IconTool },
+  { id: 'paw', label: 'Питомцы', Icon: IconPaw },
+  { id: 'gamepad', label: 'Игры', Icon: IconDeviceGamepad2 },
+  { id: 'cart', label: 'Покупки', Icon: IconShoppingCart },
+  { id: 'dollar', label: 'Финансы', Icon: IconCurrencyDollar },
+  { id: 'news', label: 'Новости', Icon: IconNews },
+  { id: 'bolt', label: 'Энергия', Icon: IconBolt },
+  { id: 'star', label: 'Избранное', Icon: IconStar },
+  { id: 'coffee', label: 'Отдых', Icon: IconCoffee },
 ];
+
+const ICON_ALIASES: Record<string, typeof IconBook> = {
+  flask: IconFlask,
+};
 
 export function SpaceGlyph({
   icon,
@@ -74,7 +100,7 @@ export function SpaceGlyph({
   color?: string;
 }) {
   const found = SPACE_ICONS.find((entry) => entry.id === icon);
-  const Icon = found?.Icon ?? IconBook;
+  const Icon = found?.Icon ?? (icon ? ICON_ALIASES[icon] : undefined) ?? IconBook;
   return <Icon size={size} stroke={1.9} style={{ color }} />;
 }
 

@@ -13,9 +13,11 @@ import { MarkdownView, StreamingMarkdownView } from '../MarkdownView';
 import {
   LiveAssistantStatus,
   SourcesListModal,
-  ThinkingTimelineModal,
+  ThinkingSidePanel,
 } from '../../features/chat/ChatMessageParts';
 import { useChatStore } from '../../stores/chatStore';
+import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
+import { FileTypeIcon, getFileIconKey } from '../FileTypeIcon';
 import { LANGUAGES } from '../../i18n';
 
 const DESKTOP_ROOT = path.resolve(import.meta.dirname, '../../../..');
@@ -229,7 +231,7 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
     expect(statusHtml).toContain('Просмотрено сайтов: 1');
 
     const thinkingHtml = renderToStaticMarkup(
-      React.createElement(ThinkingTimelineModal, {
+      React.createElement(ThinkingSidePanel, {
         open: true,
         onClose: () => {},
         reasoning: 'Первый шаг мысли. Второй шаг после инструмента.',
@@ -245,12 +247,13 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
             at: 19,
           },
         ],
+        sources: [{ title: 'Example', url: 'https://example.com', host: 'example.com', opened: true }],
         streaming: false,
         durationSec: 4,
       }),
     );
-    expect(thinkingHtml).toContain('devx-thinking-timeline');
-    expect(thinkingHtml).toContain('Ищу в чатах');
+    expect(thinkingHtml).toContain('devx-qwen-timeline');
+    expect(thinkingHtml).toContain('Проверил прошлые чаты');
     expect(thinkingHtml).toContain('русский язык');
 
     const sourcesHtml = renderToStaticMarkup(
@@ -331,5 +334,156 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
       'utf8',
     );
     expect(agentWs).toContain('window.requestAnimationFrame');
+  });
+
+  it('renders ConfirmDeleteModal for single and batch deletion and optimistically removes deleted chats', () => {
+    const singleHtml = renderToStaticMarkup(
+      React.createElement(ConfirmDeleteModal, {
+        target: { ids: ['c1'], title: 'Мой важный чат' },
+        onCancel: () => {},
+        onConfirm: () => {},
+      }),
+    );
+    expect(singleHtml).toContain('devx-delete-dialog');
+    expect(singleHtml).toContain('Удалить чат?');
+    expect(singleHtml).toContain('Мой важный чат');
+    expect(singleHtml).toContain('Отмена');
+    expect(singleHtml).toContain('Удалить');
+
+    const batchHtml = renderToStaticMarkup(
+      React.createElement(ConfirmDeleteModal, {
+        target: { ids: ['c1', 'c2', 'c3'] },
+        onCancel: () => {},
+        onConfirm: () => {},
+      }),
+    );
+    expect(batchHtml).toContain('Удалить чаты?');
+    expect(batchHtml).toContain('Чатов уйдёт в корзину: 3.');
+
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(ConfirmDeleteModal, {
+        target: null,
+        onCancel: () => {},
+        onConfirm: () => {},
+      }),
+    );
+    expect(emptyHtml).toBe('');
+
+    useChatStore.getState().setChats([
+      {
+        id: 'c1',
+        title: 'Chat 1',
+        spaceId: null,
+        spaceName: null,
+        model: null,
+        pinned: false,
+        archived: false,
+        locked: false,
+        messageCount: 1,
+        preview: 'Hi',
+        createdAt: 1,
+        updatedAt: 2,
+      },
+      {
+        id: 'c2',
+        title: 'Chat 2',
+        spaceId: null,
+        spaceName: null,
+        model: null,
+        pinned: false,
+        archived: false,
+        locked: false,
+        messageCount: 0,
+        preview: '',
+        createdAt: 3,
+        updatedAt: 4,
+      },
+    ]);
+    useChatStore.getState().loadChatPayload({
+      chat: {
+        id: 'c1',
+        title: 'Chat 1',
+        titleFinal: true,
+        spaceKind: null,
+        spaceId: null,
+        spaceName: null,
+        model: null,
+        selectedChildren: {},
+        pinned: false,
+        archived: false,
+        locked: false,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+      messages: [],
+      activePath: [],
+      siblingsMap: {},
+      attachments: [],
+    });
+    expect(useChatStore.getState().activeChatId).toBe('c1');
+    useChatStore.getState().removeChatsByIds(['c1']);
+    expect(useChatStore.getState().chats.map((c) => c.id)).toEqual(['c2']);
+    expect(useChatStore.getState().activeChatId).toBeNull();
+  });
+
+  it('renders Android-parity Markdown formatting, rounded copy/export tables, file icons, and zero-reflow frost canvas', () => {
+    const md = [
+      '<u>обычное</u> ++плюсами++ <u1>подлеж</u1> <u2>сказ</u2> <ud>доп</ud> <udad>обст</udad> <uw>опр</uw>',
+      '',
+      '==выделение== ~~зачерк~~ <del>тег</del> ||спойлер||',
+      '',
+      'Внутри строки \\(a^2 + b^2 = c^2\\) и $ x + y $.',
+      '',
+      '\\[E = mc^2\\]',
+      '',
+      '| Поле | Значение |',
+      '| --- | --- |',
+      '| Тест | 42 |',
+    ].join('\n');
+
+    const html = renderToStaticMarkup(React.createElement(MarkdownView, { text: md, serif: true }));
+    expect(html).toContain('devx-rich-u');
+    expect(html).toContain('devx-syntax-u1');
+    expect(html).toContain('devx-syntax-u2');
+    expect(html).toContain('devx-syntax-ud');
+    expect(html).toContain('devx-syntax-udad');
+    expect(html).toContain('devx-syntax-uw');
+    expect(html).toContain('devx-rich-mark');
+    expect(html).toContain('<del');
+    expect(html).toContain('devx-rich-spoiler');
+    expect(html).toContain('katex');
+    expect(html).toContain('devx-md-table-card');
+    expect(html).toContain('Копировать');
+    expect(html).toContain('Экспорт CSV');
+
+    expect(getFileIconKey('book.pdf')).toBe('ft_pdf');
+    expect(getFileIconKey('Fragment 1.txt')).toBe('ft_txt');
+    expect(getFileIconKey('app.apk')).toBe('ft_l_apk');
+    expect(getFileIconKey('report.docx')).toBe('ft_docx');
+    expect(getFileIconKey('sheet.xlsx')).toBe('ft_l_xlsx');
+    expect(getFileIconKey('main.py')).toBe('ft_l_py');
+    expect(getFileIconKey('mystery.binunknown')).toBe('ft_unknown');
+
+    const pdfSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'book.pdf' }));
+    const apkSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'app.apk' }));
+    expect(pdfSvg).toContain('<svg');
+    expect(apkSvg).toContain('<g transform="translate(');
+    expect(pdfSvg).not.toEqual(apkSvg);
+
+    const chatWs = fs.readFileSync(
+      path.join(DESKTOP_ROOT, 'app/src/features/chat/ChatWorkspace.tsx'),
+      'utf8',
+    );
+    expect(chatWs).toContain('FrostedGlassCanvas');
+    expect(chatWs).toContain('passive: true');
+
+    const frostSrc = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/components/FrostedGlassCanvas.tsx'), 'utf8');
+    expect(frostSrc).not.toContain('getClientRects');
+    expect(frostSrc).not.toContain('ro.observe(feedEl.firstElementChild)');
+    expect(frostSrc).toContain('translate3d(0,');
+
+    const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
+    expect(css).toContain('contain: layout style;');
+    expect(css).not.toContain('content-visibility: auto;');
   });
 });

@@ -30,6 +30,8 @@ export interface NotebookRecord {
   defaultModel: ModelRef | null;
   reasoningEffort?: string | null;
   cheatsheet: string;
+  summary?: string;
+  summaryAt?: number;
   deadline?: string | null;
   lessons?: StudyLesson[];
   studyLog?: Record<string, number>;
@@ -48,9 +50,9 @@ export interface NotebookListItem extends NotebookRecord {
 
 export interface SourceRecord {
   id: string;
-  spaceKind: NotebookKind;
+  spaceKind: NotebookKind | 'project';
   spaceId: string;
-  kind: 'text' | 'web' | 'file' | 'image' | 'pdf';
+  kind: 'text' | 'web' | 'file' | 'image' | 'pdf' | 'video';
   title: string;
   mime: string;
   size: number;
@@ -58,6 +60,17 @@ export interface SourceRecord {
   blobHash: string | null;
   enabled: boolean;
   summary: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SpaceMemoryNote {
+  id: string;
+  shortId: string;
+  scope: 'person' | 'project' | 'notebook';
+  spaceId: string | null;
+  text: string;
+  expiresAt: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -110,6 +123,7 @@ export interface NotebookFullData {
   cards: FlashcardRecord[];
   conceptMap: ConceptMapRecord;
   dueCount: number;
+  memoryNotes?: SpaceMemoryNote[];
 }
 
 interface NotebookStoreState {

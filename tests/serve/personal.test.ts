@@ -99,7 +99,7 @@ describe('CoreServer Stage 5c Persona, Memory, Skills & Library', () => {
 
     // 3. Skills: built-in present, disable one, create custom disabled by default + trigger via /slash
     const skillsRes = await client.call<{ skills: any[] }>('skills.list', {});
-    expect(skillsRes.skills.some((s) => s.slug === 'summarize' && s.builtin)).toBe(true);
+    expect(skillsRes.skills.some((s) => s.slug === 'learn' && s.builtin)).toBe(true);
 
     const customSkill = await client.call<{ skill: any }>('skills.create', {
       name: 'Rust Helper',
@@ -120,14 +120,87 @@ describe('CoreServer Stage 5c Persona, Memory, Skills & Library', () => {
       events.some((e) => e.e === 'chat.stream' && e.chatId === chat.id && e.kind === 'done'),
     );
 
-    expect(captured).toHaveLength(1);
-    const sys = captured[0].messages.find((m) => m.role === 'system')?.content || '';
-    expect(sys).toContain('Your name is Ada.');
+    const chatReqs = captured.filter((r) => r.messages.some((m) => m.role === 'system'));
+    expect(chatReqs).toHaveLength(1);
+    const sys = chatReqs[0].messages.find((m) => m.role === 'system')?.content || '';
+    expect(sys).toContain('In this app the person calls you "Ada".');
     expect(sys).toContain('PREFER_TYPESCRIPT_EXAMPLES');
-    expect(sys).toContain('Do not use emojis.');
+    expect(sys).toContain('Never use emoji.');
     expect(sys).toContain('USER_LIVES_IN_TBILISI');
     expect(sys).not.toContain('EXPIRED_MEMORY_SHOULD_NOT_APPEAR');
     expect(sys).toContain('INSPECT_LIFETIMES_CAREFULLY');
+  });
+
+  it('keeps skills compact with tools enabled, caps memory to 4000 chars by relevance, and passes light:true for title generation', async () => {
+    const captured: Array<{ req: LLMRequest; light?: boolean }> = [];
+    const server = new CoreServer({
+      devxDir: makeDevxDir(),
+      store: new RemoteStore(path.join(work, 'remote-compact')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: (_cfg, opts) => ({
+        id: 'compact-mock',
+        async chat(req) {
+          captured.push({ req, light: opts?.light });
+          return { content: 'Short Title' };
+        },
+      }),
+    });
+    const info = await server.start();
+    closers.push(() => server.stop());
+
+    const events: any[] = [];
+    const client = await CoreClient.connect({ info, clientType: 'desktop' });
+    client.onGlobal = (ev) => events.push(ev);
+    closers.push(() => client.close());
+
+    await client.call('skills.create', {
+      name: 'Verbose Guide',
+      description: 'Short summary for compact catalog',
+      slashCommand: '/verbose',
+      instructionsMarkdown: 'SECRET_VERBOSE_INSTRUCTIONS_' + 'X'.repeat(4000),
+      enabled: true,
+    });
+
+    for (let i = 0; i < 30; i++) {
+      await client.call('memory.create', {
+        text: `Filler memory note #${i} ` + 'a'.repeat(220),
+        scope: 'person',
+      });
+    }
+    await client.call('memory.create', {
+      text: 'RELEVANT_KUBERNETES_NOTE: user deploys clusters with helm',
+      scope: 'person',
+    });
+
+    const { chat } = await client.call<{ chat: any }>('chat.create', {});
+    await client.call('chat.send', {
+      chatId: chat.id,
+      text: 'How should I configure kubernetes helm charts?',
+      tools: true,
+    });
+    await until(() =>
+      events.some((e) => e.e === 'chat.stream' && e.chatId === chat.id && e.kind === 'done') &&
+      captured.length >= 2,
+    );
+
+    const chatCalls = captured.filter((c) => c.req.messages.some((m) => m.role === 'system'));
+    const titleCalls = captured.filter((c) => !c.req.messages.some((m) => m.role === 'system'));
+
+    expect(chatCalls).toHaveLength(1);
+    expect(titleCalls.length).toBeGreaterThanOrEqual(1);
+    expect(titleCalls.every((c) => c.light === true)).toBe(true);
+
+    const sys = chatCalls[0].req.messages.find((m) => m.role === 'system')!.content || '';
+    // Built-in & enabled skills stay as compact summaries, not full instructions
+    expect(sys).toContain('**Verbose Guide** (/verbose): Short summary for compact catalog');
+    expect(sys).not.toContain('SECRET_VERBOSE_INSTRUCTIONS_');
+    expect(sys).toContain('skill_read');
+    expect(sys.length).toBeLessThan(20_000);
+
+    // Memory is capped around 4000 chars and prioritizes relevant kubernetes note
+    expect(sys).toContain('RELEVANT_KUBERNETES_NOTE');
+    expect(sys).toContain('other notes are not shown here: memory_list shows all of them.');
   });
 
   it('aggregates and deduplicates library files across standalone uploads, chats, and notebooks', async () => {
@@ -238,5 +311,116 @@ describe('CoreServer Stage 5c Persona, Memory, Skills & Library', () => {
     expect(delEverywhere.deleted).toBe(true);
     const finalLib = await client.call<{ files: any[] }>('library.list', {});
     expect(finalLib.files).toHaveLength(0);
+  });
+
+  it('matches Android library parity: excludes quotes & locked chats, classifies URL sources as site, and avoids Invalid Date', async () => {
+    const provider: LLMProvider = {
+      id: 'lib-parity-mock',
+      async chat() {
+        return { content: 'ok' };
+      },
+    };
+
+    const devxDir = makeDevxDir();
+    const server = new CoreServer({
+      devxDir,
+      store: new RemoteStore(path.join(devxDir, 'remote')),
+      port: 0,
+      withControl: false,
+      chatProviderFactory: () => provider,
+    });
+    const info = await server.start();
+    closers.push(() => server.stop());
+
+    const client = await CoreClient.connect({ info, clientType: 'desktop' });
+    closers.push(() => client.close());
+
+    // Quote attachment & synced PDF without timestamps in normal chat
+    const { chat: openChat } = await client.call<{ chat: any }>('chat.create', { title: 'Open Chat' });
+    const pdfBlob = server.chatStore.saveBlob(Buffer.from('%PDF-1.4\n%mock\n'));
+    const quoteBlob = server.chatStore.saveBlob(Buffer.from('quoted snippet'));
+    server.chatStore.importMessage(
+      {
+        schemaVersion: 1,
+        type: 'Message',
+        id: 'msg-sync-1',
+        chatId: openChat.id,
+        parentId: null,
+        role: 'user',
+        content: 'Check book',
+        attachmentIds: ['att-pdf-1', 'att-quote-1'],
+        reasoning: null,
+        status: 'complete',
+        model: null,
+        createdAt: 1750000000000,
+        updatedAt: 1750000000000,
+        deletedAt: null,
+      },
+      [
+        {
+          id: 'att-pdf-1',
+          kind: 'pdf',
+          name: 'TextBook.pdf',
+          mime: 'application/pdf',
+          size: pdfBlob.size,
+          blobHash: pdfBlob.hash,
+          ownerKind: 'message',
+          ownerId: 'msg-sync-1',
+        } as any,
+        {
+          id: 'att-quote-1',
+          kind: 'text',
+          name: 'Quote 1',
+          mime: 'text/x-devx-quote',
+          size: quoteBlob.size,
+          blobHash: quoteBlob.hash,
+          ownerKind: 'message',
+          ownerId: 'msg-sync-1',
+        } as any,
+      ],
+    );
+
+    // Locked chat attachment must be excluded
+    const { chat: lockedChat } = await client.call<{ chat: any }>('chat.create', { title: 'Locked Chat' });
+    await client.call('chat.update', { chatId: lockedChat.id, locked: true });
+    await client.call('chat.send', {
+      chatId: lockedChat.id,
+      text: 'Secret file',
+      attachments: [{ name: 'secret.txt', mime: 'text/plain', dataBase64: Buffer.from('top-secret').toString('base64') }],
+    });
+
+    // Notebook web source with text/plain mime + url must classify as 'site' and have valid timestamps
+    const { notebook } = await client.call<{ notebook: any }>('notebook.create', { name: 'Web NB', kind: 'study' });
+    const webBlob = server.chatStore.saveBlob(Buffer.from('Extracted webpage body'));
+    server.notebookStore.importSource({
+      schemaVersion: 1,
+      type: 'Source',
+      id: 'src-web-1',
+      spaceKind: 'study',
+      spaceId: notebook.id,
+      kind: 'web',
+      title: 'TypeScript Docs.txt',
+      mime: 'text/plain',
+      size: webBlob.size,
+      url: 'https://www.typescriptlang.org/docs/',
+      blobHash: webBlob.hash,
+      text: '',
+      summary: '',
+      enabled: true,
+    } as any);
+
+    const lib = await client.call<{ files: any[] }>('library.list', {});
+    expect(lib.files.some((f) => f.mime === 'text/x-devx-quote')).toBe(false);
+    expect(lib.files.some((f) => f.name === 'secret.txt')).toBe(false);
+
+    const pdfEntry = lib.files.find((f) => f.id === 'att-pdf-1');
+    expect(pdfEntry).toBeTruthy();
+    expect(pdfEntry.updatedAt).toBe(1750000000000);
+    expect(Number.isFinite(pdfEntry.firstSeenAt) && pdfEntry.firstSeenAt > 0).toBe(true);
+
+    const siteEntry = lib.files.find((f) => f.id === 'src-web-1');
+    expect(siteEntry).toBeTruthy();
+    expect(siteEntry.kind).toBe('site');
+    expect(Number.isFinite(siteEntry.updatedAt) && siteEntry.updatedAt > 0).toBe(true);
   });
 });

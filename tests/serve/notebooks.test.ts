@@ -85,13 +85,16 @@ describe('CoreServer Stage 5b Notebooks, Sources, Flashcards SM-2 & Concept Map'
       id: 'nb-mock',
       async chat(req) {
         const sys = req.messages.find((m) => m.role === 'system')?.content || '';
-        if (sys.includes('study flashcards')) {
+        if (!sys) {
+          return { content: 'BFS Discussion' };
+        }
+        if (sys.includes('You create concise study flashcards')) {
           return {
             content:
               '```json\n[{"front":"What is BFS?","back":"Breadth-first search using a queue","topic":"Graphs"},{"front":"What is DFS?","back":"Depth-first search using a stack/recursion","topic":"Graphs"}]\n```',
           };
         }
-        if (sys.includes('concept map')) {
+        if (sys.includes('You extract a concept map')) {
           return {
             content: JSON.stringify({
               concepts: [
@@ -201,5 +204,41 @@ describe('CoreServer Stage 5b Notebooks, Sources, Flashcards SM-2 & Concept Map'
     expect(sysPrompt).toContain('Be concise and Socratic.');
     expect(sysPrompt).toContain('BFS explores neighbors layer by layer');
     expect(sysPrompt).not.toContain('DISABLED_SOURCE_MARKER');
+
+    // Project workspace parity: project.get returns sources & space memory notes and injects enabled sources into chat
+    const { project } = await client.call<{ project: any }>('project.create', {
+      name: 'Backend Rewrite',
+      description: 'Unified space UI & API',
+      instructions: 'Prefer modular TypeScript.',
+    });
+    const projSrc = await client.call<{ source: any }>('notebook.source.add', {
+      notebookId: project.id,
+      kind: 'text',
+      title: 'Architecture Spec',
+      text: 'All spaces share the UnifiedSpacePage layout and 2 GiB chunked source uploads.',
+    });
+    const { note } = await client.call<{ note: any }>('memory.create', {
+      scope: 'project',
+      spaceId: project.id,
+      text: 'Primary API server listens over Unix socket.',
+    });
+    const projFull = await client.call<{ project: any; sources: any[]; memoryNotes: any[] }>('project.get', {
+      projectId: project.id,
+    });
+    expect(projFull.project.id).toBe(project.id);
+    expect(projFull.sources).toHaveLength(1);
+    expect(projFull.sources[0].id).toBe(projSrc.source.id);
+    expect(projFull.memoryNotes).toHaveLength(1);
+    expect(projFull.memoryNotes[0].id).toBe(note.id);
+
+    const projChat = await client.call<{ chat: any }>('chat.create', { projectId: project.id });
+    await client.call('chat.send', { chatId: projChat.chat.id, text: 'Summarize the spec' });
+    await until(() =>
+      events.some((e) => e.e === 'chat.stream' && e.chatId === projChat.chat.id && e.kind === 'done'),
+    );
+    expect(capturedChatReqs).toHaveLength(2);
+    const projSys = capturedChatReqs[1].messages.find((m) => m.role === 'system')?.content || '';
+    expect(projSys).toContain('Prefer modular TypeScript.');
+    expect(projSys).toContain('UnifiedSpacePage layout');
   });
 });

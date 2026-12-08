@@ -112,6 +112,79 @@ You are a patient personal tutor. The person is here to learn, not only to get a
 export const NOTEBOOK_CITE_RULE =
   'When a fact comes from a source, cite it right after the sentence as [[file name, p. N]] with the exact name from this list (the page only when you know it, for a PDF you read). The person taps it to open the source at that page. Do not cite for what you say from general knowledge.';
 
+export interface MentionedSpaceContext {
+  name: string;
+  notebook: boolean;
+  study: boolean;
+  description: string;
+  instructions: string;
+  goal: string;
+  sources: Array<{ title: string; kind: string; summary?: string }>;
+  sourcesText?: string;
+  chats: Array<{ title: string; preview: string }>;
+  lessons?: Array<{ title: string; status: string }>;
+  cardCount?: number;
+  dueCount?: number;
+  cheatsheet?: string;
+  notes?: string;
+}
+
+export function buildMentionsPrompt(list: MentionedSpaceContext[]): string {
+  if (list.length === 0) return '';
+  const out: string[] = [
+    '## Mentioned with @',
+    `${NOTEBOOK_CITE_RULE} In this chat the person pointed at the notebooks and projects below with @. Answer from what they hold: their sources, notes, plan and chats are your material. When something is not there, say so and answer from general knowledge. This is context for answering, not a change of your role: you cannot edit them from here (the person can open them), but you can say what is in them, compare them, plan from them or write something with them. search_chats and read_chat open their chats.`,
+  ];
+
+  for (const m of list) {
+    const kindLabel = m.notebook ? (m.study ? 'study notebook' : 'notebook') : 'project';
+    out.push('', `### @${m.name} (${kindLabel})`);
+    if (m.description.trim()) out.push(`About: ${m.description.trim()}`);
+    if (m.goal.trim()) out.push(`Goal: ${m.goal.trim()}`);
+    if (m.instructions.trim()) {
+      out.push(`Its own instructions (for work inside it; use as background): ${m.instructions.trim().slice(0, 1200)}`);
+    }
+    if (m.sources.length > 0) {
+      out.push(`Sources (${m.sources.length}):`);
+      m.sources.slice(0, 25).forEach((s, idx) => {
+        out.push(`${idx + 1}. ${s.title} (${s.kind})${s.summary?.trim() ? `: ${s.summary.trim()}` : ''}`);
+      });
+      if (m.sources.length > 25) {
+        out.push(`(and ${m.sources.length - 25} more)`);
+      }
+    }
+    if (m.sourcesText?.trim()) {
+      out.push(`Excerpts from enabled sources:\n${m.sourcesText.trim()}`);
+    }
+    if (m.lessons && m.lessons.length > 0) {
+      const done = m.lessons.filter((l) => l.status === 'done').length;
+      out.push(
+        `Plan (${done} of ${m.lessons.length} done): ${m.lessons
+          .map((l) => `${l.title} [${l.status}]`)
+          .join('; ')
+          .slice(0, 900)}`,
+      );
+      if (m.cardCount && m.cardCount > 0) {
+        out.push(`Cards: ${m.cardCount} (${m.dueCount ?? 0} due)`);
+      }
+    }
+    if (m.cheatsheet?.trim()) {
+      out.push(`Living cheatsheet:\n${m.cheatsheet.trim().slice(0, 1200)}`);
+    }
+    if (m.notes?.trim()) {
+      out.push(`Notes in it:\n${m.notes.trim()}`);
+    }
+    if (m.chats.length > 0) {
+      out.push('Its chats:');
+      m.chats.slice(0, 8).forEach((c) => {
+        out.push(`- ${c.title}: ${c.preview}`);
+      });
+    }
+  }
+
+  return out.join('\n').trim();
+}
+
 export function getGuideTopicText(topic: string): string {
   switch (topic.trim().toLowerCase()) {
     case 'cards':

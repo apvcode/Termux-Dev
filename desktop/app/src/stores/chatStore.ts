@@ -11,7 +11,12 @@ export interface ProjectRecord {
   description: string;
   instructions: string;
   look: { icon: string; color: string };
+  useNotes?: boolean;
   defaultModel: ModelRef | null;
+  reasoningEffort?: string | null;
+  cheatsheet?: string;
+  summary?: string;
+  summaryAt?: number;
   pinned: boolean;
   archived: boolean;
   createdAt: number;
@@ -168,7 +173,20 @@ interface ChatStoreState {
   setLoadingChat: (loading: boolean) => void;
   setErrorBanner: (msg: string | null) => void;
   beginStreaming: (chatId: string, messageId: string) => void;
+  enqueueOptimisticTurn: (
+    chatId: string,
+    text: string,
+  ) => { tempUserId: string; tempAssistantId: string };
+  reconcileSentTurn: (
+    chatId: string,
+    tempUserId: string,
+    tempAssistantId: string,
+    userMessage?: MessageRecord,
+    assistantMessage?: MessageRecord,
+  ) => void;
+  rollbackOptimisticTurn: (chatId: string, tempUserId: string, tempAssistantId: string) => void;
   loadChatPayload: (payload: ChatFullPayload) => void;
+  removeChatsByIds: (ids: string[]) => void;
   clearActiveChat: () => void;
   clearPendingQuestion: () => void;
   applyChatEvent: (ev: any) => void;
@@ -197,6 +215,30 @@ export const useChatStore = create<ChatStoreState>((set) => ({
 
   setChats: (chats) => set({ chats }),
   setProjects: (projects) => set({ projects }),
+  removeChatsByIds: (ids) =>
+    set((state) => {
+      if (ids.length === 0) return state;
+      const drop = new Set(ids);
+      const nextChats = state.chats.filter((c) => !drop.has(c.id));
+      const clearActive = state.activeChatId !== null && drop.has(state.activeChatId);
+      if (!clearActive && nextChats.length === state.chats.length) return state;
+      return {
+        chats: nextChats,
+        ...(clearActive
+          ? {
+              activeChatId: null,
+              activeChat: null,
+              messages: [],
+              activePath: [],
+              siblingsMap: {},
+              attachmentsById: {},
+              loadingChat: false,
+              errorBanner: null,
+              streaming: null,
+            }
+          : {}),
+      };
+    }),
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setWebSearchEnabled: (webSearchEnabled) => {
     try {
@@ -224,6 +266,113 @@ export const useChatStore = create<ChatStoreState>((set) => ({
           startedAt: Date.now(),
           pendingQuestion: null,
         },
+      };
+    }),
+
+  enqueueOptimisticTurn: (chatId, text) => {
+    const stamp = Date.now();
+    const rand = Math.random().toString(36).slice(2, 8);
+    const tempUserId = `__opt_user_${stamp}_${rand}`;
+    const tempAssistantId = `__opt_asst_${stamp}_${rand}`;
+    set((state) => {
+      if (state.activeChatId !== chatId) return state;
+      const parentId =
+        state.activePath.length > 0 ? state.activePath[state.activePath.length - 1].id : null;
+      const tempUser: MessageRecord = {
+        id: tempUserId,
+        chatId,
+        parentId,
+        role: 'user',
+        content: text,
+        attachmentIds: [],
+        status: 'complete',
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      const tempAssistant: MessageRecord = {
+        id: tempAssistantId,
+        chatId,
+        parentId: tempUserId,
+        role: 'assistant',
+        content: '',
+        attachmentIds: [],
+        reasoning: null,
+        steps: [],
+        sources: [],
+        usage: null,
+        status: 'inflight',
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      return {
+        messages: [...state.messages, tempUser, tempAssistant],
+        activePath: [...state.activePath, tempUser, tempAssistant],
+        errorBanner: null,
+        streaming: {
+          chatId,
+          messageId: tempAssistantId,
+          content: '',
+          reasoning: '',
+          steps: [],
+          sources: [],
+          startedAt: stamp,
+          pendingQuestion: null,
+        },
+      };
+    });
+    return { tempUserId, tempAssistantId };
+  },
+
+  reconcileSentTurn: (chatId, tempUserId, tempAssistantId, userMessage, assistantMessage) =>
+    set((state) => {
+      if (state.activeChatId !== chatId) return state;
+      const replaceMsg = (m: MessageRecord): MessageRecord => {
+        if (userMessage && m.id === tempUserId) return userMessage;
+        if (
+          assistantMessage &&
+          (m.id === tempAssistantId || m.id === assistantMessage.id)
+        ) {
+          return {
+            ...assistantMessage,
+            ...(m.status !== 'inflight' && assistantMessage.status === 'inflight' ? { status: m.status, content: m.content || assistantMessage.content, reasoning: m.reasoning ?? assistantMessage.reasoning, steps: m.steps ?? assistantMessage.steps, sources: m.sources ?? assistantMessage.sources } : {}),
+          };
+        }
+        return m;
+      };
+      const nextMessages = state.messages.map(replaceMsg);
+      const nextPath = state.activePath.map(replaceMsg);
+      let nextStream = state.streaming;
+      if (
+        assistantMessage &&
+        state.streaming &&
+        state.streaming.chatId === chatId &&
+        state.streaming.messageId === tempAssistantId
+      ) {
+        nextStream = {
+          ...state.streaming,
+          messageId: assistantMessage.id,
+        };
+      }
+      return {
+        messages: nextMessages,
+        activePath: nextPath,
+        streaming: nextStream,
+      };
+    }),
+
+  rollbackOptimisticTurn: (chatId, tempUserId, tempAssistantId) =>
+    set((state) => {
+      if (state.activeChatId !== chatId) return state;
+      const drop = new Set([tempUserId, tempAssistantId]);
+      return {
+        messages: state.messages.filter((m) => !drop.has(m.id)),
+        activePath: state.activePath.filter((m) => !drop.has(m.id)),
+        streaming:
+          state.streaming &&
+          state.streaming.chatId === chatId &&
+          state.streaming.messageId === tempAssistantId
+            ? null
+            : state.streaming,
       };
     }),
 
@@ -313,9 +462,17 @@ export const useChatStore = create<ChatStoreState>((set) => ({
         return state;
       }
 
+      const adoptedOpt =
+        state.streaming &&
+        state.streaming.chatId === chatId &&
+        state.streaming.messageId.startsWith('__opt_asst_') &&
+        messageId &&
+        state.streaming.messageId !== messageId;
+      const optAsstId = adoptedOpt ? state.streaming!.messageId : null;
+
       const current: StreamingState =
-        state.streaming && state.streaming.chatId === chatId && state.streaming.messageId === messageId
-          ? state.streaming
+        state.streaming && state.streaming.chatId === chatId && (state.streaming.messageId === messageId || adoptedOpt)
+          ? { ...state.streaming, messageId }
           : {
               chatId,
               messageId,
@@ -327,9 +484,13 @@ export const useChatStore = create<ChatStoreState>((set) => ({
               pendingQuestion: null,
             };
 
+      const adoptId = (list: MessageRecord[]) =>
+        optAsstId ? list.map((m) => (m.id === optAsstId ? { ...m, id: messageId } : m)) : list;
+
       switch (ev.kind) {
         case 'start':
           return {
+            ...(optAsstId ? { messages: adoptId(state.messages), activePath: adoptId(state.activePath) } : {}),
             streaming: {
               ...current,
               startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : current.startedAt ?? Date.now(),
@@ -337,6 +498,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
           };
         case 'reasoning':
           return {
+            ...(optAsstId ? { messages: adoptId(state.messages), activePath: adoptId(state.activePath) } : {}),
             streaming: {
               ...current,
               reasoning: current.reasoning + String(ev.delta || ''),
@@ -344,6 +506,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
           };
         case 'delta':
           return {
+            ...(optAsstId ? { messages: adoptId(state.messages), activePath: adoptId(state.activePath) } : {}),
             streaming: {
               ...current,
               content: current.content + String(ev.delta || ''),
@@ -358,6 +521,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
               ? current.steps.map((s, i) => (i === idx ? step : s))
               : [...current.steps, step];
           return {
+            ...(optAsstId ? { messages: adoptId(state.messages), activePath: adoptId(state.activePath) } : {}),
             streaming: {
               ...current,
               steps: nextSteps,
@@ -367,6 +531,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
         case 'sources': {
           const nextSources = Array.isArray(ev.sources) ? (ev.sources as ChatSource[]) : [];
           return {
+            ...(optAsstId ? { messages: adoptId(state.messages), activePath: adoptId(state.activePath) } : {}),
             streaming: {
               ...current,
               sources: nextSources,
@@ -375,6 +540,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
         }
         case 'question':
           return {
+            ...(optAsstId ? { messages: adoptId(state.messages), activePath: adoptId(state.activePath) } : {}),
             streaming: {
               ...current,
               pendingQuestion: {
@@ -387,11 +553,12 @@ export const useChatStore = create<ChatStoreState>((set) => ({
         case 'stopped':
         case 'error': {
           const finalMsg = ev.message as MessageRecord | undefined;
+          const matchId = optAsstId ?? finalMsg?.id;
           const nextPath = finalMsg
-            ? state.activePath.map((m) => (m.id === finalMsg.id ? finalMsg : m))
+            ? state.activePath.map((m) => (m.id === finalMsg.id || (matchId && m.id === matchId) ? finalMsg : m))
             : state.activePath;
           const nextMsgs = finalMsg
-            ? state.messages.map((m) => (m.id === finalMsg.id ? finalMsg : m))
+            ? state.messages.map((m) => (m.id === finalMsg.id || (matchId && m.id === matchId) ? finalMsg : m))
             : state.messages;
           return {
             streaming: null,

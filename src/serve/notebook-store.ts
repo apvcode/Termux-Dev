@@ -35,6 +35,8 @@ export interface NotebookRecord {
   defaultModel: ModelRef | null;
   reasoningEffort?: string | null;
   cheatsheet: string;
+  summary?: string;
+  summaryAt?: number;
   deadline?: string | null;
   lessons?: StudyLesson[];
   studyLog?: Record<string, number>;
@@ -56,9 +58,9 @@ export interface SourceRecord {
   schemaVersion: 1;
   type: 'Source';
   id: string;
-  spaceKind: NotebookKind;
+  spaceKind: NotebookKind | 'project';
   spaceId: string;
-  kind: 'text' | 'web' | 'file' | 'image' | 'pdf';
+  kind: 'text' | 'web' | 'file' | 'image' | 'pdf' | 'video';
   title: string;
   mime: string;
   size: number;
@@ -225,6 +227,7 @@ function classifySourceKind(mime: string, title: string, requested?: SourceRecor
   if (requested === 'text') return 'text';
   const m = mime.toLowerCase();
   if (m.startsWith('image/')) return 'image';
+  if (m.startsWith('video/')) return 'video';
   if (m === 'application/pdf' || title.toLowerCase().endsWith('.pdf')) return 'pdf';
   return requested ?? 'file';
 }
@@ -375,6 +378,8 @@ export class NotebookStore {
         | 'defaultModel'
         | 'reasoningEffort'
         | 'cheatsheet'
+        | 'summary'
+        | 'summaryAt'
         | 'deadline'
         | 'lessons'
         | 'studyLog'
@@ -409,6 +414,8 @@ export class NotebookStore {
       defaultModel: patch.defaultModel !== undefined ? patch.defaultModel : prev.defaultModel,
       reasoningEffort: patch.reasoningEffort !== undefined ? patch.reasoningEffort : prev.reasoningEffort,
       cheatsheet: patch.cheatsheet !== undefined ? String(patch.cheatsheet) : prev.cheatsheet,
+      summary: patch.summary !== undefined ? String(patch.summary) : prev.summary,
+      summaryAt: patch.summaryAt !== undefined ? Number(patch.summaryAt) : prev.summaryAt,
       deadline: patch.deadline !== undefined ? (patch.deadline ? String(patch.deadline) : null) : prev.deadline,
       lessons: Array.isArray(patch.lessons) ? patch.lessons : prev.lessons,
       studyLog: patch.studyLog && typeof patch.studyLog === 'object' ? patch.studyLog : prev.studyLog,
@@ -634,6 +641,7 @@ export class NotebookStore {
         if (fs.existsSync(file)) fs.unlinkSync(file);
       } catch {}
     }
+    this.chatStore.detachSpaceChats(id);
     return true;
   }
 
@@ -646,6 +654,37 @@ export class NotebookStore {
     writeAtomic(this.sourcesFile(notebookId), JSON.stringify(sources, null, 2));
   }
 
+  /** Returns minimal space descriptor for either a notebook or a project. */
+  getSpaceMeta(spaceId: string): { id: string; name: string; kind: NotebookKind | 'project'; isNotebook: boolean; description: string; instructions: string; cheatsheet: string; defaultModel: ModelRef | null } | null {
+    const nb = this.getNotebook(spaceId);
+    if (nb) {
+      return {
+        id: nb.id,
+        name: nb.name,
+        kind: nb.kind,
+        isNotebook: true,
+        description: nb.description,
+        instructions: nb.instructions,
+        cheatsheet: nb.cheatsheet,
+        defaultModel: nb.defaultModel,
+      };
+    }
+    const proj = this.chatStore.getProject(spaceId);
+    if (proj) {
+      return {
+        id: proj.id,
+        name: proj.name,
+        kind: 'project',
+        isNotebook: false,
+        description: proj.description,
+        instructions: proj.instructions,
+        cheatsheet: proj.cheatsheet ?? '',
+        defaultModel: proj.defaultModel,
+      };
+    }
+    return null;
+  }
+
   addSource(
     notebookId: string,
     input: {
@@ -653,33 +692,41 @@ export class NotebookStore {
       title: string;
       text?: string;
       dataBase64?: string;
+      blobHash?: string;
       mime?: string;
       url?: string | null;
       summary?: string;
     },
   ): SourceRecord {
-    const nb = this.getNotebook(notebookId);
-    if (!nb) throw new Error('Notebook not found');
+    const space = this.getSpaceMeta(notebookId);
+    if (!space) throw new Error('Notebook or project not found');
     const title = String(input.title ?? '').trim().slice(0, 180) || 'Источник';
     const mime = String(input.mime || 'text/plain').slice(0, 120);
     const kind = classifySourceKind(mime, title, input.kind);
 
-    let buf: Buffer;
-    if (typeof input.dataBase64 === 'string' && input.dataBase64.length > 0) {
+    let hash: string;
+    let size: number;
+    if (typeof input.blobHash === 'string' && /^[a-f0-9]{64}$/i.test(input.blobHash)) {
+      const existingSize = this.chatStore.blobSize(input.blobHash);
+      if (existingSize === null) throw new Error('Uploaded blob not found');
+      hash = input.blobHash;
+      size = existingSize;
+    } else if (typeof input.dataBase64 === 'string' && input.dataBase64.length > 0) {
       const clean = input.dataBase64.replace(/^data:[^;]+;base64,/, '');
-      buf = Buffer.from(clean, 'base64');
+      const buf = Buffer.from(clean, 'base64');
+      ({ hash, size } = this.chatStore.saveBlob(buf));
     } else {
-      buf = Buffer.from(String(input.text ?? ''), 'utf8');
+      const buf = Buffer.from(String(input.text ?? ''), 'utf8');
+      ({ hash, size } = this.chatStore.saveBlob(buf));
     }
 
-    const { hash, size } = this.chatStore.saveBlob(buf);
     const now = Date.now();
     const rec: SourceRecord = {
       schemaVersion: 1,
       type: 'Source',
       id: newId(),
-      spaceKind: nb.kind,
-      spaceId: nb.id,
+      spaceKind: space.kind,
+      spaceId: space.id,
       kind,
       title,
       mime,
@@ -696,8 +743,44 @@ export class NotebookStore {
     const list = this.listSources(notebookId);
     list.push(rec);
     this.writeSources(notebookId, list);
-    this.touchNotebook(notebookId);
+    this.touchSpace(notebookId);
     return rec;
+  }
+
+  updateSourceContent(
+    spaceId: string,
+    sourceId: string,
+    patch: { text?: string; summary?: string; title?: string },
+  ): SourceRecord {
+    this.ensureSafeId(spaceId, 'spaceId');
+    this.ensureSafeId(sourceId, 'sourceId');
+    const list = this.listSources(spaceId);
+    const idx = list.findIndex((s) => s.id === sourceId);
+    if (idx < 0) throw new Error('Source not found');
+    const prev = list[idx];
+    let blobHash = prev.blobHash;
+    let size = prev.size;
+    if (patch.text !== undefined) {
+      const saved = this.chatStore.saveBlob(Buffer.from(patch.text, 'utf8'));
+      blobHash = saved.hash;
+      size = saved.size;
+    }
+    const next: SourceRecord = {
+      ...prev,
+      title: patch.title !== undefined ? String(patch.title).trim().slice(0, 180) || prev.title : prev.title,
+      summary: patch.summary !== undefined ? String(patch.summary) : prev.summary,
+      blobHash,
+      size,
+      updatedAt: Date.now(),
+    };
+    list[idx] = next;
+    this.writeSources(spaceId, list);
+    this.touchSpace(spaceId);
+    return next;
+  }
+
+  updateSourceSummary(spaceId: string, sourceId: string, summary: string): SourceRecord {
+    return this.updateSourceContent(spaceId, sourceId, { summary });
   }
 
   toggleSource(notebookId: string, sourceId: string, enabled?: boolean): SourceRecord {
@@ -712,6 +795,7 @@ export class NotebookStore {
     };
     list[idx] = next;
     this.writeSources(notebookId, list);
+    this.touchSpace(notebookId);
     return next;
   }
 
@@ -721,7 +805,7 @@ export class NotebookStore {
     const next = list.filter((s) => s.id !== sourceId);
     if (next.length === list.length) return false;
     this.writeSources(notebookId, next);
-    this.touchNotebook(notebookId);
+    this.touchSpace(notebookId);
     return true;
   }
 
@@ -732,10 +816,22 @@ export class NotebookStore {
     if (!source.blobHash) return { source, text: source.summary || '' };
     const buf = this.chatStore.readBlob(source.blobHash);
     if (!buf) return { source, text: '' };
-    if (source.kind === 'image' || source.kind === 'pdf') {
+    if (source.kind === 'image' || source.kind === 'pdf' || source.kind === 'video') {
       return { source, text: `[${source.kind}: ${source.title}, ${source.size} bytes]` };
     }
     return { source, text: buf.toString('utf8') };
+  }
+
+  private touchSpace(spaceId: string): void {
+    const nb = this.getNotebook(spaceId);
+    if (nb) {
+      this.touchNotebook(spaceId);
+      return;
+    }
+    const proj = this.chatStore.getProject(spaceId);
+    if (proj) {
+      this.chatStore.updateProject(spaceId, {});
+    }
   }
 
   collectEnabledSourcesContext(notebookId: string, maxChars = 32_000): string {
@@ -956,13 +1052,34 @@ export class NotebookStore {
     this.writeNotebooksRaw(list);
   }
 
+  blobPath(hash: string): string | null {
+    return this.chatStore.blobPath(hash);
+  }
+
   importSource(src: SourceRecord): void {
     this.ensureSafeId(src.spaceId, 'notebookId');
     this.ensureSafeId(src.id, 'sourceId');
+    const nb = this.getNotebook(src.spaceId);
+    const proj = nb ? null : this.chatStore.getProject(src.spaceId);
+    const fallbackTs =
+      (typeof nb?.updatedAt === 'number' && Number.isFinite(nb.updatedAt) && nb.updatedAt > 0
+        ? nb.updatedAt
+        : typeof proj?.updatedAt === 'number' && Number.isFinite(proj.updatedAt) && proj.updatedAt > 0
+          ? proj.updatedAt
+          : 0) || Date.now();
+    const createdAt =
+      typeof src.createdAt === 'number' && Number.isFinite(src.createdAt) && src.createdAt > 0
+        ? src.createdAt
+        : fallbackTs;
+    const updatedAt =
+      typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) && src.updatedAt > 0
+        ? src.updatedAt
+        : createdAt;
+    const normalized: SourceRecord = { ...src, createdAt, updatedAt, deletedAt: null };
     const list = this.listSources(src.spaceId);
     const idx = list.findIndex((s) => s.id === src.id);
-    if (idx >= 0) list[idx] = { ...src, deletedAt: null };
-    else list.push({ ...src, deletedAt: null });
+    if (idx >= 0) list[idx] = normalized;
+    else list.push(normalized);
     this.writeSources(src.spaceId, list);
   }
 

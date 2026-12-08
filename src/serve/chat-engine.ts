@@ -23,9 +23,11 @@ import type { NotebookStore, NotebookRecord } from './notebook-store.js';
 import type { PersonalStore } from './personal-store.js';
 import {
   BLOCKS_GUIDE,
+  buildMentionsPrompt,
   CARDS_GUIDE,
   CORE_PROMPT,
   GUIDE_INDEX,
+  MentionedSpaceContext,
   MEMORY_RULES,
   NOTEBOOK_CITE_RULE,
   NOTEBOOK_STUDY_RULES,
@@ -79,7 +81,7 @@ export interface ChatEngineOptions {
   notebookStore?: NotebookStore;
   personalStore?: PersonalStore;
   broadcast: (event: any) => void;
-  providerFactory?: (config: any) => LLMProvider;
+  providerFactory?: (config: any, opts?: { light?: boolean }) => LLMProvider;
   log?: (line: string) => void;
 }
 
@@ -219,7 +221,7 @@ export class ChatEngine {
   private notebookStore?: NotebookStore;
   private personalStore?: PersonalStore;
   private broadcast: (event: any) => void;
-  private providerFactory: (config: any) => LLMProvider;
+  private providerFactory: (config: any, opts?: { light?: boolean }) => LLMProvider;
   private log: (line: string) => void;
   private activeRuns = new Map<string, AbortController>();
   private liveStates = new Map<
@@ -254,7 +256,7 @@ export class ChatEngine {
     this.notebookStore = opts.notebookStore;
     this.personalStore = opts.personalStore;
     this.broadcast = opts.broadcast;
-    this.providerFactory = opts.providerFactory ?? ((cfg) => createProvider(cfg));
+    this.providerFactory = opts.providerFactory ?? ((cfg, pOpts) => createProvider(cfg, pOpts));
     this.log = opts.log ?? (() => {});
   }
 
@@ -267,9 +269,10 @@ export class ChatEngine {
     modelName?: string;
     guidesAsTool: boolean;
     allowSpaces: boolean;
-    project?: { name: string; description: string; instructions: string } | null;
+    project?: { name: string; description: string; instructions: string; cheatsheet?: string } | null;
     notebook?: NotebookRecord | null;
     notebookSources?: string;
+    mentionsPrompt?: string;
     personaPrompt?: string;
     memoryPrompt?: string;
     skillsPrompt?: string;
@@ -303,9 +306,10 @@ export class ChatEngine {
     }
 
     if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
-      sections.push(
-        `## Skills\nYou have skills: written guides for particular kinds of work. When the request matches a skill's description, follow it. Use the closest thing to what a guide asks that you can, and say so when something cannot be done.\n\n${opts.skillsPrompt.trim()}`,
-      );
+      const skillInstruction = opts.guidesAsTool
+        ? 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, first read its full instructions with `skill_read` before following it (read only the skill you need, once per conversation). Use the closest thing to what a guide asks that you can, and say so when something cannot be done.'
+        : 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, follow it. Use the closest thing to what a guide asks that you can, and say so when something cannot be done.';
+      sections.push(`## Skills\n${skillInstruction}\n\n${opts.skillsPrompt.trim()}`);
     }
 
     if (opts.project) {
@@ -321,6 +325,21 @@ export class ChatEngine {
           '',
           'Instructions from the person for this project (follow them):',
           opts.project.instructions.trim(),
+        );
+      }
+      if (opts.project.cheatsheet?.trim()) {
+        pLines.push(
+          '',
+          '### Living cheatsheet (preview)',
+          opts.project.cheatsheet.trim().slice(0, 1200),
+        );
+      }
+      if (opts.notebookSources && opts.notebookSources.trim()) {
+        pLines.push(
+          '',
+          '### Active Project Sources',
+          'Use these sources when answering project questions:',
+          opts.notebookSources.trim(),
         );
       }
       pLines.push(
@@ -398,6 +417,10 @@ export class ChatEngine {
         }
       }
       sections.push(nbLines.join('\n'));
+    }
+
+    if (opts.mentionsPrompt && opts.mentionsPrompt.trim()) {
+      sections.push(opts.mentionsPrompt.trim());
     }
 
     if (opts.memoryPrompt && opts.memoryPrompt.trim()) {
@@ -674,7 +697,7 @@ export class ChatEngine {
       deletedAt: null,
     };
     this.store.appendMessage(chatId, msg, true);
-    this.broadcast({ e: 'chat.updated', chatId });
+    this.broadcast({ e: 'chat.updated', chatId, inflight: true });
     return msg;
   }
 
@@ -691,7 +714,7 @@ export class ChatEngine {
     let generated = '';
     try {
       const cfg = this.loadRuntimeConfig(modelRef.provider, modelRef.model);
-      const provider = this.providerFactory(cfg);
+      const provider = this.providerFactory(cfg, { light: true });
       const res = await provider.chat({
         messages: [{ role: 'user', content: prompt }],
       });
@@ -722,6 +745,99 @@ export class ChatEngine {
         this.broadcast({ e: 'chat.updated', chatId });
       }
     }
+  }
+
+  private collectMentionedSpacesPrompt(
+    data: ChatFullData,
+    userMessageId: string,
+  ): string {
+    const chain = this.buildPathToNode(data.messages, userMessageId);
+    const haystack = chain
+      .filter((m) => m.role === 'user')
+      .map((m) => m.content)
+      .join('\n')
+      .toLowerCase();
+    if (!haystack.includes('@')) return '';
+
+    const candidates: Array<{
+      id: string;
+      name: string;
+      notebook: boolean;
+      nb?: NotebookRecord;
+      proj?: ReturnType<ChatStore['getProject']>;
+    }> = [];
+
+    for (const p of this.store.listProjects()) {
+      if (p.id !== data.chat.spaceId && p.name.trim()) {
+        candidates.push({ id: p.id, name: p.name.trim(), notebook: false, proj: p });
+      }
+    }
+    if (this.notebookStore) {
+      for (const nb of this.notebookStore.listNotebooks()) {
+        if (nb.id !== data.chat.spaceId && nb.name.trim()) {
+          candidates.push({ id: nb.id, name: nb.name.trim(), notebook: true, nb });
+        }
+      }
+    }
+    candidates.sort((a, b) => b.name.length - a.name.length);
+
+    const mentionedIds = new Set<string>();
+    const list: MentionedSpaceContext[] = [];
+    for (const c of candidates) {
+      if (mentionedIds.has(c.id)) continue;
+      if (!haystack.includes(`@${c.name.toLowerCase()}`)) continue;
+      mentionedIds.add(c.id);
+
+      const memNotes = this.personalStore
+        ? this.personalStore
+            .listMemory({ spaceId: c.id, includeExpired: false })
+            .map((m) => `- [${m.shortId}] ${m.text}`)
+            .join('\n')
+        : '';
+
+      const spaceChats = this.store
+        .listChats({ projectId: c.id })
+        .slice(0, 8)
+        .map((ch) => ({ title: ch.title, preview: ch.preview }));
+
+      if (c.notebook && c.nb && this.notebookStore) {
+        const nb = c.nb;
+        const sources = this.notebookStore.listSources(nb.id).filter((s) => s.enabled);
+        const cards = this.notebookStore.listCards(nb.id);
+        const dueCount = cards.filter((card) => card.srs.dueAt <= Date.now()).length;
+        const sourcesText = this.notebookStore.collectEnabledSourcesContext(nb.id, 10_000);
+        list.push({
+          name: nb.name,
+          notebook: true,
+          study: nb.kind === 'study',
+          description: nb.description || '',
+          instructions: nb.instructions || '',
+          goal: nb.goal || '',
+          sources: sources.map((s) => ({ title: s.title, kind: s.kind })),
+          sourcesText,
+          chats: spaceChats,
+          lessons: nb.lessons,
+          cardCount: cards.length,
+          dueCount,
+          cheatsheet: nb.cheatsheet,
+          notes: memNotes,
+        });
+      } else if (c.proj) {
+        list.push({
+          name: c.proj.name,
+          notebook: false,
+          study: false,
+          description: c.proj.description || '',
+          instructions: c.proj.instructions || '',
+          goal: '',
+          sources: [],
+          chats: spaceChats,
+          notes: memNotes,
+        });
+      }
+    }
+
+    return buildMentionsPrompt(list);
   }
 
   private async runAssistantTurn(opts: {
@@ -755,28 +871,29 @@ export class ChatEngine {
     const notebook =
       isNotebook && data.chat.spaceId ? this.notebookStore!.getNotebook(data.chat.spaceId) : null;
     const notebookSources =
-      notebook && this.notebookStore
-        ? this.notebookStore.collectEnabledSourcesContext(notebook.id)
+      this.notebookStore && (notebook || project)
+        ? this.notebookStore.collectEnabledSourcesContext((notebook ?? project)!.id)
         : '';
-
-    const userText = data.messages.find((m) => m.id === userMessageId)?.content ?? '';
-    const personaPrompt = this.personalStore ? this.personalStore.buildPersonaPrompt() : '';
-    const memoryPrompt = this.personalStore
-      ? this.personalStore.collectMemoryPrompt(data.chat.spaceId)
-      : '';
-    const skillsPrompt = this.personalStore
-      ? this.personalStore.collectSkillsPrompt(userText, project?.id ?? null)
-      : '';
-
-    const selectedProvider =
-      opts.provider ?? data.chat.model?.provider ?? project?.defaultModel?.provider ?? notebook?.defaultModel?.provider;
-    const selectedModel =
-      opts.model ?? data.chat.model?.model ?? project?.defaultModel?.model ?? notebook?.defaultModel?.model;
 
     const enableRichTools =
       opts.tools === true ||
       Boolean(notebook) ||
       (process.env.DEVX_DESKTOP === '1' && opts.tools !== false);
+
+    const userText = data.messages.find((m) => m.id === userMessageId)?.content ?? '';
+    const personaPrompt = this.personalStore ? this.personalStore.buildPersonaPrompt() : '';
+    const memoryPrompt = this.personalStore
+      ? this.personalStore.collectMemoryPrompt(data.chat.spaceId, userText)
+      : '';
+    const skillsPrompt = this.personalStore
+      ? this.personalStore.collectSkillsPrompt(userText, project?.id ?? null, { compact: true })
+      : '';
+    const mentionsPrompt = this.collectMentionedSpacesPrompt(data, userMessageId);
+
+    const selectedProvider =
+      opts.provider ?? data.chat.model?.provider ?? project?.defaultModel?.provider ?? notebook?.defaultModel?.provider;
+    const selectedModel =
+      opts.model ?? data.chat.model?.model ?? project?.defaultModel?.model ?? notebook?.defaultModel?.model;
 
     const systemPrompt = this.buildSystemPrompt({
       userName: opts.userName,
@@ -786,6 +903,7 @@ export class ChatEngine {
       project,
       notebook,
       notebookSources,
+      mentionsPrompt,
       personaPrompt,
       memoryPrompt,
       skillsPrompt,

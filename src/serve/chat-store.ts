@@ -104,8 +104,12 @@ export interface ProjectRecord {
   description: string;
   instructions: string;
   look: { icon: string; color: string };
-  useNotes: false;
+  useNotes: boolean;
   defaultModel: ModelRef | null;
+  reasoningEffort?: string | null;
+  cheatsheet?: string;
+  summary?: string;
+  summaryAt?: number;
   archived: boolean;
   pinned: boolean;
   createdAt: number;
@@ -146,10 +150,11 @@ export interface ChatFullData {
 export interface AttachmentInput {
   name: string;
   mime: string;
-  dataBase64: string;
+  dataBase64?: string;
+  blobHash?: string;
 }
 
-const MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -265,7 +270,10 @@ export class ChatStore {
     description?: string;
     instructions?: string;
     look?: { icon?: string; color?: string };
+    useNotes?: boolean;
     defaultModel?: ModelRef | null;
+    reasoningEffort?: string | null;
+    cheatsheet?: string;
   }): ProjectRecord {
     const name = String(input.name ?? '').trim();
     if (!name) throw new Error('Project name is required');
@@ -283,8 +291,12 @@ export class ChatStore {
         icon: String(input.look?.icon || 'folder'),
         color: String(input.look?.color || '#3b82f6'),
       },
-      useNotes: false,
+      useNotes: input.useNotes ?? true,
       defaultModel: input.defaultModel ?? null,
+      reasoningEffort: input.reasoningEffort ?? null,
+      cheatsheet: String(input.cheatsheet ?? ''),
+      summary: '',
+      summaryAt: 0,
       archived: false,
       pinned: false,
       createdAt: now,
@@ -298,7 +310,24 @@ export class ChatStore {
 
   updateProject(
     id: string,
-    patch: Partial<Pick<ProjectRecord, 'name' | 'description' | 'instructions' | 'look' | 'defaultModel' | 'archived' | 'pinned' | 'sortOrder'>>,
+    patch: Partial<
+      Pick<
+        ProjectRecord,
+        | 'name'
+        | 'description'
+        | 'instructions'
+        | 'look'
+        | 'useNotes'
+        | 'defaultModel'
+        | 'reasoningEffort'
+        | 'cheatsheet'
+        | 'summary'
+        | 'summaryAt'
+        | 'archived'
+        | 'pinned'
+        | 'sortOrder'
+      >
+    >,
   ): ProjectRecord | null {
     this.ensureSafeId(id, 'projectId');
     const list = this.readProjectsRaw();
@@ -313,7 +342,12 @@ export class ChatStore {
       description: patch.description !== undefined ? String(patch.description).trim() : prev.description,
       instructions: patch.instructions !== undefined ? String(patch.instructions) : prev.instructions,
       look: patch.look ? { icon: String(patch.look.icon || prev.look.icon), color: String(patch.look.color || prev.look.color) } : prev.look,
+      useNotes: patch.useNotes !== undefined ? Boolean(patch.useNotes) : prev.useNotes,
       defaultModel: patch.defaultModel !== undefined ? patch.defaultModel : prev.defaultModel,
+      reasoningEffort: patch.reasoningEffort !== undefined ? patch.reasoningEffort : prev.reasoningEffort,
+      cheatsheet: patch.cheatsheet !== undefined ? String(patch.cheatsheet) : prev.cheatsheet,
+      summary: patch.summary !== undefined ? String(patch.summary) : prev.summary,
+      summaryAt: patch.summaryAt !== undefined ? Number(patch.summaryAt) : prev.summaryAt,
       archived: patch.archived !== undefined ? Boolean(patch.archived) : prev.archived,
       pinned: patch.pinned !== undefined ? Boolean(patch.pinned) : prev.pinned,
       sortOrder: typeof patch.sortOrder === 'number' ? patch.sortOrder : prev.sortOrder,
@@ -326,12 +360,24 @@ export class ChatStore {
       for (const payload of this.readAllChatFiles()) {
         if (payload.chat.spaceId === id) {
           payload.chat.spaceName = nextName;
-          payload.chat.updatedAt = Date.now();
           this.writeChatFile(payload);
         }
       }
     }
     return next;
+  }
+
+  /** Detaches all chats linked to a deleted project or notebook. */
+  detachSpaceChats(spaceId: string): void {
+    this.ensureSafeId(spaceId, 'spaceId');
+    for (const payload of this.readAllChatFiles()) {
+      if (payload.chat.spaceId === spaceId) {
+        payload.chat.spaceId = null;
+        payload.chat.spaceKind = null;
+        payload.chat.spaceName = null;
+        this.writeChatFile(payload);
+      }
+    }
   }
 
   deleteProject(id: string): boolean {
@@ -342,15 +388,7 @@ export class ChatStore {
     list.splice(idx, 1);
     this.writeProjectsRaw(list);
 
-    for (const payload of this.readAllChatFiles()) {
-      if (payload.chat.spaceId === id) {
-        payload.chat.spaceId = null;
-        payload.chat.spaceKind = null;
-        payload.chat.spaceName = null;
-        payload.chat.updatedAt = Date.now();
-        this.writeChatFile(payload);
-      }
-    }
+    this.detachSpaceChats(id);
     return true;
   }
 
@@ -534,7 +572,9 @@ export class ChatStore {
 
   updateChat(
     id: string,
-    patch: Partial<Pick<ChatRecord, 'title' | 'titleFinal' | 'naming' | 'pinned' | 'archived' | 'locked' | 'model'>> & { projectId?: string | null },
+    patch: Partial<
+      Pick<ChatRecord, 'title' | 'titleFinal' | 'naming' | 'pinned' | 'archived' | 'locked' | 'model' | 'spaceId' | 'spaceKind' | 'spaceName'>
+    > & { projectId?: string | null },
   ): ChatRecord | null {
     const payload = this.readChatFile(id);
     if (!payload) return null;
@@ -565,8 +605,22 @@ export class ChatStore {
         chat.spaceKind = 'project';
         chat.spaceName = proj.name;
       }
+    } else if (patch.spaceId !== undefined) {
+      if (patch.spaceId === null || patch.spaceId === '') {
+        chat.spaceId = null;
+        chat.spaceKind = null;
+        chat.spaceName = null;
+      } else if (patch.spaceKind === 'project') {
+        const proj = this.getProject(patch.spaceId);
+        chat.spaceId = patch.spaceId;
+        chat.spaceKind = 'project';
+        chat.spaceName = patch.spaceName ?? proj?.name ?? chat.spaceName;
+      } else {
+        chat.spaceId = patch.spaceId;
+        chat.spaceKind = patch.spaceKind ?? 'ideas';
+        chat.spaceName = patch.spaceName ?? chat.spaceName;
+      }
     }
-    chat.updatedAt = Date.now();
     this.writeChatFile({ ...payload, chat });
     return chat;
   }
@@ -621,7 +675,6 @@ export class ChatStore {
       ...payload.chat.selectedChildren,
       [parentId ?? 'root']: childId,
     };
-    payload.chat.updatedAt = Date.now();
     this.writeChatFile(payload);
     return this.getChatData(chatId)!;
   }
@@ -637,6 +690,63 @@ export class ChatStore {
       writeAtomic(target, buffer);
     }
     return { hash, size: buffer.length };
+  }
+
+  saveBlobFromFile(tempFile: string, expectedHash?: string): { hash: string; size: number } {
+    const st = fs.statSync(tempFile);
+    if (st.size > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`Attachment exceeds ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB limit`);
+    }
+    const hasher = crypto.createHash('sha256');
+    const buf = Buffer.allocUnsafe(Math.min(Math.max(st.size, 1), 4 * 1024 * 1024));
+    const fd = fs.openSync(tempFile, 'r');
+    try {
+      let pos = 0;
+      while (pos < st.size) {
+        const n = fs.readSync(fd, buf, 0, Math.min(buf.length, st.size - pos), pos);
+        if (n <= 0) break;
+        hasher.update(buf.subarray(0, n));
+        pos += n;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    const hash = hasher.digest('hex');
+    if (expectedHash && hash !== expectedHash) {
+      throw new Error(`Blob checksum mismatch for ${expectedHash}`);
+    }
+    fs.mkdirSync(this.blobsDir, { recursive: true, mode: 0o700 });
+    const target = path.join(this.blobsDir, hash);
+    if (!fs.existsSync(target)) {
+      try {
+        fs.renameSync(tempFile, target);
+      } catch {
+        fs.copyFileSync(tempFile, target);
+        try { fs.rmSync(tempFile, { force: true }); } catch {}
+      }
+    } else {
+      try { fs.rmSync(tempFile, { force: true }); } catch {}
+    }
+    return { hash, size: st.size };
+  }
+
+  blobSize(hash: string): number | null {
+    if (typeof hash !== 'string' || !SHA256_RE.test(hash)) return null;
+    try {
+      return fs.statSync(path.join(this.blobsDir, hash)).size;
+    } catch {
+      return null;
+    }
+  }
+
+  hasBlob(hash: string): boolean {
+    return this.blobPath(hash) !== null;
+  }
+
+  blobPath(hash: string): string | null {
+    if (typeof hash !== 'string' || !SHA256_RE.test(hash)) return null;
+    const file = path.join(this.blobsDir, hash);
+    return fs.existsSync(file) ? file : null;
   }
 
   readBlob(hash: string): Buffer | null {
@@ -658,9 +768,18 @@ export class ChatStore {
     for (const item of inputs) {
       const name = path.basename(String(item.name || 'file')).slice(0, 180) || 'file';
       const mime = String(item.mime || 'application/octet-stream').slice(0, 120);
-      const rawB64 = String(item.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
-      const buf = Buffer.from(rawB64, 'base64');
-      const { hash, size } = this.saveBlob(buf);
+      let hash: string;
+      let size: number;
+      if (typeof item.blobHash === 'string' && SHA256_RE.test(item.blobHash)) {
+        const existingSize = this.blobSize(item.blobHash);
+        if (existingSize === null) throw new Error('Uploaded blob not found');
+        hash = item.blobHash;
+        size = existingSize;
+      } else {
+        const rawB64 = String(item.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+        const buf = Buffer.from(rawB64, 'base64');
+        ({ hash, size } = this.saveBlob(buf));
+      }
       const rec: AttachmentRecord = {
         schemaVersion: 1,
         type: 'Attachment',
@@ -692,16 +811,34 @@ export class ChatStore {
     this.writeProjectsRaw(list);
   }
 
-  importChat(chat: ChatRecord): void {
+  importChat(chat: ChatRecord, messages?: MessageRecord[], attachments?: AttachmentRecord[]): void {
     this.ensureSafeId(chat.id, 'chatId');
+    const normalized: ChatRecord = {
+      ...chat,
+      title: chat.title || 'Синхронизированный чат',
+      titleFinal: chat.titleFinal ?? true,
+      spaceKind: chat.spaceKind ?? null,
+      spaceId: chat.spaceId || null,
+      spaceName: chat.spaceName || null,
+      selectedChildren:
+        chat.selectedChildren && typeof chat.selectedChildren === 'object' ? chat.selectedChildren : {},
+      pinned: Boolean(chat.pinned),
+      archived: Boolean(chat.archived),
+      locked: Boolean(chat.locked),
+      deletedAt: null,
+    };
     const existing = this.readChatFile(chat.id);
     if (existing) {
-      this.writeChatFile({ ...existing, chat: { ...chat, deletedAt: null } });
+      this.writeChatFile({
+        chat: normalized,
+        messages: Array.isArray(messages) ? messages : existing.messages,
+        attachments: Array.isArray(attachments) ? attachments : existing.attachments,
+      });
     } else {
       this.writeChatFile({
-        chat: { ...chat, deletedAt: null },
-        messages: [],
-        attachments: [],
+        chat: normalized,
+        messages: Array.isArray(messages) ? messages : [],
+        attachments: Array.isArray(attachments) ? attachments : [],
       });
     }
   }
@@ -742,9 +879,22 @@ export class ChatStore {
     else payload.messages.push({ ...msg, deletedAt: null });
 
     for (const att of attachments) {
+      const attTs =
+        typeof msg.createdAt === 'number' && Number.isFinite(msg.createdAt) && msg.createdAt > 0
+          ? msg.createdAt
+          : Date.now();
+      const createdAt =
+        typeof att.createdAt === 'number' && Number.isFinite(att.createdAt) && att.createdAt > 0
+          ? att.createdAt
+          : attTs;
+      const updatedAt =
+        typeof att.updatedAt === 'number' && Number.isFinite(att.updatedAt) && att.updatedAt > 0
+          ? att.updatedAt
+          : createdAt;
+      const normalizedAtt = { ...att, createdAt, updatedAt, deletedAt: null };
       const aIdx = payload.attachments.findIndex((a) => a.id === att.id);
-      if (aIdx >= 0) payload.attachments[aIdx] = { ...att, deletedAt: null };
-      else payload.attachments.push({ ...att, deletedAt: null });
+      if (aIdx >= 0) payload.attachments[aIdx] = normalizedAtt;
+      else payload.attachments.push(normalizedAtt);
     }
     this.writeChatFile(payload);
   }

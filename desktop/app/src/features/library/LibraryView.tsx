@@ -1,24 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconBrain,
   IconCheck,
-  IconCode,
+  IconChevronLeft,
+  IconChevronRight,
   IconDotsVertical,
   IconDownload,
-  IconFile,
+  IconExternalLink,
   IconFileText,
-  IconLink,
   IconListCheck,
   IconMessageCircle,
-  IconPhoto,
+  IconPlayerPlayFilled,
   IconSearch,
   IconTrash,
   IconUpload,
+  IconWorld,
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { localeFor, tr, trStatic, useAppLang } from '../../i18n';
-import { filesToDraftAttachments } from '../chat/attachments';
+import { filesToDraftAttachments, uploadBlobChunked } from '../chat/attachments';
 import { AndroidModal, PillButton, SettingsToast } from '../settings/SettingsPrimitives';
 
 interface LibraryFileItem {
@@ -45,26 +47,94 @@ interface LibraryViewProps {
 
 type FilterGroup = 'all' | 'image' | 'docs' | 'sites' | 'made';
 
+const KIND_ACCENT: Partial<Record<LibraryFileItem['kind'], { color: string; bg: string }>> = {
+  word: { color: '#6C9BE8', bg: 'rgba(108, 155, 232, 0.11)' },
+  sheet: { color: '#6FBF8E', bg: 'rgba(111, 191, 142, 0.11)' },
+  slides: { color: '#E8A05C', bg: 'rgba(232, 160, 92, 0.11)' },
+  site: { color: '#5FB3C4', bg: 'rgba(95, 179, 196, 0.11)' },
+  code: { color: '#A78BFA', bg: 'rgba(167, 139, 250, 0.11)' },
+};
+
+function matchesFilter(item: LibraryFileItem, filter: FilterGroup): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'image') return item.kind === 'image' || item.kind === 'video';
+  if (filter === 'docs') {
+    return (
+      item.kind === 'pdf' ||
+      item.kind === 'word' ||
+      item.kind === 'sheet' ||
+      item.kind === 'slides' ||
+      item.kind === 'text' ||
+      item.kind === 'code'
+    );
+  }
+  if (filter === 'sites') return item.kind === 'site';
+  return item.origin === 'made';
+}
+
 function formatBytes(size: number): string {
+  if (!Number.isFinite(size) || size <= 0) return trStatic('{0} Б', 0);
   if (size < 1024) return trStatic('{0} Б', size);
   if (size < 1024 * 1024) return trStatic('{0} КБ', (size / 1024).toFixed(1));
   return trStatic('{0} МБ', (size / (1024 * 1024)).toFixed(1));
 }
 
-function FileTypeBadge({ kind }: { kind: LibraryFileItem['kind'] }) {
-  if (kind === 'image' || kind === 'video') return <IconPhoto size={24} stroke={1.6} />;
-  if (kind === 'code') return <IconCode size={24} stroke={1.6} />;
-  if (kind === 'text' || kind === 'pdf' || kind === 'word' || kind === 'sheet' || kind === 'slides') {
-    return <IconFileText size={24} stroke={1.6} />;
-  }
-  if (kind === 'site') return <IconLink size={24} stroke={1.6} />;
-  return <IconFile size={24} stroke={1.6} />;
+function formatShortDate(ts: number, lang: ReturnType<typeof useAppLang>): string {
+  if (!Number.isFinite(ts) || ts <= 86_400_000) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(localeFor(lang), { day: 'numeric', month: 'short' });
 }
+
+function hostFromUrl(url: string | null): string {
+  if (!url) return '';
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+function hasRenderableThumb(item: LibraryFileItem): boolean {
+  return Boolean(item.blobHash && (item.kind === 'image' || item.kind === 'pdf' || item.kind === 'video'));
+}
+
+function FileTypeBadge({ item }: { item: LibraryFileItem }) {
+  const accent = KIND_ACCENT[item.kind];
+  if (item.kind === 'site') {
+    const host = hostFromUrl(item.url);
+    return (
+      <div className="devx-lib-thumb-tint" style={{ background: accent?.bg, color: accent?.color }}>
+        <IconWorld size={38} stroke={1.55} />
+        {host && <span className="devx-lib-site-host">{host}</span>}
+      </div>
+    );
+  }
+  return (
+    <div
+      className="devx-lib-thumb-tint"
+      style={accent ? { background: accent.bg, color: accent.color } : undefined}
+    >
+      <FileTypeIcon name={item.name} size={40} strokeWidth={1.65} />
+    </div>
+  );
+}
+
+type PreviewState = {
+  item: LibraryFileItem;
+  kind: 'image' | 'video' | 'pdf' | 'text' | 'binary';
+  dataUrl?: string;
+  text?: string;
+  size: number;
+  pdfPage?: number;
+  pdfTotalPages?: number;
+  pdfLoading?: boolean;
+};
 
 export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps) {
   const lang = useAppLang();
   const [files, setFiles] = useState<LibraryFileItem[]>([]);
-  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [thumbs, setThumbs] = useState<Record<string, string | null>>({});
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterGroup>('all');
   const [loading, setLoading] = useState(false);
@@ -74,35 +144,33 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
   const [menuId, setMenuId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
   const [usesItem, setUsesItem] = useState<LibraryFileItem | null>(null);
-  const [preview, setPreview] = useState<{
-    item: LibraryFileItem;
-    kind: 'image' | 'text' | 'binary';
-    dataUrl?: string;
-    text?: string;
-    size: number;
-  } | null>(null);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [thumbIndicator, setThumbIndicator] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const requestedThumbsRef = useRef<Set<string>>(new Set());
+  const filterTrackRef = useRef<HTMLDivElement | null>(null);
+  const chipRefs = useRef<Partial<Record<FilterGroup, HTMLButtonElement | null>>>({});
 
   const loadFiles = useCallback(async () => {
     if (!client || !connected) return;
     setLoading(true);
     try {
-      const res = await client.call<{ files: LibraryFileItem[] }>('library.list', {
-        search: search.trim() || undefined,
-      });
+      const res = await client.call<{ files: LibraryFileItem[] }>('library.list', {});
       setFiles(res.files ?? []);
     } catch (error: any) {
       setToast({ msg: error?.message || tr(lang, 'Не удалось загрузить библиотеку'), kind: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [client, connected, search]);
+  }, [client, connected, lang]);
 
   useEffect(() => {
-    const t = window.setTimeout(() => void loadFiles(), 140);
-    return () => window.clearTimeout(t);
+    void loadFiles();
   }, [loadFiles]);
 
   useEffect(() => {
@@ -127,37 +195,153 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     return () => window.removeEventListener('mousedown', onDown);
   }, [menuId]);
 
+  const counts = useMemo(() => {
+    const out: Record<FilterGroup, number> = {
+      all: files.length,
+      image: 0,
+      docs: 0,
+      sites: 0,
+      made: 0,
+    };
+    for (const f of files) {
+      if (matchesFilter(f, 'image')) out.image++;
+      if (matchesFilter(f, 'docs')) out.docs++;
+      if (matchesFilter(f, 'sites')) out.sites++;
+      if (matchesFilter(f, 'made')) out.made++;
+    }
+    return out;
+  }, [files]);
+
+  const visibleFiles = useMemo(() => {
+    const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return files
+      .filter((f) => matchesFilter(f, filter))
+      .filter((f) => {
+        if (words.length === 0) return true;
+        const name = f.name.toLowerCase();
+        const rest = `${f.summary} ${f.url ?? ''} ${f.uses.map((u) => u.chatTitle).join(' ')}`.toLowerCase();
+        return words.every((w) => name.includes(w) || rest.includes(w));
+      });
+  }, [files, filter, search]);
+
+  const filters: Array<{ id: FilterGroup; label: string; count: number }> = useMemo(
+    () => [
+      { id: 'all', label: tr(lang, 'Все'), count: counts.all },
+      { id: 'image', label: tr(lang, 'Изображения'), count: counts.image },
+      { id: 'docs', label: tr(lang, 'Документы'), count: counts.docs },
+      { id: 'sites', label: tr(lang, 'Сайты'), count: counts.sites },
+      { id: 'made', label: tr(lang, 'Созданные'), count: counts.made },
+    ],
+    [lang, counts],
+  );
+
+  const syncFilterThumb = useCallback(() => {
+    const btn = chipRefs.current[filter];
+    const track = filterTrackRef.current;
+    if (!btn || !track) return;
+    setThumbIndicator({
+      left: btn.offsetLeft,
+      width: btn.offsetWidth,
+      ready: true,
+    });
+  }, [filter]);
+
+  useLayoutEffect(() => {
+    syncFilterThumb();
+  }, [syncFilterThumb, filters]);
+
+  useEffect(() => {
+    const track = filterTrackRef.current;
+    if (!track || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => syncFilterThumb());
+    ro.observe(track);
+    return () => ro.disconnect();
+  }, [syncFilterThumb]);
+
   useEffect(() => {
     if (!client || !connected) return;
-    for (const f of files.slice(0, 30)) {
-      if (f.kind === 'image' && f.blobHash && !thumbs[f.blobHash] && !requestedThumbsRef.current.has(f.blobHash)) {
-        requestedThumbsRef.current.add(f.blobHash);
-        void client
-          .call<{ dataUrl: string }>('blob.get', { hash: f.blobHash, mime: f.mime })
-          .then((res) => {
-            if (res?.dataUrl) {
-              setThumbs((prev) => ({ ...prev, [f.blobHash!]: res.dataUrl }));
+    let cancelled = false;
+    const queue = visibleFiles.filter(
+      (f) =>
+        hasRenderableThumb(f) &&
+        f.blobHash &&
+        thumbs[f.blobHash] === undefined &&
+        !requestedThumbsRef.current.has(f.blobHash),
+    );
+    if (queue.length === 0) return;
+
+    let cursor = 0;
+    const workerCount = Math.min(3, queue.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!cancelled && cursor < queue.length) {
+        const f = queue[cursor++];
+        const hash = f.blobHash;
+        if (!hash || requestedThumbsRef.current.has(hash)) continue;
+        requestedThumbsRef.current.add(hash);
+        try {
+          let dataUrl: string | null = null;
+          try {
+            const res = await client.call<{ dataUrl: string | null }>('library.thumb', {
+              id: f.id,
+              blobHash: hash,
+              mime: f.mime,
+              kind: f.kind,
+              name: f.name,
+            });
+            dataUrl = res?.dataUrl ?? null;
+          } catch {
+            if (f.kind === 'image') {
+              const fb = await client
+                .call<{ dataUrl?: string }>('blob.get', { hash, mime: f.mime })
+                .catch(() => null);
+              dataUrl = fb?.dataUrl ?? null;
             }
-          })
-          .catch(() => {});
+          }
+          if (!cancelled) {
+            setThumbs((prev) => ({ ...prev, [hash]: dataUrl }));
+          }
+        } catch {
+          if (!cancelled) {
+            setThumbs((prev) => ({ ...prev, [hash]: null }));
+          }
+        }
       }
-    }
-  }, [files, client, connected, thumbs]);
+    });
+    void Promise.all(workers);
+    return () => {
+      cancelled = true;
+    };
+  }, [visibleFiles, client, connected, thumbs]);
 
   const uploadFiles = async (fileList: FileList) => {
     if (!client || !connected) return;
     setUploading(true);
     try {
-      const drafts = await filesToDraftAttachments(fileList);
-      for (const f of drafts) {
-        await client.call('library.upload', {
-          name: f.name,
-          mime: f.mime,
-          dataBase64: f.dataBase64,
-        });
+      const rawFiles = Array.from(fileList);
+      let uploadedCount = 0;
+      for (const file of rawFiles) {
+        if (file.size > 8 * 1024 * 1024) {
+          const saved = await uploadBlobChunked(client, file);
+          await client.call('library.upload', {
+            name: file.name || 'file',
+            mime: file.type || 'application/octet-stream',
+            blobHash: saved.hash,
+          });
+          uploadedCount++;
+        } else {
+          const drafts = await filesToDraftAttachments([file]);
+          for (const d of drafts) {
+            await client.call('library.upload', {
+              name: d.name,
+              mime: d.mime,
+              dataBase64: d.dataBase64,
+            });
+            uploadedCount++;
+          }
+        }
       }
       await loadFiles();
-      setToast({ msg: tr(lang, 'Загружено файлов: {0}', drafts.length), kind: 'info' });
+      setToast({ msg: tr(lang, 'Загружено файлов: {0}', uploadedCount), kind: 'info' });
     } catch (error: any) {
       setToast({ msg: error?.message || tr(lang, 'Не удалось загрузить файл'), kind: 'error' });
     } finally {
@@ -165,15 +349,62 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     }
   };
 
+  const loadPdfPage = useCallback(
+    async (item: LibraryFileItem, targetPage: number) => {
+      if (!client) return;
+      setPreview((cur) =>
+        cur && cur.item.id === item.id ? { ...cur, pdfLoading: true } : cur,
+      );
+      try {
+        const res = await client.call<{ page: number; totalPages: number; dataUrl: string | null }>(
+          'library.pdf.page',
+          {
+            id: item.id,
+            blobHash: item.blobHash || undefined,
+            page: targetPage,
+          },
+        );
+        setPreview((cur) =>
+          cur && cur.item.id === item.id
+            ? {
+                ...cur,
+                kind: res.dataUrl ? 'pdf' : 'binary',
+                dataUrl: res.dataUrl ?? undefined,
+                pdfPage: res.page,
+                pdfTotalPages: res.totalPages,
+                pdfLoading: false,
+              }
+            : cur,
+        );
+      } catch {
+        setPreview((cur) =>
+          cur && cur.item.id === item.id
+            ? { ...cur, kind: 'binary', pdfLoading: false }
+            : cur,
+        );
+      }
+    },
+    [client],
+  );
+
   const openPreview = async (item: LibraryFileItem) => {
     if (!client) return;
-    if (item.url && item.kind === 'site') {
-      window.open(item.url, '_blank', 'noreferrer');
+    if (item.kind === 'pdf' && item.blobHash) {
+      setPreview({
+        item,
+        kind: 'pdf',
+        dataUrl: thumbs[item.blobHash] ?? undefined,
+        size: item.size,
+        pdfPage: 1,
+        pdfTotalPages: 1,
+        pdfLoading: true,
+      });
+      void loadPdfPage(item, 1);
       return;
     }
     try {
       const res = await client.call<{
-        kind: 'image' | 'text' | 'binary';
+        kind: 'image' | 'video' | 'pdf' | 'text' | 'binary';
         dataUrl?: string;
         text?: string;
         size: number;
@@ -267,31 +498,6 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     }
   };
 
-  const visibleFiles = files.filter((f) => {
-    if (filter === 'all') return true;
-    if (filter === 'image') return f.kind === 'image' || f.kind === 'video';
-    if (filter === 'docs') {
-      return (
-        f.kind === 'pdf' ||
-        f.kind === 'word' ||
-        f.kind === 'sheet' ||
-        f.kind === 'slides' ||
-        f.kind === 'text' ||
-        f.kind === 'code'
-      );
-    }
-    if (filter === 'sites') return f.kind === 'site';
-    return f.origin === 'made';
-  });
-
-  const filters: Array<{ id: FilterGroup; label: string }> = [
-    { id: 'all', label: tr(lang, 'Все') },
-    { id: 'image', label: tr(lang, 'Изображения') },
-    { id: 'docs', label: tr(lang, 'Документы') },
-    { id: 'sites', label: tr(lang, 'Сайты') },
-    { id: 'made', label: tr(lang, 'Созданные') },
-  ];
-
   return (
     <div
       className="devx-lib-screen"
@@ -305,7 +511,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     >
       <header className="devx-lib-header">
         <div>
-          <h1 className="devx-settings-page-title">{tr(lang, 'Библиотека')}</h1>
+          <h1 className="devx-lib-title">{tr(lang, 'Библиотека')}</h1>
           <div className="devx-session-meta">
             {tr(lang, 'Все файлы из чатов, источников и созданные ассистентом ({0})', visibleFiles.length)}
           </div>
@@ -343,50 +549,87 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
       </header>
 
       <div className="devx-lib-controls">
-        <div className="devx-lib-search">
-          <IconSearch size={16} stroke={1.8} color="var(--devx-text-secondary)" />
+        <div className="devx-lib-filter-track" ref={filterTrackRef}>
+          {thumbIndicator.ready && (
+            <span
+              className="devx-lib-filter-thumb"
+              style={{
+                width: `${thumbIndicator.width}px`,
+                transform: `translate3d(${thumbIndicator.left}px, 0, 0)`,
+              }}
+              aria-hidden="true"
+            />
+          )}
+          {filters.map((c) => {
+            const active = filter === c.id;
+            return (
+              <button
+                key={c.id}
+                ref={(el) => {
+                  chipRefs.current[c.id] = el;
+                }}
+                type="button"
+                className={`devx-lib-filter-btn${active ? ' active' : ''}`}
+                onClick={() => setFilter(c.id)}
+              >
+                <span>{c.label}</span>
+                {c.count > 0 && <span className="devx-lib-filter-count">{c.count}</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        <label className="devx-lib-search-pill">
+          <IconSearch size={17} stroke={1.8} className="devx-lib-search-ico" />
           <input
             type="text"
-            placeholder={tr(lang, 'Поиск по названию или описанию…')}
+            placeholder={tr(lang, 'Поиск по библиотеке…')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
           {search && (
-            <button type="button" className="devx-icon-btn" onClick={() => setSearch('')}>
-              <IconX size={14} />
+            <button
+              type="button"
+              className="devx-lib-search-clear"
+              onClick={() => setSearch('')}
+              aria-label={tr(lang, 'Очистить')}
+            >
+              <IconX size={14} stroke={2} />
             </button>
           )}
-        </div>
-
-        <div className="devx-lib-chips">
-          {filters.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`devx-lib-chip ${filter === c.id ? 'active' : ''}`}
-              onClick={() => setFilter(c.id)}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
+        </label>
       </div>
 
       <div className="devx-lib-scroll">
-        {loading && visibleFiles.length === 0 ? (
+        {loading && files.length === 0 ? (
           <div className="devx-empty-note">{tr(lang, 'Загрузка…')}</div>
         ) : visibleFiles.length === 0 ? (
-          <div className="devx-empty-note">
-            {tr(lang, 'Файлов пока нет. Нажмите «Загрузить» или перетащите файл сюда.')} </div>
+          <div key={`empty:${filter}`} className="devx-lib-empty-anim devx-empty-note">
+            {files.length === 0
+              ? tr(lang, 'Файлов пока нет. Нажмите «Загрузить» или перетащите файл сюда.')
+              : tr(lang, 'Ничего не найдено')}
+          </div>
         ) : (
-          <div className="devx-lib-grid">
-            {visibleFiles.map((item) => {
+          <div key={filter} className="devx-lib-grid">
+            {visibleFiles.map((item, idx) => {
               const checked = selectedIds.has(item.id);
               const thumbUrl = item.blobHash ? thumbs[item.blobHash] : undefined;
+              const thumbLoading =
+                hasRenderableThumb(item) && item.blobHash ? thumbs[item.blobHash] === undefined : false;
+              const dateText = formatShortDate(item.updatedAt, lang);
+              const hostText = item.kind === 'site' ? hostFromUrl(item.url) : '';
+              const metaFallback = [
+                hostText || dateText,
+                item.kind === 'site' ? dateText : formatBytes(item.size),
+              ]
+                .filter(Boolean)
+                .join(' · ');
+
               return (
                 <div
                   key={item.id}
-                  className={`devx-lib-card${checked ? ' selected' : ''}`}
+                  className={`devx-lib-card${checked ? ' selected' : ''}${menuId === item.id ? ' menu-open' : ''}`}
+                  style={{ animationDelay: `${Math.min(idx * 22, 220)}ms` }}
                   onClick={() => {
                     if (selectMode) {
                       setSelectedIds((prev) => {
@@ -400,11 +643,25 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                     }
                   }}
                 >
-                  <div className="devx-lib-card-thumb">
+                  <div className={`devx-lib-card-thumb${thumbLoading ? ' loading' : ''}`}>
                     {thumbUrl ? (
-                      <img src={thumbUrl} alt={item.name} />
+                      <img
+                        src={thumbUrl}
+                        alt={item.name}
+                        className={`devx-lib-thumb-img${item.kind === 'pdf' ? ' is-pdf' : ''}`}
+                      />
                     ) : (
-                      <FileTypeBadge kind={item.kind} />
+                      <FileTypeBadge item={item} />
+                    )}
+
+                    {item.kind === 'video' && (
+                      <span className="devx-lib-play-badge" aria-hidden="true">
+                        <IconPlayerPlayFilled size={15} />
+                      </span>
+                    )}
+
+                    {item.kind === 'pdf' && thumbUrl && (
+                      <span className="devx-lib-kind-tag">PDF</span>
                     )}
 
                     {item.origin === 'made' && (
@@ -412,7 +669,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                         <IconBrain size={13} />
                       </span>
                     )}
-                    {item.uses.length > 0 && (
+                    {item.uses.length > 1 && (
                       <span className="devx-lib-card-badge right">
                         {item.uses.length}
                       </span>
@@ -425,87 +682,102 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                   </div>
 
                   <div className="devx-lib-card-body">
-                    <div className="devx-lib-card-title">{item.name}</div>
-                    <div className="devx-session-meta">
-                      {item.summary
-                        ? item.summary.slice(0, 70)
-                        : `${new Date(item.updatedAt).toLocaleDateString(localeFor(lang))} · ${formatBytes(item.size)}`}
-                    </div>
-                  </div>
+                    <div className="devx-lib-card-head">
+                      <div className="devx-lib-card-title" title={item.name}>
+                        {item.name}
+                      </div>
 
-                  {!selectMode && (
-                    <div
-                      className="devx-pop-menu devx-lib-card-menu"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        className="devx-icon-btn"
-                        onClick={() => setMenuId((cur) => (cur === item.id ? null : item.id))}
-                        aria-label={tr(lang, 'Действия')}
-                      >
-                        <IconDotsVertical size={16} />
-                      </button>
-
-                      {menuId === item.id && (
-                        <div className="devx-pop-menu-list" style={{ right: 0 }}>
+                      {!selectMode && (
+                        <div
+                          className="devx-pop-menu devx-lib-card-menu"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <button
                             type="button"
-                            className="devx-pop-menu-item"
-                            onClick={() => {
-                              setMenuId(null);
-                              void openPreview(item);
-                            }}
+                            className="devx-lib-card-menu-btn"
+                            onClick={() => setMenuId((cur) => (cur === item.id ? null : item.id))}
+                            aria-label={tr(lang, 'Действия')}
                           >
-                            <IconFileText size={16} />
-                            <span>{tr(lang, 'Открыть')}</span>
+                            <IconDotsVertical size={15} />
                           </button>
-                          {item.blobHash && (
-                            <button
-                              type="button"
-                              className="devx-pop-menu-item"
-                              onClick={() => {
-                                setMenuId(null);
-                                void downloadFile(item);
-                              }}
-                            >
-                              <IconDownload size={16} />
-                              <span>{tr(lang, 'Скачать')}</span>
-                            </button>
+
+                          {menuId === item.id && (
+                            <div className="devx-pop-menu-list" style={{ right: 0 }}>
+                              <button
+                                type="button"
+                                className="devx-pop-menu-item"
+                                onClick={() => {
+                                  setMenuId(null);
+                                  void openPreview(item);
+                                }}
+                              >
+                                <IconFileText size={16} />
+                                <span>{tr(lang, 'Открыть')}</span>
+                              </button>
+                              {item.url && (
+                                <button
+                                  type="button"
+                                  className="devx-pop-menu-item"
+                                  onClick={() => {
+                                    setMenuId(null);
+                                    window.open(item.url!, '_blank', 'noreferrer');
+                                  }}
+                                >
+                                  <IconExternalLink size={16} />
+                                  <span>{tr(lang, 'Открыть сайт')}</span>
+                                </button>
+                              )}
+                              {item.blobHash && (
+                                <button
+                                  type="button"
+                                  className="devx-pop-menu-item"
+                                  onClick={() => {
+                                    setMenuId(null);
+                                    void downloadFile(item);
+                                  }}
+                                >
+                                  <IconDownload size={16} />
+                                  <span>{tr(lang, 'Скачать')}</span>
+                                </button>
+                              )}
+                              {item.uses.length > 0 && onOpenChat && (
+                                <button
+                                  type="button"
+                                  className="devx-pop-menu-item"
+                                  onClick={() => {
+                                    setMenuId(null);
+                                    if (item.uses.length === 1) {
+                                      onOpenChat(item.uses[0].chatId);
+                                    } else {
+                                      setUsesItem(item);
+                                    }
+                                  }}
+                                >
+                                  <IconMessageCircle size={16} />
+                                  <span>{item.uses.length === 1 ? tr(lang, 'Открыть чат') : tr(lang, 'Где использован')}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="devx-pop-menu-item danger"
+                                onClick={() => {
+                                  setMenuId(null);
+                                  void removeFile(item);
+                                }}
+                              >
+                                <IconTrash size={16} />
+                                <span>{tr(lang, 'Удалить')}</span>
+                              </button>
+                            </div>
                           )}
-                          {item.uses.length > 0 && onOpenChat && (
-                            <button
-                              type="button"
-                              className="devx-pop-menu-item"
-                              onClick={() => {
-                                setMenuId(null);
-                                if (item.uses.length === 1) {
-                                  onOpenChat(item.uses[0].chatId);
-                                } else {
-                                  setUsesItem(item);
-                                }
-                              }}
-                            >
-                              <IconMessageCircle size={16} />
-                              <span>{item.uses.length === 1 ? tr(lang, 'Открыть чат') : tr(lang, 'Где использован')}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="devx-pop-menu-item"
-                            style={{ color: 'var(--devx-danger)' }}
-                            onClick={() => {
-                              setMenuId(null);
-                              void removeFile(item);
-                            }}
-                          >
-                            <IconTrash size={16} />
-                            <span>{tr(lang, 'Удалить')}</span>
-                          </button>
                         </div>
                       )}
                     </div>
-                  )}
+
+                    <div className={item.summary ? 'devx-lib-card-summary' : 'devx-lib-card-meta'}>
+                      {item.summary || metaFallback}
+                    </div>
+                  </div>
                 </div>
               );
             })}
@@ -530,7 +802,8 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
             disabled={selectedIds.size === 0}
             onClick={() => void deleteSelected()}
           >
-            {tr(lang, 'Удалить')} </PillButton>
+            {tr(lang, 'Удалить')}
+          </PillButton>
         </div>
       )}
 
@@ -538,11 +811,67 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         open={Boolean(preview)}
         title={preview?.item.name ?? ''}
         onClose={() => setPreview(null)}
-        width={680}
+        width={preview?.kind === 'pdf' ? 760 : 680}
       >
+        {preview?.item.url && (
+          <div className="devx-lib-preview-url-bar">
+            <IconWorld size={15} />
+            <span className="devx-lib-preview-url-text">{preview.item.url}</span>
+            <button
+              type="button"
+              className="devx-ghost-pill"
+              onClick={() => window.open(preview.item.url!, '_blank', 'noreferrer')}
+            >
+              <IconExternalLink size={14} />
+              <span>{tr(lang, 'Открыть сайт')}</span>
+            </button>
+          </div>
+        )}
         {preview?.kind === 'image' && preview.dataUrl && (
           <div className="devx-lib-preview-img-wrap">
             <img src={preview.dataUrl} alt={preview.item.name} className="devx-lib-preview-img" />
+          </div>
+        )}
+        {preview?.kind === 'video' && preview.dataUrl && (
+          <div className="devx-lib-preview-img-wrap">
+            <video src={preview.dataUrl} controls className="devx-lib-preview-img" />
+          </div>
+        )}
+        {preview?.kind === 'pdf' && (
+          <div className="devx-lib-pdf-viewer">
+            {preview.dataUrl && (
+              <div className="devx-lib-preview-img-wrap">
+                <img
+                  src={preview.dataUrl}
+                  alt={preview.item.name}
+                  className="devx-lib-preview-img"
+                  style={{ opacity: preview.pdfLoading ? 0.65 : 1, transition: 'opacity 0.16s ease' }}
+                />
+              </div>
+            )}
+            <div className="devx-lib-pdf-pager">
+              <PillButton
+                variant="outline"
+                disabled={preview.pdfLoading || (preview.pdfPage ?? 1) <= 1}
+                onClick={() => void loadPdfPage(preview.item, (preview.pdfPage ?? 1) - 1)}
+              >
+                <IconChevronLeft size={15} />
+                <span>{tr(lang, 'Назад')}</span>
+              </PillButton>
+              <span className="devx-session-meta">
+                {preview.pdfLoading
+                  ? tr(lang, 'Загрузка…')
+                  : `${preview.pdfPage ?? 1} / ${preview.pdfTotalPages ?? 1}`}
+              </span>
+              <PillButton
+                variant="outline"
+                disabled={preview.pdfLoading || (preview.pdfPage ?? 1) >= (preview.pdfTotalPages ?? 1)}
+                onClick={() => void loadPdfPage(preview.item, (preview.pdfPage ?? 1) + 1)}
+              >
+                <span>{tr(lang, 'Далее')}</span>
+                <IconChevronRight size={15} />
+              </PillButton>
+            </div>
           </div>
         )}
         {preview?.kind === 'text' && (
@@ -566,12 +895,27 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               <span>{tr(lang, 'Удалить')}</span>
             </PillButton>
           )}
-          {preview?.item.blobHash && (
-            <PillButton variant="primary" onClick={() => void downloadFile(preview.item)}>
-              <IconDownload size={16} />
-              <span>{tr(lang, 'Скачать')}</span>
-            </PillButton>
-          )}
+          <div style={{ display: 'flex', gap: 8 }}>
+            {preview && preview.item.uses.length > 0 && onOpenChat && (
+              <PillButton
+                variant="outline"
+                onClick={() => {
+                  const chatId = preview.item.uses[0].chatId;
+                  setPreview(null);
+                  onOpenChat(chatId);
+                }}
+              >
+                <IconMessageCircle size={16} />
+                <span>{tr(lang, 'Открыть чат')}</span>
+              </PillButton>
+            )}
+            {preview?.item.blobHash && (
+              <PillButton variant="primary" onClick={() => void downloadFile(preview.item)}>
+                <IconDownload size={16} />
+                <span>{tr(lang, 'Скачать')}</span>
+              </PillButton>
+            )}
+          </div>
         </div>
       </AndroidModal>
 
@@ -595,7 +939,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               >
                 <span className="devx-android-row-title">{u.chatTitle || tr(lang, 'Чат')}</span>
                 <span className="devx-session-meta">
-                  {new Date(u.at).toLocaleDateString(localeFor(lang))}
+                  {formatShortDate(u.at, lang)}
                 </span>
               </button>
             </div>

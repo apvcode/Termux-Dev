@@ -6,6 +6,7 @@ import {
   IconChevronDown,
   IconCloud,
   IconCopy,
+  IconDeviceDesktop,
   IconDeviceMobile,
   IconFolder,
   IconGauge,
@@ -84,6 +85,7 @@ interface SyncStatus {
   epoch: number;
   autoIntervalMs: number;
   direction?: SyncDirection;
+  liveSync?: boolean;
   categories?: SyncCategories;
   backend:
     | { type: 'folder'; path: string }
@@ -161,6 +163,7 @@ export function SyncSection({
     }
   });
   const [direction, setDirection] = useState<SyncDirection>('both');
+  const [liveSync, setLiveSync] = useState(false);
   const [categories, setCategories] = useState<SyncCategories>(DEFAULT_CATEGORIES);
 
   const toggleCatsOpen = () => {
@@ -228,9 +231,14 @@ export function SyncSection({
       if (res?.status) {
         setStatus(res.status);
         if (res.status.direction) setDirection(res.status.direction);
+        setLiveSync(Boolean(res.status.liveSync));
         if (res.status.categories) setCategories({ ...DEFAULT_CATEGORIES, ...res.status.categories });
         setActivePeerName(res.status.activePeerName || null);
-        setProgress(res.status.syncing && res.status.progress ? res.status.progress : null);
+        setProgress(
+          (res.status.syncing || res.status.activePeerName) && res.status.progress
+            ? res.status.progress
+            : null,
+        );
         setDeviceName(res.status.deviceName || '');
         if (res.status.backend?.type === 'folder') {
           setBackendType('folder');
@@ -272,9 +280,12 @@ export function SyncSection({
         if (!ev.deviceName) setProgress(null);
       } else if (ev?.e === 'sync.status' && ev.status) {
         setStatus(ev.status);
-        if (!ev.status.syncing && !ev.status.activePeerName) {
+        if (typeof ev.status.liveSync === 'boolean') setLiveSync(ev.status.liveSync);
+        if (ev.status.activePeerName) {
+          setActivePeerName(ev.status.activePeerName);
+        }
+        if (!ev.status.syncing && !ev.status.activePeerName && !progress) {
           setProgress(null);
-          setActivePeerName(null);
         }
       } else if (ev?.e === 'sync.progress' && ev.progress) {
         if (ev.progress.phase === 'done') setProgress(null);
@@ -282,7 +293,16 @@ export function SyncSection({
       } else if (ev?.e === 'sync.updated') {
         setProgress(null);
         setActivePeerName(null);
-        if (ev.status) setStatus(ev.status);
+        if (ev.status) {
+          setStatus(ev.status);
+          if (typeof ev.status.liveSync === 'boolean') setLiveSync(ev.status.liveSync);
+        }
+        void client
+          .call<{ devices: Array<{ did: string; name: string; lastSeen?: number }> }>('remote.status')
+          .then((r) => {
+            if (r?.devices) setRemoteDevices(r.devices);
+          })
+          .catch(() => {});
         const st = ev.stats;
         if (st) {
           const dev = ev.deviceName ? ` (${ev.deviceName})` : '';
@@ -422,17 +442,34 @@ export function SyncSection({
     setBusy(true);
     setErr(null);
     try {
-      const res = await client.call<{ stats: SyncStats; status: SyncStatus }>('sync.now', {}, 60_000);
-      setStatus(res.status);
-      showNotice(
-        tr(
-          lang,
-          'Синхронизация завершена: ↓ {0}, ↑ {1}, слияний {2}',
-          res.stats.pulled,
-          res.stats.pushed,
-          res.stats.merged,
-        ),
+      const res = await client.call<{ stats: SyncStats; status: SyncStatus; notifiedPeers?: number }>(
+        'sync.now',
+        {},
+        60_000,
       );
+      setStatus(res.status);
+      if (res.notifiedPeers && res.notifiedPeers > 0) {
+        if (res.status?.activePeerName) setActivePeerName(res.status.activePeerName);
+        showNotice(
+          tr(
+            lang,
+            'Запрос синхронизации отправлен на телефон (↓ {0}, ↑ {1})',
+            res.stats.pulled,
+            res.stats.pushed,
+          ),
+        );
+      } else {
+        setActivePeerName(res.status?.activePeerName || null);
+        showNotice(
+          tr(
+            lang,
+            'Синхронизация завершена: ↓ {0}, ↑ {1}, слияний {2}',
+            res.stats.pulled,
+            res.stats.pushed,
+            res.stats.merged,
+          ),
+        );
+      }
     } catch (error: any) {
       setErr(error?.message || tr(lang, 'Ошибка синхронизации'));
     } finally {
@@ -510,6 +547,21 @@ export function SyncSection({
     }
   };
 
+  const toggleLiveSync = async (next: boolean) => {
+    setLiveSync(next);
+    if (!client) return;
+    try {
+      const res = await client.call<{ status: SyncStatus }>('sync.live.set', { liveSync: next });
+      if (res?.status) {
+        setStatus(res.status);
+        if (typeof res.status.liveSync === 'boolean') setLiveSync(res.status.liveSync);
+      }
+    } catch {
+      setLiveSync(!next);
+      setErr(tr(lang, 'Не удалось сохранить настройки'));
+    }
+  };
+
   const updateCategories = async (patch: Partial<SyncCategories>) => {
     const next = { ...categories, ...patch };
     setCategories(next);
@@ -579,20 +631,33 @@ export function SyncSection({
             <p className="devx-sync-hero-sub">
               {tr(lang, 'Без облаков и сторонних программ: отсканируйте QR-код на телефоне в DevX → Настройки → Синхронизация.')} </p>
           </div>
-          <PillButton
-            variant="primary"
-            disabled={!connected || qrLoading}
-            onClick={() => void startRemoteQrPair()}
-          >
-            <IconQrcode size={15} className={qrLoading ? 'devx-spin' : ''} />
-            <span>
-              {qrLoading
-                ? tr(lang, 'Генерация…')
-                : remoteQr
-                  ? tr(lang, 'Обновить QR')
-                  : tr(lang, 'Показать QR-код')}
-            </span>
-          </PillButton>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {remoteDevices.length > 0 && (
+              <PillButton
+                variant="outline"
+                disabled={!connected || isSyncActive}
+                onClick={() => void runSyncNow()}
+                title={tr(lang, 'Синхронизировать с телефоном')}
+              >
+                <IconRefresh size={15} className={isSyncActive ? 'devx-spin' : ''} />
+                <span>{isSyncActive ? tr(lang, 'Синхронизация…') : tr(lang, 'Синхронизировать')}</span>
+              </PillButton>
+            )}
+            <PillButton
+              variant="primary"
+              disabled={!connected || qrLoading}
+              onClick={() => void startRemoteQrPair()}
+            >
+              <IconQrcode size={15} className={qrLoading ? 'devx-spin' : ''} />
+              <span>
+                {qrLoading
+                  ? tr(lang, 'Генерация…')
+                  : remoteQr
+                    ? tr(lang, 'Обновить QR')
+                    : tr(lang, 'Показать QR-код')}
+              </span>
+            </PillButton>
+          </div>
         </div>
 
         {/* Incoming Pairing Request with Radar Pulse & Segmented SAS */}
@@ -710,6 +775,11 @@ export function SyncSection({
           const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
           const speedText = formatSpeed(progress?.bytesPerSec);
           const volText = formatBytes(progress?.bytesTransferred);
+          const pullActive =
+            direction !== 'push' &&
+            (curPhase === 'pulling' || (progress?.pullDone ?? 0) > 0 || (curPhase === 'counting' && !progress));
+          const pushActive =
+            direction !== 'pull' && (curPhase === 'pushing' || (progress?.pushDone ?? 0) > 0);
 
           return (
             <div className="devx-sync-live-card">
@@ -739,6 +809,42 @@ export function SyncSection({
                     <IconPlayerStop size={14} />
                     <span>{tr(lang, 'Отмена')}</span>
                   </PillButton>
+                </div>
+              </div>
+
+              {/* Bidirectional Phone <-> PC Transfer Animation */}
+              <div className="devx-sync-flow-strip" aria-hidden="true">
+                <div className={`devx-sync-flow-node${pullActive || pushActive ? ' active' : ''}`}>
+                  <IconDeviceMobile size={16} />
+                  <span>{activePeerName || tr(lang, 'Телефон')}</span>
+                </div>
+                <div className="devx-sync-flow-lanes">
+                  <div
+                    className={`devx-sync-flow-lane in${pullActive ? ' active' : ''}`}
+                    title={tr(lang, 'Получение с телефона')}
+                  >
+                    <span className="devx-sync-flow-tag">↓ {progress?.pullDone ?? 0}</span>
+                    <div className="devx-sync-flow-rail">
+                      <span className="devx-sync-packet d1" />
+                      <span className="devx-sync-packet d2" />
+                      <span className="devx-sync-packet d3" />
+                    </div>
+                  </div>
+                  <div
+                    className={`devx-sync-flow-lane out${pushActive ? ' active' : ''}`}
+                    title={tr(lang, 'Отправка на телефон')}
+                  >
+                    <div className="devx-sync-flow-rail">
+                      <span className="devx-sync-packet d1" />
+                      <span className="devx-sync-packet d2" />
+                      <span className="devx-sync-packet d3" />
+                    </div>
+                    <span className="devx-sync-flow-tag">↑ {progress?.pushDone ?? 0}</span>
+                  </div>
+                </div>
+                <div className={`devx-sync-flow-node${pullActive || pushActive ? ' active' : ''}`}>
+                  <IconDeviceDesktop size={16} />
+                  <span>{status?.deviceName || tr(lang, 'ПК')}</span>
                 </div>
               </div>
 
@@ -777,7 +883,7 @@ export function SyncSection({
                   <span>{tr(lang, 'Объём')}</span>
                   <strong>{volText}</strong>
                 </div>
-                <div className="devx-sync-tele-item">
+                <div className={`devx-sync-tele-item${pullActive ? ' active-in' : ''}`}>
                   <IconArrowDown size={14} />
                   <span>{tr(lang, 'Получено')}</span>
                   <strong>
@@ -786,7 +892,7 @@ export function SyncSection({
                       : String(progress?.pullDone ?? 0)}
                   </strong>
                 </div>
-                <div className="devx-sync-tele-item">
+                <div className={`devx-sync-tele-item${pushActive ? ' active-out' : ''}`}>
                   <IconArrowUp size={14} />
                   <span>{tr(lang, 'Отправлено')}</span>
                   <strong>
@@ -815,14 +921,25 @@ export function SyncSection({
                     {d.lastSeen ? tr(lang, ' · был в сети {0}', new Date(d.lastSeen).toLocaleString(localeFor(lang))) : ''}
                   </div>
                 </div>
-                <PillButton
-                  variant="ghost"
-                  onClick={() => void removeRemoteDevice(d.did)}
-                  title={tr(lang, 'Отключить и удалить телефон')}
-                >
-                  <IconTrash size={14} />
-                  <span>{tr(lang, 'Удалить')}</span>
-                </PillButton>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <PillButton
+                    variant="outline"
+                    disabled={!connected || isSyncActive}
+                    onClick={() => void runSyncNow()}
+                    title={tr(lang, 'Синхронизировать с телефоном')}
+                  >
+                    <IconRefresh size={14} className={isSyncActive ? 'devx-spin' : ''} />
+                    <span>{tr(lang, 'Синхронизировать')}</span>
+                  </PillButton>
+                  <PillButton
+                    variant="ghost"
+                    onClick={() => void removeRemoteDevice(d.did)}
+                    title={tr(lang, 'Отключить и удалить телефон')}
+                  >
+                    <IconTrash size={14} />
+                    <span>{tr(lang, 'Удалить')}</span>
+                  </PillButton>
+                </div>
               </div>
             ))}
           </div>
@@ -864,6 +981,23 @@ export function SyncSection({
         <div className={`devx-sync-collapse ${catsOpen ? 'open' : ''}`}>
           <div className="devx-sync-collapse-inner">
             <div className="devx-sync-cats-body">
+              <div className="devx-android-group">
+                <div className="devx-android-static-row">
+                  <div style={{ flex: 1, minWidth: 0, paddingRight: 12 }}>
+                    <div className="devx-android-row-title">{tr(lang, 'Мгновенная синхронизация')}</div>
+                    <div className="devx-session-meta">
+                      {tr(lang, 'Сразу отправлять новые чаты, сообщения, проекты, блокноты и файлы на телефон при любых изменениях')}
+                    </div>
+                  </div>
+                  <AndroidSwitch
+                    checked={liveSync}
+                    disabled={!connected}
+                    onChange={(val) => void toggleLiveSync(val)}
+                    label={tr(lang, 'Мгновенная синхронизация')}
+                  />
+                </div>
+              </div>
+
               <div className="devx-sync-dir-bar" role="radiogroup" aria-label={tr(lang, 'Направление синхронизации')}>
                 <button
                   type="button"

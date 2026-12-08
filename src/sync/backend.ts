@@ -9,6 +9,7 @@ export type SyncBackendConfig =
 export interface SyncBackend {
   readonly kind: 'folder' | 'webdav';
   get(relPath: string): Promise<Buffer | null>;
+  getSlice?(relPath: string, offset: number, len: number): Promise<{ total: number; data: Buffer } | null>;
   put(relPath: string, data: Buffer): Promise<void>;
   list(relDir: string): Promise<string[]>;
   delete(relPath: string): Promise<void>;
@@ -69,6 +70,32 @@ export class FolderSyncBackend implements SyncBackend {
     } catch (err: any) {
       if (err?.code === 'ENOENT') return null;
       throw err;
+    }
+  }
+
+  async getSlice(relPath: string, offset: number, len: number): Promise<{ total: number; data: Buffer } | null> {
+    const target = this.resolveSafe(relPath);
+    let fd: number;
+    try {
+      fd = fs.openSync(target, 'r');
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') return null;
+      throw err;
+    }
+    try {
+      const total = fs.fstatSync(fd).size;
+      const safeOffset = Math.max(0, Math.min(total, offset));
+      const toRead = Math.max(0, Math.min(len, total - safeOffset));
+      const data = Buffer.allocUnsafe(toRead);
+      let readTotal = 0;
+      while (readTotal < toRead) {
+        const n = fs.readSync(fd, data, readTotal, toRead - readTotal, safeOffset + readTotal);
+        if (n <= 0) break;
+        readTotal += n;
+      }
+      return { total, data: readTotal === data.length ? data : data.subarray(0, readTotal) };
+    } finally {
+      fs.closeSync(fd);
     }
   }
 
@@ -236,7 +263,7 @@ export class WebDavSyncBackend implements SyncBackend {
     const res = await fetch(this.buildUrl(relPath), {
       method: 'GET',
       headers: this.headers(),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(120_000),
     });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`WebDAV GET failed (${res.status}) for ${relPath}`);
@@ -259,13 +286,13 @@ export class WebDavSyncBackend implements SyncBackend {
           method: 'PUT',
           headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
           body: new Uint8Array(data),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(120_000),
         });
         if (!putTmp.ok) throw new Error(`WebDAV PUT failed (${putTmp.status})`);
         const moveRes = await fetch(tmpUrl, {
           method: 'MOVE',
           headers: this.headers({ Destination: targetUrl, Overwrite: 'T' }),
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(30_000),
         });
         if (moveRes.ok || moveRes.status === 201 || moveRes.status === 204) return;
         if (moveRes.status === 403 || moveRes.status === 405 || moveRes.status === 501) {
@@ -283,7 +310,7 @@ export class WebDavSyncBackend implements SyncBackend {
       method: 'PUT',
       headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
       body: new Uint8Array(data),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(120_000),
     });
     if (!res.ok) throw new Error(`WebDAV PUT failed (${res.status}) for ${clean}`);
   }

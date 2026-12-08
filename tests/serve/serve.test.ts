@@ -13,7 +13,7 @@ process.env.DEVX_CONFIG_PATH = path.join(work, 'config.json');
 process.env.DEVX_MCP_PATH = path.join(work, 'mcp.json');
 
 import { inProcessWorkerFactory } from '../../src/remote/host.js';
-import { controlPath } from '../../src/remote/control.js';
+import { ControlClient, controlPath } from '../../src/remote/control.js';
 import { RemoteStore } from '../../src/remote/store.js';
 import { CoreClient } from '../../src/serve/client.js';
 import {
@@ -367,5 +367,27 @@ describe('CoreServer HTTP/WS auth, multi-client RPC, replay and lifecycle', () =
     expect(rem.removed).toBe(true);
     const listedAfter = await desktop!.call('mcp.list');
     expect(listedAfter.servers.map((s: any) => s.name)).toEqual(['remote-docs']);
+  });
+
+  it('exposes live serve-info over control.sock to prevent duplicate split-brain CoreServer spawns', async () => {
+    const devxDir = makeDevxDir();
+    const server = new CoreServer({
+      devxDir,
+      port: 0,
+      withRemote: false,
+      withControl: true,
+      workerFactory: inProcessWorkerFactory(() => echoProvider()),
+    });
+    const info = await server.start();
+    closers.push(() => server.stop());
+
+    const ctrl = await ControlClient.connect(path.join(devxDir, 'remote'));
+    expect(ctrl).not.toBeNull();
+    closers.push(() => ctrl!.close());
+
+    const fetched = await ctrl!.call('serve-info');
+    expect(fetched.port).toBe(info.port);
+    expect(fetched.token).toBe(info.token);
+    expect(fetched.hostId).toBe(info.hostId);
   });
 });

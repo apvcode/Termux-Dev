@@ -35,6 +35,7 @@ const write = (socket: net.Socket, msg: Line) => { if (!socket.destroyed) socket
 
 export interface ServeControlOptions {
   hasExtraDeciders?: () => boolean;
+  getServeInfo?: () => any;
   onConfirmBroadcast?: (
     req: { id: number; kind: string; title: string; lines: string[]; from: string },
     resolve: (ok: boolean) => boolean,
@@ -137,6 +138,10 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
       try {
         switch (msg.cmd) {
           case 'status': return reply(true, status());
+          case 'serve-info': {
+            const info = opts?.getServeInfo?.() ?? null;
+            return reply(!!info, info ?? undefined, info ? undefined : 'Serve info is not ready yet.');
+          }
           case 'pair': {
             const info = host.beginPairing();
             pairing = { socket, decide: null };

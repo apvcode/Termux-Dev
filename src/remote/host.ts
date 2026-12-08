@@ -421,12 +421,13 @@ export class RemoteHost {
       profile: {}, attached: new Set(), rpcWaiting: new Map(),
     };
     this.peers.add(ctx);
-    this.store.touch(peer.did);
+    this.store.touch(peer.did, true);
     this.log(`phone connected: ${peer.name} via ${peer.link.kind}`);
     this.onChange();
     peer.onMessage = (msg) => void this.onMessage(ctx, msg);
     peer.onClose = () => {
       this.peers.delete(ctx);
+      this.store.touch(ctx.did, true);
       for (const s of ctx.attached) { s.peers.delete(ctx); this.dropIfEmpty(s); }
       for (const w of ctx.rpcWaiting.values()) { clearTimeout(w.timer); w.reject(new Error('the phone disconnected')); }
       this.log(`phone left: ${ctx.name}`);
@@ -486,6 +487,9 @@ export class RemoteHost {
   uptime(): number { return Date.now() - this.startedAt; }
 
   private async onMessage(ctx: PeerCtx, msg: any): Promise<void> {
+    if (!ctx.trusted && this.store.touch(ctx.did)) {
+      this.onChange();
+    }
     if (msg.k === 'rpc.res') {
       const w = ctx.rpcWaiting.get(msg.id);
       if (w) { ctx.rpcWaiting.delete(msg.id); clearTimeout(w.timer); msg.ok ? w.resolve(msg.r) : w.reject(new Error(msg.err || 'failed')); }
@@ -830,6 +834,24 @@ export class RemoteHost {
   /** Broadcasts a global event exclusively to trusted local clients (`cli`, `desktop`). */
   broadcastLocal(e: RtEvent): void {
     for (const ctx of this.peers) if (ctx.trusted) ctx.peer.send({ k: 'g', e });
+  }
+
+  /** Asks connected remote phones/peers to run DXS1 sync against this host. */
+  broadcastSyncRequest(fromName?: string): number {
+    let sent = 0;
+    for (const ctx of this.peers) {
+      if (!ctx.trusted) {
+        ctx.peer.send({ k: 'g', e: { e: 'sync.request', from: fromName || null, at: Date.now() } });
+        sent += 1;
+      }
+    }
+    return sent;
+  }
+
+  connectedRemotePeersCount(): number {
+    let n = 0;
+    for (const ctx of this.peers) if (!ctx.trusted) n += 1;
+    return n;
   }
 
   private async onWorkerRpc(s: OpenSession, method: string, params: any): Promise<any> {

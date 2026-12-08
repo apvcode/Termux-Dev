@@ -3,6 +3,7 @@ import {
   IconArrowsVertical,
   IconBolt,
   IconBrain,
+  IconBulb,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
@@ -10,6 +11,7 @@ import {
   IconDotsVertical,
   IconExternalLink,
   IconFileText,
+  IconLoader2,
   IconMinimize,
   IconMoodSmile,
   IconNotebook,
@@ -22,6 +24,7 @@ import {
   IconWorld,
   IconWorldSearch,
   IconWorldWww,
+  IconX,
 } from '@tabler/icons-react';
 import { tr, useAppLang , trStatic} from '../../i18n';
 import { ThinkingSparkle } from '../../components/Ceremony';
@@ -420,7 +423,7 @@ export function LiveAssistantStatus({
   const heldStep = useHeldStep(steps, reasoning.length, hasContent, streaming);
   const headline = useThrottledHeadline(reasoning, streaming);
   const hasAnyThinking = Boolean(reasoning.trim() || steps.length > 0);
-  const tappable = Boolean(heldStep || hasAnyThinking);
+  const tappable = Boolean(heldStep || hasAnyThinking || streaming);
   const activeInfo = heldStep ? classifyToolStep(heldStep.label, heldStep.kind) : null;
   const StepIcon = activeInfo?.icon;
   const statusText = activeInfo
@@ -654,8 +657,40 @@ export function AssistantOverflowMenu({
 }
 
 type ThinkingTimelineItem =
-  | { type: 'words'; key: string; text: string }
+  | { type: 'thought'; key: string; title?: string; body: string }
   | { type: 'step'; key: string; step: ChatStep };
+
+function splitThoughtSegments(raw: string, baseKey: string): ThinkingTimelineItem[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  // Split into sections when model uses bold step titles (`**Step title**\n...`)
+  const lines = trimmed.split('\n');
+  const out: ThinkingTimelineItem[] = [];
+  let curTitle: string | undefined;
+  let buf: string[] = [];
+
+  const flush = (idx: number) => {
+    const body = buf.join('\n').trim();
+    if (curTitle || body) {
+      out.push({ type: 'thought', key: `${baseKey}-${idx}`, title: curTitle, body });
+    }
+    curTitle = undefined;
+    buf = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const boldTitle = line.trim().match(/^\*\*([^*\n]{3,90})\*\*:?\s*$/);
+    if (boldTitle) {
+      if (curTitle || buf.length > 0) flush(i);
+      curTitle = boldTitle[1].trim();
+    } else {
+      buf.push(line);
+    }
+  }
+  flush(lines.length);
+  return out;
+}
 
 function buildThinkingTimeline(reasoning: string, steps: ChatStep[]): ThinkingTimelineItem[] {
   const sorted = [...steps].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
@@ -665,31 +700,58 @@ function buildThinkingTimeline(reasoning: string, steps: ChatStep[]): ThinkingTi
 
   const out: ThinkingTimelineItem[] = [];
   let cursor = 0;
-  const emitText = (raw: string, baseKey: string) => {
-    const trimmed = raw.trim();
-    if (trimmed) out.push({ type: 'words', key: baseKey, text: trimmed });
-  };
 
   sorted.forEach((step, idx) => {
     const cut = Math.max(cursor, Math.min(reasoning.length, step.at ?? 0));
     if (cut > cursor) {
-      emitText(reasoning.slice(cursor, cut), `w-${idx}-${cursor}`);
+      out.push(...splitThoughtSegments(reasoning.slice(cursor, cut), `w-${idx}-${cursor}`));
       cursor = cut;
     }
     out.push({ type: 'step', key: `s-${step.id}-${idx}`, step });
   });
 
   if (cursor < reasoning.length) {
-    emitText(reasoning.slice(cursor), `w-tail-${cursor}`);
+    out.push(...splitThoughtSegments(reasoning.slice(cursor), `w-tail-${cursor}`));
   }
   return out;
 }
 
-export const ThinkingTimelineModal = memo(function ThinkingTimelineModal({
+function stepDoneTitle(
+  lang: ReturnType<typeof useAppLang>,
+  rawLabel: string,
+  kind?: ChatStep['kind'],
+  done = true,
+): string {
+  const info = classifyToolStep(rawLabel, kind);
+  if (!done) return tr(lang, info.label);
+  switch (kind) {
+    case 'search':
+      return tr(lang, 'Выполнил поиск в интернете');
+    case 'read':
+      return tr(lang, 'Прочитал страницу');
+    case 'memory':
+      return tr(lang, 'Проверил память');
+    case 'history':
+      return tr(lang, 'Проверил прошлые чаты');
+    case 'skill':
+      return tr(lang, 'Изучил навык');
+    case 'terminal':
+      return tr(lang, 'Выполнил в терминале');
+    case 'mcp':
+      return tr(lang, 'Использовал MCP-сервер');
+    case 'file':
+      return tr(lang, 'Изучил файл');
+    default:
+      return tr(lang, info.label);
+  }
+}
+
+export const ThinkingSidePanel = memo(function ThinkingSidePanel({
   open,
   onClose,
   reasoning,
   steps,
+  sources = [],
   durationSec,
   streaming = false,
 }: {
@@ -697,14 +759,20 @@ export const ThinkingTimelineModal = memo(function ThinkingTimelineModal({
   onClose: () => void;
   reasoning: string;
   steps: ChatStep[];
+  sources?: ChatSource[];
   durationSec?: number;
   streaming?: boolean;
 }) {
   const lang = useAppLang();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
+  const [showAllSources, setShowAllSources] = useState(false);
 
   const timeline = useMemo(() => buildThinkingTimeline(reasoning, steps), [reasoning, steps]);
+
+  useEffect(() => {
+    setShowAllSources(false);
+  }, [open, sources.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -727,62 +795,151 @@ export const ThinkingTimelineModal = memo(function ThinkingTimelineModal({
     return () => window.cancelAnimationFrame(raf);
   }, [open, streaming, reasoning, steps.length]);
 
-  return (
-    <AndroidModal open={open} title={tr(lang, 'Размышления')} onClose={onClose} width={580}>
-      <div
-        ref={bodyRef}
-        className="devx-thinking-scroll"
-        onScroll={() => {
-          const el = bodyRef.current;
-          if (!el) return;
-          followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-        }}
-      >
-        {streaming ? (
-          <div className="devx-thinking-head">
-            <ThinkingSparkle size={18} />
-          </div>
-        ) : durationSec ? (
-          <div className="devx-session-meta" style={{ marginBottom: 4 }}>
-            {tr(lang, 'Размышлял {0} с', durationSec)}
-          </div>
-        ) : null}
+  const openedSources = useMemo(() => sources.filter((s) => s.opened), [sources]);
 
-        {timeline.length === 0 ? (
-          <div className="devx-empty-note" style={{ padding: '24px 12px' }}>
-            {tr(lang, 'Нет записей размышлений.')}
+  return (
+    <aside
+      className={`devx-thinking-drawer${open ? ' open' : ''}`}
+      aria-hidden={!open}
+      aria-label={tr(lang, 'Мышление и поиск')}
+    >
+      <div className="devx-thinking-drawer-inner">
+        <div className="devx-thinking-drawer-head">
+          <div className="devx-thinking-drawer-title-wrap">
+            <IconBulb size={18} stroke={1.8} className="devx-thinking-drawer-bulb" />
+            <span className="devx-thinking-drawer-title">{tr(lang, 'Мышление и поиск')}</span>
+            {!streaming && durationSec ? (
+              <span className="devx-thinking-drawer-sec">{tr(lang, '{0} с', durationSec)}</span>
+            ) : null}
           </div>
-        ) : (
-          <div className="devx-thinking-timeline">
-            {timeline.map((item) => {
-              if (item.type === 'words') {
+          <button
+            type="button"
+            className="devx-icon-btn"
+            onClick={onClose}
+            title={tr(lang, 'Закрыть')}
+          >
+            <IconX size={17} />
+          </button>
+        </div>
+
+        <div
+          ref={bodyRef}
+          className="devx-thinking-drawer-body"
+          onScroll={() => {
+            const el = bodyRef.current;
+            if (!el) return;
+            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+          }}
+        >
+          {timeline.length === 0 ? (
+            <div className="devx-empty-note" style={{ padding: '24px 8px' }}>
+              {streaming ? tr(lang, 'Думает…') : tr(lang, 'Нет записей размышлений.')}
+            </div>
+          ) : (
+            <div className="devx-qwen-timeline">
+              {timeline.map((item, idx) => {
+                const isLast = idx === timeline.length - 1;
+                if (item.type === 'thought') {
+                  const activeThought = streaming && isLast && !steps.some((s) => s.status === 'running');
+                  return (
+                    <div key={item.key} className="devx-qwen-node">
+                      <div className="devx-qwen-rail">
+                        <span className={`devx-qwen-badge${activeThought ? ' active' : ' done'}`}>
+                          {activeThought ? (
+                            <IconLoader2 size={12} className="devx-spin" />
+                          ) : (
+                            <IconCheck size={11} stroke={2.6} />
+                          )}
+                        </span>
+                        {!isLast && <span className="devx-qwen-line" />}
+                      </div>
+                      <div className="devx-qwen-content">
+                        {item.title && <div className="devx-qwen-step-title">{item.title}</div>}
+                        {item.body && (
+                          <div className="devx-qwen-thought-body">
+                            <MarkdownView text={item.body} serif={false} />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                const st = item.step;
+                const running = st.status === 'running';
+                const isSearchStep = st.kind === 'search';
+                const isReadStep = st.kind === 'read';
+                const stepSources = isSearchStep
+                  ? sources
+                  : isReadStep
+                    ? openedSources.length > 0
+                      ? openedSources
+                      : sources.slice(0, 3)
+                    : [];
+                const shownSources = showAllSources ? stepSources : stepSources.slice(0, 4);
+                const hiddenCount = Math.max(0, stepSources.length - shownSources.length);
+                const titleText = stepDoneTitle(lang, st.label, st.kind, !running);
+
                 return (
-                  <div key={item.key} className="devx-thinking-chunk">
-                    <MarkdownView text={item.text} serif={false} />
+                  <div key={item.key} className="devx-qwen-node">
+                    <div className="devx-qwen-rail">
+                      <span className={`devx-qwen-badge${running ? ' active' : st.status === 'error' ? ' error' : ' done'}`}>
+                        {running ? (
+                          <IconLoader2 size={12} className="devx-spin" />
+                        ) : st.status === 'error' ? (
+                          <IconX size={11} stroke={2.5} />
+                        ) : (
+                          <IconCheck size={11} stroke={2.6} />
+                        )}
+                      </span>
+                      {!isLast && <span className="devx-qwen-line" />}
+                    </div>
+                    <div className="devx-qwen-content">
+                      <div className="devx-qwen-step-title">{titleText}</div>
+                      {st.detail && (
+                        <div className="devx-qwen-step-detail">{st.detail}</div>
+                      )}
+                      {st.note && (
+                        <div className="devx-thinking-step-note">{st.note}</div>
+                      )}
+                      {stepSources.length > 0 && (
+                        <div className="devx-qwen-source-chips">
+                          {shownSources.map((src, sIdx) => {
+                            const host = extractHost(src.url, src.host);
+                            return (
+                              <a
+                                key={`${src.url}-${sIdx}`}
+                                href={src.url}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="devx-qwen-source-chip"
+                                title={src.title || src.url}
+                              >
+                                <SiteFavicon url={src.url} host={host} size={15} />
+                                <span>{host}</span>
+                              </a>
+                            );
+                          })}
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              className="devx-qwen-source-more"
+                              onClick={() => setShowAllSources(true)}
+                            >
+                              +{hiddenCount}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
-              }
-              const st = item.step;
-              const info = classifyToolStep(st.label, st.kind);
-              const Icon = info.icon;
-              const running = st.status === 'running';
-              return (
-                <div key={item.key} className={`devx-thinking-step-row${running ? ' running' : ''}`}>
-                  <span className="devx-thinking-step-icon">
-                    <Icon size={18} stroke={1.85} />
-                  </span>
-                  <div className="devx-thinking-step-body">
-                    <div className="devx-android-row-title">{tr(lang, info.label)}</div>
-                    {st.detail && <div className="devx-session-meta">{st.detail}</div>}
-                    {st.note && <div className="devx-thinking-step-note">{st.note}</div>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+              })}
+            </div>
+          )}
+        </div>
       </div>
-    </AndroidModal>
+    </aside>
   );
 });
 

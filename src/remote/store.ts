@@ -53,6 +53,7 @@ function readJson<T>(file: string, fallback: T): T {
 export class RemoteStore {
   readonly dir: string;
   private devicesCache: Map<string, DeviceRecord>;
+  private devicesMtimeMs = 0;
   identity: Identity;
   settings: RemoteSettings;
 
@@ -67,21 +68,45 @@ export class RemoteStore {
       this.identity = newIdentity();
       writePrivate(path.join(dir, 'identity.json'), JSON.stringify({ priv: this.identity.priv.toString('base64'), pub: this.identity.pub.toString('base64') }));
     }
-    this.devicesCache = new Map(readJson<DeviceRecord[]>(path.join(dir, 'devices.json'), []).map((d) => [d.did, d]));
+    this.devicesCache = new Map();
+    this.reload();
     this.settings = { ...DEFAULT_SETTINGS(), ...readJson<Partial<RemoteSettings>>(path.join(dir, 'settings.json'), {}) };
   }
 
+  private devicesFile(): string {
+    return path.join(this.dir, 'devices.json');
+  }
+
+  private syncDevicesFromDisk(): void {
+    try {
+      const st = fs.statSync(this.devicesFile());
+      if (st.mtimeMs > this.devicesMtimeMs) {
+        this.reload();
+      }
+    } catch {}
+  }
+
   devices = {
-    get: (did: string): DeviceRecord | undefined => this.devicesCache.get(did),
+    get: (did: string): DeviceRecord | undefined => {
+      this.syncDevicesFromDisk();
+      return this.devicesCache.get(did);
+    },
   };
 
   listDevices(): DeviceRecord[] {
+    this.syncDevicesFromDisk();
     return [...this.devicesCache.values()].sort((a, b) => b.lastSeen - a.lastSeen);
   }
 
   /** Re-reads the files: another process (`devx remote revoke`) may have changed them. */
   reload(): void {
-    this.devicesCache = new Map(readJson<DeviceRecord[]>(path.join(this.dir, 'devices.json'), []).map((d) => [d.did, d]));
+    const file = this.devicesFile();
+    try {
+      this.devicesMtimeMs = fs.statSync(file).mtimeMs;
+    } catch {
+      this.devicesMtimeMs = 0;
+    }
+    this.devicesCache = new Map(readJson<DeviceRecord[]>(file, []).map((d) => [d.did, d]));
   }
 
   addDevice(d: DeviceRecord): void {
@@ -89,13 +114,15 @@ export class RemoteStore {
     this.saveDevices();
   }
 
-  touch(did: string): void {
+  touch(did: string, force = false): boolean {
+    this.syncDevicesFromDisk();
     const d = this.devicesCache.get(did);
-    if (!d) return;
-    // Written at most once a minute: a phone that connects every few seconds must not wear the disk.
-    if (Date.now() - d.lastSeen < 60_000) return;
+    if (!d) return false;
+    // Written at most once a minute unless forced: a phone that connects every few seconds must not wear the disk.
+    if (!force && Date.now() - d.lastSeen < 60_000) return false;
     d.lastSeen = Date.now();
     this.saveDevices();
+    return true;
   }
 
   removeDevice(didOrName: string): DeviceRecord | undefined {
@@ -124,6 +151,10 @@ export class RemoteStore {
   }
 
   private saveDevices(): void {
-    writePrivate(path.join(this.dir, 'devices.json'), JSON.stringify([...this.devicesCache.values()], null, 2));
+    const file = this.devicesFile();
+    writePrivate(file, JSON.stringify([...this.devicesCache.values()], null, 2));
+    try {
+      this.devicesMtimeMs = fs.statSync(file).mtimeMs;
+    } catch {}
   }
 }
