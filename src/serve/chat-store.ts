@@ -25,6 +25,12 @@ export interface ChatRecord {
   archived: boolean;
   locked: boolean;
   temporary?: boolean;
+  summary?: string;
+  summaryUpTo?: string | null;
+  summaryBefore?: number;
+  summaryAfter?: number;
+  summaryCount?: number;
+  summarySeconds?: number;
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -839,6 +845,16 @@ export class ChatStore {
       pinned: Boolean(chat.pinned),
       archived: Boolean(chat.archived),
       locked: Boolean(chat.locked),
+      ...(typeof chat.summary === 'string' && chat.summary.trim()
+        ? {
+            summary: chat.summary,
+            summaryUpTo: typeof chat.summaryUpTo === 'string' && chat.summaryUpTo ? chat.summaryUpTo : null,
+            summaryBefore: Number(chat.summaryBefore) || 0,
+            summaryAfter: Number(chat.summaryAfter) || 0,
+            summaryCount: Number(chat.summaryCount) || 0,
+            summarySeconds: Number(chat.summarySeconds) || 0,
+          }
+        : {}),
       deletedAt: null,
     };
     const existing = this.readChatFile(chat.id);

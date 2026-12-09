@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconArrowDown,
   IconArrowUp,
@@ -42,6 +42,8 @@ import {
 import {
   AnimatedCopyButton,
   AssistantOverflowMenu,
+  ChatErrorCard,
+  CompressedContextCard,
   FlyingUserBubble,
   FoldedUserText,
   LiveAssistantStatus,
@@ -62,6 +64,7 @@ interface ChatWorkspaceProps {
   defaultModel?: string;
   onRefreshLists: () => void;
   onDeleted: (chatId: string) => void;
+  onOpenSettings?: () => void;
 }
 
 function isImageAttachment(att: AttachmentRecord): boolean {
@@ -226,7 +229,7 @@ const BranchPager = memo(function BranchPager({
         <IconChevronLeft size={14} />
       </button>
       <span className="devx-branch-label">
-        {idx + 1} / {siblings.length}
+        {idx + 1}/{siblings.length}
       </span>
       <button
         type="button"
@@ -270,6 +273,7 @@ interface ChatMessageRowProps {
   onFormSubmit: (formattedAnswer: string) => void;
   onOpenLightbox: (src: string, name: string) => void;
   onDownloadAttachment: (att: AttachmentRecord) => void;
+  onOpenSettings?: () => void;
 }
 
 const EMPTY_SOURCES: ChatSource[] = [];
@@ -305,6 +309,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onFormSubmit,
   onOpenLightbox,
   onDownloadAttachment,
+  onOpenSettings,
 }: ChatMessageRowProps) {
   const lang = useAppLang();
 
@@ -328,19 +333,28 @@ const ChatMessageRow = memo(function ChatMessageRow({
             {editingThis ? (
               <div className="devx-user-edit-box">
                 <textarea
-                  className="devx-input"
-                  rows={3}
+                  className="devx-user-edit-input"
+                  rows={Math.min(10, Math.max(2, editDraft.split('\n').length))}
                   value={editDraft}
                   onChange={(e) => onEditDraftChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      onCancelEdit();
+                    } else if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      if (editDraft.trim() && !isAnyStreaming) onSubmitEdit(msg);
+                    }
+                  }}
                   autoFocus
                 />
                 <div className="devx-user-edit-actions">
-                  <button type="button" className="devx-ghost-pill" onClick={onCancelEdit}>
+                  <button type="button" className="devx-user-edit-cancel" onClick={onCancelEdit}>
                     {tr(lang, 'Отмена')}
                   </button>
                   <button
                     type="button"
-                    className="devx-btn-primary"
+                    className="devx-user-edit-submit"
                     disabled={!editDraft.trim() || isAnyStreaming}
                     onClick={() => onSubmitEdit(msg)}
                   >
@@ -404,8 +418,19 @@ const ChatMessageRow = memo(function ChatMessageRow({
         />
       ) : null}
 
-      {msg.status === 'error' && msg.errorDetail && (
-        <div className="devx-inline-error">{msg.errorDetail}</div>
+      {msg.status === 'stopped' && !isInflight && (
+        <div className="devx-msg-stopped-note">
+          {tr(lang, 'Остановлено')}
+        </div>
+      )}
+
+      {msg.status === 'error' && (
+        <ChatErrorCard
+          detail={msg.errorDetail}
+          canContinue={Boolean(displayContent.trim() || steps.length > 0)}
+          onRetry={() => onRegenerate(msg, 'retry')}
+          onOpenSettings={onOpenSettings}
+        />
       )}
 
       {displaySources.length > 0 && !isInflight && (
@@ -418,7 +443,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         </div>
       )}
 
-      {!isInflight && (
+      {!isInflight && (Boolean(displayContent.trim()) || msg.status !== 'stopped' || siblings.length > 1) && (
         <div className="devx-msg-actions">
           <BranchPager
             msgId={msg.id}
@@ -426,10 +451,12 @@ const ChatMessageRow = memo(function ChatMessageRow({
             siblings={siblings}
             onSelectBranch={onSelectBranch}
           />
-          <AnimatedCopyButton
-            onCopy={() => onCopy(msg.id, displayContent)}
-            title={tr(lang, 'Копировать ответ')}
-          />
+          {Boolean(displayContent.trim()) && (
+            <AnimatedCopyButton
+              onCopy={() => onCopy(msg.id, displayContent)}
+              title={tr(lang, 'Копировать ответ')}
+            />
+          )}
           <RegeneratePopupMenu
             disabled={isAnyStreaming}
             onPick={(kind) => onRegenerate(msg, kind)}
@@ -871,6 +898,7 @@ export function ChatWorkspace({
   defaultModel = '',
   onRefreshLists,
   onDeleted: _onDeleted,
+  onOpenSettings,
 }: ChatWorkspaceProps) {
   const lang = useAppLang();
   const activeChatId = useChatStore((s) => s.activeChatId);
@@ -956,9 +984,22 @@ export function ChatWorkspace({
   useEffect(() => {
     setEditingMsgId(null);
     setThinkingModalMsgId(null);
+    setSourcesModalList(null);
     setQuestionChoices({});
     setQuestionCustom({});
   }, [activeChatId]);
+
+  useEffect(() => {
+    if (thinkingModalMsgId === null && sourcesModalList === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (lightboxImage || selectModalText !== null) return;
+      setThinkingModalMsgId(null);
+      setSourcesModalList(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [thinkingModalMsgId, sourcesModalList, lightboxImage, selectModalText]);
 
   useEffect(() => {
     setQuestionChoices({});
@@ -1011,13 +1052,16 @@ export function ChatWorkspace({
     const spacer = spacerRef.current;
     const userEl = lastUserRef.current;
     if (!feed || !spacer) return;
-    if (!pinTurnRef.current || !userEl || userEl.offsetTop <= 96) {
+    const userTop = userEl
+      ? userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop
+      : 0;
+    if (!pinTurnRef.current || !userEl || userTop <= 96) {
       if (spacer.style.height !== '0px') spacer.style.height = '0px';
       return;
     }
     const curSpacer = spacer.offsetHeight;
     const contentBottom = feed.scrollHeight - curSpacer - 146;
-    const turnHeight = Math.max(0, contentBottom - userEl.offsetTop);
+    const turnHeight = Math.max(0, contentBottom - userTop);
     const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
     spacer.style.height = `${desired}px`;
   }, [
@@ -1061,8 +1105,11 @@ export function ChatWorkspace({
       const spacer = spacerRef.current;
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
       let target = maxScroll;
-      if (pinTurnRef.current && userEl && userEl.offsetTop > 96 && spacer && spacer.offsetHeight > 0) {
-        target = Math.min(maxScroll, Math.max(0, userEl.offsetTop - 64));
+      if (pinTurnRef.current && userEl && spacer && spacer.offsetHeight > 0) {
+        const userTop = userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
+        if (userTop > 96) {
+          target = Math.min(maxScroll, Math.max(0, userTop - 64));
+        }
       }
       const diff = target - feed.scrollTop;
       if (Math.abs(diff) <= 0.8) {
@@ -1578,37 +1625,61 @@ export function ChatWorkspace({
               const siblings = siblingsMap[msg.parentId ?? 'root'] ?? EMPTY_SIBLINGS;
 
               return (
-                <ChatMessageRow
-                  key={msg.id}
-                  msg={msg}
-                  attachments={atts}
-                  blobUrls={blobUrls}
-                  siblings={siblings}
-                  isLatestUser={isLatestUser}
-                  isLiveMsg={isLiveMsg}
-                  isInflight={isInflight}
-                  isAnyStreaming={isStreaming}
-                  displayContent={displayContent}
-                  displayReasoning={displayReasoning}
-                  displaySteps={displaySteps}
-                  displaySources={displaySources}
-                  editingThis={editingThis}
-                  editDraft={editingThis ? editDraft : ''}
-                  rowRef={isLatestUser ? lastUserRef : undefined}
-                  onSelectBranch={handleSelectBranch}
-                  onCopy={handleCopy}
-                  onStartEdit={handleStartEdit}
-                  onEditDraftChange={setEditDraft}
-                  onCancelEdit={handleCancelEdit}
-                  onSubmitEdit={handleSubmitEdit}
-                  onRegenerate={handleRegenerate}
-                  onOpenThinking={setThinkingModalMsgId}
-                  onOpenSources={setSourcesModalList}
-                  onSelectText={setSelectModalText}
-                  onFormSubmit={handleFormSubmit}
-                  onOpenLightbox={handleOpenLightbox}
-                  onDownloadAttachment={handleDownloadAtt}
-                />
+                <Fragment key={msg.id}>
+                  <ChatMessageRow
+                    msg={msg}
+                    attachments={atts}
+                    blobUrls={blobUrls}
+                    siblings={siblings}
+                    isLatestUser={isLatestUser}
+                    isLiveMsg={isLiveMsg}
+                    isInflight={isInflight}
+                    isAnyStreaming={isStreaming}
+                    displayContent={displayContent}
+                    displayReasoning={displayReasoning}
+                    displaySteps={displaySteps}
+                    displaySources={displaySources}
+                    editingThis={editingThis}
+                    editDraft={editingThis ? editDraft : ''}
+                    rowRef={isLatestUser ? lastUserRef : undefined}
+                    onSelectBranch={handleSelectBranch}
+                    onCopy={handleCopy}
+                    onStartEdit={handleStartEdit}
+                    onEditDraftChange={setEditDraft}
+                    onCancelEdit={handleCancelEdit}
+                    onSubmitEdit={handleSubmitEdit}
+                    onRegenerate={handleRegenerate}
+                    onOpenThinking={(msgId) => {
+                      setSourcesModalList(null);
+                      setThinkingModalMsgId(msgId);
+                    }}
+                    onOpenSources={(sources) => {
+                      setThinkingModalMsgId(null);
+                      setSourcesModalList(sources);
+                    }}
+                    onSelectText={setSelectModalText}
+                    onFormSubmit={handleFormSubmit}
+                    onOpenLightbox={handleOpenLightbox}
+                    onDownloadAttachment={handleDownloadAtt}
+                    onOpenSettings={onOpenSettings}
+                  />
+                  {activeChat?.summary?.trim() && activeChat.summaryUpTo === msg.id ? (
+                    <CompressedContextCard
+                      summary={activeChat.summary}
+                      before={activeChat.summaryBefore}
+                      after={activeChat.summaryAfter}
+                      seconds={activeChat.summarySeconds}
+                      summaryCount={activeChat.summaryCount}
+                      originals={
+                        (activeChat.summaryCount ?? 0) > 0
+                          ? activePath
+                              .slice(Math.max(0, msgIdx + 1 - (activeChat.summaryCount ?? 0)), msgIdx + 1)
+                              .filter((m) => m.content.trim().length > 0)
+                          : activePath.slice(0, msgIdx + 1).filter((m) => m.content.trim().length > 0)
+                      }
+                    />
+                  ) : null}
+                </Fragment>
               );
             })
           )}
@@ -1649,10 +1720,9 @@ export function ChatWorkspace({
               <div className="devx-md-form-footer">
                 <button
                   type="button"
-                  className="devx-btn-primary"
+                  className="devx-pill-btn filled"
                   onClick={() => void submitPendingQuestions()}
                 >
-                  <IconSend size={15} />
                   <span>{tr(lang, 'Отправить')}</span>
                 </button>
               </div>
@@ -1728,6 +1798,8 @@ export function ChatWorkspace({
         );
       })()}
 
+      <SourcesListModal sources={sourcesModalList} onClose={() => setSourcesModalList(null)} />
+
       {selectionPrompt && (
         <button
           type="button"
@@ -1746,7 +1818,6 @@ export function ChatWorkspace({
         onClose={() => setSelectModalText(null)}
         onAskDevx={askWithQuote}
       />
-      <SourcesListModal sources={sourcesModalList} onClose={() => setSourcesModalList(null)} />
 
       {lightboxImage && (
         <div

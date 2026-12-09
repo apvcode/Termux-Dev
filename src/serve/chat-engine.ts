@@ -19,18 +19,25 @@ import {
   MessageRecord,
   newId,
 } from './chat-store.js';
-import type { NotebookStore, NotebookRecord } from './notebook-store.js';
+import type {
+  ConceptLink,
+  ConceptNode,
+  FlashcardRecord,
+  NotebookRecord,
+  NotebookStore,
+  SourceRecord,
+} from './notebook-store.js';
 import type { PersonalStore } from './personal-store.js';
 import {
   BLOCKS_GUIDE,
   buildMentionsPrompt,
+  buildNotebookPrompt,
+  buildProjectPrompt,
   CARDS_GUIDE,
   CORE_PROMPT,
   GUIDE_INDEX,
   MentionedSpaceContext,
   MEMORY_RULES,
-  NOTEBOOK_CITE_RULE,
-  NOTEBOOK_STUDY_RULES,
   PICTURES_GUIDE,
   SPACES_PROMPT,
   STUDY_GUIDE,
@@ -180,7 +187,7 @@ function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
   if (name === 'fetch_url' || name === 'source_add_sites') return 'read';
   if (name.startsWith('memory_')) return 'memory';
   if (name === 'search_chats' || name === 'read_chat') return 'history';
-  if (name === 'skill_read') return 'skill';
+  if (name === 'skill_read' || name === 'guide') return 'skill';
   if (name === 'run_terminal') return 'terminal';
   if (name.startsWith('mcp_')) return 'mcp';
   return 'file';
@@ -192,7 +199,19 @@ function stepDetail(name: string, args: any): string | undefined {
   if (name === 'search_chats' || name === 'library_search' || name === 'sources_search' || name === 'memory_list') {
     return args?.query ? String(args.query).trim().slice(0, 60) : undefined;
   }
-  if (name === 'library_read') return (args?.name || args?.id) ? String(args.name || args.id).trim().slice(0, 60) : undefined;
+  if (name === 'library_read' || name === 'source_read' || name === 'sources_read') {
+    const label = args?.title || args?.name || args?.path || args?.file || args?.id;
+    return label ? String(label).trim().slice(0, 60) : undefined;
+  }
+  if (name === 'read_file' || name === 'view_file' || name === 'write_file' || name === 'edit_file') {
+    const label = args?.path || args?.file || args?.name;
+    return label ? String(label).trim().slice(0, 60) : undefined;
+  }
+  if (name === 'read_chat') {
+    const label = args?.title || args?.query || args?.chatId;
+    return label ? String(label).trim().slice(0, 60) : undefined;
+  }
+  if (name === 'guide') return args?.topic ? String(args.topic).trim().slice(0, 60) : undefined;
   if (name === 'skill_read') return args?.name ? String(args.name).trim().slice(0, 60) : undefined;
   if (name === 'memory_save' || name === 'memory_update') return args?.text ? String(args.text).trim().slice(0, 60) : undefined;
   if (name === 'run_terminal') {
@@ -201,6 +220,32 @@ function stepDetail(name: string, args: any): string | undefined {
     return /\bpython3?\b/i.test(cmd) ? 'Python' : cmd.slice(0, 60);
   }
   return undefined;
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    const err = new Error('Aborted');
+    err.name = 'AbortError';
+    return Promise.reject(err);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 function toolLabel(name: string, args: any): string {
@@ -213,8 +258,12 @@ function toolLabel(name: string, args: any): string {
   if (name === 'ask_questions') return 'Уточняющие вопросы';
   if (name.startsWith('memory_')) return 'Память';
   if (name === 'search_chats' || name === 'read_chat') return 'Ищу в чатах';
-  if (name === 'skill_read') return 'Читаю навык';
-  if (name === 'library_search' || name === 'library_read' || name.startsWith('source')) return 'Смотрю файл';
+  if (name === 'guide') return args?.topic ? `Читаю руководство · ${String(args.topic).slice(0, 40)}` : 'Читаю руководство';
+  if (name === 'skill_read') return args?.name ? `Читаю навык · ${String(args.name).slice(0, 40)}` : 'Читаю навык';
+  if (name === 'library_search' || name === 'library_read' || name.startsWith('source')) {
+    const detail = args?.title || args?.name || args?.path || args?.query;
+    return detail ? `Смотрю файл · ${String(detail).slice(0, 40)}` : 'Смотрю файл';
+  }
   if (name === 'run_terminal') {
     const cmd = String(args?.command || '').trim();
     return /\bpython3?\b/i.test(cmd) ? 'Смотрю файл · Python' : 'Терминал и Python';
@@ -275,13 +324,28 @@ export class ChatEngine {
     modelName?: string;
     guidesAsTool: boolean;
     allowSpaces: boolean;
-    project?: { name: string; description: string; instructions: string; cheatsheet?: string } | null;
+    project?: {
+      name: string;
+      description: string;
+      instructions: string;
+      cheatsheet?: string;
+      notes?: string | null;
+      summary?: string | null;
+      sourcesText?: string;
+    } | null;
     notebook?: NotebookRecord | null;
-    notebookSources?: string;
+    notebookSources?: SourceRecord[];
+    notebookChats?: Array<{ title: string; snippet: string }>;
+    notebookConcepts?: ConceptNode[];
+    notebookLinks?: ConceptLink[];
+    notebookCards?: FlashcardRecord[];
+    notebookNotes?: string | null;
+    notebookSummary?: string | null;
     mentionsPrompt?: string;
     personaPrompt?: string;
     memoryPrompt?: string;
     skillsPrompt?: string;
+    messageChain?: MessageRecord[];
   }): string {
     const sections: string[] = [
       opts.guidesAsTool
@@ -313,116 +377,59 @@ export class ChatEngine {
 
     if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
       const skillInstruction = opts.guidesAsTool
-        ? 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, first read its full instructions with `skill_read` before following it (read only the skill you need, once per conversation). Use the closest thing to what a guide asks that you can, and say so when something cannot be done.'
-        : 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, follow it. Use the closest thing to what a guide asks that you can, and say so when something cannot be done.';
+        ? 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, first read it with skill_read (it says how to do that work well), then follow it. Read only the skill you need, once per conversation. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.'
+        : 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, follow it. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.';
       sections.push(`## Skills\n${skillInstruction}\n\n${opts.skillsPrompt.trim()}`);
     }
 
     if (opts.project) {
-      const pLines: string[] = [
-        `## Project: ${opts.project.name.trim()}`,
-        `This conversation belongs to the person's project "${opts.project.name.trim()}". Keep the project in mind and help with it.`,
-      ];
-      if (opts.project.description?.trim()) {
-        pLines.push('', `What the project is: ${opts.project.description.trim()}`);
+      let projText = buildProjectPrompt({
+        name: opts.project.name,
+        description: opts.project.description,
+        instructions: opts.project.instructions,
+        notes: opts.project.notes,
+        summary: opts.project.summary,
+        cheatsheet: opts.project.cheatsheet,
+      });
+      if (opts.project.sourcesText?.trim()) {
+        projText += `\n\n### Active Project Sources\nUse these sources when answering project questions:\n${opts.project.sourcesText.trim()}`;
       }
-      if (opts.project.instructions?.trim()) {
-        pLines.push(
-          '',
-          'Instructions from the person for this project (follow them):',
-          opts.project.instructions.trim(),
-        );
-      }
-      if (opts.project.cheatsheet?.trim()) {
-        pLines.push(
-          '',
-          '### Living cheatsheet (preview)',
-          opts.project.cheatsheet.trim().slice(0, 1200),
-        );
-      }
-      if (opts.notebookSources && opts.notebookSources.trim()) {
-        pLines.push(
-          '',
-          '### Active Project Sources',
-          'Use these sources when answering project questions:',
-          opts.notebookSources.trim(),
-        );
-      }
-      pLines.push(
-        '',
-        'You can change this project (name, icon, colour, description, instructions) with project_update: when the person asks, or suggest it once when it clearly fits. Fill in an empty description or instructions only with their agreement.',
-      );
-      sections.push(pLines.join('\n'));
+      sections.push(projText);
     }
 
     if (opts.notebook) {
       const nb = opts.notebook;
-      const isStudy = nb.kind === 'study';
-      const kindLabel = isStudy ? 'study notebook' : 'notebook';
-      const nbLines: string[] = [
-        `## Project: ${nb.name.trim()}`,
-        `This conversation belongs to the person's ${kindLabel} "${nb.name.trim()}".`,
-      ];
-      if (nb.description?.trim()) {
-        nbLines.push('', `What the ${kindLabel} is: ${nb.description.trim()}`);
-      }
-      if (nb.instructions?.trim()) {
-        nbLines.push(
-          '',
-          `Instructions from the person for this ${kindLabel} (follow them):`,
-          nb.instructions.trim(),
-        );
-      }
-      if (isStudy && nb.goal?.trim()) {
-        nbLines.push('', `The goal of the person: ${nb.goal.trim()}`);
-      }
-      if (opts.notebookSources && opts.notebookSources.trim()) {
-        nbLines.push(
-          '',
-          '### Enabled sources',
-          'The person added these. What they say is the first thing to rely on. Use sources_search to find relevant excerpts across all sources quickly.',
-          NOTEBOOK_CITE_RULE,
-          '',
-          opts.notebookSources.trim(),
-        );
-      } else {
-        nbLines.push(
-          '',
-          `This ${kindLabel} has no enabled sources yet. When it would help, suggest that the person adds files, notes or sites on its page.`,
-        );
-      }
-      nbLines.push(
-        '',
-        'You can also manage sources when the person asks: sources_search searches across all active sources at once, source_add_text keeps a text/note as a source. Keep the living cheatsheet updated with cheatsheet_update when key formulas, rules or reference notes are established or requested.',
+      const nbInner = buildNotebookPrompt({
+        name: nb.name,
+        study: nb.kind === 'study',
+        goal: nb.goal ?? '',
+        sources: (opts.notebookSources ?? []).map((s) => ({
+          title: s.title,
+          kind: s.kind,
+          summary: s.summary,
+        })),
+        chats: opts.notebookChats ?? [],
+        useNotes: nb.useNotes,
+        lessons: nb.lessons,
+        concepts: opts.notebookConcepts,
+        links: opts.notebookLinks,
+        deadline: nb.deadline,
+        cards: opts.notebookCards,
+        studyLog: nb.studyLog,
+        lastExam: nb.lastExam,
+        isNotebook: true,
+        cheatsheet: nb.cheatsheet,
+      });
+      sections.push(
+        buildProjectPrompt({
+          name: nb.name,
+          description: nb.description ?? '',
+          instructions: nb.instructions ?? '',
+          notes: opts.notebookNotes,
+          summary: opts.notebookSummary,
+          notebookPrompt: nbInner,
+        }),
       );
-      if (nb.cheatsheet?.trim()) {
-        const preview = nb.cheatsheet.trim().slice(0, 600);
-        nbLines.push(
-          '',
-          '### Living cheatsheet (preview)',
-          nb.cheatsheet.length > 600 ? `${preview}\n...` : preview,
-        );
-      }
-      nbLines.push(
-        '',
-        '### The concept map',
-        'This notebook has a concept map that the person sees as a picture: the key ideas and how they connect. Keep it with study_graph (concepts with a one-line note, links with a short label like "is a kind of" or "needs").',
-      );
-      if (isStudy) {
-        nbLines.push('', NOTEBOOK_STUDY_RULES);
-        if (nb.lessons && nb.lessons.length > 0) {
-          const done = nb.lessons.filter((l) => l.status === 'done').length;
-          nbLines.push('', `### The plan now (${done} of ${nb.lessons.length} done)`);
-          nb.lessons.forEach((l, idx) => {
-            nbLines.push(`${idx + 1}. ${l.title} [${l.status}]${l.note ? ` - ${l.note}` : ''}`);
-          });
-          const next = nb.lessons.find((l) => l.status !== 'done');
-          if (next) nbLines.push(`Next: ${next.title}.`);
-        } else {
-          nbLines.push('', 'There is no plan yet.');
-        }
-      }
-      sections.push(nbLines.join('\n'));
     }
 
     if (opts.mentionsPrompt && opts.mentionsPrompt.trim()) {
@@ -433,7 +440,40 @@ export class ChatEngine {
       sections.push(`${MEMORY_RULES}\n\n${opts.memoryPrompt.trim()}`);
     }
 
+    sections.push(this.buildTimeSection(opts.messageChain ?? []));
+
     return sections.join('\n\n');
+  }
+
+  private formatLocalTimestamp(ms: number): string {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  private buildTimeSection(chain: MessageRecord[]): string {
+    const now = new Date();
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local';
+    const offsetMin = -now.getTimezoneOffset();
+    const sign = offsetMin >= 0 ? '+' : '-';
+    const absMin = Math.abs(offsetMin);
+    const offStr = `UTC${sign}${String(Math.floor(absMin / 60)).padStart(2, '0')}:${String(absMin % 60).padStart(2, '0')}`;
+    const lines: string[] = [
+      '## Time',
+      `Current time: ${this.formatLocalTimestamp(now.getTime())} (${tz}, ${offStr})`,
+    ];
+    const relevant = chain.filter((m) => m.role !== 'system' && typeof m.createdAt === 'number' && m.createdAt > 0);
+    if (relevant.length > 0) {
+      const recent = relevant.slice(-30);
+      const startIdx = relevant.length - recent.length;
+      lines.push('Message times in this chat:');
+      recent.forEach((m, i) => {
+        const preview = m.content.replace(/\s+/g, ' ').trim().slice(0, 50);
+        const suffix = preview ? `: "${preview}${m.content.trim().length > 50 ? '…' : ''}"` : '';
+        lines.push(`${startIdx + i + 1}. [${m.role}, ${this.formatLocalTimestamp(m.createdAt)}]${suffix}`);
+      });
+    }
+    return lines.join('\n');
   }
 
   private buildPathToNode(messages: MessageRecord[], leafId: string): MessageRecord[] {
@@ -457,15 +497,43 @@ export class ChatEngine {
     userLeafId: string,
     systemPrompt: string,
   ): Message[] {
-    const chain = this.buildPathToNode(data.messages, userLeafId);
+    let chain = this.buildPathToNode(data.messages, userLeafId);
+    const summaryText = (data.chat.summary ?? '').trim();
+    const summaryUpTo = data.chat.summaryUpTo || null;
+    const cutIdx = summaryText && summaryUpTo ? chain.findIndex((m) => m.id === summaryUpTo) : -1;
+    const hasSummary = Boolean(summaryText && cutIdx >= 0);
+    if (hasSummary) {
+      chain = chain.slice(cutIdx + 1);
+    }
+
     const attById = new Map<string, AttachmentRecord>();
     for (const a of data.attachments) attById.set(a.id, a);
 
+    const recentImageMsgIds = new Set(
+      chain
+        .filter((m) => m.role === 'user')
+        .slice(-6)
+        .map((m) => m.id),
+    );
+
     const out: Message[] = [{ role: 'system', content: systemPrompt }];
+    if (hasSummary) {
+      out.push(
+        {
+          role: 'user',
+          content: `The earlier part of this conversation was shortened to save room. This is what it said:\n\n${summaryText}`,
+        },
+        {
+          role: 'assistant',
+          content: 'Understood. I will go on from there.',
+        },
+      );
+    }
     for (const msg of chain) {
       if (msg.role === 'system') continue;
-      let content = msg.content;
+      let content = msg.content.replace(/```devx-file\s*\n[\s\S]*?```/g, '').trim();
       const images: Array<{ path: string; dataUrl: string }> = [];
+      const skippedImages: string[] = [];
 
       for (const attId of msg.attachmentIds || []) {
         const att = attById.get(attId);
@@ -473,10 +541,14 @@ export class ChatEngine {
         const buf = this.store.readBlob(att.blobHash);
         if (!buf) continue;
         if (att.kind === 'image') {
-          images.push({
-            path: att.name,
-            dataUrl: `data:${att.mime || 'image/png'};base64,${buf.toString('base64')}`,
-          });
+          if (recentImageMsgIds.has(msg.id) || msg.role !== 'user') {
+            images.push({
+              path: att.name,
+              dataUrl: `data:${att.mime || 'image/png'};base64,${buf.toString('base64')}`,
+            });
+          } else {
+            skippedImages.push(att.name);
+          }
         } else if (att.mime === 'text/x-devx-quote') {
           const quoteBody = buf
             .toString('utf8')
@@ -493,6 +565,9 @@ export class ChatEngine {
         } else {
           content = `${content}\n\n[Attached file: ${att.name} (${att.mime}, ${att.size} bytes)]`;
         }
+      }
+      if (skippedImages.length > 0) {
+        content = `${content}\n\n[Attached earlier and not sent again: ${skippedImages.join(', ')}]`;
       }
 
       const llmMsg: Message = {
@@ -821,7 +896,6 @@ export class ChatEngine {
         const sources = this.notebookStore.listSources(nb.id).filter((s) => s.enabled);
         const cards = this.notebookStore.listCards(nb.id);
         const dueCount = cards.filter((card) => card.srs.dueAt <= Date.now()).length;
-        const sourcesText = this.notebookStore.collectEnabledSourcesContext(nb.id, 10_000);
         list.push({
           name: nb.name,
           notebook: true,
@@ -829,8 +903,7 @@ export class ChatEngine {
           description: nb.description || '',
           instructions: nb.instructions || '',
           goal: nb.goal || '',
-          sources: sources.map((s) => ({ title: s.title, kind: s.kind })),
-          sourcesText,
+          sources: sources.map((s) => ({ title: s.title, kind: s.kind, summary: s.summary })),
           chats: spaceChats,
           lessons: nb.lessons,
           cardCount: cards.length,
@@ -839,6 +912,12 @@ export class ChatEngine {
           notes: memNotes,
         });
       } else if (c.proj) {
+        const sources = this.notebookStore
+          ? this.notebookStore
+              .listSources(c.proj.id)
+              .filter((s) => s.enabled)
+              .map((s) => ({ title: s.title, kind: s.kind, summary: s.summary }))
+          : [];
         list.push({
           name: c.proj.name,
           notebook: false,
@@ -846,7 +925,7 @@ export class ChatEngine {
           description: c.proj.description || '',
           instructions: c.proj.instructions || '',
           goal: '',
-          sources: [],
+          sources,
           chats: spaceChats,
           notes: memNotes,
         });
@@ -888,9 +967,23 @@ export class ChatEngine {
     const notebook =
       isNotebook && data.chat.spaceId ? this.notebookStore!.getNotebook(data.chat.spaceId) : null;
     const notebookSources =
-      this.notebookStore && (notebook || project)
-        ? this.notebookStore.collectEnabledSourcesContext((notebook ?? project)!.id)
-        : '';
+      this.notebookStore && notebook
+        ? this.notebookStore.listSources(notebook.id).filter((s) => s.enabled)
+        : [];
+    const notebookChats =
+      notebook && notebook.useNotes
+        ? this.store
+            .listChats({ projectId: notebook.id })
+            .filter((ch) => ch.id !== chatId && !ch.locked)
+            .slice(0, 10)
+            .map((ch) => ({ title: ch.title, snippet: ch.preview }))
+        : [];
+    const notebookConceptMap =
+      this.notebookStore && notebook ? this.notebookStore.getConceptMap(notebook.id) : null;
+    const notebookCards =
+      this.notebookStore && notebook && notebook.kind === 'study'
+        ? this.notebookStore.listCards(notebook.id)
+        : [];
 
     const enableRichTools =
       opts.tools === true ||
@@ -902,6 +995,18 @@ export class ChatEngine {
     const memoryPrompt = this.personalStore
       ? this.personalStore.collectMemoryPrompt(data.chat.spaceId, userText)
       : '';
+    const spaceIdForNotes = project?.id ?? notebook?.id ?? null;
+    const spaceNotes =
+      spaceIdForNotes && this.personalStore
+        ? this.personalStore
+            .listMemory({ spaceId: spaceIdForNotes, includeExpired: false })
+            .map((m) => `- [${m.shortId}] ${m.text}`)
+            .join('\n')
+        : null;
+    const projectSourcesText =
+      project && this.notebookStore
+        ? this.notebookStore.collectEnabledSourcesContext(project.id)
+        : '';
     const skillsPrompt = this.personalStore
       ? this.personalStore.collectSkillsPrompt(userText, project?.id ?? null, { compact: true })
       : '';
@@ -916,18 +1021,37 @@ export class ChatEngine {
         ? opts.reasoningEffort
         : (data.chat.reasoningEffort ?? project?.reasoningEffort ?? notebook?.reasoningEffort);
 
+    const fullChain = this.buildPathToNode(data.messages, userMessageId);
+    const summaryText = (data.chat.summary ?? '').trim();
+    const summaryUpTo = data.chat.summaryUpTo || null;
+    const summaryCutIdx = summaryText && summaryUpTo ? fullChain.findIndex((m) => m.id === summaryUpTo) : -1;
+    const messageChain = summaryCutIdx >= 0 ? fullChain.slice(summaryCutIdx + 1) : fullChain;
     const systemPrompt = this.buildSystemPrompt({
       userName: opts.userName,
       modelName: selectedModel,
       guidesAsTool: enableRichTools,
       allowSpaces: !project && !notebook && !data.chat.temporary,
-      project,
+      project: project
+        ? {
+            ...project,
+            notes: spaceNotes,
+            summary: project.summary ?? null,
+            sourcesText: projectSourcesText,
+          }
+        : null,
       notebook,
       notebookSources,
+      notebookChats,
+      notebookConcepts: notebookConceptMap?.concepts,
+      notebookLinks: notebookConceptMap?.links,
+      notebookCards,
+      notebookNotes: notebook ? spaceNotes : null,
+      notebookSummary: notebook?.summary ?? null,
       mentionsPrompt,
       personaPrompt,
       memoryPrompt,
       skillsPrompt,
+      messageChain,
     }) + (opts.modifier ? `\n\n## Regenerate Instruction\n${opts.modifier}` : '');
     const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
     const toolCtx = {
@@ -1202,7 +1326,7 @@ export class ChatEngine {
             continue;
           }
 
-          if (opts.webSearch && (call.name === 'web_search' || call.name === 'fetch_url')) {
+          if (opts.webSearch && (call.name === 'web_search' || call.name === 'fetch_url' || call.name === 'open_url')) {
             const step: ChatStep = {
               id: call.id || `step-${steps.length + 1}`,
               name: call.name,
@@ -1220,7 +1344,7 @@ export class ChatEngine {
             try {
               if (call.name === 'web_search') {
                 webSearchTool.validateArgs(args);
-                resultText = await webSearchTool.execute(args);
+                resultText = await raceAbort(webSearchTool.execute(args), ctrl.signal);
                 const parsed = parseWebSearchSources(resultText);
                 for (const src of parsed) addSource(src);
                 if (parsed.length > 0) {
@@ -1229,7 +1353,7 @@ export class ChatEngine {
                 }
               } else {
                 fetchUrlTool.validateArgs(args);
-                resultText = await fetchUrlTool.execute(args);
+                resultText = await raceAbort(fetchUrlTool.execute(args), ctrl.signal);
                 if (typeof args.url === 'string' && /^https?:\/\//i.test(args.url)) {
                   const url = args.url.trim();
                   const host = extractUrlHost(url);
@@ -1247,6 +1371,12 @@ export class ChatEngine {
               }
               step.status = 'done';
             } catch (toolErr: any) {
+              if (ctrl.signal.aborted || toolErr?.name === 'AbortError') {
+                step.status = 'done';
+                syncLive();
+                this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+                break;
+              }
               step.status = 'error';
               step.detail = toolErr?.message || 'Tool failed';
               resultText = `Error: ${step.detail}`;
@@ -1279,7 +1409,7 @@ export class ChatEngine {
 
             let resultText = '';
             try {
-              const out = await executeChatTool(call.name, args, toolCtx);
+              const out = await raceAbort(executeChatTool(call.name, args, toolCtx), ctrl.signal);
               resultText = out ?? `Tool "${call.name}" is unavailable in this context.`;
               if (call.name === 'library_search' || call.name === 'search_chats') {
                 const lines = resultText
@@ -1295,6 +1425,12 @@ export class ChatEngine {
               }
               step.status = 'done';
             } catch (toolErr: any) {
+              if (ctrl.signal.aborted || toolErr?.name === 'AbortError') {
+                step.status = 'done';
+                syncLive();
+                this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+                break;
+              }
               step.status = 'error';
               step.detail = toolErr?.message || 'Tool failed';
               resultText = `Error: ${step.detail}`;

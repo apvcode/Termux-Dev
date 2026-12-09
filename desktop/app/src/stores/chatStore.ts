@@ -53,6 +53,12 @@ export interface ChatRecord {
   pinned: boolean;
   archived: boolean;
   locked: boolean;
+  summary?: string;
+  summaryUpTo?: string | null;
+  summaryBefore?: number;
+  summaryAfter?: number;
+  summaryCount?: number;
+  summarySeconds?: number;
   createdAt: number;
   updatedAt: number;
 }

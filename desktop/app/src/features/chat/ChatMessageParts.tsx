@@ -1,16 +1,23 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  IconAdjustmentsHorizontal,
+  IconAlertCircle,
   IconArrowsVertical,
+  IconBan,
   IconBolt,
   IconBrain,
   IconBulb,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconClock,
+  IconCloudOff,
   IconCopy,
   IconDotsVertical,
   IconExternalLink,
   IconFileText,
+  IconGauge,
+  IconKey,
   IconLoader2,
   IconMinimize,
   IconMoodSmile,
@@ -21,12 +28,14 @@ import {
   IconTerminal2,
   IconTie,
   IconUserX,
+  IconWallet,
+  IconWifiOff,
   IconWorld,
   IconWorldSearch,
   IconWorldWww,
   IconX,
 } from '@tabler/icons-react';
-import { tr, useAppLang , trStatic} from '../../i18n';
+import { tr, useAppLang } from '../../i18n';
 import { ThinkingSparkle } from '../../components/Ceremony';
 import { MarkdownView } from '../../components/MarkdownView';
 import { ChatSource, ChatStep } from '../../stores/chatStore';
@@ -93,26 +102,6 @@ export function classifyToolStep(
   return { label: rawLabel || 'Работаю…', icon: IconTerminal2 };
 }
 
-const HEADLINE_FILLERS_RE =
-  /^(okay|ok|alright|well|so|now|let me|let's|first|next|then|i need to|i will|i'll|хорошо|ладно|итак|ну|давай|сейчас|теперь|сначала|далее|так|посмотрим|проверим)[,:\s]+/i;
-
-function extractThinkingHeadline(reasoning: string): string {
-  const clean = reasoning.slice(-3000).trim();
-  if (!clean) return trStatic('Думает…');
-  const boldMatches = Array.from(clean.matchAll(/\*\*([^*\n]{3,70})\*\*/g));
-  if (boldMatches.length > 0) {
-    return boldMatches[boldMatches.length - 1][1].trim();
-  }
-  const sentences = clean
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((s) => s.replace(/^[#*\-\s>]+/, '').replace(HEADLINE_FILLERS_RE, '').trim())
-    .filter((s) => s.length >= 6);
-  const last = sentences[sentences.length - 1];
-  if (!last) return trStatic('Думает…');
-  const words = last.split(/\s+/).slice(0, 5).join(' ');
-  return words.length < last.length ? `${words}…` : words;
-}
-
 function extractHost(url: string, explicitHost?: string): string {
   if (explicitHost) return explicitHost;
   try {
@@ -122,36 +111,65 @@ function extractHost(url: string, explicitHost?: string): string {
   }
 }
 
-function useThrottledHeadline(reasoning: string, active: boolean): string {
-  const candidate = useMemo(() => extractThinkingHeadline(reasoning), [reasoning]);
-  const [shown, setShown] = useState(candidate);
-  const lastChangedRef = useRef<number>(0);
+/**
+ * Reveals streaming text character-by-character at 60fps so chunked reasoning
+ * deltas read like smooth live typing instead of sudden jumps.
+ */
+function useCharStream(text: string, active: boolean): string {
+  const [shownLen, setShownLen] = useState(() => (active ? 0 : text.length));
+  const shownRef = useRef(shownLen);
+  const targetRef = useRef(text);
+  targetRef.current = text;
+  const rafRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!active) {
-      setShown(candidate);
-      lastChangedRef.current = 0;
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      shownRef.current = text.length;
+      setShownLen(text.length);
       return;
     }
-    if (!reasoning.trim()) {
-      setShown(candidate);
+    if (text.length < shownRef.current) {
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      shownRef.current = text.length;
+      setShownLen(text.length);
       return;
     }
-    const now = performance.now();
-    const elapsed = now - lastChangedRef.current;
-    if (lastChangedRef.current === 0 || elapsed >= 2200) {
-      setShown(candidate);
-      lastChangedRef.current = now;
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setShown(candidate);
-      lastChangedRef.current = performance.now();
-    }, 2200 - elapsed);
-    return () => window.clearTimeout(timer);
-  }, [candidate, active, reasoning]);
+    if (shownRef.current >= text.length || rafRef.current) return;
 
-  return shown;
+    const step = () => {
+      rafRef.current = 0;
+      const targetLen = targetRef.current.length;
+      const cur = shownRef.current;
+      if (cur >= targetLen) return;
+      const backlog = targetLen - cur;
+      const advance = backlog <= 24 ? 1 : Math.ceil(backlog / 12);
+      const next = Math.min(targetLen, cur + advance);
+      shownRef.current = next;
+      setShownLen(next);
+      if (next < targetLen) {
+        rafRef.current = window.requestAnimationFrame(step);
+      }
+    };
+    rafRef.current = window.requestAnimationFrame(step);
+  }, [text, active]);
+
+  return text.slice(0, shownLen);
 }
 
 function useHeldStep(
@@ -240,8 +258,22 @@ export function SiteFavicon({
   host?: string;
   size?: number;
 }) {
-  const [failed, setFailed] = useState(false);
   const cleanHost = extractHost(url, host);
+  const [fallbackIdx, setFallbackIdx] = useState(0);
+
+  useEffect(() => {
+    setFallbackIdx(0);
+  }, [cleanHost]);
+
+  const candidates = useMemo(() => {
+    if (!cleanHost) return [];
+    return [
+      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(cleanHost)}&sz=64`,
+      `https://icons.duckduckgo.com/ip3/${encodeURIComponent(cleanHost)}.ico`,
+    ];
+  }, [cleanHost]);
+
+  const src = candidates[fallbackIdx];
 
   return (
     <span
@@ -249,14 +281,14 @@ export function SiteFavicon({
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
-      {!failed && cleanHost ? (
+      {src ? (
         <img
-          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(cleanHost)}&sz=64`}
+          src={src}
           alt=""
           width={Math.round(size * 0.68)}
           height={Math.round(size * 0.68)}
           loading="lazy"
-          onError={() => setFailed(true)}
+          onError={() => setFallbackIdx((i) => i + 1)}
         />
       ) : (
         <IconWorld size={Math.round(size * 0.6)} stroke={1.75} />
@@ -368,9 +400,10 @@ export function SitesSummaryRow({
     const byHost = new Map<string, ChatSource>();
     for (const src of sources) {
       const h = extractHost(src.url, src.host);
-      byHost.set(h, src);
+      if (!byHost.has(h)) byHost.set(h, src);
+      if (byHost.size >= 6) break;
     }
-    return Array.from(byHost.values()).slice(-6);
+    return Array.from(byHost.values());
   }, [sources]);
 
   if (sources.length === 0) return null;
@@ -392,7 +425,7 @@ export function SitesSummaryRow({
           </span>
         ))}
       </span>
-      <span key={sources.length} className="devx-sites-count">
+      <span className="devx-sites-count">
         {tr(lang, 'Просмотрено сайтов: {0}', sources.length)}
       </span>
       {compact && (
@@ -421,18 +454,72 @@ export function LiveAssistantStatus({
 }) {
   const lang = useAppLang();
   const heldStep = useHeldStep(steps, reasoning.length, hasContent, streaming);
-  const headline = useThrottledHeadline(reasoning, streaming);
-  const hasAnyThinking = Boolean(reasoning.trim() || steps.length > 0);
-  const tappable = Boolean(heldStep || hasAnyThinking || streaming);
+  const hasReasoning = Boolean(reasoning.trim());
+  const hasSteps = steps.length > 0;
+  const hasAnyThinking = hasReasoning || hasSteps;
+  const tappable = Boolean(heldStep || hasAnyThinking);
   const activeInfo = heldStep ? classifyToolStep(heldStep.label, heldStep.kind) : null;
   const StepIcon = activeInfo?.icon;
   const statusText = activeInfo
     ? `${tr(lang, activeInfo.label)}${heldStep?.detail ? ` · ${heldStep.detail}` : ''}`
-    : hasAnyThinking
-      ? tr(lang, headline)
-      : tr(lang, 'Думает…');
+    : hasReasoning
+      ? tr(lang, 'Мысли')
+      : '';
   const show = streaming && (!hasContent || Boolean(heldStep) || hasAnyThinking);
-  const showSitesRow = sources.length > 0 && (heldStep !== null || !hasContent);
+  const showThoughtPreview = streaming && !hasContent && !heldStep && hasReasoning;
+  const streamedReasoning = useCharStream(reasoning, showThoughtPreview);
+  const previewText = useMemo(() => {
+    if (!streamedReasoning) return '';
+    const firstLine = streamedReasoning
+      .replace(/\*\*/g, '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) ?? '';
+    if (!firstLine) return '';
+    const words = firstLine.split(/\s+/);
+    let out = '';
+    let truncated = false;
+    for (let i = 0; i < words.length; i++) {
+      const next = out ? `${out} ${words[i]}` : words[i];
+      if (i >= 5 || next.length > 42) {
+        truncated = true;
+        break;
+      }
+      out = next;
+    }
+    if (!out) out = firstLine.slice(0, 42).trimEnd();
+    return truncated ? `${out}…` : out;
+  }, [streamedReasoning]);
+  const lastPreviewRef = useRef<string>('');
+  if (previewText) lastPreviewRef.current = previewText;
+  const renderedPreview = showThoughtPreview ? previewText : lastPreviewRef.current;
+
+  const lastLabelRef = useRef<{ key: string; text: string; iconKey: string; stepKind?: string; stepName?: string }>({
+    key: 'thoughts-label',
+    text: statusText,
+    iconKey: 'sparkle',
+  });
+  if (streaming && statusText) {
+    lastLabelRef.current = {
+      key: activeInfo ? statusText : 'thoughts-label',
+      text: statusText,
+      iconKey: activeInfo ? `step-${heldStep?.kind || heldStep?.name}` : 'sparkle',
+      stepKind: heldStep?.kind,
+      stepName: heldStep?.name,
+    };
+  }
+  const effectiveStatusText = streaming ? statusText : lastLabelRef.current.text;
+  const effectiveLabelKey = streaming ? (activeInfo ? statusText : 'thoughts-label') : lastLabelRef.current.key;
+  const effectiveIconKey = streaming
+    ? activeInfo
+      ? `step-${heldStep?.kind || heldStep?.name}`
+      : 'sparkle'
+    : lastLabelRef.current.iconKey;
+
+  const showSitesRow = streaming && sources.length > 0 && (heldStep !== null || !hasContent);
+  const lastSourcesRef = useRef<ChatSource[]>(sources);
+  if (sources.length > 0) lastSourcesRef.current = sources;
+  const renderedSources = showSitesRow ? sources : lastSourcesRef.current;
 
   return (
     <div className={`devx-live-status-wrap${show ? '' : ' collapsed'}`}>
@@ -443,12 +530,12 @@ export function LiveAssistantStatus({
           onClick={tappable ? onOpenThinking : undefined}
           disabled={!tappable}
         >
-          <span key={activeInfo ? `step-${heldStep?.kind || heldStep?.name}` : 'sparkle'} className="devx-live-icon-slot">
+          <span key={effectiveIconKey} className="devx-live-icon-slot">
             {StepIcon ? <StepIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={19} />}
           </span>
-          {statusText && (
-            <span key={statusText} className="devx-live-status-label">
-              {statusText}
+          {effectiveStatusText && (
+            <span key={effectiveLabelKey} className="devx-live-status-label">
+              {effectiveStatusText}
             </span>
           )}
           {tappable && (
@@ -456,11 +543,21 @@ export function LiveAssistantStatus({
           )}
         </button>
 
-        {showSitesRow && (
-          <div className="devx-sites-line-wrap">
-            <SitesSummaryRow sources={sources} onOpenSources={onOpenSources} />
+        <div className={`devx-live-thought-wrap${showThoughtPreview && previewText ? '' : ' collapsed'}`}>
+          <div className="devx-live-thought-inner">
+            <div className="devx-live-thought-preview">
+              {renderedPreview}
+            </div>
           </div>
-        )}
+        </div>
+
+        <div className={`devx-sites-row-wrap${showSitesRow ? '' : ' collapsed'}`}>
+          <div className="devx-sites-row-inner">
+            <div className="devx-sites-line-wrap">
+              <SitesSummaryRow sources={renderedSources} onOpenSources={onOpenSources} />
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -663,8 +760,17 @@ type ThinkingTimelineItem =
 function splitThoughtSegments(raw: string, baseKey: string): ThinkingTimelineItem[] {
   const trimmed = raw.trim();
   if (!trimmed) return [];
+
+  // Normalize reasoning summaries where bold headings are glued together without newlines
+  // (e.g. "text**Next heading**more", "**Heading 1****Heading 2**", or streaming "text****Next heading").
+  let normalized = trimmed
+    .replace(/([^\s*])\*\*([^*\n]{2,90})\*\*/g, '$1\n**$2**\n')
+    .replace(/\*\*([^*\n]{2,90})\*\*([^\s.,;:!?)\n])/g, '**$1**\n$2')
+    .replace(/(^|\n)\s*\*\*([^*\n]{2,90})\*\*:?\s+([^\n]+)/g, '$1**$2**\n$3')
+    .replace(/\*{3,}(?=\S)/g, '\n**');
+
   // Split into sections when model uses bold step titles (`**Step title**\n...`)
-  const lines = trimmed.split('\n');
+  const lines = normalized.split('\n');
   const out: ThinkingTimelineItem[] = [];
   let curTitle: string | undefined;
   let buf: string[] = [];
@@ -679,13 +785,18 @@ function splitThoughtSegments(raw: string, baseKey: string): ThinkingTimelineIte
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const boldTitle = line.trim().match(/^\*\*([^*\n]{3,90})\*\*:?\s*$/);
+    const line = lines[i].trim();
+    const boldTitle = line.match(/^\*\*([^*\n]{2,90})\*\*:?\s*$/);
+    const unclosedTrailingTitle =
+      i === lines.length - 1 ? line.match(/^\*\*([^*\n]{2,90})$/) : null;
     if (boldTitle) {
       if (curTitle || buf.length > 0) flush(i);
       curTitle = boldTitle[1].trim();
+    } else if (unclosedTrailingTitle) {
+      if (curTitle || buf.length > 0) flush(i);
+      curTitle = unclosedTrailingTitle[1].trim();
     } else {
-      buf.push(line);
+      buf.push(lines[i]);
     }
   }
   flush(lines.length);
@@ -721,7 +832,11 @@ function stepDoneTitle(
   rawLabel: string,
   kind?: ChatStep['kind'],
   done = true,
+  name?: string,
 ): string {
+  if (name === 'guide') {
+    return done ? tr(lang, 'Изучил руководство') : tr(lang, 'Читаю руководство');
+  }
   const info = classifyToolStep(rawLabel, kind);
   if (!done) return tr(lang, info.label);
   switch (kind) {
@@ -769,6 +884,19 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
   const [showAllSources, setShowAllSources] = useState(false);
 
   const timeline = useMemo(() => buildThinkingTimeline(reasoning, steps), [reasoning, steps]);
+  const hasSearch = useMemo(
+    () =>
+      sources.length > 0 ||
+      steps.some(
+        (s) =>
+          s.kind === 'search' ||
+          s.kind === 'read' ||
+          classifyToolStep(s.label, s.kind).label === 'Поиск в интернете' ||
+          classifyToolStep(s.label, s.kind).label === 'Читаю сайт',
+      ),
+    [sources.length, steps],
+  );
+  const titleText = tr(lang, hasSearch ? 'Мышление и поиск' : 'Мышление');
 
   useEffect(() => {
     setShowAllSources(false);
@@ -776,11 +904,11 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
 
   useEffect(() => {
     if (!open) return;
-    followRef.current = true;
+    followRef.current = streaming;
     const el = bodyRef.current;
     if (!el) return;
     const raf = window.requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = streaming ? el.scrollHeight : 0;
     });
     return () => window.cancelAnimationFrame(raf);
   }, [open]);
@@ -801,13 +929,18 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
     <aside
       className={`devx-thinking-drawer${open ? ' open' : ''}`}
       aria-hidden={!open}
-      aria-label={tr(lang, 'Мышление и поиск')}
+      aria-label={titleText}
     >
       <div className="devx-thinking-drawer-inner">
         <div className="devx-thinking-drawer-head">
           <div className="devx-thinking-drawer-title-wrap">
             <IconBulb size={18} stroke={1.8} className="devx-thinking-drawer-bulb" />
-            <span className="devx-thinking-drawer-title">{tr(lang, 'Мышление и поиск')}</span>
+            <span
+              key={hasSearch ? 'thinking-search' : 'thinking-only'}
+              className="devx-thinking-drawer-title devx-thinking-title-swap"
+            >
+              {titleText}
+            </span>
             {!streaming && durationSec ? (
               <span className="devx-thinking-drawer-sec">{tr(lang, '{0} с', durationSec)}</span>
             ) : null}
@@ -878,7 +1011,7 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
                     : [];
                 const shownSources = showAllSources ? stepSources : stepSources.slice(0, 4);
                 const hiddenCount = Math.max(0, stepSources.length - shownSources.length);
-                const titleText = stepDoneTitle(lang, st.label, st.kind, !running);
+                const titleText = stepDoneTitle(lang, st.label, st.kind, !running, st.name);
 
                 return (
                   <div key={item.key} className="devx-qwen-node">
@@ -995,7 +1128,13 @@ export function SourcesListModal({
   onClose: () => void;
 }) {
   const lang = useAppLang();
-  const list = sources ?? [];
+  const open = sources !== null;
+  const [cachedSources, setCachedSources] = useState<ChatSource[]>(() => sources ?? []);
+  useEffect(() => {
+    if (sources !== null) setCachedSources(sources);
+  }, [sources]);
+
+  const list = open ? sources : cachedSources;
   const openedList = useMemo(() => list.filter((s) => s.opened), [list]);
   const foundList = useMemo(() => list.filter((s) => !s.opened), [list]);
 
@@ -1035,17 +1174,317 @@ export function SourcesListModal({
   };
 
   return (
-    <AndroidModal open={sources !== null} title={tr(lang, 'Посещённые сайты')} onClose={onClose} width={540}>
-      {list.length === 0 ? (
-        <div className="devx-empty-note" style={{ padding: '24px 12px' }}>
-          {tr(lang, 'Сайтов нет')}
+    <aside
+      className={`devx-thinking-drawer devx-sources-drawer${open ? ' open' : ''}`}
+      aria-hidden={!open}
+      aria-label={tr(lang, 'Посещённые сайты')}
+    >
+      <div className="devx-thinking-drawer-inner">
+        <div className="devx-thinking-drawer-head">
+          <div className="devx-thinking-drawer-title-wrap">
+            <IconWorld size={18} stroke={1.8} className="devx-thinking-drawer-bulb" />
+            <span className="devx-thinking-drawer-title">{tr(lang, 'Посещённые сайты')}</span>
+            {list.length > 0 ? (
+              <span className="devx-thinking-drawer-sec">{list.length}</span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="devx-icon-btn"
+            onClick={onClose}
+            title={tr(lang, 'Закрыть')}
+          >
+            <IconX size={17} />
+          </button>
         </div>
-      ) : (
-        <div className="devx-sources-modal-list">
-          {renderGroup(tr(lang, 'Прочитано'), openedList)}
-          {renderGroup(tr(lang, 'Найдено'), foundList)}
+
+        <div className="devx-thinking-drawer-body">
+          {list.length === 0 ? (
+            <div className="devx-empty-note" style={{ padding: '24px 8px' }}>
+              {tr(lang, 'Сайтов нет')}
+            </div>
+          ) : (
+            <div className="devx-sources-modal-list">
+              {renderGroup(tr(lang, 'Прочитано'), openedList)}
+              {renderGroup(tr(lang, 'Найдено'), foundList)}
+            </div>
+          )}
         </div>
-      )}
-    </AndroidModal>
+      </div>
+    </aside>
   );
 }
+
+export type ChatErrorKind =
+  | 'no_internet'
+  | 'timeout'
+  | 'invalid_key'
+  | 'rate_limit'
+  | 'quota'
+  | 'provider_down'
+  | 'bad_request'
+  | 'no_model'
+  | 'no_provider'
+  | 'interrupted'
+  | 'unknown';
+
+export function classifyChatError(detail?: string | null): ChatErrorKind {
+  const raw = (detail || '').trim();
+  const s = raw.toLowerCase();
+  if (!s) return 'unknown';
+
+  const isMoney = /quota|billing|credit|balance|insufficient|payment required|недостаточно|баланс|квот|оплат|out of credits|not enough/.test(s);
+  if (isMoney || /\b402\b/.test(s)) return 'quota';
+
+  if (/no provider|provider not configured|нет провайдера|не настроен провайдер|missing provider/.test(s)) {
+    return 'no_provider';
+  }
+  if (/no model|model not selected|не выбрана модель|model_not_found|no default model/.test(s)) {
+    return 'no_model';
+  }
+  if (/\b401\b|\b403\b|invalid api key|invalid_api_key|incorrect api key|authentication|unauthorized|forbidden/.test(s)) {
+    return 'invalid_key';
+  }
+  if (/\b429\b|rate_limit|rate limit|too many requests/.test(s)) {
+    return 'rate_limit';
+  }
+  if (/timed out|timeout|etimedout|\b408\b|\b504\b|deadline exceeded/.test(s)) {
+    return 'timeout';
+  }
+  if (
+    /fetch failed|failed to fetch|network|enotfound|econnrefused|econnreset|enetunreach|ehostunreach|err_internet_disconnected|offline|socket hang up|epipe|broken pipe|unexpected end|stream was reset|connection (reset|closed|abort)/.test(s)
+  ) {
+    return 'no_internet';
+  }
+  if (/\b(500|502|503|520|521|522|524|529)\b|overloaded|bad gateway|service unavailable|internal server error|server error|empty answer|empty response/.test(s)) {
+    return 'provider_down';
+  }
+  if (/\b(400|404|422)\b|bad request|context length|context_length|maximum context|invalid_request/.test(s)) {
+    return 'bad_request';
+  }
+  if (/interrupted|прервал/.test(s)) {
+    return 'interrupted';
+  }
+  return 'unknown';
+}
+
+const ERROR_CARD_META: Record<
+  ChatErrorKind,
+  {
+    icon: React.ComponentType<{ size?: number; stroke?: number }>;
+    title: string;
+    body: string;
+  }
+> = {
+  no_internet: {
+    icon: IconWifiOff,
+    title: 'Нет подключения к интернету',
+    body: 'Проверьте сеть и попробуйте снова.',
+  },
+  timeout: {
+    icon: IconClock,
+    title: 'Провайдер слишком долго отвечает',
+    body: 'Время запроса вышло. Попробуйте ещё раз чуть позже.',
+  },
+  invalid_key: {
+    icon: IconKey,
+    title: 'Ключ API не принят',
+    body: 'Проверьте ключ в настройках провайдера.',
+  },
+  rate_limit: {
+    icon: IconGauge,
+    title: 'Слишком много запросов',
+    body: 'Провайдер просит притормозить. Подождите немного и повторите.',
+  },
+  quota: {
+    icon: IconWallet,
+    title: 'Лимит исчерпан',
+    body: 'Баланс или квота этого провайдера закончились.',
+  },
+  provider_down: {
+    icon: IconCloudOff,
+    title: 'Провайдер не отвечает',
+    body: 'Возможно, его серверы недоступны или перегружены.',
+  },
+  bad_request: {
+    icon: IconBan,
+    title: 'Запрос отклонён',
+    body: 'Провайдер не принял этот запрос.',
+  },
+  no_model: {
+    icon: IconAdjustmentsHorizontal,
+    title: 'Не выбрана модель',
+    body: 'Выберите модель, которая будет отвечать.',
+  },
+  no_provider: {
+    icon: IconAdjustmentsHorizontal,
+    title: 'Нет провайдера',
+    body: 'Добавьте провайдера в настройках, чтобы начать.',
+  },
+  interrupted: {
+    icon: IconClock,
+    title: 'Ответ прервался',
+    body: 'Приложение закрылось, не дождавшись конца. Повторите: возьмётся та же модель, что и в этом чате.',
+  },
+  unknown: {
+    icon: IconAlertCircle,
+    title: 'Что-то пошло не так',
+    body: 'Ответ не удалось завершить.',
+  },
+};
+
+export function ChatErrorCard({
+  detail,
+  canContinue = false,
+  onRetry,
+  onOpenSettings,
+  onPickModel,
+}: {
+  detail?: string | null;
+  canContinue?: boolean;
+  onRetry: () => void;
+  onOpenSettings?: () => void;
+  onPickModel?: () => void;
+}) {
+  const lang = useAppLang();
+  const kind = classifyChatError(detail);
+  const meta = ERROR_CARD_META[kind];
+  const Icon = meta.icon;
+  const showDetail =
+    Boolean(detail?.trim()) &&
+    (kind === 'bad_request' || kind === 'unknown' || kind === 'provider_down');
+
+  let actionLabel = canContinue ? tr(lang, 'Продолжить') : tr(lang, 'Повторить');
+  let actionClick = onRetry;
+  if ((kind === 'invalid_key' || kind === 'no_provider') && onOpenSettings) {
+    actionLabel = tr(lang, 'Открыть настройки');
+    actionClick = onOpenSettings;
+  } else if (kind === 'no_model' && onPickModel) {
+    actionLabel = tr(lang, 'Выбрать модель');
+    actionClick = onPickModel;
+  }
+
+  return (
+    <div className="devx-chat-error-card" role="alert">
+      <div className="devx-chat-error-head">
+        <div className="devx-chat-error-badge" aria-hidden="true">
+          <Icon size={20} stroke={1.8} />
+        </div>
+        <div className="devx-chat-error-copy">
+          <div className="devx-chat-error-title">{tr(lang, meta.title)}</div>
+          <div className="devx-chat-error-body">{tr(lang, meta.body)}</div>
+          {showDetail && <div className="devx-chat-error-detail">{detail}</div>}
+        </div>
+      </div>
+      <div className="devx-chat-error-actions">
+        <button type="button" className="devx-chat-error-pill" onClick={actionClick}>
+          {actionLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1000) {
+    const k = n / 1000;
+    return k >= 10 ? `${Math.round(k)}k` : `${k.toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(n);
+}
+
+export const CompressedContextCard = memo(function CompressedContextCard({
+  summary,
+  before = 0,
+  after = 0,
+  seconds = 0,
+  summaryCount = 0,
+  originals,
+}: {
+  summary: string;
+  before?: number;
+  after?: number;
+  seconds?: number;
+  summaryCount?: number;
+  originals: Array<{ id: string; role: string; content: string }>;
+}) {
+  const lang = useAppLang();
+  const [open, setOpen] = useState(false);
+  const [listOpen, setListOpen] = useState(false);
+
+  const msgCount = originals.length > 0 ? originals.length : summaryCount;
+  const metaParts: string[] = [];
+  if (before > 0 && after > 0) {
+    metaParts.push(`≈${formatCompactTokens(before)} → ≈${formatCompactTokens(after)}`);
+  }
+  if (msgCount > 0) {
+    metaParts.push(tr(lang, 'Сообщений: {0}', msgCount));
+  }
+  if (seconds > 0) {
+    metaParts.push(tr(lang, '{0} с', seconds));
+  }
+
+  return (
+    <div className="devx-compressed-card">
+      <button
+        type="button"
+        className="devx-compressed-head"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <IconMinimize size={20} stroke={1.8} className="devx-compressed-icon" />
+        <div className="devx-compressed-head-text">
+          <div className="devx-compressed-title">{tr(lang, 'Контекст сжат')}</div>
+          {metaParts.length > 0 && (
+            <div className="devx-compressed-meta">{metaParts.join(' · ')}</div>
+          )}
+        </div>
+        <IconChevronRight
+          size={18}
+          stroke={1.8}
+          className={`devx-compressed-chevron${open ? ' open' : ''}`}
+        />
+      </button>
+
+      {open && (
+        <div className="devx-compressed-body">
+          <div className="devx-compressed-label">{tr(lang, 'Что получилось')}</div>
+          <div className="devx-compressed-summary">
+            <MarkdownView text={summary} serif={false} />
+          </div>
+          {originals.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="devx-compressed-originals-toggle"
+                aria-expanded={listOpen}
+                onClick={() => setListOpen((v) => !v)}
+              >
+                <span>{tr(lang, 'Что сжато · сообщений: {0}', originals.length)}</span>
+                <IconChevronRight
+                  size={16}
+                  stroke={1.8}
+                  className={`devx-compressed-chevron${listOpen ? ' open' : ''}`}
+                />
+              </button>
+              {listOpen && (
+                <div className="devx-compressed-originals">
+                  {originals.map((m) => (
+                    <div key={m.id} className="devx-compressed-orig-row">
+                      <span className="devx-compressed-orig-role">
+                        {m.role === 'user' ? tr(lang, 'Вы') : 'Devx'}
+                      </span>
+                      <span className="devx-compressed-orig-text">
+                        {m.content.replace(/\s+/g, ' ').trim()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
