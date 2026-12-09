@@ -50,6 +50,9 @@ export class FolderSyncBackend implements SyncBackend {
     rootDir: string,
     private deviceId: string,
   ) {
+    if (!rootDir || typeof rootDir !== 'string') {
+      throw new Error('Не указана папка для синхронизации');
+    }
     this.vaultRoot = path.join(path.resolve(rootDir), 'devx-sync', 'v1');
     this.stagingDir = path.join(this.vaultRoot, 'staging');
   }
