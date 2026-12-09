@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { IconAlertTriangle, IconCheck, IconFileCode, IconHelp, IconListCheck, IconX } from '@tabler/icons-react';
+import { IconAlertTriangle, IconCheck, IconHelp, IconListCheck, IconX } from '@tabler/icons-react';
+import { FileTypeIcon } from '../../components/FileTypeIcon';
+import { MarkdownView } from '../../components/MarkdownView';
 import type { AskEvent, PermEvent, PlanEvent } from '../../stores/agentStore';
 import { tr, useAppLang } from '../../i18n';
 
@@ -27,7 +29,7 @@ export function PermCard({
   }, [perm.id, perm.deadline]);
 
   return (
-    <div className={`devx-action-card ${perm.danger ? 'danger' : ''}`}>
+    <div className={`devx-action-card devx-ag-card-in ${perm.danger ? 'danger' : ''}`}>
       <div className="devx-action-head">
         <span className="devx-action-title">
           <IconAlertTriangle size={17} style={{ color: perm.danger ? 'var(--devx-danger)' : 'var(--devx-warning)' }} />
@@ -75,24 +77,29 @@ export function PlanCard({
 }) {
   const lang = useAppLang();
   return (
-    <div className="devx-action-card plan">
+    <div className="devx-action-card plan devx-ag-plan-card devx-ag-card-in">
       <div className="devx-action-head">
         <span className="devx-action-title">
-          <IconListCheck size={17} style={{ color: 'var(--devx-accent)' }} />
+          <IconListCheck size={17} style={{ color: 'var(--devx-text)' }} />
           <span>{tr(lang, 'План готов к утверждению')}</span>
         </span>
+        <span className="devx-ag-plan-status">{tr(lang, 'Ожидает подтверждения')}</span>
       </div>
 
-      {plan.summary && <div className="devx-plan-summary">{plan.summary}</div>}
+      {plan.summary && (
+        <div className="devx-plan-summary devx-ag-plan-md">
+          <MarkdownView text={plan.summary} serif={false} />
+        </div>
+      )}
 
       {plan.files.length > 0 && (
         <div className="devx-plan-section">
           <div className="devx-tool-label">{tr(lang, 'Файлы')}</div>
           <div className="devx-plan-files">
             {plan.files.map((f, i) => (
-              <span key={i} className="devx-file-chip">
-                <IconFileCode size={13} />
-                {f}
+              <span key={i} className="devx-file-chip devx-ag-plan-file">
+                <FileTypeIcon name={f} size={14} strokeWidth={1.8} />
+                <span>{f}</span>
               </span>
             ))}
           </div>
@@ -112,11 +119,15 @@ export function PlanCard({
 
       <div className="devx-action-buttons">
         <button type="button" className="devx-btn primary" onClick={() => onDecide(plan.id, 'go')}>
-          {tr(lang, 'Выполнить')} </button>
+          <IconCheck size={15} />
+          <span>{tr(lang, 'Подтвердить и выполнить')}</span>
+        </button>
         <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'compact')}>
-          {tr(lang, 'Сжать и выполнить')} </button>
+          {tr(lang, 'Сжать и выполнить')}
+        </button>
         <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'edit')}>
-          {tr(lang, 'Править')} </button>
+          {tr(lang, 'Внести правки')}
+        </button>
       </div>
     </div>
   );
@@ -130,18 +141,35 @@ export function AskCard({
   onAnswer: (id: string, answers: Array<string | null>) => void;
 }) {
   const lang = useAppLang();
-  const [answers, setAnswers] = useState<Array<string>>(() => ask.questions.map(() => ''));
+  const [selectedOptions, setSelectedOptions] = useState<Array<string>>(() =>
+    ask.questions.map(() => ''),
+  );
+  const [customAnswers, setCustomAnswers] = useState<Array<string>>(() =>
+    ask.questions.map(() => ''),
+  );
 
   useEffect(() => {
-    setAnswers(ask.questions.map(() => ''));
+    setSelectedOptions(ask.questions.map(() => ''));
+    setCustomAnswers(ask.questions.map(() => ''));
   }, [ask.id, ask.questions]);
 
-  const setAt = (idx: number, val: string) => {
-    setAnswers((prev) => prev.map((v, i) => (i === idx ? val : v)));
+  const selectOptionAt = (idx: number, opt: string) => {
+    const nextOpt = selectedOptions[idx] === opt ? '' : opt;
+    setSelectedOptions((prev) => prev.map((v, i) => (i === idx ? nextOpt : v)));
+    if (nextOpt) {
+      setCustomAnswers((prev) => prev.map((v, i) => (i === idx ? '' : v)));
+    }
+  };
+
+  const setCustomAt = (idx: number, val: string) => {
+    setCustomAnswers((prev) => prev.map((v, i) => (i === idx ? val : v)));
+    if (val.length > 0) {
+      setSelectedOptions((prev) => prev.map((v, i) => (i === idx ? '' : v)));
+    }
   };
 
   return (
-    <div className="devx-action-card">
+    <div className="devx-action-card devx-ag-card-in">
       <div className="devx-action-head">
         <span className="devx-action-title">
           <IconHelp size={17} style={{ color: 'var(--devx-accent)' }} />
@@ -159,8 +187,8 @@ export function AskCard({
                   <button
                     key={opt}
                     type="button"
-                    className={`devx-opt-chip ${answers[idx] === opt ? 'selected' : ''}`}
-                    onClick={() => setAt(idx, answers[idx] === opt ? '' : opt)}
+                    className={`devx-opt-chip ${selectedOptions[idx] === opt ? 'selected' : ''}`}
+                    onClick={() => selectOptionAt(idx, opt)}
                   >
                     {opt}
                   </button>
@@ -172,8 +200,8 @@ export function AskCard({
                 type="text"
                 className="devx-input"
                 placeholder={tr(lang, 'Свой ответ (необязательно)…')}
-                value={answers[idx] ?? ''}
-                onChange={(e) => setAt(idx, e.target.value)}
+                value={customAnswers[idx] ?? ''}
+                onChange={(e) => setCustomAt(idx, e.target.value)}
               />
             )}
           </div>
@@ -184,7 +212,16 @@ export function AskCard({
         <button
           type="button"
           className="devx-btn primary"
-          onClick={() => onAnswer(ask.id, answers.map((a) => (a.trim() ? a.trim() : null)))}
+          onClick={() =>
+            onAnswer(
+              ask.id,
+              ask.questions.map((_, idx) => {
+                const custom = (customAnswers[idx] ?? '').trim();
+                const chosen = (selectedOptions[idx] ?? '').trim();
+                return custom || chosen || null;
+              }),
+            )
+          }
         >
           {tr(lang, 'Отправить ответы')} </button>
         <button

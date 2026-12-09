@@ -15,7 +15,7 @@ export const todoListTool: Tool = {
   name: 'todo_list',
   definition: {
     name: 'todo_list',
-    description: 'Update the live interactive task checklist. Use this to plan multi-step implementations, mark completed steps as "completed", and set the current active step to "in_progress".',
+    description: 'Update the live interactive task checklist shown to the user. For multi-step tasks or approved plans, call this at the start (first step "in_progress", rest "pending"), call it again after finishing each step to mark it "completed" and move "in_progress" to the next step, and call it once more when all steps are "completed".',
     parameters: {
       type: 'object',
       properties: {

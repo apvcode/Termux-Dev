@@ -1,13 +1,16 @@
 import fs from 'fs/promises';
 import fsSync from 'fs';
+import os from 'os';
 import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { mediaFromResult, mediaForPath, publicMedia, readMediaChunk, MediaRef } from './media.js';
 import { setPhoneAttached } from '../tools/send-file.js';
 import crypto from 'crypto';
 import { Agent, getActionDescription } from '../core/loop.js';
 import { History } from '../core/history.js';
 import { SessionManager, ChatSession } from '../core/session.js';
-import { AgentConfig, LLMProvider, Message, TokenUsage, Tool, ToolSource } from '../core/types.js';
+import { AgentConfig, DEVX_VERSION, LLMProvider, Message, TokenUsage, Tool, ToolSource } from '../core/types.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { getToolSource, lastPlanReady, resetPlanReady, getTools } from '../tools/index.js';
@@ -28,12 +31,19 @@ import { savePlanFile, planToMarkdown } from '../core/planfile.js';
 import { effectiveReasoning, isLevel, withEffort } from '../core/reasoning.js';
 import { modelAcceptsImages } from '../core/vision.js';
 import { CustomCommandManager } from '../core/commands.js';
-import { MemoryManager } from '../core/memory.js';
+import { MemoryManager, memoryForPrompt } from '../core/memory.js';
+import { ActivityFeed } from '../core/btw.js';
+import { listProjectFiles } from '../core/file-list.js';
+import { BtwChat } from '../cli/btw-agent.js';
+import { SessionExporter } from '../cli/export.js';
+import { messageDraft, messageLabel, timeAgo } from '../cli/rewind.js';
 import { interaction } from '../core/interaction.js';
 import { redactSecrets } from '../core/redact.js';
 import { COMPACT_MARK } from '../cli/transcript.js';
 import { forProvider, loadRemoteConfig, patchGlobalConfig } from './config.js';
 import { configureWebSearch } from '../core/web-search.js';
+
+const execFileAsync = promisify(execFile);
 
 /** True when [file] is [folder] itself or under it, with symlinks followed (a link out of the folder is not in it). */
 function insideFolder(folder: string, file: string): boolean {
@@ -98,6 +108,8 @@ export class SessionRuntime {
   private pendingReasoning: { text: string; sec: string; stats: string } | null = null;
   private lastCtxUsed = 0;
   private turnStartedAt = 0;
+  private btwFeed = new ActivityFeed();
+  private btwChat: BtwChat | null = null;
   private profile: { name?: string; memory?: boolean } = {};
   private seen = new Set<string>();
   private closed = false;
@@ -186,6 +198,8 @@ export class SessionRuntime {
     for (const m of saved.messages) this.history.addMessage(m);
     // A chat that was saved in the middle of a tool comes back with a call nobody answered.
     this.history.repairToolCalls();
+    const defs = this.tools().current().map((t) => t.definition);
+    this.lastCtxUsed = contextBreakdown(this.history.getMessages(), defs, this.config.maxContextTokens || 100000).inUse;
     if (!this.opts.providerFactory) {
       MCPManager.getInstance().resetLoaded();
       MCPManager.getInstance().restoreLoaded(saved.messages);
@@ -274,6 +288,7 @@ export class SessionRuntime {
     const { caps } = effectiveReasoning({ ...this.config, effortOverride: undefined });
     if (level === null || level === 'auto') {
       this.config.effortOverride = '';
+      void patchGlobalConfig((c) => { c.effort = withEffort(c.effort, this.config.model, null); }).catch(() => null);
     } else if (!caps.supported) {
       return { ok: false, why: `${this.config.model} has no reasoning setting.` };
     } else if (!isLevel(level) || !caps.levels.includes(level)) {
@@ -772,6 +787,11 @@ export class SessionRuntime {
     this.emitState();
   }
 
+  async setPinned(pinned: boolean): Promise<void> {
+    this.sessions.setPinned(pinned);
+    await this.save();
+  }
+
   // ───────────────────────── commands ─────────────────────────
 
   /** A new, empty chat in the same folder; the old one stays saved. */
@@ -783,6 +803,7 @@ export class SessionRuntime {
     bg.takeNotes();
     this.sessions.startNewSession(this.config.model, this.planMode).cwd = this.opts.cwd;
     this.checkpoints.length = 0;
+    this.btwChat?.reset();
     this.titleAttempts = 0;
     this.history = new History();
     MCPManager.getInstance().resetLoaded();
@@ -799,6 +820,54 @@ export class SessionRuntime {
   async compact(): Promise<{ ok: boolean; text: string }> {
     if (this.running) return { ok: false, text: 'Wait until the answer is finished, or stop it first.' };
     return this.compactHistory();
+  }
+
+  private nonCompactUserIndices(): number[] {
+    const msgs = this.history.getMessages();
+    const out: number[] = [];
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK)) {
+        out.push(i);
+      }
+    }
+    return out;
+  }
+
+  async regenerate(turnIndex?: number): Promise<{ ok: boolean }> {
+    if (this.running) throw new Error('Wait until the answer is finished, or stop it first.');
+    const userIdxs = this.nonCompactUserIndices();
+    if (userIdxs.length === 0) throw new Error('No user message to regenerate.');
+    const pos = typeof turnIndex === 'number' && turnIndex >= 0 && turnIndex < userIdxs.length
+      ? turnIndex
+      : userIdxs.length - 1;
+    const msgIdx = userIdxs[pos];
+    const targetMsg = this.history.getMessages()[msgIdx];
+    this.history.rewindBefore(msgIdx);
+    this.btwChat?.reset();
+    await this.save();
+    this.emit({ e: 'replace', items: snapshotItems(this.history.getMessages(), this.opts.cwd) });
+    void this.turn({ ...targetMsg, at: Date.now() });
+    return { ok: true };
+  }
+
+  async editMessage(turnIndex: number, text: string): Promise<{ ok: boolean }> {
+    if (this.running) throw new Error('Wait until the answer is finished, or stop it first.');
+    const nextText = text.trim();
+    if (!nextText) throw new Error('Message text cannot be empty.');
+    const userIdxs = this.nonCompactUserIndices();
+    if (turnIndex < 0 || turnIndex >= userIdxs.length) throw new Error('Message not found.');
+    const msgIdx = userIdxs[turnIndex];
+    const targetMsg = this.history.getMessages()[msgIdx];
+    const suffixIdx = targetMsg.content.indexOf('\n\n--- Attached Files ---');
+    const suffix = suffixIdx >= 0 ? targetMsg.content.slice(suffixIdx) : '';
+    const nextContent = `${nextText}${suffix}`;
+    this.history.rewindBefore(msgIdx);
+    this.btwChat?.reset();
+    await this.save();
+    this.emit({ e: 'replace', items: snapshotItems(this.history.getMessages(), this.opts.cwd) });
+    void this.turn({ ...targetMsg, content: nextContent, at: Date.now() });
+    return { ok: true };
   }
 
   /** The summary replaces the messages. [keep] is text that stays whole next to it (the approved plan). */
@@ -840,6 +909,7 @@ export class SessionRuntime {
       this.checkpoints.pop();
       await globalSnapshotManager.undoLastTurn().catch(() => null);
       this.history.popLastTurn();
+      this.btwChat?.reset();
       await this.save();
       this.emit({ e: 'undone' });
       return { ok: true, text: `Put back ${diff.modified.length + diff.created.length + diff.deleted.length} file(s).` };
@@ -847,6 +917,7 @@ export class SessionRuntime {
     const { count } = await globalSnapshotManager.undoLastTurn();
     if (count === 0) return { ok: false, text: 'No changes to undo.' };
     this.history.popLastTurn();
+    this.btwChat?.reset();
     await this.save();
     this.emit({ e: 'undone' });
     return { ok: true, text: `Reverted changes in ${count} file(s).` };
@@ -922,22 +993,267 @@ export class SessionRuntime {
   async commandList(): Promise<Array<{ cmd: string; desc: string; custom?: boolean }>> {
     const custom = await CustomCommandManager.listCommands().catch(() => []);
     return [
+      { cmd: '/btw', desc: 'Ask a side question about this chat (read-only)' },
+      { cmd: '/rewind', desc: 'Go back to an earlier message and optionally restore files' },
+      { cmd: '/diff', desc: 'Show uncommitted git diff in workspace' },
+      { cmd: '/commit', desc: 'Generate AI commit message and commit changes' },
+      { cmd: '/init', desc: 'Create AGENTS.md project instructions' },
+      { cmd: '/permissions', desc: 'View or clear auto-approved tools and commands' },
+      { cmd: '/memory', desc: 'View, add or clear project memory (.devx/memory.md)' },
+      { cmd: '/doctor', desc: 'Diagnose environment, provider, git and MCP status' },
+      { cmd: '/export', desc: 'Export conversation to Markdown' },
+      { cmd: '/copy', desc: 'Copy the last assistant response to clipboard' },
       { cmd: '/compact', desc: 'Summarize the conversation to free the context' },
       { cmd: '/new', desc: 'Start a new chat in this folder' },
       { cmd: '/clear', desc: 'Clear the context and start a new chat' },
       { cmd: '/plan', desc: 'Plan mode: research and plan, no changes' },
       { cmd: '/agent', desc: 'Agent mode: edit files and run commands' },
+      { cmd: '/yolo', desc: 'Enable auto-approve mode (YOLO)' },
+      { cmd: '/extra', desc: 'Full auto-approve without confirmations (YOLO Extra)' },
       { cmd: '/model', desc: 'Choose the model' },
       { cmd: '/effort', desc: 'Set the reasoning effort' },
+      { cmd: '/info', desc: 'Tokens, context and cost of this chat' },
       { cmd: '/usage', desc: 'Tokens, context and cost of this chat' },
       { cmd: '/undo', desc: 'Undo what the last turn changed' },
       { cmd: '/tasks', desc: 'Background tasks' },
       { cmd: '/mcp', desc: 'MCP servers and their tools' },
       { cmd: '/mcp import', desc: 'Take the servers of Claude Code' },
       { cmd: '/mcp reload', desc: 'Start the MCP servers again' },
+      { cmd: '/trust', desc: 'Trust this folder and .devx.json' },
       { cmd: '/rename', desc: 'Rename this chat' },
       ...custom.map((c) => ({ cmd: c.cmd, desc: c.desc, custom: true })),
     ];
+  }
+
+  async btw(question: string): Promise<{ ok: boolean; answer?: string; error?: string; stopped?: boolean }> {
+    const q = question.trim();
+    if (!q) return { ok: false, error: 'Usage: /btw <question>' };
+    await this.refreshEndpoint().catch(() => null);
+    if (!this.btwChat) {
+      this.btwChat = new BtwChat({
+        provider: () => this.makeProvider(),
+        config: this.config,
+        maxContextTokens: () => this.config.maxContextTokens || 100000,
+        mainMessages: () => this.history.getMessages(),
+        feed: this.btwFeed,
+        liveText: () => this.live.text,
+        inTurn: () => this.running,
+        onUsage: (u) => this.onUsage(u),
+      });
+    }
+    const ctrl = new AbortController();
+    const reply = await this.btwChat.ask(q, {}, ctrl.signal);
+    if (reply.error) return { ok: false, error: reply.error };
+    return { ok: true, answer: reply.text };
+  }
+
+  private async runGit(args: string[]): Promise<{ ok: boolean; stdout: string; error?: string }> {
+    try {
+      const { stdout } = await execFileAsync('git', args, { cwd: this.opts.cwd, maxBuffer: 4 * 1024 * 1024 });
+      return { ok: true, stdout };
+    } catch (err: any) {
+      return { ok: false, stdout: '', error: err?.stderr?.trim() || err?.message || 'git failed' };
+    }
+  }
+
+  async gitDiff(): Promise<{ ok: boolean; diff: string; status: string; error?: string }> {
+    const statusRes = await this.runGit(['status', '--short']);
+    if (!statusRes.ok) return { ok: false, diff: '', status: '', error: statusRes.error || 'Not a git repository.' };
+    const diffRes = await this.runGit(['diff']);
+    const stagedRes = await this.runGit(['diff', '--cached']);
+    const combined = [diffRes.stdout, stagedRes.stdout].filter((s) => s.trim()).join('\n');
+    return { ok: true, diff: combined, status: statusRes.stdout.trim() };
+  }
+
+  async gitCommitPreview(customMessage?: string): Promise<{ ok: boolean; message?: string; status?: string; diff?: string; error?: string }> {
+    const statusRes = await this.runGit(['status', '--short']);
+    if (!statusRes.ok) return { ok: false, error: statusRes.error || 'Not a git repository.' };
+    if (!statusRes.stdout.trim()) return { ok: false, error: 'No uncommitted changes to commit.' };
+    const diffRes = await this.runGit(['diff']);
+    const stagedRes = await this.runGit(['diff', '--cached']);
+    const diff = (diffRes.stdout || stagedRes.stdout || '').trim();
+    let message = (customMessage ?? '').trim();
+    if (!message) {
+      try {
+        await this.refreshEndpoint();
+        const provider = this.sideProvider();
+        const res = await provider.chat({
+          messages: [
+            { role: 'system', content: 'You generate single-line conventional git commit messages (e.g. feat(auth): add token validation). Output ONLY the commit message line and nothing else.' },
+            { role: 'user', content: `Git status:\n${statusRes.stdout}\n\nGit diff snippet:\n${diff.slice(0, 3000)}` },
+          ],
+        });
+        message = (res.content || 'chore: update project files').trim().replace(/^["'`]|["'`]$/g, '').split('\n')[0];
+      } catch (err: any) {
+        return { ok: false, error: `Failed to generate commit message: ${err?.message ?? String(err)}` };
+      }
+    }
+    return { ok: true, message, status: statusRes.stdout.trim(), diff: diff.slice(0, 6000) };
+  }
+
+  async gitCommit(message: string): Promise<{ ok: boolean; message?: string; error?: string }> {
+    const msg = message.trim();
+    if (!msg) return { ok: false, error: 'Commit message cannot be empty.' };
+    const addRes = await this.runGit(['add', '-A']);
+    if (!addRes.ok) return { ok: false, error: addRes.error || 'git add failed' };
+    const commitRes = await this.runGit(['commit', '-m', msg]);
+    if (!commitRes.ok) return { ok: false, error: commitRes.error || 'git commit failed' };
+    return { ok: true, message: msg };
+  }
+
+  async initAgentsMd(): Promise<{ ok: boolean; created: boolean; path: string; text: string }> {
+    const agentsPath = path.join(this.opts.cwd, 'AGENTS.md');
+    if (fsSync.existsSync(agentsPath)) {
+      return { ok: true, created: false, path: agentsPath, text: 'AGENTS.md already exists in current workspace.' };
+    }
+    const template = `# Project Developer Instructions (AGENTS.md)\n\n## Overview\nProject description and goals.\n\n## Tech Stack\n- TypeScript / Node.js\n\n## Coding Guidelines\n- Clean, modular code\n- Verify changes after editing\n`;
+    await fs.writeFile(agentsPath, template, 'utf8');
+    this.history.updateSystemPrompt(await this.systemPrompt());
+    return { ok: true, created: true, path: agentsPath, text: `Created ${agentsPath}` };
+  }
+
+  async rewindList(): Promise<Array<{ turnIndex: number; msgIndex: number; label: string; timeAgo: string; hasCheckpoint: boolean }>> {
+    const msgs = this.history.getMessages();
+    const userIdxs = this.nonCompactUserIndices();
+    return userIdxs.map((msgIndex, turnIndex) => {
+      const m = msgs[msgIndex];
+      const hasCheckpoint = Boolean(m.checkpoint && this.checkpoints.some((c) => c.sha === m.checkpoint));
+      return {
+        turnIndex,
+        msgIndex,
+        label: messageLabel(m.content, 72) || '(empty)',
+        timeAgo: timeAgo(m.at),
+        hasCheckpoint,
+      };
+    });
+  }
+
+  async rewindTo(turnIndex: number, restoreFiles = true): Promise<{ ok: boolean; draft?: string; restoredFiles?: number; text?: string }> {
+    if (this.running) return { ok: false, text: 'Stop the answer first.' };
+    const msgs = this.history.getMessages();
+    const userIdxs = this.nonCompactUserIndices();
+    if (turnIndex < 0 || turnIndex >= userIdxs.length) return { ok: false, text: 'Message not found.' };
+    const msgIdx = userIdxs[turnIndex];
+    const target = msgs[msgIdx];
+    let restoredFiles = 0;
+    const cpIndex = target.checkpoint ? this.checkpoints.findIndex((c) => c.sha === target.checkpoint) : -1;
+    if (cpIndex >= 0) {
+      if (restoreFiles) {
+        const diff = await diffCheckpoint(this.checkpoints[cpIndex]).catch(() => null);
+        const total = diff ? diff.modified.length + diff.created.length + diff.deleted.length : 0;
+        if (diff && total > 0) {
+          await restoreCheckpoint(this.checkpoints[cpIndex], diff);
+          restoredFiles = total;
+        }
+      }
+      this.checkpoints.length = cpIndex;
+    } else if (target.checkpoint) {
+      this.checkpoints.length = 0;
+    }
+    this.history.rewindBefore(msgIdx);
+    this.btwChat?.reset();
+    await this.save();
+    this.emit({ e: 'replace', items: snapshotItems(this.history.getMessages(), this.opts.cwd) });
+    this.emitState();
+    return {
+      ok: true,
+      draft: messageDraft(target.content),
+      restoredFiles,
+      text: restoredFiles > 0 ? `Rewound conversation and restored ${restoredFiles} file(s).` : 'Rewound conversation.',
+    };
+  }
+
+  async permissions(action = 'list'): Promise<{ ok: boolean; bash: string[]; tools: string[]; text: string }> {
+    if (action.trim().toLowerCase() === 'clear') {
+      this.config.bashAllowlist = [];
+      this.config.allowedTools = [];
+      this.permissionMemory.bash.clear();
+      this.permissionMemory.tools.clear();
+      await patchGlobalConfig((c) => {
+        c.bashAllowlist = [];
+        c.allowedTools = [];
+      }).catch(() => null);
+      return { ok: true, bash: [], tools: [], text: 'Cleared all saved permission rules.' };
+    }
+    const bash = Array.from(new Set([...(this.config.bashAllowlist || []), ...this.permissionMemory.bash]));
+    const tools = Array.from(new Set([...(this.config.allowedTools || []), ...this.permissionMemory.tools]));
+    if (bash.length === 0 && tools.length === 0) {
+      return { ok: true, bash: [], tools: [], text: 'No auto-approved commands or tools yet.' };
+    }
+    const lines = [
+      ...bash.map((k) => `command  ${k}`),
+      ...tools.map((k) => `tool     ${k}`),
+      '',
+      'Use /permissions clear to reset.',
+    ];
+    return { ok: true, bash, tools, text: lines.join('\n') };
+  }
+
+  async memory(action = 'get', fact = ''): Promise<{ ok: boolean; content: string; text: string }> {
+    const sub = action.trim().toLowerCase();
+    if (sub === 'clear') {
+      await MemoryManager.clearMemory();
+      this.history.updateSystemPrompt(await this.systemPrompt());
+      return { ok: true, content: '', text: 'Cleared project memory bank (.devx/memory.md).' };
+    }
+    if (sub === 'add') {
+      const clean = fact.trim();
+      if (!clean) return { ok: false, content: await MemoryManager.loadMemory(), text: 'Usage: /memory add <fact or rule>' };
+      await MemoryManager.addFact(clean);
+      this.history.updateSystemPrompt(await this.systemPrompt());
+      const content = await MemoryManager.loadMemory();
+      return { ok: true, content, text: `Saved to memory: "${clean}"` };
+    }
+    const content = await MemoryManager.loadMemory();
+    if (!content.trim()) {
+      return { ok: true, content: '', text: 'Project memory is empty. Use /memory add <fact> to save a rule.' };
+    }
+    const capped = memoryForPrompt(content);
+    const suffix = capped.omitted > 0 ? `\n\n(${capped.omitted} chars omitted from prompt cap)` : '';
+    return { ok: true, content, text: `Project Memory (.devx/memory.md):\n${content}${suffix}` };
+  }
+
+  async doctor(): Promise<{ ok: boolean; checks: Array<{ name: string; status: 'ok' | 'warn' | 'fail'; details: string }>; text: string }> {
+    const checks: Array<{ name: string; status: 'ok' | 'warn' | 'fail'; details: string }> = [];
+    checks.push({ name: 'devx', status: 'ok', details: `v${DEVX_VERSION} · Node ${process.version} · ${os.platform()} ${os.arch()}` });
+    checks.push({ name: 'workspace', status: fsSync.existsSync(this.opts.cwd) ? 'ok' : 'fail', details: `${this.opts.cwd} (${this.trusted ? 'trusted' : 'untrusted'})` });
+    const gitStatus = await this.runGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+    checks.push({ name: 'git', status: gitStatus.ok ? 'ok' : 'warn', details: gitStatus.ok ? `branch ${gitStatus.stdout.trim()}` : 'not a git repository' });
+    checks.push({
+      name: 'provider',
+      status: this.config.apiKey ? 'ok' : 'warn',
+      details: `${this.config.provider || 'default'} / ${this.config.model || 'unset'}${this.config.apiKey ? '' : ' (no API key)'}`,
+    });
+    const mcpStatuses = this.opts.providerFactory ? [] : MCPManager.getInstance().getStatuses();
+    const mcpFailed = mcpStatuses.filter((s) => s.status === 'failed');
+    checks.push({
+      name: 'mcp',
+      status: mcpFailed.length > 0 ? 'warn' : 'ok',
+      details: mcpStatuses.length === 0 ? 'no servers configured' : `${mcpStatuses.filter((s) => s.status === 'connected').length}/${mcpStatuses.length} connected`,
+    });
+    const text = checks.map((c) => `${c.status === 'ok' ? '●' : c.status === 'warn' ? '◐' : '○'} ${c.name}: ${c.details}`).join('\n');
+    return { ok: true, checks, text };
+  }
+
+  async exportChat(format = 'markdown'): Promise<{ ok: boolean; filename: string; content: string; filePath?: string; error?: string }> {
+    const msgs = this.history.getMessages();
+    if (format === 'json') {
+      const filename = `${this.sessions.getSession().id}.json`;
+      return { ok: true, filename, content: JSON.stringify(msgs.filter((m) => m.role !== 'system'), null, 2) };
+    }
+    const res = await SessionExporter.exportToMarkdown(msgs, this.config.model || '');
+    if (!res.success || !res.filePath) {
+      return { ok: false, filename: 'chat.md', content: '', error: res.error || 'Export failed' };
+    }
+    const content = await fs.readFile(res.filePath, 'utf8').catch(() => '');
+    return { ok: true, filename: path.basename(res.filePath), content, filePath: res.filePath };
+  }
+
+  async filesList(query = ''): Promise<string[]> {
+    const all = await listProjectFiles(this.opts.cwd).catch(() => [] as string[]);
+    const q = query.trim().toLowerCase();
+    const filtered = q ? all.filter((f) => f.toLowerCase().includes(q)) : all;
+    return filtered.slice(0, 50);
   }
 
   /** A custom command of the project (`/deploy args`) becomes a message. */

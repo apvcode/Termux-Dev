@@ -106,8 +106,34 @@ export const AgentModeDropdown = memo(function AgentModeDropdown({
 }) {
   const lang = useAppLang();
   const [open, setOpen] = useState(false);
+  const [rendered, setRendered] = useState(false);
+  const [closing, setClosing] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   useDismissiblePopover(open, () => setOpen(false), rootRef);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      return;
+    }
+    if (!rendered) return;
+    setClosing(true);
+    const t = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+    }, 160);
+    return () => window.clearTimeout(t);
+  }, [open, rendered]);
+
+  const prevValueRef = useRef<AgentExecMode | undefined>(undefined);
+  const [modeAnimSeq, setModeAnimSeq] = useState(0);
+  useEffect(() => {
+    if (prevValueRef.current !== undefined && prevValueRef.current !== value) {
+      setModeAnimSeq((n) => n + 1);
+    }
+    prevValueRef.current = value;
+  }, [value]);
 
   const activeMeta = AGENT_EXEC_MODES.find((m) => m.id === value) ?? AGENT_EXEC_MODES[0];
 
@@ -122,13 +148,21 @@ export const AgentModeDropdown = memo(function AgentModeDropdown({
         onClick={() => setOpen((v) => !v)}
         title={tr(lang, activeMeta.desc)}
       >
-        {renderExecModeIcon(value, 14)}
-        <span>{activeMeta.label}</span>
+        <span
+          key={modeAnimSeq}
+          className={`devx-mode-trigger-content${modeAnimSeq > 0 ? ' animating' : ''}`}
+        >
+          {renderExecModeIcon(value, 14)}
+          <span>{activeMeta.label}</span>
+        </span>
         <IconChevronDown size={13} className={`devx-caret ${open ? 'rot' : ''}`} />
       </button>
 
-      {open && (
-        <div className="devx-popover-menu devx-mode-popover" role="menu">
+      {rendered && (
+        <div
+          className={`devx-popover-menu devx-mode-popover ${closing ? 'closing' : 'opening'}`}
+          role="menu"
+        >
           {AGENT_EXEC_MODES.map((opt) => {
             const active = opt.id === value;
             return (

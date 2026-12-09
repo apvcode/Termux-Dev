@@ -28,10 +28,11 @@ export interface SessionState {
 }
 
 export type FeedItem =
-  | { k: 'user'; text: string; files?: string[]; images?: number; at?: number }
+  | { k: 'user'; text: string; files?: string[]; images?: number; at?: number; optimistic?: boolean }
   | { k: 'thought'; text: string; sec?: string }
   | { k: 'assistant'; text: string }
   | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null }
+  | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit' }
   | { k: 'compact'; text: string }
   | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string }
   | { k: 'note'; text: string }
@@ -131,6 +132,7 @@ interface AgentStoreState {
   models: ModelInfo[];
   modelsByProvider: Record<string, ModelInfo[]>;
   seq: number;
+  turnStartedAt: number | null;
   loadingSession: boolean;
   errorBanner: string | null;
 
@@ -143,6 +145,8 @@ interface AgentStoreState {
   setModelsByProvider: (map: Record<string, ModelInfo[]>) => void;
   setProviderModels: (providerId: string, models: ModelInfo[]) => void;
   appendSystemNotice: (text: string) => void;
+  enqueueOptimisticUser: (text: string, files?: string[], images?: number) => void;
+  rollbackOptimisticUser: () => void;
   loadSnapshot: (sessionId: string, snap: any, seq: number) => void;
   applyEvent: (sessionId: string, n: number, ev: any) => void;
   clearSession: () => void;
@@ -164,6 +168,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   models: [],
   modelsByProvider: readModelsCache(),
   seq: 0,
+  turnStartedAt: null,
   loadingSession: false,
   errorBanner: null,
 
@@ -188,6 +193,33 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       items: [...state.items, { k: 'note', text }],
     })),
 
+  enqueueOptimisticUser: (text, files = [], images = 0) =>
+    set((state) => ({
+      items: [
+        ...state.items,
+        { k: 'user', text, files, images, at: Date.now(), optimistic: true },
+      ],
+      liveText: '',
+      liveReasoning: '',
+      turnStartedAt: Date.now(),
+      errorBanner: null,
+      sessionState: state.sessionState ? { ...state.sessionState, running: true } : null,
+    })),
+
+  rollbackOptimisticUser: () =>
+    set((state) => {
+      const last = state.items[state.items.length - 1];
+      const nextItems =
+        last && last.k === 'user' && last.optimistic
+          ? state.items.slice(0, -1)
+          : state.items;
+      return {
+        items: nextItems,
+        turnStartedAt: null,
+        sessionState: state.sessionState ? { ...state.sessionState, running: false } : null,
+      };
+    }),
+
   clearSession: () =>
     set({
       activeSessionId: null,
@@ -201,6 +233,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingPlan: null,
       commands: [],
       seq: 0,
+      turnStartedAt: null,
       loadingSession: false,
       errorBanner: null,
     }),
@@ -227,6 +260,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk: live?.ask ?? null,
       pendingPlan: live?.plan ?? null,
       seq: Number(seq ?? snap?.seq ?? 0),
+      turnStartedAt: snap?.state?.running ? Date.now() : null,
       loadingSession: false,
       errorBanner: null,
     });
@@ -249,10 +283,11 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     let activeSessionId = state.activeSessionId;
     let errorBanner = state.errorBanner;
     let nextSeq = n > state.seq ? n : state.seq;
+    let turnStartedAt = state.turnStartedAt;
 
-    const flushTextAndReasoning = () => {
+    const flushTextAndReasoning = (sec?: string) => {
       if (liveReasoning.trim()) {
-        items.push({ k: 'thought', text: liveReasoning });
+        items.push({ k: 'thought', text: liveReasoning, ...(sec ? { sec } : {}) });
         liveReasoning = '';
       }
       if (liveText.trim()) {
@@ -267,17 +302,25 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         liveReasoning = '';
         liveTools = [];
         errorBanner = null;
+        turnStartedAt = state.turnStartedAt ?? Date.now();
         if (sessionState) sessionState = { ...sessionState, running: true };
         break;
-      case 'user':
-        items.push({
+      case 'user': {
+        const nextUser: FeedItem = {
           k: 'user',
           text: String(ev.text ?? ''),
           files: Array.isArray(ev.files) ? ev.files : [],
           images: Number(ev.images ?? 0),
           at: ev.at,
-        });
+        };
+        const last = items[items.length - 1];
+        if (last && last.k === 'user' && last.optimistic) {
+          items[items.length - 1] = nextUser;
+        } else {
+          items.push(nextUser);
+        }
         break;
+      }
       case 'queued':
         items.push({ k: 'note', text: trStatic('В очереди (#{0}): {1}', ev.n ?? 1, String(ev.text ?? '')) });
         break;
@@ -352,15 +395,41 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       case 'plan':
         pendingPlan = ev as PlanEvent;
         break;
-      case 'plan_done':
-        if (!pendingPlan || pendingPlan.id === ev.id) pendingPlan = null;
+      case 'plan_done': {
+        if (pendingPlan && (!ev.id || pendingPlan.id === ev.id)) {
+          const choice =
+            ev.choice === 'go' || ev.choice === 'compact' || ev.choice === 'edit'
+              ? ev.choice
+              : undefined;
+          items.push({
+            k: 'plan',
+            id: pendingPlan.id,
+            summary: pendingPlan.summary,
+            files: pendingPlan.files ?? [],
+            steps: pendingPlan.steps ?? [],
+            choice,
+          });
+          pendingPlan = null;
+        }
         break;
+      }
       case 'compact':
         flushTextAndReasoning();
         items.push({ k: 'compact', text: String(ev.summary ?? ev.text ?? trStatic('Контекст сжат')) });
         break;
       case 'undone':
         items.push({ k: 'system', text: trStatic('Выполнен откат последнего шага (/undo).') });
+        break;
+      case 'replace':
+        items.length = 0;
+        if (Array.isArray(ev.items)) items.push(...ev.items);
+        liveText = '';
+        liveReasoning = '';
+        liveTools = [];
+        pendingPerm = null;
+        pendingAsk = null;
+        pendingPlan = null;
+        turnStartedAt = null;
         break;
       case 'reset':
         items.length = 0;
@@ -371,6 +440,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         pendingAsk = null;
         pendingPlan = null;
         nextSeq = 0;
+        turnStartedAt = null;
         if (ev.id) activeSessionId = String(ev.id);
         break;
       case 'note':
@@ -382,13 +452,20 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       case 'error':
         items.push({ k: 'error', text: String(ev.text ?? trStatic('Ошибка')), fatal: !!ev.fatal });
         break;
-      case 'turn_end':
-        flushTextAndReasoning();
+      case 'turn_end': {
+        const elapsedSec =
+          turnStartedAt !== null
+            ? String(Math.max(1, Math.round((Date.now() - turnStartedAt) / 1000)))
+            : undefined;
+        flushTextAndReasoning(elapsedSec);
         liveTools = [];
+        turnStartedAt = null;
         if (sessionState) sessionState = { ...sessionState, running: false };
         break;
+      }
       case 'gone':
         if (sessionState) sessionState = { ...sessionState, running: false };
+        turnStartedAt = null;
         errorBanner = trStatic('Сессия была закрыта на сервере.');
         break;
       default:
@@ -406,6 +483,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk,
       pendingPlan,
       seq: nextSeq,
+      turnStartedAt,
       errorBanner,
     });
   },

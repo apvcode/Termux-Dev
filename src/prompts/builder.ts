@@ -58,7 +58,10 @@ export async function buildSystemPrompt(planMode: boolean, config?: unknown, mod
   } else {
     prompt += `MODE: AGENT. You can run commands, create and edit files, install packages and search.\n`;
     prompt += `- Before using tools on a task, say in one short line what you are about to do. Do not narrate every step.\n`;
-    prompt += `- Do the whole task step by step. For a task with several steps, keep the checklist with 'todo_list'.\n`;
+    prompt += `- Do the whole task step by step. For any multi-step task (3+ steps) or when executing an approved plan, immediately call 'todo_list' at the start with the ordered list of steps (first step "in_progress", remaining "pending").\n`;
+    prompt += `- Each time a step finishes, call 'todo_list' again marking completed steps "completed" and the next active step "in_progress", and tell the user in one brief sentence what was done and what comes next.\n`;
+    prompt += `- When the final step finishes, call 'todo_list' once more with every step "completed" before writing the final answer.\n`;
+    prompt += `- If the user asks to continue an interrupted task/plan from an earlier turn, immediately call 'todo_list' at the start of the new turn to resume the remaining steps and keep updating it until every step is "completed".\n`;
     prompt += `- Read a file before you edit it. Change only what the task needs, with 'edit_file' for small changes. Do not rewrite a whole file or touch unrelated code.\n`;
     prompt += isWindows
       ? `- 'bash' is PowerShell: ';' not '&&', no 2>/dev/null or heredocs. It stops after 120 s and cuts long output: give a long job a timeout, print less.\n`

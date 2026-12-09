@@ -30,6 +30,7 @@ export interface ChatIndexEntry {
   model: string;
   createdAt: number;
   updatedAt: number;
+  pinned?: boolean;
   messageCount: number;
   titleWords: string[];
   messages: IndexedMessage[];
@@ -119,6 +120,7 @@ export function indexSession(session: ChatSession): ChatIndexEntry {
     model: session.model,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
+    pinned: Boolean(session.pinned),
     messageCount: session.messages.filter((m) => m.role !== 'system').length,
     titleWords: wordsOf(session.title || ''),
     messages,

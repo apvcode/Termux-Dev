@@ -24,6 +24,7 @@ export interface SessionListItem {
   updatedAt: number;
   createdAt: number;
   messages: number;
+  pinned?: boolean;
   open: boolean;
   running: boolean;
   status: 'unread' | 'error' | 'ask' | null;

@@ -34,6 +34,8 @@ export interface ChatSession {
   costEstimated?: boolean;
   /** The title was made by the model (not just the start of the first message). */
   titleGenerated?: boolean;
+  /** Whether the session is pinned to the top of the list. */
+  pinned?: boolean;
   /**
    * The generation of the journal (`<id>.jsonl`) that continues this snapshot. A journal of
    * another generation is ignored: a crash between writing the snapshot and cutting the journal
@@ -94,6 +96,11 @@ export class SessionManager {
   public setTitle(title: string): void {
     this.currentSession.title = title;
     this.currentSession.titleGenerated = true;
+  }
+
+  public setPinned(pinned: boolean): void {
+    if (pinned) this.currentSession.pinned = true;
+    else delete this.currentSession.pinned;
   }
 
   public get hasGeneratedTitle(): boolean {
@@ -401,6 +408,24 @@ export class SessionManager {
     // The pictures were on disk all along (the journal names them like the snapshot does).
     session.messages = await internalizeImages(session.messages ?? [], imagesDirFor(sessionsRoot(), sessionId));
     return session;
+  }
+
+  public static async updateMeta(sessionId: string, patch: { title?: string; pinned?: boolean }): Promise<boolean> {
+    const filePath = SessionManager.sessionFile(sessionId);
+    if (!filePath) return false;
+    const snap = await SessionManager.readSnapshot(filePath);
+    if (!snap) return false;
+    if (typeof patch.title === 'string' && patch.title.trim()) {
+      snap.title = patch.title.trim();
+      snap.titleGenerated = true;
+      snap.updatedAt = Math.max(snap.updatedAt ?? 0, Date.now());
+    }
+    if (typeof patch.pinned === 'boolean') {
+      if (patch.pinned) snap.pinned = true;
+      else delete snap.pinned;
+    }
+    await writeFileAtomic(filePath, JSON.stringify(snap, null, 2), { durable: true });
+    return true;
   }
 
   public static async deleteSession(sessionId: string): Promise<boolean> {

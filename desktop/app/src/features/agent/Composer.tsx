@@ -2,26 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconActivity,
   IconArrowBackUp,
+  IconArrowDown,
   IconArrowsMinimize,
   IconArrowUp,
   IconCpu,
   IconEraser,
-  IconFile,
   IconInfoCircle,
-  IconListCheck,
   IconPaperclip,
   IconPlayerStop,
   IconPlugConnected,
   IconPlus,
   IconShieldLock,
   IconTerminal2,
-  IconX,
 } from '@tabler/icons-react';
-import { consumeComposerGlide } from '../chat/composerFlight';
+import { consumeComposerGlide, markSendFlight } from '../chat/composerFlight';
 import { useWindowPasteFiles } from '../../hooks/useFileDropAndPaste';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { ComposerAttachmentBar } from '../../components/ComposerAttachmentBar';
+import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import {
   AgentModeDropdown,
   CommandPlusPopover,
@@ -38,7 +37,17 @@ import {
 } from '../chat/attachments';
 
 const BUILTIN_COMMANDS: SlashCommand[] = [
-  { cmd: '/plan', desc: 'Переключить режим планирования (Plan)' },
+  { cmd: '/btw', desc: 'Побочный вопрос по проекту (read-only, не меняет историю)' },
+  { cmd: '/rewind', desc: 'Откатиться к любому прошлому сообщению' },
+  { cmd: '/diff', desc: 'Показать git diff незакоммиченных изменений' },
+  { cmd: '/commit', desc: 'Сгенерировать commit message и сделать git commit' },
+  { cmd: '/init', desc: 'Создать AGENTS.md с инструкциями проекта' },
+  { cmd: '/permissions', desc: 'Просмотр и сброс авто-разрешений (/permissions clear)' },
+  { cmd: '/memory', desc: 'Память проекта (/memory add <факт>, /memory clear)' },
+  { cmd: '/doctor', desc: 'Диагностика окружения, провайдера и MCP' },
+  { cmd: '/export', desc: 'Экспортировать диалог в Markdown (/export json)' },
+  { cmd: '/copy', desc: 'Скопировать последний ответ агента в буфер' },
+  { cmd: '/plan', desc: 'Режим планирования: /plan <задача>' },
   { cmd: '/agent', desc: 'Переключить в режим Agent' },
   { cmd: '/yolo', desc: 'Включить автоподтверждение (YOLO)' },
   { cmd: '/extra', desc: 'Полный доступ без подтверждений (YOLO Extra)' },
@@ -46,20 +55,30 @@ const BUILTIN_COMMANDS: SlashCommand[] = [
   { cmd: '/undo', desc: 'Откатить последний шаг по checkpoint' },
   { cmd: '/clear', desc: 'Начать чистый диалог в этой папке' },
   { cmd: '/info', desc: 'Контекст, токены и стоимость сессии' },
+  { cmd: '/usage', desc: 'Контекст, токены и стоимость сессии' },
   { cmd: '/tasks', desc: 'Проверить запущенные фоновые процессы' },
   { cmd: '/mcp', desc: 'Статус подключённых MCP-серверов' },
   { cmd: '/trust', desc: 'Доверять папке и .devx.json' },
 ];
 
 const IMMEDIATE_SLASH_COMMANDS = new Set([
+  '/rewind',
+  '/diff',
+  '/commit',
+  '/init',
+  '/permissions',
+  '/memory',
+  '/doctor',
+  '/export',
+  '/copy',
   '/compact',
   '/undo',
   '/clear',
-  '/plan',
   '/agent',
   '/yolo',
   '/extra',
   '/info',
+  '/usage',
   '/tasks',
   '/mcp',
   '/trust',
@@ -74,6 +93,11 @@ export function Composer({
   onStop,
   onNotify,
   registerAddFiles,
+  feedRef,
+  contentKey,
+  showScrollBottom = false,
+  onScrollToBottom,
+  draftRestore,
 }: {
   client: DesktopCoreClient;
   running: boolean;
@@ -83,6 +107,11 @@ export function Composer({
   onStop: () => void;
   onNotify: (msg: string) => void;
   registerAddFiles?: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+  feedRef?: React.RefObject<HTMLDivElement | null>;
+  contentKey?: string | number;
+  showScrollBottom?: boolean;
+  onScrollToBottom?: () => void;
+  draftRestore?: { key: number; text: string } | null;
 }) {
   const lang = useAppLang();
   const sessionState = useAgentStore((s) => s.sessionState);
@@ -92,18 +121,30 @@ export function Composer({
 
   const [text, setText] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [fileSuggestions, setFileSuggestions] = useState<string[]>([]);
+  const [fileSelectedIdx, setFileSelectedIdx] = useState(0);
   const [draftFiles, setDraftFiles] = useState<DraftAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [sendPulse, setSendPulse] = useState(false);
   const [glideIn] = useState(() => consumeComposerGlide());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const scrollBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (draftRestore && draftRestore.text) {
+      setText(draftRestore.text);
+      window.setTimeout(() => textareaRef.current?.focus(), 20);
+    }
+  }, [draftRestore]);
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 26), 200)}px`;
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 28), 200)}px`;
   }, [text]);
 
   const addFiles = useCallback(async (files: FileList | File[]) => {
@@ -134,9 +175,60 @@ export function Composer({
     return allCommands.filter((c) => c.cmd.toLowerCase().startsWith(slashQuery)).slice(0, 8);
   }, [slashQuery, allCommands]);
 
+  const atMatch = useMemo(() => {
+    if (slashQuery !== null) return null;
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(text);
+    return m ? m[1] : null;
+  }, [text, slashQuery]);
+
+  useEffect(() => {
+    if (atMatch === null || !sessionState?.id) {
+      setFileSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void client
+        .call<string[]>('session.files', { s: sessionState.id, query: atMatch })
+        .then((list) => {
+          if (!cancelled && Array.isArray(list)) {
+            setFileSuggestions(list.slice(0, 10));
+            setFileSelectedIdx(0);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setFileSuggestions([]);
+        });
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [atMatch, client, sessionState?.id]);
+
+  const pickFile = (filePath: string) => {
+    const formatted = /\s/.test(filePath) ? `@"${filePath}" ` : `@${filePath} `;
+    setText((prev) => prev.replace(/@([^\s@]*)$/, formatted));
+    setFileSuggestions([]);
+    setFileSelectedIdx(0);
+    textareaRef.current?.focus();
+  };
+
   const submit = () => {
     const trimmed = text.trim();
     if ((!trimmed && draftFiles.length === 0) || disabled) return;
+    const isDirectCommand = draftFiles.length === 0 && IMMEDIATE_SLASH_COMMANDS.has(trimmed);
+    if (!isDirectCommand && textareaRef.current) {
+      const rect = textareaRef.current.getBoundingClientRect();
+      markSendFlight({
+        top: rect.top,
+        left: rect.left,
+        width: rect.width,
+        height: rect.height,
+      });
+    }
+    setSendPulse(true);
+    window.setTimeout(() => setSendPulse(false), 380);
     const filesToSend = draftFiles;
     setText('');
     setDraftFiles([]);
@@ -171,16 +263,6 @@ export function Composer({
             desc: tr(lang, 'Прикрепить файл или изображение'),
             icon: <IconPaperclip size={15} />,
             onSelect: () => fileInputRef.current?.click(),
-          },
-          {
-            id: 'plan',
-            label: tr(lang, 'План'),
-            desc: sessionState.plan
-              ? tr(lang, 'Выйти из режима планирования')
-              : tr(lang, 'Включить режим планирования'),
-            icon: <IconListCheck size={15} />,
-            active: sessionState.plan,
-            onSelect: () => runDirectCommand('/plan'),
           },
         ],
       },
@@ -275,7 +357,7 @@ export function Composer({
   const execMode = execModeFromSession(sessionState);
 
   return (
-    <div className={`devx-composer-wrap${glideIn ? ' devx-composer-glide-in' : ''}`}>
+    <div className={`devx-composer-dock${glideIn ? ' devx-composer-glide-in' : ''}`}>
       <div className="devx-composer-shell">
         <CommandPlusPopover
           open={plusOpen}
@@ -303,7 +385,51 @@ export function Composer({
           </div>
         )}
 
-        <div className={`devx-pill-composer compact ${running ? 'generating' : ''}`}>
+        {!plusOpen && suggestions.length === 0 && fileSuggestions.length > 0 && (
+          <div className="devx-slash-popup" role="listbox">
+            {fileSuggestions.map((filePath, idx) => (
+              <button
+                key={filePath}
+                type="button"
+                className={`devx-slash-item ${idx === fileSelectedIdx ? 'active' : ''}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickFile(filePath);
+                }}
+              >
+                <span className="devx-slash-cmd">@{filePath}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <button
+          type="button"
+          ref={scrollBtnRef}
+          className={`devx-scroll-bottom-btn${showScrollBottom ? ' visible' : ''}`}
+          onClick={onScrollToBottom}
+          tabIndex={showScrollBottom ? 0 : -1}
+          aria-hidden={!showScrollBottom}
+          title={tr(lang, 'Вниз')}
+        >
+          {feedRef && (
+            <FrostedGlassCanvas
+              feedRef={feedRef}
+              pillRef={scrollBtnRef}
+              contentKey={contentKey}
+              active={showScrollBottom}
+            />
+          )}
+          <IconArrowDown size={18} stroke={2.1} className="devx-scroll-bottom-icon" />
+        </button>
+
+        <div
+          ref={pillRef}
+          className={`devx-pill-composer compact ${running ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}
+        >
+          {feedRef && (
+            <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
+          )}
           <ComposerAttachmentBar
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}
@@ -311,10 +437,11 @@ export function Composer({
 
           <div className="devx-composer-input-wrap">
             <span className={`devx-composer-placeholder${text ? ' hidden' : ''}`}>
-              {tr(lang, 'Напишите задачу агенту, / команды…')} </span>
+              {tr(lang, 'Напишите задачу агенту, / команды…')}
+            </span>
             <textarea
               ref={textareaRef}
-              className="devx-textarea"
+              className="devx-home-textarea"
               rows={1}
               disabled={disabled}
               value={text}
@@ -322,47 +449,70 @@ export function Composer({
                 setText(e.target.value);
                 setSelectedIdx(0);
               }}
-            onPaste={(e) => {
-              const files = extractClipboardFiles(e.clipboardData);
-              if (files.length > 0) {
-                e.preventDefault();
-                void addFiles(files);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (plusOpen) return;
-              if (suggestions.length > 0) {
-                if (e.key === 'ArrowDown') {
+              onPaste={(e) => {
+                const files = extractClipboardFiles(e.clipboardData);
+                if (files.length > 0) {
                   e.preventDefault();
-                  setSelectedIdx((i) => (i + 1) % suggestions.length);
-                  return;
+                  void addFiles(files);
                 }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setSelectedIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
-                  return;
-                }
-                if (e.key === 'Tab') {
-                  e.preventDefault();
-                  const hit = suggestions[selectedIdx];
-                  if (hit) pickCommand(hit.cmd);
-                  return;
-                }
-              }
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                if (suggestions.length > 0 && text.trim() === slashQuery && suggestions[selectedIdx]) {
-                  const chosen = suggestions[selectedIdx].cmd;
-                  if (IMMEDIATE_SLASH_COMMANDS.has(chosen)) {
-                    runDirectCommand(chosen);
-                  } else {
-                    pickCommand(chosen);
+              }}
+              onKeyDown={(e) => {
+                if (plusOpen) return;
+                if (suggestions.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setSelectedIdx((i) => (i + 1) % suggestions.length);
+                    return;
                   }
-                  return;
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setSelectedIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+                    return;
+                  }
+                  if (e.key === 'Tab') {
+                    e.preventDefault();
+                    const hit = suggestions[selectedIdx];
+                    if (hit) pickCommand(hit.cmd);
+                    return;
+                  }
                 }
-                submit();
-              }
-            }}
+                if (suggestions.length === 0 && fileSuggestions.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setFileSelectedIdx((i) => (i + 1) % fileSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setFileSelectedIdx((i) => (i - 1 + fileSuggestions.length) % fileSuggestions.length);
+                    return;
+                  }
+                  if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                    e.preventDefault();
+                    const hit = fileSuggestions[fileSelectedIdx];
+                    if (hit) pickFile(hit);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setFileSuggestions([]);
+                    return;
+                  }
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (suggestions.length > 0 && text.trim() === slashQuery && suggestions[selectedIdx]) {
+                    const chosen = suggestions[selectedIdx].cmd;
+                    if (IMMEDIATE_SLASH_COMMANDS.has(chosen)) {
+                      runDirectCommand(chosen);
+                    } else {
+                      pickCommand(chosen);
+                    }
+                    return;
+                  }
+                  submit();
+                }
+              }}
             />
           </div>
 
@@ -431,6 +581,10 @@ export function Composer({
                 effort={sessionState.effort}
                 onSelectEffort={async (level) => {
                   try {
+                    if (level) localStorage.setItem('devx.chatEffort', level);
+                    else localStorage.removeItem('devx.chatEffort');
+                  } catch {}
+                  try {
                     await client.call('session.effort', { s: sessionState.id, level });
                   } catch (err: any) {
                     onNotify(err?.message ?? tr(lang, 'Не удалось изменить глубину рассуждения'));
@@ -441,7 +595,7 @@ export function Composer({
               {running ? (
                 <button
                   type="button"
-                  className="devx-circle-send stop"
+                  className={`devx-circle-send stop${sendPulse ? ' launching' : ''}`}
                   onClick={onStop}
                   title={tr(lang, 'Остановить')}
                 >
@@ -450,7 +604,7 @@ export function Composer({
               ) : (
                 <button
                   type="button"
-                  className="devx-circle-send"
+                  className={`devx-circle-send${sendPulse ? ' launching' : ''}`}
                   disabled={disabled || (!text.trim() && draftFiles.length === 0)}
                   onClick={submit}
                   title={tr(lang, 'Отправить')}

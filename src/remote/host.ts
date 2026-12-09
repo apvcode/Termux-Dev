@@ -527,6 +527,33 @@ export class RemoteHost {
       case 'session.open': return this.openSession(ctx, p);
       case 'session.detach': { const s = this.byId(p.s); if (s) { s.peers.delete(ctx); ctx.attached.delete(s); this.dropIfEmpty(s); } return {}; }
       case 'session.delete': return this.deleteSession(String(p.id));
+      case 'session.rename': {
+        const id = String(p.id ?? p.s ?? '');
+        const title = plainLine(p.title, 200);
+        if (!title) return {};
+        const open = this.byId(id);
+        if (open) {
+          await open.worker.call('rename', { title });
+        } else if (id) {
+          await SessionManager.updateMeta(id, { title });
+        }
+        clearChatIndexCache();
+        this.broadcastGlobal({ e: 'sessions' });
+        return {};
+      }
+      case 'session.pin': {
+        const id = String(p.id ?? p.s ?? '');
+        const pinned = Boolean(p.pinned);
+        const open = this.byId(id);
+        if (open) {
+          await open.worker.call('pin', { pinned });
+        } else if (id) {
+          await SessionManager.updateMeta(id, { pinned });
+        }
+        clearChatIndexCache();
+        this.broadcastGlobal({ e: 'sessions' });
+        return {};
+      }
       case 'dirs.list': return this.listDirs(p.path);
       case 'models.list': return this.listModels(p.provider, p?.force === true);
       case 'models.listAll': return this.listAllModels(p?.force === true);
@@ -597,6 +624,8 @@ export class RemoteHost {
       // A title is shown on this computer too (the chat list of `devx remote status`): words, not escape sequences.
       case 'session.rename': { await s.worker.call('rename', { title: plainLine(p.title, 200) }); clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); return {}; }
       case 'session.compact': return s.worker.call('compact', {}, 180_000);
+      case 'session.regenerate': return s.worker.call('regenerate', { turnIndex: p.turnIndex });
+      case 'session.edit': return s.worker.call('edit', { turnIndex: p.turnIndex, text: String(p.text ?? '') });
       case 'session.undo': return s.worker.call('undo');
       case 'session.info': return s.worker.call('info');
       case 'session.tasks': return s.worker.call('tasks');
@@ -644,6 +673,18 @@ export class RemoteHost {
       }
       case 'commands.list': return s.worker.call('commands');
       case 'session.expand': return s.worker.call('expand', { line: String(p.line ?? '') });
+      case 'session.btw': return s.worker.call('btw', { question: String(p.question ?? '') }, 180_000);
+      case 'session.diff': return s.worker.call('diff');
+      case 'session.commitPreview': return s.worker.call('commitPreview', { message: p.message ? String(p.message) : undefined }, 120_000);
+      case 'session.commit': return s.worker.call('commit', { message: String(p.message ?? '') }, 120_000);
+      case 'session.initAgents': return s.worker.call('initAgents');
+      case 'session.rewindList': return s.worker.call('rewindList');
+      case 'session.rewindTo': return s.worker.call('rewindTo', { turnIndex: Number(p.turnIndex ?? -1), restoreFiles: p.restoreFiles !== false });
+      case 'session.permissions': return s.worker.call('permissions', { action: p.action ? String(p.action) : 'list' });
+      case 'session.memory': return s.worker.call('memory', { action: p.action ? String(p.action) : 'get', fact: p.fact ? String(p.fact) : '' });
+      case 'session.doctor': return s.worker.call('doctor');
+      case 'session.export': return s.worker.call('export', { format: p.format ? String(p.format) : 'markdown' });
+      case 'session.files': return s.worker.call('files', { query: p.query ? String(p.query) : '' });
       case 'perm.answer': return s.worker.call('perm', { id: p.id, answer: String(p.answer) });
       case 'ask.answer': return s.worker.call('ask', { id: p.id, answers: p.answers ?? [] });
       // The plan's id is compared as a string: a phone may send it as text or as a number, and only these three answers mean
@@ -691,6 +732,7 @@ export class RemoteHost {
     const open = new Map([...this.sessions].map((s) => [s.id, s]));
     const row = (e: (typeof entries)[number]) => ({
       id: e.id, title: e.title, cwd: e.cwd ?? null, model: e.model, updatedAt: e.updatedAt, createdAt: e.createdAt, messages: e.messageCount,
+      pinned: Boolean(e.pinned),
       open: open.has(e.id), running: !!open.get(e.id)?.state?.running, status: this.statusOf(e.id), terminal: !!open.get(e.id)?.terminal,
     });
     const q = (p.q ?? '').trim();
@@ -700,7 +742,8 @@ export class RemoteHost {
     }
     const rows = entries.slice(0, p.limit ?? 200).map(row);
     // A chat that was just written in but is not saved yet is still shown; an empty new one is not.
-    for (const s of this.sessions) if (s.used && !rows.some((r) => r.id === s.id)) rows.unshift({ id: s.id, title: s.state?.title ?? 'New Session', cwd: s.cwd, model: String(s.state?.model ?? ''), updatedAt: Date.now(), createdAt: Date.now(), messages: 0, open: true, running: !!s.state?.running, status: this.statusOf(s.id), terminal: !!s.terminal });
+    for (const s of this.sessions) if (s.used && !rows.some((r) => r.id === s.id)) rows.unshift({ id: s.id, title: s.state?.title ?? 'New Session', cwd: s.cwd, model: String(s.state?.model ?? ''), updatedAt: Date.now(), createdAt: Date.now(), messages: 0, pinned: false, open: true, running: !!s.state?.running, status: this.statusOf(s.id), terminal: !!s.terminal });
+    rows.sort((a, b) => (a.pinned === b.pinned ? b.updatedAt - a.updatedAt : a.pinned ? -1 : 1));
     return { sessions: rows };
   }
 

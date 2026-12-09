@@ -5,6 +5,7 @@ import { tr, useAppLang } from '../i18n';
 export interface ConfirmDeleteTarget {
   ids: string[];
   title?: string;
+  permanent?: boolean;
 }
 
 export interface ConfirmDeleteModalProps {
@@ -73,12 +74,18 @@ export function ConfirmDeleteModal({ target, onCancel, onConfirm }: ConfirmDelet
   const count = rendered.ids.length;
   const isMulti = count > 1;
   const heading = isMulti ? tr(lang, 'Удалить чаты?') : tr(lang, 'Удалить чат?');
-  const body = isMulti
-    ? tr(lang, 'Чатов уйдёт в корзину: {0}. Их можно вернуть оттуда в течение 30 дней.').replace(
-        '{0}',
-        String(count),
-      )
-    : rendered.title?.trim() || tr(lang, 'Новый чат');
+  const body = rendered.permanent
+    ? isMulti
+      ? tr(lang, 'Выбранные чаты ({0}) будут удалены навсегда. Отменить нельзя.').replace('{0}', String(count))
+      : rendered.title?.trim()
+        ? `${rendered.title.trim()} — ${tr(lang, 'будет удалён навсегда.')}`
+        : tr(lang, 'Чат будет удалён навсегда.')
+    : isMulti
+      ? tr(lang, 'Чатов уйдёт в корзину: {0}. Их можно вернуть оттуда в течение 30 дней.').replace(
+          '{0}',
+          String(count),
+        )
+      : rendered.title?.trim() || tr(lang, 'Новый чат');
 
   return (
     <div

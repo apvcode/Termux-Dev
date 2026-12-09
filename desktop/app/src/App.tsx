@@ -562,6 +562,13 @@ export function App() {
       setModeDir(next === 'agent' ? 'to-agent' : 'to-chat');
       modeRef.current = next;
       setMode(next);
+      setSelectMode(false);
+      setSelectedChatIds(new Set());
+      setSelectedSessionIds(new Set());
+      setChatMenu(null);
+      if (next === 'agent') {
+        setScreen((prev) => (prev === 'projects' || prev === 'notebooks' ? 'workspace' : prev));
+      }
     }
   }, []);
   const [screen, setScreen] = useState<ActiveScreen>('workspace');
@@ -618,17 +625,29 @@ export function App() {
   // Chat context menu & multi-select
   const [selectMode, setSelectMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(() => new Set());
+  const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
   const [exitingChatIds, setExitingChatIds] = useState<Set<string>>(() => new Set());
   const [chatListLoaded, setChatListLoaded] = useState(false);
-  const [chatMenu, setChatMenu] = useState<{
-    chat: ChatListItem;
-    x: number;
-    y: number;
-    page: 'main' | 'projects' | 'notebooks';
-  } | null>(null);
-  const [renameTarget, setRenameTarget] = useState<ChatListItem | null>(null);
+  const [chatMenu, setChatMenu] = useState<
+    | {
+        kind: 'chat';
+        chat: ChatListItem;
+        x: number;
+        y: number;
+        page: 'main' | 'projects' | 'notebooks';
+      }
+    | {
+        kind: 'session';
+        session: SessionListItem;
+        x: number;
+        y: number;
+      }
+    | null
+  >(null);
+  const [renameTarget, setRenameTarget] = useState<{ kind: 'chat' | 'session'; id: string; title: string } | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState<ConfirmDeleteTarget | null>(null);
+  const [deleteConfirmKind, setDeleteConfirmKind] = useState<'chat' | 'session'>('chat');
 
   // Ceremony, preferences & chat glow state
   const [nickname, setNickname] = useState<string>(() => {
@@ -1001,6 +1020,43 @@ export function App() {
         switchWorkspaceMode('agent');
         setScreen('workspace');
 
+        if (!opts.id) {
+          if (
+            defaultModel &&
+            (snap?.state?.model !== defaultModel ||
+              (defaultProvider && snap?.state?.provider !== defaultProvider))
+          ) {
+            await client
+              .call('session.model', {
+                s: sid,
+                model: defaultModel,
+                ...(defaultProvider ? { provider: defaultProvider } : {}),
+              })
+              .catch(() => {});
+          }
+          const desiredEffort = defaultEffort ?? null;
+          if (
+            snap?.state?.effort?.supported &&
+            (snap?.state?.effort?.level ?? null) !== desiredEffort
+          ) {
+            useAgentStore.setState((st) =>
+              st.sessionState
+                ? {
+                    sessionState: {
+                      ...st.sessionState,
+                      effort: st.sessionState.effort
+                        ? { ...st.sessionState.effort, level: desiredEffort }
+                        : st.sessionState.effort,
+                    },
+                  }
+                : st,
+            );
+            await client
+              .call('session.effort', { s: sid, level: desiredEffort })
+              .catch(() => {});
+          }
+        }
+
         if (opts.cwd) setHomeCwd(opts.cwd);
 
         const [cmds, provs] = await Promise.all([
@@ -1040,6 +1096,9 @@ export function App() {
     [
       agentExecMode,
       agentPlanMode,
+      defaultEffort,
+      defaultModel,
+      defaultProvider,
       loadSnapshot,
       refreshListAndStatus,
       setCommands,
@@ -1241,6 +1300,9 @@ export function App() {
       await clientRef.current.call('session.detach', { s: activeSessionId }).catch(() => {});
     }
     clearSession();
+    try {
+      setDefaultEffort(localStorage.getItem('devx.chatEffort') || null);
+    } catch {}
     setScreen('workspace');
   };
 
@@ -1415,6 +1477,15 @@ export function App() {
     });
   };
 
+  const toggleSelectSession = (id: string) => {
+    setSelectedSessionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const animateAndRemoveChats = useCallback(
     async (ids: string[], action: 'archive' | 'delete') => {
       const client = clientRef.current;
@@ -1458,6 +1529,24 @@ export function App() {
     [lang, removeChatsByIds, setChatErrorBanner],
   );
 
+  const animateAndRemoveSessions = useCallback(
+    async (ids: string[]) => {
+      const client = clientRef.current;
+      if (!client || ids.length === 0) return;
+      const currentActive = useAgentStore.getState().activeSessionId;
+      for (const id of ids) {
+        try {
+          await client.call('session.delete', { id });
+        } catch {}
+      }
+      if (currentActive && ids.includes(currentActive)) {
+        useAgentStore.getState().clearSession();
+      }
+      await refreshListAndStatus(client);
+    },
+    [refreshListAndStatus],
+  );
+
   const batchArchiveSelected = async () => {
     const ids = Array.from(selectedChatIds);
     if (ids.length === 0) return;
@@ -1467,9 +1556,22 @@ export function App() {
   };
 
   const batchDeleteSelected = () => {
+    if (mode === 'agent') {
+      const ids = Array.from(selectedSessionIds);
+      if (ids.length === 0) return;
+      const single = ids.length === 1 ? sessions.find((s) => s.id === ids[0]) : undefined;
+      setDeleteConfirmKind('session');
+      setDeleteConfirm({
+        ids,
+        title: single?.title || undefined,
+        permanent: true,
+      });
+      return;
+    }
     const ids = Array.from(selectedChatIds);
     if (ids.length === 0) return;
     const single = ids.length === 1 ? sidebarChats.find((c) => c.id === ids[0]) : undefined;
+    setDeleteConfirmKind('chat');
     setDeleteConfirm({
       ids,
       title: single?.title || undefined,
@@ -1480,16 +1582,28 @@ export function App() {
     (ids: string[]) => {
       setDeleteConfirm(null);
       setSelectMode(false);
-      setSelectedChatIds(new Set());
-      void animateAndRemoveChats(ids, 'delete');
+      if (deleteConfirmKind === 'session') {
+        setSelectedSessionIds(new Set());
+        void animateAndRemoveSessions(ids);
+      } else {
+        setSelectedChatIds(new Set());
+        void animateAndRemoveChats(ids, 'delete');
+      }
     },
-    [animateAndRemoveChats],
+    [animateAndRemoveChats, animateAndRemoveSessions, deleteConfirmKind],
   );
 
   const submitRenameChat = async () => {
     const client = clientRef.current;
     if (!client || !renameTarget || !renameDraft.trim()) return;
-    await client.call('chat.update', { chatId: renameTarget.id, title: renameDraft.trim() }).catch(() => {});
+    const title = renameDraft.trim();
+    if (renameTarget.kind === 'session') {
+      await client.call('session.rename', { id: renameTarget.id, title }).catch(() => {});
+      setRenameTarget(null);
+      void refreshListAndStatus(client);
+      return;
+    }
+    await client.call('chat.update', { chatId: renameTarget.id, title }).catch(() => {});
     setRenameTarget(null);
     void refreshChatLists(client);
   };
@@ -1497,7 +1611,13 @@ export function App() {
   const openChatMenuAt = (chat: ChatListItem, x: number, y: number) => {
     const clampedX = Math.min(x, window.innerWidth - 256);
     const clampedY = Math.min(y, window.innerHeight - 310);
-    setChatMenu({ chat, x: Math.max(8, clampedX), y: Math.max(8, clampedY), page: 'main' });
+    setChatMenu({ kind: 'chat', chat, x: Math.max(8, clampedX), y: Math.max(8, clampedY), page: 'main' });
+  };
+
+  const openSessionMenuAt = (session: SessionListItem, x: number, y: number) => {
+    const clampedX = Math.min(x, window.innerWidth - 256);
+    const clampedY = Math.min(y, window.innerHeight - 210);
+    setChatMenu({ kind: 'session', session, x: Math.max(8, clampedX), y: Math.max(8, clampedY) });
   };
 
   useEffect(() => {
@@ -1641,35 +1761,44 @@ export function App() {
               </span>
             </button>
 
-            <button
-              type="button"
-              className={`devx-nav-row ${screen === 'projects' ? 'active' : ''}`}
-              style={{ '--nav-i': 2 } as CSSProperties}
-              onClick={() => setScreen('projects')}
-              title={tr(lang, 'Проекты')}
+            <div
+              className={`devx-nav-collapsible${mode === 'agent' ? ' collapsed' : ''}`}
+              aria-hidden={mode === 'agent'}
             >
-              <span className="devx-nav-icon">
-                <IconFolder size={18} stroke={1.65} />
-              </span>
-              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
-                {tr(lang, 'Проекты')}
-              </span>
-            </button>
+              <div className="devx-nav-collapsible-inner">
+                <button
+                  type="button"
+                  className={`devx-nav-row ${screen === 'projects' ? 'active' : ''}`}
+                  style={{ '--nav-i': 2 } as CSSProperties}
+                  tabIndex={mode === 'agent' ? -1 : 0}
+                  onClick={() => setScreen('projects')}
+                  title={tr(lang, 'Проекты')}
+                >
+                  <span className="devx-nav-icon">
+                    <IconFolder size={18} stroke={1.65} />
+                  </span>
+                  <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                    {tr(lang, 'Проекты')}
+                  </span>
+                </button>
 
-            <button
-              type="button"
-              className={`devx-nav-row ${screen === 'notebooks' ? 'active' : ''}`}
-              style={{ '--nav-i': 3 } as CSSProperties}
-              onClick={() => setScreen('notebooks')}
-              title={tr(lang, 'Блокноты')}
-            >
-              <span className="devx-nav-icon">
-                <IconVocabulary size={18} stroke={1.65} />
-              </span>
-              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
-                {tr(lang, 'Блокноты')}
-              </span>
-            </button>
+                <button
+                  type="button"
+                  className={`devx-nav-row ${screen === 'notebooks' ? 'active' : ''}`}
+                  style={{ '--nav-i': 3 } as CSSProperties}
+                  tabIndex={mode === 'agent' ? -1 : 0}
+                  onClick={() => setScreen('notebooks')}
+                  title={tr(lang, 'Блокноты')}
+                >
+                  <span className="devx-nav-icon">
+                    <IconVocabulary size={18} stroke={1.65} />
+                  </span>
+                  <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                    {tr(lang, 'Блокноты')}
+                  </span>
+                </button>
+              </div>
+            </div>
 
             <button
               type="button"
@@ -1738,7 +1867,7 @@ export function App() {
                           const proj = item.spaceId ? projectById.get(item.spaceId) : null;
                           const checked = selectedChatIds.has(item.id);
                           const isActive = activeChatId === item.id && screen === 'workspace';
-                          const isMenuOpen = chatMenu?.chat.id === item.id;
+                          const isMenuOpen = chatMenu?.kind === 'chat' && chatMenu.chat.id === item.id;
                           return (
                             <button
                               type="button"
@@ -1791,14 +1920,33 @@ export function App() {
                     ) : (
                       sessions.map((item) => {
                         const dot = statusDotClass(item);
+                        const checked = selectedSessionIds.has(item.id);
+                        const isActive = activeSessionId === item.id && screen === 'workspace';
+                        const isMenuOpen = chatMenu?.kind === 'session' && chatMenu.session.id === item.id;
                         return (
                           <button
                             key={item.id}
                             type="button"
-                            className={`devx-chat-row ${activeSessionId === item.id && screen === 'workspace' ? 'active' : ''}`}
+                            className={`devx-chat-row${isActive ? ' active' : ''}${selectMode && checked ? ' selected' : ''}${isMenuOpen ? ' menu-open' : ''}`}
                             tabIndex={sidebarCollapsed ? -1 : 0}
-                            onClick={() => void openSession({ id: item.id })}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              openSessionMenuAt(item, e.clientX, e.clientY);
+                            }}
+                            onClick={() => {
+                              if (selectMode) {
+                                toggleSelectSession(item.id);
+                              } else {
+                                void openSession({ id: item.id });
+                              }
+                            }}
                           >
+                            {selectMode && (
+                              <span className={`devx-select-dot${checked ? ' checked' : ''}`}>
+                                {checked && <IconCheck size={12} stroke={2.4} />}
+                              </span>
+                            )}
+                            {item.pinned && <IconPin size={13} className="devx-chat-pin-icon" />}
                             {dot && <span className={`devx-sess-dot ${dot}`} />}
                             <span className="devx-chat-row-title">{item.title || tr(lang, 'Без названия')}</span>
                           </button>
@@ -1818,21 +1966,31 @@ export function App() {
                 <div className="devx-selection-bar">
                   <div className="devx-selection-pill">
                     <span className="devx-selection-count">
-                      {selectedChatIds.size === 0 ? tr(lang, 'Выберите') : tr(lang, 'Выбрано: {0}', selectedChatIds.size)}
+                      {(mode === 'agent' ? selectedSessionIds.size : selectedChatIds.size) === 0
+                        ? tr(lang, 'Выберите')
+                        : tr(lang, 'Выбрано: {0}', mode === 'agent' ? selectedSessionIds.size : selectedChatIds.size)}
                     </span>
                     <button
                       type="button"
                       className="devx-link-btn devx-selection-toggle"
                       tabIndex={sidebarCollapsed ? -1 : 0}
                       onClick={() => {
-                        if (selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0) {
+                        if (mode === 'agent') {
+                          if (selectedSessionIds.size === sessions.length && sessions.length > 0) {
+                            setSelectedSessionIds(new Set());
+                          } else {
+                            setSelectedSessionIds(new Set(sessions.map((sess) => sess.id)));
+                          }
+                        } else if (selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0) {
                           setSelectedChatIds(new Set());
                         } else {
                           setSelectedChatIds(new Set(sidebarChats.map((c) => c.id)));
                         }
                       }}
                     >
-                      {selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0
+                      {(mode === 'agent'
+                        ? selectedSessionIds.size === sessions.length && sessions.length > 0
+                        : selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0)
                         ? tr(lang, 'Снять')
                         : tr(lang, 'Все')}
                     </button>
@@ -1847,29 +2005,37 @@ export function App() {
                       onClick={() => {
                         setSelectMode(false);
                         setSelectedChatIds(new Set());
+                        setSelectedSessionIds(new Set());
                       }}
                     >
                       <IconX size={18} stroke={1.9} />
                     </button>
+                    {mode === 'chat' && (
+                      <button
+                        type="button"
+                        className="devx-round-action"
+                        disabled={selectedChatIds.size === 0}
+                        title={tr(lang, 'В архив')}
+                        aria-label={tr(lang, 'В архив')}
+                        tabIndex={sidebarCollapsed ? -1 : 0}
+                        onClick={() => void batchArchiveSelected()}
+                      >
+                        <IconArchive size={17} stroke={1.85} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="devx-round-action"
-                      disabled={selectedChatIds.size === 0}
-                      title={tr(lang, 'В архив')}
-                      aria-label={tr(lang, 'В архив')}
-                      tabIndex={sidebarCollapsed ? -1 : 0}
-                      onClick={() => void batchArchiveSelected()}
-                    >
-                      <IconArchive size={17} stroke={1.85} />
-                    </button>
-                    <button
-                      type="button"
-                      className="devx-round-action"
-                      disabled={selectedChatIds.size === 0}
+                      disabled={(mode === 'agent' ? selectedSessionIds.size : selectedChatIds.size) === 0}
                       title={tr(lang, 'Удалить')}
                       aria-label={tr(lang, 'Удалить')}
                       tabIndex={sidebarCollapsed ? -1 : 0}
-                      style={{ color: selectedChatIds.size > 0 ? 'var(--devx-danger)' : undefined }}
+                      style={{
+                        color:
+                          (mode === 'agent' ? selectedSessionIds.size : selectedChatIds.size) > 0
+                            ? 'var(--devx-danger)'
+                            : undefined,
+                      }}
                       onClick={() => batchDeleteSelected()}
                     >
                       <IconMessageOff size={17} stroke={1.85} />
@@ -2148,12 +2314,15 @@ export function App() {
 
       <SearchScreen
         open={searchOpen}
+        mode={mode}
         client={clientRef.current}
         connected={connState === 'connected'}
         chats={chats}
+        sessions={sessions}
         projects={projects}
         notebooks={notebooks}
         onSelectChat={(cid) => void openChat(cid)}
+        onSelectSession={(sid) => void openSession({ id: sid })}
         onSelectProject={(pid) => {
           setActiveProjectId(pid);
           setScreen('projects');
@@ -2176,7 +2345,68 @@ export function App() {
           className="devx-chat-menu-popup"
           style={{ left: chatMenu.x, top: chatMenu.y }}
         >
-          {chatMenu.page === 'main' ? (
+          {chatMenu.kind === 'session' ? (
+            <>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => {
+                  setSelectMode(true);
+                  setSelectedSessionIds(new Set([chatMenu.session.id]));
+                  setChatMenu(null);
+                }}
+              >
+                <IconListCheck size={17} stroke={1.8} />
+                <span>{tr(lang, 'Выбрать')}</span>
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => {
+                  const client = clientRef.current;
+                  const sess = chatMenu.session;
+                  setChatMenu(null);
+                  if (!client) return;
+                  void client
+                    .call('session.pin', { id: sess.id, pinned: !sess.pinned })
+                    .then(() => refreshListAndStatus(client));
+                }}
+              >
+                <IconPin size={17} stroke={1.8} />
+                <span>{chatMenu.session.pinned ? tr(lang, 'Открепить') : tr(lang, 'Закрепить')}</span>
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                onClick={() => {
+                  setRenameTarget({
+                    kind: 'session',
+                    id: chatMenu.session.id,
+                    title: chatMenu.session.title || '',
+                  });
+                  setRenameDraft(chatMenu.session.title || '');
+                  setChatMenu(null);
+                }}
+              >
+                <IconEdit size={17} stroke={1.8} />
+                <span>{tr(lang, 'Переименовать')}</span>
+              </button>
+              <button
+                type="button"
+                className="devx-pop-menu-item"
+                style={{ color: 'var(--devx-danger)' }}
+                onClick={() => {
+                  const sess = chatMenu.session;
+                  setChatMenu(null);
+                  setDeleteConfirmKind('session');
+                  setDeleteConfirm({ ids: [sess.id], title: sess.title || undefined, permanent: true });
+                }}
+              >
+                <IconMessageOff size={17} stroke={1.8} />
+                <span>{tr(lang, 'Удалить')}</span>
+              </button>
+            </>
+          ) : chatMenu.page === 'main' ? (
             <>
               <button
                 type="button"
@@ -2210,7 +2440,7 @@ export function App() {
                 type="button"
                 className="devx-pop-menu-item"
                 onClick={() => {
-                  setRenameTarget(chatMenu.chat);
+                  setRenameTarget({ kind: 'chat', id: chatMenu.chat.id, title: chatMenu.chat.title || '' });
                   setRenameDraft(chatMenu.chat.title || '');
                   setChatMenu(null);
                 }}
@@ -2221,7 +2451,7 @@ export function App() {
               <button
                 type="button"
                 className="devx-pop-menu-item"
-                onClick={() => setChatMenu((m) => (m ? { ...m, page: 'projects' } : null))}
+                onClick={() => setChatMenu((m) => (m && m.kind === 'chat' ? { ...m, page: 'projects' } : null))}
               >
                 <IconFolderPlus size={17} stroke={1.8} />
                 <span style={{ flex: 1 }}>{tr(lang, 'Добавить в проект')}</span>
@@ -2230,7 +2460,7 @@ export function App() {
               <button
                 type="button"
                 className="devx-pop-menu-item"
-                onClick={() => setChatMenu((m) => (m ? { ...m, page: 'notebooks' } : null))}
+                onClick={() => setChatMenu((m) => (m && m.kind === 'chat' ? { ...m, page: 'notebooks' } : null))}
               >
                 <IconVocabulary size={17} stroke={1.8} />
                 <span style={{ flex: 1 }}>{tr(lang, 'Добавить в блокнот')}</span>
@@ -2255,6 +2485,7 @@ export function App() {
                 onClick={() => {
                   const ch = chatMenu.chat;
                   setChatMenu(null);
+                  setDeleteConfirmKind('chat');
                   setDeleteConfirm({ ids: [ch.id], title: ch.title || undefined });
                 }}
               >
@@ -2267,7 +2498,7 @@ export function App() {
               <button
                 type="button"
                 className="devx-pop-menu-item"
-                onClick={() => setChatMenu((m) => (m ? { ...m, page: 'main' } : null))}
+                onClick={() => setChatMenu((m) => (m && m.kind === 'chat' ? { ...m, page: 'main' } : null))}
               >
                 <IconArrowLeft size={16} stroke={1.9} />
                 <span>{chatMenu.page === 'projects' ? tr(lang, 'Проекты') : tr(lang, 'Блокноты')}</span>

@@ -758,7 +758,12 @@ const ChatComposerDock = memo(function ChatComposerDock({
           title={tr(lang, 'Вниз')}
         >
           {feedRef && (
-            <FrostedGlassCanvas feedRef={feedRef} pillRef={scrollBtnRef} contentKey={contentKey} />
+            <FrostedGlassCanvas
+              feedRef={feedRef}
+              pillRef={scrollBtnRef}
+              contentKey={contentKey}
+              active={showScrollBottom}
+            />
           )}
           <IconArrowDown size={18} stroke={2.1} className="devx-scroll-bottom-icon" />
         </button>
@@ -1309,7 +1314,10 @@ export function ChatWorkspace({
     const el = feedRef.current;
     if (!hasFeed || !el) return;
 
-    const onScroll = () => {
+    let metricsRaf = 0;
+
+    const flushScrollMetrics = () => {
+      metricsRaf = 0;
       const curTop = el.scrollTop;
       const distFromBottom = el.scrollHeight - curTop - el.clientHeight;
       const nextShow = distFromBottom > 140;
@@ -1317,26 +1325,32 @@ export function ChatWorkspace({
         showScrollBottomRef.current = nextShow;
         setShowScrollBottom(nextShow);
       }
+      if (!programmaticScrollRef.current && !stickBottomRef.current && distFromBottom <= 14) {
+        pinTurnRef.current = false;
+        stickBottomRef.current = true;
+      }
+    };
+
+    const onScroll = () => {
+      const curTop = el.scrollTop;
 
       if (programmaticScrollRef.current) {
         lastScrollTopRef.current = curTop;
-        return;
-      }
-      const prevTop = lastScrollTopRef.current;
-      lastScrollTopRef.current = curTop;
+      } else {
+        const prevTop = lastScrollTopRef.current;
+        lastScrollTopRef.current = curTop;
 
-      if (curTop < prevTop - 1) {
-        pinTurnRef.current = false;
-        stickBottomRef.current = false;
-        stopAutoScroll();
-        return;
+        if (curTop < prevTop - 1) {
+          pinTurnRef.current = false;
+          stickBottomRef.current = false;
+          stopAutoScroll();
+        } else if (curTop > prevTop + 2 && pinTurnRef.current) {
+          pinTurnRef.current = false;
+        }
       }
-      if (curTop > prevTop + 2 && pinTurnRef.current) {
-        pinTurnRef.current = false;
-      }
-      if (!stickBottomRef.current && distFromBottom <= 14) {
-        pinTurnRef.current = false;
-        stickBottomRef.current = true;
+
+      if (!metricsRaf) {
+        metricsRaf = window.requestAnimationFrame(flushScrollMetrics);
       }
     };
 
@@ -1359,6 +1373,7 @@ export function ChatWorkspace({
     el.addEventListener('wheel', onWheel, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     return () => {
+      if (metricsRaf) window.cancelAnimationFrame(metricsRaf);
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
@@ -1715,7 +1730,13 @@ export function ChatWorkspace({
                             key={opt}
                             type="button"
                             className={`devx-form-chip ${questionChoices[idx] === opt ? 'active' : ''}`}
-                            onClick={() => setQuestionChoices((p) => ({ ...p, [idx]: opt }))}
+                            onClick={() => {
+                              const nextOpt = questionChoices[idx] === opt ? '' : opt;
+                              setQuestionChoices((p) => ({ ...p, [idx]: nextOpt }));
+                              if (nextOpt) {
+                                setQuestionCustom((p) => ({ ...p, [idx]: '' }));
+                              }
+                            }}
                           >
                             {opt}
                           </button>
@@ -1728,7 +1749,13 @@ export function ChatWorkspace({
                         className="devx-input"
                         placeholder={tr(lang, 'Свой ответ (необязательно)')}
                         value={questionCustom[idx] ?? ''}
-                        onChange={(e) => setQuestionCustom((p) => ({ ...p, [idx]: e.target.value }))}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setQuestionCustom((p) => ({ ...p, [idx]: val }));
+                          if (val.length > 0) {
+                            setQuestionChoices((p) => ({ ...p, [idx]: '' }));
+                          }
+                        }}
                       />
                     )}
                   </div>
@@ -1786,7 +1813,7 @@ export function ChatWorkspace({
         registerAddFiles={registerAddFiles}
         registerAddDraft={registerAddDraft}
         feedRef={feedRef}
-        contentKey={`${activeChatId ?? ''}:${activePath.length}:${isStreaming ? 'live' : 'idle'}:${activePath[activePath.length - 1]?.content?.length ?? 0}:${Object.keys(blobUrls).length}`}
+        contentKey={`${activeChatId ?? ''}:${activePath.length}:${isStreaming ? 'live' : 'idle'}:${Math.floor((activePath[activePath.length - 1]?.content?.length ?? 0) / 600)}:${Object.keys(blobUrls).length}`}
         currentSpaceId={activeChat?.spaceId ?? null}
         showScrollBottom={showScrollBottom}
         onScrollToBottom={scrollToBottomSmooth}

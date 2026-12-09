@@ -42,6 +42,112 @@ fn dispatch_cli_args(app: &tauri::AppHandle, args: &[String]) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn write_if_changed(path: &std::path::Path, bytes: &[u8]) {
+    if let Ok(existing) = std::fs::read(path) {
+        if existing.as_slice() == bytes {
+            return;
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, bytes);
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_hicolor_index_theme(hicolor: &std::path::Path) {
+    let dest = hicolor.join("index.theme");
+    if dest.exists() {
+        return;
+    }
+    let sys_theme = std::path::Path::new("/usr/share/icons/hicolor/index.theme");
+    if let Ok(bytes) = std::fs::read(sys_theme) {
+        write_if_changed(&dest, &bytes);
+        return;
+    }
+    let fallback = b"[Icon Theme]\nName=Hicolor\nComment=Fallback icon theme\nHidden=true\nDirectories=32x32/apps,128x128/apps,256x256/apps,512x512/apps\n\n[32x32/apps]\nSize=32\nContext=Applications\nType=Fixed\n\n[128x128/apps]\nSize=128\nContext=Applications\nType=Fixed\n\n[256x256/apps]\nSize=256\nContext=Applications\nType=Fixed\n\n[512x512/apps]\nSize=512\nContext=Applications\nType=Fixed\n";
+    write_if_changed(&dest, fallback);
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_linux_desktop_icon(app: &tauri::AppHandle) {
+    use std::path::PathBuf;
+
+    if let Some(win) = app.get_webview_window("main") {
+        if let Some(icon) = app.default_window_icon().cloned() {
+            let _ = win.set_icon(icon);
+        }
+    }
+
+    let Some(data_dir) = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::data_dir)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))
+    else {
+        return;
+    };
+
+    let icon_32: &[u8] = include_bytes!("../icons/32x32.png");
+    let icon_128: &[u8] = include_bytes!("../icons/128x128.png");
+    let icon_256: &[u8] = include_bytes!("../icons/128x128@2x.png");
+    let icon_512: &[u8] = include_bytes!("../icons/icon.png");
+
+    let hicolor = data_dir.join("icons/hicolor");
+    ensure_hicolor_index_theme(&hicolor);
+    for (size_dir, bytes) in [
+        ("32x32", icon_32),
+        ("128x128", icon_128),
+        ("256x256", icon_256),
+        ("512x512", icon_512),
+    ] {
+        let apps_dir = hicolor.join(size_dir).join("apps");
+        write_if_changed(&apps_dir.join("devx-desktop.png"), bytes);
+        write_if_changed(&apps_dir.join("dev.apvcode.devx.desktop.png"), bytes);
+    }
+
+    let pixmaps = data_dir.join("pixmaps");
+    write_if_changed(&pixmaps.join("devx-desktop.png"), icon_256);
+    write_if_changed(&pixmaps.join("dev.apvcode.devx.desktop.png"), icon_256);
+
+    let icon_path = hicolor
+        .join("256x256/apps/devx-desktop.png")
+        .to_string_lossy()
+        .to_string();
+
+    let exec_path = std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().replace('"', "\\\""))
+        .unwrap_or_else(|| "devx-desktop".to_string());
+
+    let apps_dir = data_dir.join("applications");
+    let primary_desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=DevX Desktop\nComment=DevX AI coding agent and chat workspace\nExec=\"{exec_path}\" %u\nIcon={icon_path}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=devx-desktop\nMimeType=x-scheme-handler/devx;\n"
+    );
+    write_if_changed(&apps_dir.join("devx-desktop.desktop"), primary_desktop.as_bytes());
+
+    let alias_desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=DevX Desktop\nComment=DevX AI coding agent and chat workspace\nExec=\"{exec_path}\" %u\nIcon={icon_path}\nTerminal=false\nNoDisplay=true\nCategories=Development;Utility;\nStartupWMClass=dev.apvcode.devx.desktop\nMimeType=x-scheme-handler/devx;\n"
+    );
+    write_if_changed(
+        &apps_dir.join("dev.apvcode.devx.desktop.desktop"),
+        alias_desktop.as_bytes(),
+    );
+
+    let hicolor_clone = hicolor.clone();
+    let apps_clone = apps_dir.clone();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .args(["-f", "-t"])
+            .arg(&hicolor_clone)
+            .output();
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(&apps_clone)
+            .output();
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg_attr(debug_assertions, allow(unused_mut))]
@@ -69,6 +175,9 @@ pub fn run() {
 
     builder
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            ensure_linux_desktop_icon(app.handle());
+
             let has_tray = tray::setup_tray(app.handle());
             app.state::<TrayActive>().0.store(has_tray, Ordering::Relaxed);
 

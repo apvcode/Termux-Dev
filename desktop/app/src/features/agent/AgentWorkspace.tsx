@@ -1,22 +1,928 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { IconCheck, IconEdit, IconFolder, IconLoader2, IconTerminal2, IconTrash, IconX } from '@tabler/icons-react';
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  IconAlertCircle,
+  IconCheck,
+  IconChevronRight,
+  IconCircle,
+  IconEdit,
+  IconFileDiff,
+  IconListCheck,
+  IconLoader2,
+  IconMinimize,
+  IconRefresh,
+  IconTerminal2,
+  IconX,
+} from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
-import { tr, useAppLang } from '../../i18n';
-import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import { ThinkingSparkle } from '../../components/Ceremony';
-import { MarkdownView } from '../../components/MarkdownView';
-import { ReasoningBlock } from '../../components/ReasoningBlock';
-import { ToolCard } from '../../components/ToolCard';
+import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
+import { DiffBlock } from '../../components/DiffBlock';
+import { FileTypeIcon } from '../../components/FileTypeIcon';
+import { MarkdownView, StreamingMarkdownView } from '../../components/MarkdownView';
+import { isFileEditDiff, ToolCard } from '../../components/ToolCard';
 import { useFileDrop } from '../../hooks/useFileDropAndPaste';
-import { useAgentStore } from '../../stores/agentStore';
+import { tr, useAppLang } from '../../i18n';
+import { FeedItem, useAgentStore } from '../../stores/agentStore';
+import type { ChatStep } from '../../stores/chatStore';
 import type { DraftAttachment } from '../chat/attachments';
+import {
+  AnimatedCopyButton,
+  AssistantOverflowMenu,
+  FlyingUserBubble,
+  FoldedUserText,
+  SelectTextModal,
+  ThinkingSidePanel,
+} from '../chat/ChatMessageParts';
+import { consumeFreshSendPin } from '../chat/composerFlight';
 import { Composer } from './Composer';
+import { ContextUsagePopover } from './ContextUsagePopover';
 import { AskCard, PermCard, PlanCard } from './InteractiveCards';
 import { uploadFilesToCore } from './uploadAgentFiles';
 
+interface TaskStep {
+  text: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+interface DiffSummaryEntry {
+  id: string;
+  name: string;
+  desc?: string;
+  diff: string;
+  added: number;
+  removed: number;
+}
+
+interface IndexedItem<T = FeedItem> {
+  item: T;
+  idx: number;
+}
+
+interface AgentTurnGroup {
+  key: string;
+  userItem: IndexedItem<Extract<FeedItem, { k: 'user' }>> | null;
+  userTurnIndex: number | null;
+  workItems: IndexedItem<
+    Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' }>
+  >[];
+  specialItems: IndexedItem<
+    Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>
+  >[];
+  trailingItems: IndexedItem<
+    Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>
+  >[];
+  finalAssistant: IndexedItem<Extract<FeedItem, { k: 'assistant' }>> | null;
+  tasks: TaskStep[];
+  diffs: DiffSummaryEntry[];
+  durationSec: number | null;
+}
+
+function countDiffLines(diff: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
+    if (line.startsWith('+')) added += 1;
+    else if (line.startsWith('-')) removed += 1;
+  }
+  return { added, removed };
+}
+
+function parseTodoTasks(toolItem: Extract<FeedItem, { k: 'tool' }>): TaskStep[] | null {
+  if (toolItem.name !== 'todo_list') return null;
+  const tryParse = (raw: string | null | undefined): TaskStep[] | null => {
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.tasks)) {
+        return parsed.tasks
+          .filter((t: any) => t && typeof t.text === 'string')
+          .map((t: any) => ({
+            text: String(t.text),
+            status:
+              t.status === 'completed' || t.status === 'in_progress'
+                ? t.status
+                : 'pending',
+          }));
+      }
+    } catch {}
+    return null;
+  };
+  return tryParse(toolItem.result) ?? tryParse(toolItem.args);
+}
+
+function cleanToolDetail(desc?: string): string | undefined {
+  if (!desc) return undefined;
+  const cleaned = desc
+    .replace(/^[→\s]+/, '')
+    .replace(/^(Run:\s*|Read\s+|Edit\s+|Write\s+|Search\s+)/i, '')
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 140 ? `${cleaned.slice(0, 140)}…` : cleaned;
+}
+
+export function buildTurnThinkingData(
+  workItems: Array<IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' }>>>,
+  liveReasoning = '',
+): { reasoning: string; steps: ChatStep[] } {
+  let reasoning = '';
+  const steps: ChatStep[] = [];
+
+  for (const entry of workItems) {
+    const { item, idx } = entry;
+    if (item.k === 'thought') {
+      if (item.text) {
+        reasoning += (reasoning.length > 0 ? '\n\n' : '') + item.text;
+      }
+    } else if (item.k === 'tool' && item.name !== 'todo_list') {
+      steps.push({
+        id: item.id || `tool-${idx}`,
+        name: item.name,
+        kind: classifyAgentToolKind(item.name),
+        label: item.desc || item.name,
+        detail: cleanToolDetail(item.desc),
+        status: item.result === null ? 'running' : 'done',
+        at: reasoning.length,
+      });
+    }
+  }
+
+  if (liveReasoning) {
+    reasoning += (reasoning.length > 0 ? '\n\n' : '') + liveReasoning;
+  }
+
+  return { reasoning, steps };
+}
+
+function classifyAgentToolKind(name: string): ChatStep['kind'] {
+  const n = name.toLowerCase();
+  if (n.includes('search') || n.includes('web')) return 'search';
+  if (n.includes('fetch') || n.includes('url')) return 'read';
+  if (
+    n.includes('read') ||
+    n.includes('edit') ||
+    n.includes('write') ||
+    n.includes('file') ||
+    n.includes('grep') ||
+    n.includes('find')
+  ) {
+    return 'file';
+  }
+  if (n.includes('mcp')) return 'mcp';
+  return 'terminal';
+}
+
+function summarizeToolCategories(
+  lang: ReturnType<typeof useAppLang>,
+  tools: Array<Extract<FeedItem, { k: 'tool' }>>,
+): string {
+  const hasFiles = tools.some((t) => {
+    const n = t.name.toLowerCase();
+    return n.includes('read') || n.includes('list') || n.includes('view') || n.includes('grep') || n.includes('find');
+  });
+  const hasEdits = tools.some((t) => {
+    const n = t.name.toLowerCase();
+    return n.includes('edit') || n.includes('write') || isFileEditDiff(t.name, t.result);
+  });
+  const hasSearch = tools.some((t) => {
+    const n = t.name.toLowerCase();
+    return n.includes('search') || n.includes('web') || n.includes('fetch');
+  });
+  const hasCmds = tools.some((t) => {
+    const n = t.name.toLowerCase();
+    return n.includes('bash') || n.includes('exec') || n.includes('run') || n.includes('cmd') || n.includes('shell');
+  });
+
+  const parts: string[] = [];
+  if (hasFiles) parts.push(tr(lang, 'Изучил файлы'));
+  if (hasSearch) parts.push(tr(lang, 'выполнил поиск'));
+  if (hasCmds) parts.push(tr(lang, 'выполнил команды'));
+  if (hasEdits) parts.push(tr(lang, 'изменил файлы'));
+  if (parts.length === 0) return tr(lang, 'Ход работы');
+  const joined = parts.join(', ');
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+}
+
+function extractReasoningHeading(reasoning: string): string | null {
+  if (!reasoning) return null;
+  const tail = reasoning.length > 2400 ? reasoning.slice(-2400) : reasoning;
+  const re = /\*\*([^*\n]{3,65})\*\*/g;
+  let last: string | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(tail)) !== null) {
+    last = m[1].trim().replace(/[:.…]+$/, '');
+  }
+  return last;
+}
+
+function getLiveStatusInfo(
+  lang: ReturnType<typeof useAppLang>,
+  liveTools: Array<{ id: string; name: string; args: string; desc?: string }>,
+  liveReasoning: string,
+): { icon: 'tool' | 'sparkle'; label: string } {
+  const visibleTools = liveTools.filter((t) => t.name !== 'todo_list');
+  const activeTool = visibleTools[visibleTools.length - 1];
+  if (activeTool) {
+    const n = activeTool.name.toLowerCase();
+    if (n.includes('bash') || n.includes('exec') || n.includes('run') || n.includes('shell')) {
+      return { icon: 'tool', label: tr(lang, 'Выполняю команду') };
+    }
+    if (n.includes('edit') || n.includes('write') || n.includes('patch') || n.includes('replace')) {
+      return { icon: 'tool', label: tr(lang, 'Изменяю файл') };
+    }
+    if (n.includes('read') || n.includes('view') || n.includes('list')) {
+      return { icon: 'tool', label: tr(lang, 'Читаю файл') };
+    }
+    if (n.includes('search') || n.includes('grep') || n.includes('find') || n.includes('web')) {
+      return { icon: 'tool', label: tr(lang, 'Ищу…') };
+    }
+    return { icon: 'tool', label: activeTool.desc || activeTool.name };
+  }
+
+  const heading = extractReasoningHeading(liveReasoning);
+  if (heading) return { icon: 'sparkle', label: heading };
+  if (liveReasoning.trim()) return { icon: 'sparkle', label: tr(lang, 'Думаю…') };
+  return { icon: 'sparkle', label: tr(lang, 'Работаю…') };
+}
+
+function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGroup[] {
+  const rawTurns: Array<{
+    key: string;
+    userItem: IndexedItem<Extract<FeedItem, { k: 'user' }>> | null;
+    rawBody: IndexedItem[];
+  }> = [];
+
+  let cur: {
+    key: string;
+    userItem: IndexedItem<Extract<FeedItem, { k: 'user' }>> | null;
+    rawBody: IndexedItem[];
+  } | null = null;
+
+  items.forEach((item, idx) => {
+    if (item.k === 'user') {
+      cur = {
+        key: `turn-${idx}`,
+        userItem: { item, idx },
+        rawBody: [],
+      };
+      rawTurns.push(cur);
+    } else {
+      if (!cur) {
+        cur = { key: 'turn-init', userItem: null, rawBody: [] };
+        rawTurns.push(cur);
+      }
+      cur.rawBody.push({ item, idx });
+    }
+  });
+
+  let userTurnCounter = 0;
+  let prevTurnTasks: TaskStep[] = [];
+
+  return rawTurns.map((turn, turnIdx) => {
+    const isLastTurn = turnIdx === rawTurns.length - 1;
+    const userTurnIndex = turn.userItem ? userTurnCounter++ : null;
+    const tasks: TaskStep[] = [];
+    const diffs: DiffSummaryEntry[] = [];
+    let latestTasks: TaskStep[] = [];
+    let totalDurationSec = 0;
+    let hasDuration = false;
+
+    const specialItems: AgentTurnGroup['specialItems'] = [];
+    const trailingItems: AgentTurnGroup['trailingItems'] = [];
+    const flowItems: IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' }>>[] = [];
+
+    const isLiveTurn = isLastTurn && running;
+    let lastAssistantRawPos = -1;
+    if (!isLiveTurn) {
+      for (let i = turn.rawBody.length - 1; i >= 0; i--) {
+        if (turn.rawBody[i].item.k === 'assistant') {
+          lastAssistantRawPos = i;
+          break;
+        }
+      }
+    }
+
+    for (let rawPos = 0; rawPos < turn.rawBody.length; rawPos++) {
+      const entry = turn.rawBody[rawPos];
+      const { item, idx } = entry;
+      if (item.k === 'tool') {
+        const parsedTasks = parseTodoTasks(item);
+        if (parsedTasks) {
+          latestTasks = parsedTasks;
+          flowItems.push({ item, idx });
+          continue;
+        }
+        if (isFileEditDiff(item.name, item.result)) {
+          const { added, removed } = countDiffLines(item.result!);
+          diffs.push({
+            id: item.id || `diff-${idx}`,
+            name: item.name,
+            desc: item.desc,
+            diff: item.result!,
+            added,
+            removed,
+          });
+        }
+        flowItems.push({ item, idx });
+      } else if (item.k === 'thought') {
+        if (item.sec) {
+          const parsed = Number(item.sec);
+          if (!Number.isNaN(parsed) && parsed > 0) {
+            totalDurationSec += parsed;
+            hasDuration = true;
+          }
+        }
+        flowItems.push({ item, idx });
+      } else if (item.k === 'assistant') {
+        flowItems.push({ item, idx });
+      } else {
+        const specialEntry = {
+          item: item as Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>,
+          idx,
+        };
+        if (lastAssistantRawPos >= 0 && rawPos > lastAssistantRawPos) {
+          trailingItems.push(specialEntry);
+        } else {
+          specialItems.push(specialEntry);
+        }
+      }
+    }
+
+    if (latestTasks.length > 0) {
+      tasks.push(...latestTasks);
+    } else if (
+      isLastTurn &&
+      running &&
+      prevTurnTasks.length > 0 &&
+      prevTurnTasks.some((t) => t.status !== 'completed')
+    ) {
+      tasks.push(...prevTurnTasks);
+    }
+    prevTurnTasks = tasks;
+
+    let finalAssistant: AgentTurnGroup['finalAssistant'] = null;
+    if (!isLiveTurn && flowItems.length > 0) {
+      const last = flowItems[flowItems.length - 1];
+      if (last && last.item.k === 'assistant') {
+        finalAssistant = { item: last.item, idx: last.idx };
+        flowItems.pop();
+      }
+    }
+
+    return {
+      key: turn.key,
+      userItem: turn.userItem,
+      userTurnIndex,
+      workItems: flowItems,
+      specialItems,
+      trailingItems,
+      finalAssistant,
+      tasks,
+      diffs,
+      durationSec: hasDuration ? totalDurationSec : null,
+    };
+  });
+}
+
+function AgentStepsList({ tasks, stopped = false }: { tasks: TaskStep[]; stopped?: boolean }) {
+  return (
+    <div className="devx-ag-steps-list">
+      {tasks.map((task, idx) => (
+        <div
+          key={`${idx}-${task.text}`}
+          className={`devx-ag-step-row ${task.status}${stopped && task.status === 'in_progress' ? ' stopped' : ''}`}
+          style={{ '--step-i': Math.min(idx, 12) } as CSSProperties}
+        >
+          <span className="devx-ag-step-ico" aria-hidden="true">
+            {task.status === 'completed' ? (
+              <IconCheck size={14} stroke={2.4} className="devx-ag-step-check" />
+            ) : task.status === 'in_progress' ? (
+              stopped ? (
+                <IconAlertCircle size={15} stroke={2.2} className="devx-ag-step-stopped" />
+              ) : (
+                <span className="devx-ag-step-dots">
+                  <i />
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              )
+            ) : (
+              <IconCircle size={14} stroke={1.65} />
+            )}
+          </span>
+          <span className="devx-ag-step-text">{task.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SettledPlanCard({
+  item,
+}: {
+  item: Extract<FeedItem, { k: 'plan' }>;
+}) {
+  const lang = useAppLang();
+  const [open, setOpen] = useState(false);
+  const statusText =
+    item.choice === 'go'
+      ? tr(lang, 'Утверждён')
+      : item.choice === 'compact'
+        ? tr(lang, 'Сжат и утверждён')
+        : tr(lang, 'На доработке');
+
+  return (
+    <div className="devx-ag-plan-settled devx-ag-card-in">
+      <button
+        type="button"
+        className="devx-ag-plan-settled-head"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="devx-ag-plan-settled-left">
+          <IconChevronRight size={14} className={`devx-tool-chev${open ? ' rot' : ''}`} />
+          <IconListCheck size={15} />
+          <span>{tr(lang, 'План')}</span>
+          <span className="devx-ag-plan-status">{statusText}</span>
+        </span>
+        {item.steps.length > 0 && (
+          <span className="devx-ag-plan-count">
+            {tr(lang, 'Шагов: {0}', item.steps.length)}
+          </span>
+        )}
+      </button>
+      <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
+        <div className="devx-ag-collapse-inner">
+          <div className="devx-ag-plan-settled-body">
+            {item.summary && (
+              <div className="devx-ag-plan-md">
+                <MarkdownView text={item.summary} serif={false} />
+              </div>
+            )}
+            {item.steps.length > 0 && (
+              <ol className="devx-plan-steps">
+                {item.steps.map((s, i) => (
+                  <li key={i}>{s}</li>
+                ))}
+              </ol>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TurnDiffSummaryCard({
+  entries,
+}: {
+  entries: DiffSummaryEntry[];
+}) {
+  const lang = useAppLang();
+  const [expanded, setExpanded] = useState(false);
+  const totalAdded = entries.reduce((acc, e) => acc + e.added, 0);
+  const totalRemoved = entries.reduce((acc, e) => acc + e.removed, 0);
+
+  return (
+    <div className="devx-ag-diff-card">
+      <div className="devx-ag-diff-bar">
+        <button
+          type="button"
+          className="devx-ag-diff-summary-btn"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <span>
+            {entries.length === 1
+              ? tr(lang, 'Изменён 1 файл')
+              : tr(lang, 'Изменено файлов: {0}', entries.length)}
+          </span>
+          <span className="devx-ag-diff-add">+{totalAdded}</span>
+          <span className="devx-ag-diff-del">-{totalRemoved}</span>
+          <IconChevronRight size={14} className={`devx-tool-chev${expanded ? ' rot' : ''}`} />
+        </button>
+        <button
+          type="button"
+          className="devx-ag-review-btn"
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <IconFileDiff size={14} />
+          <span>{expanded ? tr(lang, 'Скрыть') : tr(lang, 'Обзор')}</span>
+        </button>
+      </div>
+      <div className={`devx-ag-collapse${expanded ? ' open' : ''}`}>
+        <div className="devx-ag-collapse-inner">
+          <div className="devx-ag-diff-body">
+            {entries.map((entry) => (
+              <div key={entry.id} className="devx-ag-diff-item">
+                {entry.desc && (
+                  <div className="devx-tool-label devx-ag-diff-file-head">
+                    <FileTypeIcon name={entry.desc} size={14} strokeWidth={1.9} className="devx-ag-file-ico" />
+                    <span>{entry.desc}</span>
+                  </div>
+                )}
+                <DiffBlock text={entry.diff} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CollapsibleTurnWork({
+  turn,
+  isLastTurn,
+  onOpenThinking,
+}: {
+  turn: AgentTurnGroup;
+  isLastTurn: boolean;
+  onOpenThinking: () => void;
+}) {
+  const lang = useAppLang();
+  const [workOpen, setWorkOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const hasIncompleteSteps = turn.tasks.some((t) => t.status !== 'completed');
+  const [stepsOpen, setStepsOpen] = useState(() => isLastTurn && hasIncompleteSteps);
+
+  useEffect(() => {
+    if (!isLastTurn) {
+      setStepsOpen(false);
+    }
+  }, [isLastTurn]);
+
+  const tools = useMemo(
+    () =>
+      turn.workItems
+        .filter((e) => e.item.k === 'tool' && e.item.name !== 'todo_list')
+        .map((e) => e.item as Extract<FeedItem, { k: 'tool' }>),
+    [turn.workItems],
+  );
+  const hasThought = useMemo(
+    () => turn.workItems.some((e) => e.item.k === 'thought' && Boolean(e.item.text.trim())),
+    [turn.workItems],
+  );
+  const midNotes = useMemo(
+    () =>
+      turn.workItems.filter((e) => e.item.k === 'assistant') as IndexedItem<
+        Extract<FeedItem, { k: 'assistant' }>
+      >[],
+    [turn.workItems],
+  );
+  const toolSummaryLabel = useMemo(() => summarizeToolCategories(lang, tools), [lang, tools]);
+
+  const completedSteps = turn.tasks.filter((t) => t.status === 'completed').length;
+  const totalSteps = turn.tasks.length;
+  const hasWork = tools.length > 0 || hasThought || midNotes.length > 0;
+
+  if (!hasWork && totalSteps === 0) return null;
+
+  return (
+    <div className="devx-ag-turn-work">
+      <div className="devx-ag-turn-summary-bar">
+        {hasWork && (
+          <button
+            type="button"
+            className={`devx-ag-worked-btn${workOpen ? ' open' : ''}`}
+            onClick={() => setWorkOpen((v) => !v)}
+          >
+            <span>
+              {turn.durationSec
+                ? tr(lang, 'Работал {0} с', String(turn.durationSec))
+                : tr(lang, 'Ход работы')}
+            </span>
+            <IconChevronRight size={14} stroke={1.85} className={`devx-tool-chev${workOpen ? ' rot' : ''}`} />
+          </button>
+        )}
+
+        {totalSteps > 0 && (
+          <button
+            type="button"
+            className={`devx-ag-steps-pill${stepsOpen ? ' open' : ''}`}
+            onClick={() => setStepsOpen((v) => !v)}
+          >
+            {completedSteps === totalSteps ? (
+              <IconCheck size={13} stroke={2.4} />
+            ) : turn.tasks.some((t) => t.status === 'in_progress') ? (
+              <IconAlertCircle size={13} stroke={2.2} className="devx-ag-step-stopped" />
+            ) : (
+              <IconCircle size={12} stroke={2} />
+            )}
+            <span>{tr(lang, '{0}/{1} шагов', completedSteps, totalSteps)}</span>
+            <IconChevronRight size={13} stroke={1.85} className={`devx-tool-chev${stepsOpen ? ' rot' : ''}`} />
+          </button>
+        )}
+      </div>
+
+      {totalSteps > 0 && (
+        <div className={`devx-ag-collapse${stepsOpen ? ' open' : ''}`}>
+          <div className="devx-ag-collapse-inner">
+            <div className="devx-ag-steps-card">
+              <AgentStepsList tasks={turn.tasks} stopped />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {hasWork && (
+        <div className={`devx-ag-collapse${workOpen ? ' open' : ''}`}>
+          <div className="devx-ag-collapse-inner">
+            <div className="devx-ag-work-drawer">
+              {hasThought && (
+                <button
+                  type="button"
+                  className="devx-ag-thought-row"
+                  onClick={onOpenThinking}
+                >
+                  <span>{tr(lang, 'Размышления')}</span>
+                  <IconChevronRight size={13} stroke={1.85} />
+                </button>
+              )}
+
+              {tools.length > 0 && (
+                <div className="devx-ag-tool-subgroup">
+                  <button
+                    type="button"
+                    className={`devx-ag-subgroup-head${toolsOpen ? ' open' : ''}`}
+                    onClick={() => setToolsOpen((v) => !v)}
+                  >
+                    <span>{toolSummaryLabel}</span>
+                    <IconChevronRight size={13} stroke={1.85} className={`devx-tool-chev${toolsOpen ? ' rot' : ''}`} />
+                  </button>
+                  <div className={`devx-ag-collapse${toolsOpen ? ' open' : ''}`}>
+                    <div className="devx-ag-collapse-inner">
+                      <div className={`devx-ag-tool-list${toolsOpen ? ' open' : ''}`}>
+                        {tools.map((t, i) => (
+                          <div
+                            key={t.id || `tool-${i}`}
+                            className="devx-ag-tool-item"
+                            style={{ '--row-i': Math.min(i, 10) } as CSSProperties}
+                          >
+                            <ToolCard
+                              name={t.name}
+                              desc={t.desc}
+                              args={t.args}
+                              result={t.result}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {midNotes.map((entry) => (
+                <div key={`mid-asst-${entry.idx}`} className="devx-ag-mid-note">
+                  <MarkdownView text={entry.item.text} serif={false} />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LiveTurnWork({
+  turn,
+  liveStatus,
+  elapsedSec,
+  liveReasoning,
+  hasTurnThinking,
+  visibleLiveToolsCount,
+  onOpenThinking,
+}: {
+  turn: AgentTurnGroup;
+  liveStatus: { label: string; icon: 'sparkle' | 'tool' };
+  elapsedSec: number;
+  liveReasoning: string;
+  hasTurnThinking: boolean;
+  visibleLiveToolsCount: number;
+  onOpenThinking: () => void;
+}) {
+  const lang = useAppLang();
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(true);
+
+  let lastTodoIdx = -1;
+  for (let i = turn.workItems.length - 1; i >= 0; i -= 1) {
+    const entry = turn.workItems[i];
+    if (entry.item.k === 'tool' && entry.item.name === 'todo_list') {
+      lastTodoIdx = i;
+      break;
+    }
+  }
+
+  const notesBeforePlan: IndexedItem<Extract<FeedItem, { k: 'assistant' }>>[] = [];
+  const notesAfterPlan: IndexedItem<Extract<FeedItem, { k: 'assistant' }>>[] = [];
+  const liveToolsList: IndexedItem<Extract<FeedItem, { k: 'tool' }>>[] = [];
+
+  turn.workItems.forEach((entry, idx) => {
+    if (entry.item.k === 'assistant') {
+      if (lastTodoIdx >= 0 && idx < lastTodoIdx) {
+        notesBeforePlan.push({ item: entry.item, idx: entry.idx });
+      } else {
+        notesAfterPlan.push({ item: entry.item, idx: entry.idx });
+      }
+    } else if (entry.item.k === 'tool' && entry.item.name !== 'todo_list') {
+      liveToolsList.push({ item: entry.item, idx: entry.idx });
+    }
+  });
+
+  const hasLiveThinking = Boolean(liveReasoning.trim()) || hasTurnThinking;
+  const hasExpandableDetails = hasLiveThinking || liveToolsList.length > 0 || visibleLiveToolsCount > 0;
+  const completedSteps = turn.tasks.filter((t) => t.status === 'completed').length;
+  const totalSteps = turn.tasks.length;
+
+  return (
+    <div className="devx-ag-turn-work">
+      {notesBeforePlan.map((entry) => (
+        <div key={`live-asst-${entry.idx}`} className="devx-msg-assistant-wrap">
+          <MarkdownView text={entry.item.text} serif />
+        </div>
+      ))}
+
+      {totalSteps > 0 && (
+        <>
+          <div className="devx-ag-turn-summary-bar">
+            <button
+              type="button"
+              className={`devx-ag-steps-pill${stepsOpen ? ' open' : ''}`}
+              onClick={() => setStepsOpen((v) => !v)}
+            >
+              {completedSteps === totalSteps ? (
+                <IconCheck size={13} stroke={2.4} />
+              ) : (
+                <IconCircle size={12} stroke={2} />
+              )}
+              <span>{tr(lang, '{0}/{1} шагов', completedSteps, totalSteps)}</span>
+              <IconChevronRight size={13} stroke={1.85} className={`devx-tool-chev${stepsOpen ? ' rot' : ''}`} />
+            </button>
+          </div>
+          <div className={`devx-ag-collapse${stepsOpen ? ' open' : ''}`}>
+            <div className="devx-ag-collapse-inner">
+              <div
+                key="live-steps-card"
+                className="devx-ag-steps-card devx-ag-steps-live devx-ag-card-in"
+              >
+                <AgentStepsList tasks={turn.tasks} />
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {notesAfterPlan.map((entry) => (
+        <div key={`live-asst-${entry.idx}`} className="devx-msg-assistant-wrap">
+          <MarkdownView text={entry.item.text} serif />
+        </div>
+      ))}
+
+      <div className="devx-ag-live-block">
+        <button
+          type="button"
+          className={`devx-ag-live-status-btn${activityOpen ? ' open' : ''}`}
+          onClick={() => setActivityOpen((v) => !v)}
+          aria-expanded={activityOpen}
+          title={tr(lang, 'Открыть ход работы и размышлений')}
+        >
+          <span className="devx-ag-live-icon">
+            {liveStatus.icon === 'tool' ? (
+              <IconTerminal2 size={15} stroke={1.85} />
+            ) : (
+              <ThinkingSparkle size={18} />
+            )}
+          </span>
+          <span className="devx-ag-live-label">{liveStatus.label}</span>
+          <span className="devx-ag-live-sec">{elapsedSec}s</span>
+          <IconChevronRight
+            size={14}
+            stroke={1.85}
+            className={`devx-ag-live-chev${activityOpen ? ' rot' : ''}`}
+          />
+        </button>
+
+        {hasExpandableDetails && (
+          <div className={`devx-ag-collapse${activityOpen ? ' open' : ''}`}>
+            <div className="devx-ag-collapse-inner">
+              <div className={`devx-ag-live-drawer${activityOpen ? ' open' : ''}`}>
+                {hasLiveThinking && (
+                  <button
+                    type="button"
+                    className="devx-ag-thought-row"
+                    onClick={onOpenThinking}
+                  >
+                    <span>{tr(lang, 'Размышления')}</span>
+                    <IconChevronRight size={13} stroke={1.85} />
+                  </button>
+                )}
+
+                {liveToolsList.length > 0 && (
+                  <div className="devx-ag-tool-list open">
+                    {liveToolsList.map((entry, i) => (
+                      <div
+                        key={entry.item.id || `live-tool-${entry.idx}`}
+                        className="devx-ag-tool-item"
+                        style={{ '--row-i': Math.min(i, 10) } as CSSProperties}
+                      >
+                        <ToolCard
+                          name={entry.item.name}
+                          desc={entry.item.desc}
+                          args={entry.item.args}
+                          result={entry.item.result}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {visibleLiveToolsCount > 0 && (
+                  <div className="devx-ag-task-running">
+                    {tr(lang, 'Выполняется задач: {0}', visibleLiveToolsCount)}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AgentCompactCard({ text }: { text: string }) {
+  const lang = useAppLang();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className={`devx-ag-compact-card${open ? ' open' : ''}`}>
+      <button
+        type="button"
+        className="devx-ag-compact-head"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="devx-ag-compact-ico" aria-hidden="true">
+          <IconMinimize size={15} stroke={1.85} />
+        </span>
+        <span className="devx-ag-compact-title">{tr(lang, 'Контекст сжат')}</span>
+        <span className="devx-ag-compact-pill">{tr(lang, 'Сводка')}</span>
+        <IconChevronRight
+          size={14}
+          stroke={1.85}
+          className={`devx-ag-live-chev${open ? ' rot' : ''}`}
+        />
+      </button>
+      <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
+        <div className="devx-ag-collapse-inner">
+          <div className="devx-ag-compact-body">
+            <MarkdownView text={text} serif={false} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function renderSpecialFeedItem(
+  entry: IndexedItem<Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>>,
+  lang: ReturnType<typeof useAppLang>,
+) {
+  const { item, idx } = entry;
+  switch (item.k) {
+    case 'plan':
+      return <SettledPlanCard key={`plan-${item.id}-${idx}`} item={item} />;
+    case 'compact':
+      return <AgentCompactCard key={`compact-${idx}`} text={item.text} />;
+    case 'media':
+      return (
+        <div key={`media-${idx}`} className="devx-feed-notice">
+          {tr(lang, 'Файл от агента: {0} ({1} КБ)', item.name, Math.round(item.size / 1024))}
+        </div>
+      );
+    case 'note':
+    case 'system':
+      return (
+        <div key={`note-${idx}`} className="devx-feed-notice">
+          {item.text}
+        </div>
+      );
+    case 'error':
+      return (
+        <div key={`err-${idx}`} className="devx-error-banner">
+          {item.text}
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
 export function AgentWorkspace({
   client,
-  onDeleted,
+  onDeleted: _onDeleted,
 }: {
   client: DesktopCoreClient;
   onDeleted: (id: string) => void;
@@ -27,21 +933,50 @@ export function AgentWorkspace({
   const items = useAgentStore((s) => s.items);
   const liveText = useAgentStore((s) => s.liveText);
   const liveReasoning = useAgentStore((s) => s.liveReasoning);
+  const liveTools = useAgentStore((s) => s.liveTools);
   const pendingPerm = useAgentStore((s) => s.pendingPerm);
   const pendingAsk = useAgentStore((s) => s.pendingAsk);
   const pendingPlan = useAgentStore((s) => s.pendingPlan);
   const commands = useAgentStore((s) => s.commands);
+  const turnStartedAt = useAgentStore((s) => s.turnStartedAt);
   const loadingSession = useAgentStore((s) => s.loadingSession);
   const errorBanner = useAgentStore((s) => s.errorBanner);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
   const appendSystemNotice = useAgentStore((s) => s.appendSystemNotice);
+  const enqueueOptimisticUser = useAgentStore((s) => s.enqueueOptimisticUser);
+  const rollbackOptimisticUser = useAgentStore((s) => s.rollbackOptimisticUser);
 
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
+  const [thinkingModalState, setThinkingModalState] = useState<
+    | { kind: 'live' }
+    | { kind: 'settled'; reasoning: string; steps: ChatStep[]; sec?: string }
+    | null
+  >(null);
+  const [selectModalText, setSelectModalText] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [compacting, setCompacting] = useState(false);
+  const [editingTurnKey, setEditingTurnKey] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [draftRestore, setDraftRestore] = useState<{ key: number; text: string } | null>(null);
+  const [diffModal, setDiffModal] = useState<{ status: string; diff: string } | null>(null);
+  const [commitModal, setCommitModal] = useState<{ message: string; status: string; diff: string; busy?: boolean } | null>(null);
+  const [rewindModal, setRewindModal] = useState<Array<{ turnIndex: number; msgIndex: number; label: string; timeAgo: string; hasCheckpoint: boolean }> | null>(null);
+  const [rewindRestoreFiles, setRewindRestoreFiles] = useState(true);
+  const [tasksModal, setTasksModal] = useState<Array<{ id: string; label?: string; command?: string; status: string }> | null>(null);
+
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const lastUserRef = useRef<HTMLDivElement | null>(null);
+  const spacerRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
+  const showScrollBottomRef = useRef(false);
+  const pinTurnRef = useRef(false);
+  const pendingInstantScrollRef = useRef(false);
   const prevSessionIdRef = useRef<string | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
+  const autoScrollRafRef = useRef(0);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+
   const { dragActive, dropProps } = useFileDrop((files) => {
     void addFilesRef.current?.(files);
   });
@@ -49,35 +984,380 @@ export function AgentWorkspace({
     addFilesRef.current = fn;
   }, []);
 
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current) {
+      window.cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = 0;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!sessionState?.running || !turnStartedAt) {
+      setElapsedSec(0);
+      return;
+    }
+    const update = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - turnStartedAt) / 1000)));
+    };
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => window.clearInterval(id);
+  }, [sessionState?.running, turnStartedAt]);
+
   useLayoutEffect(() => {
     if (activeSessionId === prevSessionIdRef.current) return;
     prevSessionIdRef.current = activeSessionId;
-    setEditingTitle(false);
+    stopAutoScroll();
+    setThinkingModalState(null);
+    setSelectModalText(null);
     stickBottomRef.current = true;
-    const el = feedRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
+    showScrollBottomRef.current = false;
+    setShowScrollBottom(false);
+    pinTurnRef.current = consumeFreshSendPin();
+    pendingInstantScrollRef.current = Boolean(activeSessionId) && !pinTurnRef.current;
+    lastScrollTopRef.current = 0;
+    if (spacerRef.current) spacerRef.current.style.height = '0px';
+  }, [activeSessionId, stopAutoScroll]);
+
+  useEffect(() => {
+    if (thinkingModalState === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectModalText === null) {
+        setThinkingModalState(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [thinkingModalState, selectModalText]);
+
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    const spacer = spacerRef.current;
+    const userEl = lastUserRef.current;
+    if (!feed || !spacer) return;
+    const userTop = userEl
+      ? userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop
+      : 0;
+    if (!pinTurnRef.current || !userEl || userTop <= 96) {
+      if (spacer.style.height !== '0px') spacer.style.height = '0px';
+      return;
     }
-  }, [activeSessionId]);
+    const curSpacer = spacer.offsetHeight;
+    const contentBottom = feed.scrollHeight - curSpacer - 146;
+    const turnHeight = Math.max(0, contentBottom - userTop);
+    const computed = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
+    const desired = curSpacer > 0 ? Math.min(curSpacer, computed) : computed;
+    if (desired !== curSpacer) {
+      spacer.style.height = `${desired}px`;
+    }
+  }, [
+    items.length,
+    sessionState?.running,
+    liveText,
+    liveReasoning,
+    liveTools.length,
+    pendingPerm?.id,
+    pendingAsk?.id,
+    pendingPlan?.id,
+  ]);
+
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!feed || !activeSessionId || !pendingInstantScrollRef.current) return;
+    if (loadingSession && items.length === 0) return;
+
+    pendingInstantScrollRef.current = false;
+    stopAutoScroll();
+    const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
+    programmaticScrollRef.current = true;
+    feed.scrollTop = target;
+    lastScrollTopRef.current = feed.scrollTop;
+    programmaticScrollRef.current = false;
+    showScrollBottomRef.current = false;
+    setShowScrollBottom(false);
+  }, [activeSessionId, items.length, loadingSession, stopAutoScroll]);
+
+  useEffect(() => () => stopAutoScroll(), [stopAutoScroll]);
 
   useEffect(() => {
     const el = feedRef.current;
-    if (!el || !stickBottomRef.current) return;
-    let raf = 0;
-    raf = window.requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [activeSessionId, items.length, liveText, liveReasoning, pendingPerm?.id, pendingAsk?.id, pendingPlan?.id]);
+    if (!el || !stickBottomRef.current || pendingInstantScrollRef.current) return;
+    if (autoScrollRafRef.current) return;
+
+    const stepScroll = () => {
+      autoScrollRafRef.current = 0;
+      const feed = feedRef.current;
+      if (!feed || !stickBottomRef.current) return;
+      const userEl = lastUserRef.current;
+      const spacer = spacerRef.current;
+      const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      let target = maxScroll;
+      if (pinTurnRef.current && userEl && spacer && spacer.offsetHeight > 0) {
+        const userTop = userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
+        if (userTop > 96) {
+          target = Math.min(maxScroll, Math.max(0, userTop - 64));
+        }
+      }
+      const diff = target - feed.scrollTop;
+      if (diff <= 0) return;
+      if (diff <= 0.8) {
+        programmaticScrollRef.current = true;
+        feed.scrollTop = target;
+        lastScrollTopRef.current = feed.scrollTop;
+        programmaticScrollRef.current = false;
+        return;
+      }
+      const step = Math.max(0.8, diff * 0.16);
+      programmaticScrollRef.current = true;
+      feed.scrollTop += step;
+      lastScrollTopRef.current = feed.scrollTop;
+      programmaticScrollRef.current = false;
+      autoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
+    };
+
+    autoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
+  }, [
+    activeSessionId,
+    items.length,
+    sessionState?.running,
+    liveText,
+    liveReasoning,
+    liveTools.length,
+    pendingPerm?.id,
+    pendingAsk?.id,
+    pendingPlan?.id,
+  ]);
+
+  const hasFeed = Boolean(activeSessionId && sessionState);
+
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!hasFeed || !el) return;
+
+    let metricsRaf = 0;
+
+    const flushScrollMetrics = () => {
+      metricsRaf = 0;
+      const curTop = el.scrollTop;
+      const distFromBottom = el.scrollHeight - curTop - el.clientHeight;
+      const nextShow = distFromBottom > 140;
+      if (nextShow !== showScrollBottomRef.current) {
+        showScrollBottomRef.current = nextShow;
+        setShowScrollBottom(nextShow);
+      }
+      if (!programmaticScrollRef.current && !stickBottomRef.current && distFromBottom <= 14) {
+        pinTurnRef.current = false;
+        stickBottomRef.current = true;
+      }
+    };
+
+    const onScroll = () => {
+      const curTop = el.scrollTop;
+
+      if (programmaticScrollRef.current) {
+        lastScrollTopRef.current = curTop;
+      } else {
+        const prevTop = lastScrollTopRef.current;
+        lastScrollTopRef.current = curTop;
+
+        if (curTop < prevTop - 1) {
+          pinTurnRef.current = false;
+          stickBottomRef.current = false;
+          stopAutoScroll();
+        } else if (curTop > prevTop + 2 && pinTurnRef.current) {
+          pinTurnRef.current = false;
+        }
+      }
+
+      if (!metricsRaf) {
+        metricsRaf = window.requestAnimationFrame(flushScrollMetrics);
+      }
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) {
+        pinTurnRef.current = false;
+        stickBottomRef.current = false;
+        stopAutoScroll();
+      } else if (e.deltaY > 0 && pinTurnRef.current) {
+        pinTurnRef.current = false;
+      }
+    };
+
+    const onTouchStart = () => {
+      pinTurnRef.current = false;
+      stopAutoScroll();
+    };
+
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    return () => {
+      if (metricsRaf) window.cancelAnimationFrame(metricsRaf);
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+    };
+  }, [hasFeed, activeSessionId, stopAutoScroll]);
+
+  const scrollToBottomSmooth = useCallback(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    stopAutoScroll();
+    pinTurnRef.current = false;
+    if (spacerRef.current && spacerRef.current.style.height !== '0px') {
+      spacerRef.current.style.height = '0px';
+    }
+    stickBottomRef.current = true;
+    const startTop = el.scrollTop;
+    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const distance = targetTop - startTop;
+    if (distance <= 2) {
+      programmaticScrollRef.current = true;
+      el.scrollTop = targetTop;
+      lastScrollTopRef.current = el.scrollTop;
+      programmaticScrollRef.current = false;
+      showScrollBottomRef.current = false;
+      setShowScrollBottom(false);
+      return;
+    }
+
+    const duration = Math.min(560, Math.max(280, distance * 0.28));
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const feed = feedRef.current;
+      if (!feed) {
+        autoScrollRafRef.current = 0;
+        return;
+      }
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 4);
+      const currentTarget = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      const nextTop = startTop + (currentTarget - startTop) * eased;
+
+      programmaticScrollRef.current = true;
+      feed.scrollTop = nextTop;
+      lastScrollTopRef.current = feed.scrollTop;
+      programmaticScrollRef.current = false;
+
+      if (t >= 0.82 && showScrollBottomRef.current) {
+        showScrollBottomRef.current = false;
+        setShowScrollBottom(false);
+      }
+
+      if (t < 1) {
+        autoScrollRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        autoScrollRafRef.current = 0;
+        showScrollBottomRef.current = false;
+        setShowScrollBottom(false);
+      }
+    };
+
+    autoScrollRafRef.current = window.requestAnimationFrame(tick);
+  }, [stopAutoScroll]);
+
+  const handleStartEdit = useCallback((turnKey: string, text: string) => {
+    setEditingTurnKey(turnKey);
+    setEditDraft(text);
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingTurnKey(null);
+  }, []);
+
+  const editDraftRef = useRef(editDraft);
+  editDraftRef.current = editDraft;
+
+  const handleSubmitEdit = useCallback(
+    async (userTurnIndex: number) => {
+      const nextText = editDraftRef.current.trim();
+      if (!nextText || sessionState?.running) return;
+      setEditingTurnKey(null);
+      setErrorBanner(null);
+      pinTurnRef.current = true;
+      stickBottomRef.current = true;
+      try {
+        await client.call('session.edit', {
+          s: activeSessionId,
+          turnIndex: userTurnIndex,
+          text: nextText,
+        });
+      } catch (err: any) {
+        setErrorBanner(err?.message || tr(lang, 'Не удалось отредактировать сообщение'));
+      }
+    },
+    [activeSessionId, client, lang, sessionState?.running, setErrorBanner],
+  );
+
+  const handleRegenerate = useCallback(
+    async (userTurnIndex: number) => {
+      if (sessionState?.running) return;
+      setErrorBanner(null);
+      stickBottomRef.current = true;
+      try {
+        await client.call('session.regenerate', {
+          s: activeSessionId,
+          turnIndex: userTurnIndex,
+        });
+      } catch (err: any) {
+        setErrorBanner(err?.message || tr(lang, 'Не удалось перегенерировать ответ'));
+      }
+    },
+    [activeSessionId, client, lang, sessionState?.running, setErrorBanner],
+  );
+
+  const handleCopy = useCallback((_id: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+  }, []);
+
+  const turns = useMemo(
+    () => groupItemsIntoTurns(items, Boolean(sessionState?.running)),
+    [items, sessionState?.running],
+  );
+
+  const lastUserIdx = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]?.k === 'user') return i;
+    }
+    return -1;
+  }, [items]);
+
+  const liveTurnThinking = useMemo(() => {
+    const lastTurn = turns[turns.length - 1];
+    const base = buildTurnThinkingData(lastTurn?.workItems ?? [], liveReasoning);
+    if (!lastTurn && liveTools.length > 0) {
+      for (const t of liveTools) {
+        if (t.name === 'todo_list') continue;
+        base.steps.push({
+          id: t.id,
+          name: t.name,
+          kind: classifyAgentToolKind(t.name),
+          label: t.desc || t.name,
+          detail: cleanToolDetail(t.desc),
+          status: 'running',
+          at: base.reasoning.length,
+        });
+      }
+    }
+    return base;
+  }, [turns, liveReasoning, liveTools]);
+
+  const liveStatus = useMemo(
+    () => getLiveStatusInfo(lang, liveTools, liveReasoning),
+    [lang, liveTools, liveReasoning],
+  );
 
   if (!activeSessionId || !sessionState) return null;
 
-  const handleScroll = () => {
-    const el = feedRef.current;
-    if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickBottomRef.current = dist < 80;
-  };
+  const ctxPct =
+    sessionState.ctx?.limit > 0
+      ? Math.min(100, Math.round((sessionState.ctx.used / sessionState.ctx.limit) * 100))
+      : 0;
+  const folderName =
+    sessionState.cwd.split(/[\\/]/).filter(Boolean).pop() || sessionState.cwd;
+  const costLabel = `${sessionState.costEstimated ? '~' : ''}$${Number(sessionState.cost ?? 0).toFixed(4)}`;
 
   const sendText = async (raw: string, attachments: DraftAttachment[] = []) => {
     const trimmed = raw.trim();
@@ -86,7 +1366,16 @@ export function AgentWorkspace({
     try {
       if (attachments.length === 0) {
         if (trimmed === '/compact') {
-          await client.call('session.compact', { s: activeSessionId }, 180_000);
+          setCompacting(true);
+          stickBottomRef.current = true;
+          try {
+            const res = await client.call<{ ok?: boolean; text?: string }>('session.compact', { s: activeSessionId }, 180_000);
+            if (res && res.ok === false && res.text) {
+              setErrorBanner(res.text);
+            }
+          } finally {
+            setCompacting(false);
+          }
           return;
         }
         if (trimmed === '/undo') {
@@ -117,7 +1406,7 @@ export function AgentWorkspace({
           await client.call('session.trust', { s: activeSessionId });
           return;
         }
-        if (trimmed === '/info') {
+        if (trimmed === '/info' || trimmed === '/usage') {
           const info = await client.call<any>('session.info', { s: activeSessionId });
           const ctx = info?.context ?? {};
           const usage = info?.usage ?? {};
@@ -146,10 +1435,150 @@ export function AgentWorkspace({
           if (!Array.isArray(list) || list.length === 0) {
             appendSystemNotice(tr(lang, 'Нет активных фоновых задач.'));
           } else {
-            const lines = list
-              .map((t) => `• ${t.label || t.id} [${t.status}]${t.command ? ` — ${t.command}` : ''}`)
-              .join('\n');
-            appendSystemNotice(tr(lang, 'Фоновые задачи ({0}):\n{1}', list.length, lines));
+            setTasksModal(list);
+          }
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/btw' || trimmed.startsWith('/btw ')) {
+          const question = trimmed.slice(4).trim();
+          if (!question) {
+            appendSystemNotice(tr(lang, 'Использование: /btw <вопрос по проекту или текущему чату>'));
+            return;
+          }
+          appendSystemNotice(tr(lang, 'Side-вопрос (/btw): {0}', question));
+          const res = await client.call<{ ok?: boolean; answer?: string; error?: string; stopped?: boolean }>(
+            'session.btw',
+            { s: activeSessionId, question },
+            180_000,
+          );
+          if (res?.ok && res.answer) {
+            appendSystemNotice(res.answer);
+          } else {
+            setErrorBanner(res?.error || tr(lang, 'Не удалось выполнить /btw.'));
+          }
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/diff') {
+          const res = await client.call<{ ok?: boolean; diff?: string; status?: string; error?: string }>('session.diff', {
+            s: activeSessionId,
+          });
+          if (!res?.ok) {
+            setErrorBanner(res?.error || tr(lang, 'Не удалось получить git diff.'));
+          } else if (!res.diff?.trim() && !res.status?.trim()) {
+            appendSystemNotice(tr(lang, 'Нет незакоммиченных изменений в git.'));
+          } else {
+            setDiffModal({ status: res.status || '', diff: res.diff || '' });
+          }
+          return;
+        }
+        if (trimmed === '/commit' || trimmed.startsWith('/commit ')) {
+          const customMsg = trimmed.slice(7).trim();
+          const res = await client.call<{ ok?: boolean; message?: string; status?: string; diff?: string; error?: string }>(
+            'session.commitPreview',
+            { s: activeSessionId, message: customMsg || undefined },
+            120_000,
+          );
+          if (!res?.ok) {
+            setErrorBanner(res?.error || tr(lang, 'Не удалось подготовить коммит.'));
+          } else {
+            setCommitModal({
+              message: res.message || '',
+              status: res.status || '',
+              diff: res.diff || '',
+            });
+          }
+          return;
+        }
+        if (trimmed === '/rewind') {
+          const list = await client.call<Array<{ turnIndex: number; msgIndex: number; label: string; timeAgo: string; hasCheckpoint: boolean }>>(
+            'session.rewindList',
+            { s: activeSessionId },
+          );
+          if (!Array.isArray(list) || list.length === 0) {
+            appendSystemNotice(tr(lang, 'Нет прошлых сообщений для отката.'));
+          } else {
+            setRewindRestoreFiles(true);
+            setRewindModal(list);
+          }
+          return;
+        }
+        if (trimmed === '/init') {
+          const res = await client.call<{ ok?: boolean; text?: string }>('session.initAgents', { s: activeSessionId });
+          appendSystemNotice(res?.text || 'AGENTS.md');
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/permissions' || trimmed.startsWith('/permissions ')) {
+          const action = trimmed.slice(12).trim() || 'list';
+          const res = await client.call<{ ok?: boolean; text?: string }>('session.permissions', {
+            s: activeSessionId,
+            action,
+          });
+          appendSystemNotice(res?.text || '');
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/memory' || trimmed.startsWith('/memory ')) {
+          const rest = trimmed.slice(7).trim();
+          const [sub, ...more] = rest.split(/\s+/);
+          const action = sub?.toLowerCase() === 'add' || sub?.toLowerCase() === 'clear' ? sub.toLowerCase() : 'get';
+          const fact = action === 'add' ? more.join(' ') : '';
+          const res = await client.call<{ ok?: boolean; text?: string }>('session.memory', {
+            s: activeSessionId,
+            action,
+            fact,
+          });
+          appendSystemNotice(res?.text || '');
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/doctor') {
+          const res = await client.call<{ ok?: boolean; text?: string }>('session.doctor', { s: activeSessionId });
+          appendSystemNotice(res?.text || '');
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/export' || trimmed.startsWith('/export ')) {
+          const arg = trimmed.slice(7).trim().toLowerCase();
+          const format = arg === 'json' ? 'json' : 'markdown';
+          const res = await client.call<{ ok?: boolean; filename?: string; content?: string; filePath?: string; error?: string }>(
+            'session.export',
+            { s: activeSessionId, format },
+          );
+          if (!res?.ok) {
+            setErrorBanner(res?.error || tr(lang, 'Не удалось экспортировать диалог.'));
+          } else {
+            if (res.content) {
+              const blob = new Blob([res.content], {
+                type: format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8',
+              });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = res.filename || (format === 'json' ? 'chat.json' : 'chat.md');
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              URL.revokeObjectURL(url);
+            }
+            appendSystemNotice(
+              res.filePath
+                ? tr(lang, 'Диалог экспортирован: {0}', res.filePath)
+                : tr(lang, 'Диалог экспортирован ({0}).', res.filename || format),
+            );
+          }
+          stickBottomRef.current = true;
+          return;
+        }
+        if (trimmed === '/copy') {
+          const lastAssistant = [...items].reverse().find((x) => x.k === 'assistant') as { k: 'assistant'; text: string } | undefined;
+          if (!lastAssistant?.text) {
+            appendSystemNotice(tr(lang, 'Нет ответа ассистента для копирования.'));
+          } else {
+            await navigator.clipboard.writeText(lastAssistant.text);
+            appendSystemNotice(tr(lang, 'Последний ответ скопирован в буфер обмена.'));
           }
           stickBottomRef.current = true;
           return;
@@ -168,269 +1597,599 @@ export function AgentWorkspace({
       }
 
       let toSend = trimmed;
-      if (trimmed.startsWith('/')) {
+      if (trimmed.startsWith('/plan ') && trimmed.slice(6).trim()) {
+        toSend = trimmed.slice(6).trim();
+        if (!sessionState.plan) {
+          await client.call('session.mode', { s: activeSessionId, plan: true });
+        }
+      } else if (trimmed.startsWith('/')) {
         const expanded = await client.call<{ text: string | null }>('session.expand', {
           s: activeSessionId,
           line: trimmed,
         }).catch(() => ({ text: null }));
         if (expanded?.text) toSend = expanded.text;
       }
-      const fileUids = attachments.length > 0 ? await uploadFilesToCore(client, attachments) : [];
+
+      const fileNames = attachments.filter((a) => !a.isImage).map((a) => a.name);
+      const imageCount = attachments.filter((a) => a.isImage).length;
+      const shouldOptimistic = !sessionState.running;
+
+      pinTurnRef.current = true;
       stickBottomRef.current = true;
-      await client.call('session.send', {
-        s: activeSessionId,
-        text: toSend,
-        ...(fileUids.length > 0 ? { files: fileUids } : {}),
-      });
+      if (shouldOptimistic) {
+        enqueueOptimisticUser(toSend, fileNames, imageCount);
+      }
+
+      try {
+        const fileUids = attachments.length > 0 ? await uploadFilesToCore(client, attachments) : [];
+        await client.call('session.send', {
+          s: activeSessionId,
+          text: toSend,
+          ...(fileUids.length > 0 ? { files: fileUids } : {}),
+        });
+      } catch (sendErr: any) {
+        if (shouldOptimistic) rollbackOptimisticUser();
+        throw sendErr;
+      }
     } catch (err: any) {
       setErrorBanner(err?.message ?? tr(lang, 'Не удалось отправить сообщение'));
     }
   };
 
-  const saveRename = async () => {
-    const next = titleDraft.trim();
-    setEditingTitle(false);
-    if (!next || next === sessionState.title) return;
-    try {
-      await client.call('session.rename', { s: activeSessionId, title: next });
-    } catch (err: any) {
-      setErrorBanner(err?.message ?? tr(lang, 'Не удалось переименовать сессию'));
-    }
-  };
+  const panelOpen = thinkingModalState !== null;
+  const panelReasoning =
+    thinkingModalState?.kind === 'live'
+      ? liveTurnThinking.reasoning
+      : thinkingModalState?.kind === 'settled'
+        ? thinkingModalState.reasoning
+        : '';
+  const panelSteps =
+    thinkingModalState?.kind === 'live'
+      ? liveTurnThinking.steps
+      : thinkingModalState?.kind === 'settled'
+        ? thinkingModalState.steps
+        : [];
+  const panelDurationSec =
+    thinkingModalState?.kind === 'settled' && thinkingModalState.sec
+      ? Number(thinkingModalState.sec) || undefined
+      : undefined;
+  const panelStreaming = thinkingModalState?.kind === 'live' && Boolean(sessionState.running);
 
-  const deleteSession = async () => {
-    try {
-      await client.call('session.delete', { id: activeSessionId });
-      onDeleted(activeSessionId);
-    } catch (err: any) {
-      setErrorBanner(err?.message ?? tr(lang, 'Не удалось удалить сессию'));
-    }
-  };
+  const visibleLiveToolsCount = liveTools.filter((t) => t.name !== 'todo_list').length;
 
   return (
-    <div className="devx-workspace" {...dropProps}>
-      <DropZoneOverlay active={dragActive} />
-      <div className="devx-ws-header">
-        <div className="devx-ws-title-block">
-          {editingTitle ? (
-            <form
-              style={{ display: 'flex', gap: 6, alignItems: 'center' }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                void saveRename();
-              }}
-            >
-              <input
-                type="text"
-                className="devx-input"
-                autoFocus
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={() => void saveRename()}
-              />
-              <button type="submit" className="devx-icon-btn" title={tr(lang, 'Сохранить')}>
-                <IconCheck size={16} />
-              </button>
-            </form>
-          ) : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <h2 className="devx-ws-title">{sessionState.title || tr(lang, 'Новая сессия')}</h2>
-              <button
-                type="button"
-                className="devx-icon-btn"
-                title={tr(lang, 'Переименовать')}
-                onClick={() => {
-                  setTitleDraft(sessionState.title || '');
-                  setEditingTitle(true);
-                }}
-              >
-                <IconEdit size={15} />
-              </button>
-              {sessionState.terminal && (
-                <span className="devx-badge">
-                  <IconTerminal2 size={13} />
-                  {tr(lang, 'терминал')} </span>
-              )}
-            </div>
-          )}
-          <div className="devx-ws-cwd">
-            <IconFolder size={13} />
-            <span>{sessionState.cwd}</span>
-          </div>
-        </div>
+    <div className="devx-chat-layout">
+      <div className="devx-workspace devx-chat-workspace" {...dropProps}>
+        <DropZoneOverlay active={dragActive} />
 
-        <button type="button" className="devx-icon-btn danger" onClick={() => void deleteSession()} title={tr(lang, 'Удалить сессию')}>
-          <IconTrash size={17} />
-        </button>
-      </div>
+        <ContextUsagePopover
+          client={client}
+          sessionState={sessionState}
+          folderName={folderName}
+          ctxPct={ctxPct}
+          costLabel={costLabel}
+        />
 
-      {errorBanner && <div className="devx-error-banner">{errorBanner}</div>}
+        {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
 
-      <div className="devx-feed" ref={feedRef} onScroll={handleScroll}>
-        <div className="devx-feed-inner">
-          {loadingSession ? (
-            <div className="devx-empty-feed">
-              <IconLoader2 size={20} className="devx-spin" />
-              <span>{tr(lang, 'Загрузка сессии…')}</span>
-            </div>
-          ) : items.length === 0 && !liveText && !liveReasoning ? (
-            <div className="devx-empty-feed">
-              <h3 className="devx-greeting" style={{ fontSize: 24, lineHeight: '32px' }}>
-                {tr(lang, 'Готов к работе в {0}', sessionState.cwd.split(/[\\/]/).pop() || sessionState.cwd)}
-              </h3>
-              <p className="devx-reply-sample">
-                {tr(lang, 'Опишите задачу ниже. Агент может читать и править файлы, запускать команды и предлагать план.')} </p>
-            </div>
-          ) : (
-            items.map((item, idx) => {
-              switch (item.k) {
-                case 'user':
-                  return (
-                    <div key={idx} className="devx-msg-user">
-                      <div className="devx-msg-user-bubble">
-                        <div>{item.text}</div>
-                        {((item.files && item.files.length > 0) || (item.images ?? 0) > 0) && (
-                          <div className="devx-msg-attachments">
-                            {item.files?.map((f, i) => (
-                              <span key={i} className="devx-file-chip">
-                                {f}
-                              </span>
-                            ))}
-                            {(item.images ?? 0) > 0 && (
-                              <span className="devx-file-chip">{tr(lang, 'Изображений: {0}', item.images ?? 0)}</span>
+        <div className="devx-feed devx-chat-feed" ref={feedRef}>
+          <div className="devx-feed-inner">
+            {loadingSession && items.length === 0 ? (
+              <div className="devx-feed-empty">
+                <IconLoader2 size={20} className="devx-spin" />
+                <span>{tr(lang, 'Загрузка сессии…')}</span>
+              </div>
+            ) : turns.length === 0 && !liveText && !liveReasoning && !sessionState.running ? (
+              <div className="devx-feed-empty">
+                <h3 className="devx-greeting" style={{ fontSize: 24, lineHeight: '32px' }}>
+                  {tr(lang, 'Готов к работе в {0}', folderName)}
+                </h3>
+                <p className="devx-reply-sample">
+                  {tr(lang, 'Опишите задачу ниже. Агент может читать и править файлы, запускать команды и предлагать план.')}
+                </p>
+              </div>
+            ) : (
+              turns.map((turn, turnIdx) => {
+                const isLastTurn = turnIdx === turns.length - 1;
+                const isLiveTurn = isLastTurn && Boolean(sessionState.running);
+                const turnThinking = buildTurnThinkingData(turn.workItems);
+                const hasTurnThinking = Boolean(
+                  turnThinking.reasoning.trim() || turnThinking.steps.length > 0,
+                );
+                const displayAssistantText = isLiveTurn
+                  ? liveText
+                  : (turn.finalAssistant?.item.text ?? '');
+
+                return (
+                  <div key={`${activeSessionId}:${turn.key}`} className="devx-ag-turn">
+                    {turn.userItem && (() => {
+                      const { item, idx } = turn.userItem;
+                      const isLatest = idx === lastUserIdx;
+                      const editingThis = editingTurnKey === turn.key;
+                      const hasFiles = Boolean((item.files && item.files.length > 0) || (item.images ?? 0) > 0);
+                      return (
+                        <div
+                          ref={isLatest ? lastUserRef : undefined}
+                          className="devx-msg-user-wrap"
+                        >
+                          {!editingThis && hasFiles && (
+                            <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
+                              {item.files?.map((f, i) => (
+                                <span key={i} className="devx-file-chip">
+                                  <FileTypeIcon name={f} size={13} strokeWidth={1.9} className="devx-ag-file-ico" />
+                                  <span>{f}</span>
+                                </span>
+                              ))}
+                              {(item.images ?? 0) > 0 && (
+                                <span className="devx-file-chip">
+                                  {tr(lang, 'Изображений: {0}', item.images ?? 0)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {(item.text || editingThis) && (
+                            <FlyingUserBubble isLatest={isLatest}>
+                              {editingThis ? (
+                                <div className="devx-user-edit-box">
+                                  <textarea
+                                    className="devx-user-edit-input"
+                                    rows={Math.min(10, Math.max(2, editDraft.split('\n').length))}
+                                    value={editDraft}
+                                    onChange={(e) => setEditDraft(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        e.preventDefault();
+                                        handleCancelEdit();
+                                      } else if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        if (editDraft.trim() && !sessionState.running && turn.userTurnIndex !== null) {
+                                          void handleSubmitEdit(turn.userTurnIndex);
+                                        }
+                                      }
+                                    }}
+                                    autoFocus
+                                  />
+                                  <div className="devx-user-edit-actions">
+                                    <button type="button" className="devx-user-edit-cancel" onClick={handleCancelEdit}>
+                                      {tr(lang, 'Отмена')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="devx-user-edit-submit"
+                                      disabled={!editDraft.trim() || Boolean(sessionState.running) || turn.userTurnIndex === null}
+                                      onClick={() => turn.userTurnIndex !== null && void handleSubmitEdit(turn.userTurnIndex)}
+                                    >
+                                      {tr(lang, 'Сохранить и отправить')}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <FoldedUserText text={item.text} />
+                              )}
+                            </FlyingUserBubble>
+                          )}
+                          {!editingThis && item.text && (
+                            <div className="devx-msg-actions user">
+                              <AnimatedCopyButton
+                                onCopy={() => handleCopy(`user-${idx}`, item.text)}
+                                title={tr(lang, 'Копировать')}
+                              />
+                              {turn.userTurnIndex !== null && (
+                                <button
+                                  type="button"
+                                  className="devx-msg-act-btn"
+                                  disabled={Boolean(sessionState.running)}
+                                  onClick={() => handleStartEdit(turn.key, item.text)}
+                                  title={tr(lang, 'Редактировать')}
+                                >
+                                  <IconEdit size={14} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {isLiveTurn ? (
+                      <LiveTurnWork
+                        turn={turn}
+                        liveStatus={liveStatus}
+                        elapsedSec={elapsedSec}
+                        liveReasoning={liveReasoning}
+                        hasTurnThinking={hasTurnThinking}
+                        visibleLiveToolsCount={visibleLiveToolsCount}
+                        onOpenThinking={() => setThinkingModalState({ kind: 'live' })}
+                      />
+                    ) : (
+                      <CollapsibleTurnWork
+                        turn={turn}
+                        isLastTurn={isLastTurn}
+                        onOpenThinking={() =>
+                          setThinkingModalState({
+                            kind: 'settled',
+                            reasoning: turnThinking.reasoning,
+                            steps: turnThinking.steps,
+                            sec: turn.durationSec ? String(turn.durationSec) : undefined,
+                          })
+                        }
+                      />
+                    )}
+
+                    {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang))}
+
+                    {!isLiveTurn && turn.diffs.length > 0 && (
+                      <TurnDiffSummaryCard entries={turn.diffs} />
+                    )}
+
+                    {displayAssistantText && (
+                      <div className="devx-msg-assistant-wrap">
+                        <StreamingMarkdownView
+                          key="asst-stream"
+                          text={displayAssistantText}
+                          streaming={isLiveTurn}
+                          serif
+                        />
+                        {!isLiveTurn && (
+                          <div className="devx-msg-actions">
+                            <AnimatedCopyButton
+                              onCopy={() => handleCopy(`asst-${turn.key}`, displayAssistantText)}
+                              title={tr(lang, 'Копировать ответ')}
+                            />
+                            {turn.userTurnIndex !== null && (
+                              <button
+                                type="button"
+                                className="devx-msg-act-btn"
+                                disabled={Boolean(sessionState.running)}
+                                onClick={() => void handleRegenerate(turn.userTurnIndex!)}
+                                title={tr(lang, 'Перегенерировать ответ')}
+                              >
+                                <IconRefresh size={14} />
+                              </button>
                             )}
+                            <AssistantOverflowMenu
+                              hasThinking={hasTurnThinking}
+                              hasSources={false}
+                              onOpenThinking={() =>
+                                setThinkingModalState({
+                                  kind: 'settled',
+                                  reasoning: turnThinking.reasoning,
+                                  steps: turnThinking.steps,
+                                  sec: turn.durationSec ? String(turn.durationSec) : undefined,
+                                })
+                              }
+                              onOpenSources={() => {}}
+                              onSelectText={() => setSelectModalText(displayAssistantText)}
+                              onCopy={() => handleCopy(`asst-${turn.key}`, displayAssistantText)}
+                            />
                           </div>
                         )}
                       </div>
-                    </div>
-                  );
-                case 'thought':
-                  return <ReasoningBlock key={idx} text={item.text} sec={item.sec} />;
-                case 'assistant':
-                  return (
-                    <div key={idx} className="devx-msg-assistant">
-                      <MarkdownView text={item.text} serif />
-                    </div>
-                  );
-                case 'tool':
-                  return (
-                    <ToolCard
-                      key={item.id || idx}
-                      name={item.name}
-                      desc={item.desc}
-                      args={item.args}
-                      result={item.result}
-                    />
-                  );
-                case 'compact':
-                  return (
-                    <div key={idx} className="devx-feed-notice">
-                      {tr(lang, 'Контекст сжат: {0}', item.text)}
-                    </div>
-                  );
-                case 'media':
-                  return (
-                    <div key={idx} className="devx-feed-notice">
-                      {tr(lang, 'Файл от агента: {0} ({1} КБ)', item.name, Math.round(item.size / 1024))}
-                    </div>
-                  );
-                case 'note':
-                case 'system':
-                  return (
-                    <div key={idx} className="devx-feed-notice">
-                      {item.text}
-                    </div>
-                  );
-                case 'error':
-                  return (
-                    <div key={idx} className="devx-error-banner">
-                      {item.text}
-                    </div>
-                  );
-                default:
-                  return null;
-              }
-            })
-          )}
+                    )}
 
-          {liveReasoning && <ReasoningBlock text={liveReasoning} streaming />}
-          {liveText && (
-            <div className="devx-msg-assistant">
-              <MarkdownView text={liveText} serif />
-            </div>
-          )}
+                    {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang))}
+                  </div>
+                );
+              })
+            )}
 
-          {sessionState.running && !liveText && !liveReasoning && !pendingPerm && !pendingAsk && (
-            <div className="devx-working-indicator">
-              <ThinkingSparkle size={20} />
-              <span>{tr(lang, 'Агент работает…')}</span>
-            </div>
-          )}
-
-          {pendingPerm && (
-            <PermCard
-              perm={pendingPerm}
-              onAnswer={(id, answer) => void client.call('perm.answer', { s: activeSessionId, id, answer })}
-            />
-          )}
-          {pendingPlan && (
-            <PlanCard
-              plan={pendingPlan}
-              onDecide={(id, choice) => void client.call('plan.decide', { s: activeSessionId, id, choice })}
-            />
-          )}
-          {pendingAsk && (
-            <AskCard
-              ask={pendingAsk}
-              onAnswer={(id, answers) => void client.call('ask.answer', { s: activeSessionId, id, answers })}
-            />
-          )}
-        </div>
-      </div>
-
-      {(() => {
-        const ctxPct =
-          sessionState.ctx?.limit > 0
-            ? Math.min(100, Math.round((sessionState.ctx.used / sessionState.ctx.limit) * 100))
-            : 0;
-        return (
-          <div className="devx-agent-statusbar">
-            <div className="devx-agent-status-left">
-              {sessionState.plan && (
+            {turns.length === 0 && (sessionState.running || liveReasoning) && (
+              <div className="devx-ag-live-block">
                 <button
                   type="button"
-                  className="devx-plan-pill"
-                  onClick={() =>
-                    void client
-                      .call('session.mode', { s: activeSessionId, plan: false })
-                      .catch((err: any) => setErrorBanner(err?.message ?? tr(lang, 'Не удалось выйти из режима Plan')))
-                  }
-                  title={tr(lang, 'Выйти из режима планирования')}
+                  className="devx-ag-live-status-btn"
+                  onClick={() => setThinkingModalState({ kind: 'live' })}
+                  title={tr(lang, 'Открыть ход работы и размышлений')}
                 >
-                  <span>Plan</span>
-                  <IconX size={12} />
+                  <span className="devx-ag-live-icon">
+                    {liveStatus.icon === 'tool' ? (
+                      <IconTerminal2 size={15} stroke={1.85} />
+                    ) : (
+                      <ThinkingSparkle size={18} />
+                    )}
+                  </span>
+                  <span className="devx-ag-live-label">{liveStatus.label}</span>
+                  <span className="devx-ag-live-sec">{elapsedSec}s</span>
+                  <IconChevronRight size={14} stroke={1.85} className="devx-ag-live-chev" />
                 </button>
+              </div>
+            )}
+
+            {turns.length === 0 && liveText && (
+              <div className="devx-msg-assistant-wrap">
+                <StreamingMarkdownView
+                  text={liveText}
+                  streaming={Boolean(sessionState.running)}
+                  serif
+                />
+              </div>
+            )}
+
+            {compacting && (
+              <div className="devx-ag-compact-pending" role="status" aria-live="polite">
+                <span className="devx-ag-compact-pending-ico" aria-hidden="true">
+                  <IconMinimize size={15} stroke={1.9} />
+                </span>
+                <span className="devx-ag-compact-pending-label">{tr(lang, 'Сжимаю контекст…')}</span>
+              </div>
+            )}
+
+            {pendingPerm && (
+              <PermCard
+                perm={pendingPerm}
+                onAnswer={(id, answer) => void client.call('perm.answer', { s: activeSessionId, id, answer })}
+              />
+            )}
+            {pendingPlan && (
+              <PlanCard
+                plan={pendingPlan}
+                onDecide={(id, choice) => void client.call('plan.decide', { s: activeSessionId, id, choice })}
+              />
+            )}
+            {pendingAsk && (
+              <AskCard
+                ask={pendingAsk}
+                onAnswer={(id, answers) => void client.call('ask.answer', { s: activeSessionId, id, answers })}
+              />
+            )}
+
+            <div ref={spacerRef} className="devx-pin-tail-spacer" aria-hidden="true" />
+          </div>
+        </div>
+
+        <Composer
+          client={client}
+          running={sessionState.running}
+          commands={commands}
+          onSend={(t, atts) => void sendText(t, atts)}
+          onStop={() => void client.call('session.stop', { s: activeSessionId })}
+          onNotify={setErrorBanner}
+          registerAddFiles={registerAddFiles}
+          feedRef={feedRef}
+          contentKey={`${activeSessionId}:${items.length}:${sessionState.running ? 'live' : 'idle'}:${Math.floor(liveText.length / 600)}`}
+          showScrollBottom={showScrollBottom}
+          onScrollToBottom={scrollToBottomSmooth}
+          draftRestore={draftRestore}
+        />
+      </div>
+
+      <ThinkingSidePanel
+        open={panelOpen}
+        onClose={() => setThinkingModalState(null)}
+        reasoning={panelReasoning}
+        steps={panelSteps}
+        sources={[]}
+        durationSec={panelDurationSec}
+        streaming={panelStreaming}
+      />
+
+      <SelectTextModal
+        text={selectModalText}
+        onClose={() => setSelectModalText(null)}
+      />
+
+      {diffModal && (
+        <div className="devx-modal-backdrop" onClick={() => setDiffModal(null)}>
+          <div className="devx-modal" style={{ maxWidth: 820, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="devx-modal-head">
+              <h3>Git Diff</h3>
+              <button type="button" className="devx-icon-btn" onClick={() => setDiffModal(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '12px 18px', maxHeight: '70vh', overflowY: 'auto' }}>
+              {diffModal.status && (
+                <pre style={{ fontSize: 12, opacity: 0.8, marginBottom: 12, whiteSpace: 'pre-wrap' }}>
+                  {diffModal.status}
+                </pre>
+              )}
+              {diffModal.diff ? (
+                <DiffBlock text={diffModal.diff} />
+              ) : (
+                <div style={{ opacity: 0.7 }}>{tr(lang, 'Только неотслеживаемые файлы (untracked) без diff.')}</div>
               )}
             </div>
-            <span
-              className="devx-agent-metrics"
-              title={tr(lang, '{0} / {1} токенов', sessionState.ctx?.used ?? 0, sessionState.ctx?.limit ?? 0)}
-            >
-              {tr(lang, 'контекст {0}%', ctxPct)} · {sessionState.costEstimated ? '~' : ''}${Number(sessionState.cost ?? 0).toFixed(4)}
-            </span>
+            <div className="devx-modal-foot">
+              <button type="button" className="devx-btn" onClick={() => setDiffModal(null)}>
+                {tr(lang, 'Закрыть')}
+              </button>
+            </div>
           </div>
-        );
-      })()}
+        </div>
+      )}
 
-      <Composer
-        client={client}
-        running={sessionState.running}
-        commands={commands}
-        onSend={(t, atts) => void sendText(t, atts)}
-        onStop={() => void client.call('session.stop', { s: activeSessionId })}
-        onNotify={setErrorBanner}
-        registerAddFiles={registerAddFiles}
-      />
+      {commitModal && (
+        <div className="devx-modal-backdrop" onClick={() => !commitModal.busy && setCommitModal(null)}>
+          <div className="devx-modal" style={{ maxWidth: 680, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="devx-modal-head">
+              <h3>{tr(lang, 'Git Commit')}</h3>
+              <button type="button" className="devx-icon-btn" onClick={() => !commitModal.busy && setCommitModal(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={{ fontSize: 12, opacity: 0.75 }}>{tr(lang, 'Сообщение коммита')}</label>
+              <input
+                type="text"
+                value={commitModal.message}
+                disabled={commitModal.busy}
+                onChange={(e) => setCommitModal({ ...commitModal, message: e.target.value })}
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-subtle)',
+                  color: 'inherit',
+                  fontSize: 13,
+                }}
+              />
+              {commitModal.status && (
+                <pre style={{ fontSize: 12, opacity: 0.8, maxHeight: 160, overflowY: 'auto', margin: 0 }}>
+                  {commitModal.status}
+                </pre>
+              )}
+            </div>
+            <div className="devx-modal-foot">
+              <button type="button" className="devx-btn" disabled={commitModal.busy} onClick={() => setCommitModal(null)}>
+                {tr(lang, 'Отмена')}
+              </button>
+              <button
+                type="button"
+                className="devx-btn primary"
+                disabled={commitModal.busy || !commitModal.message.trim()}
+                onClick={async () => {
+                  const msg = commitModal.message.trim();
+                  setCommitModal({ ...commitModal, busy: true });
+                  try {
+                    const res = await client.call<{ ok?: boolean; message?: string; error?: string }>(
+                      'session.commit',
+                      { s: activeSessionId, message: msg },
+                      120_000,
+                    );
+                    if (res?.ok) {
+                      setCommitModal(null);
+                      appendSystemNotice(tr(lang, 'Закоммичено: {0}', res.message || msg));
+                    } else {
+                      setCommitModal({ ...commitModal, busy: false });
+                      setErrorBanner(res?.error || tr(lang, 'Ошибка git commit.'));
+                    }
+                  } catch (err: any) {
+                    setCommitModal({ ...commitModal, busy: false });
+                    setErrorBanner(err?.message || tr(lang, 'Ошибка git commit.'));
+                  }
+                }}
+              >
+                {commitModal.busy ? tr(lang, 'Выполняю…') : tr(lang, 'Закоммитить')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rewindModal && (
+        <div className="devx-modal-backdrop" onClick={() => setRewindModal(null)}>
+          <div className="devx-modal" style={{ maxWidth: 640, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="devx-modal-head">
+              <h3>{tr(lang, 'Откат диалога (/rewind)')}</h3>
+              <button type="button" className="devx-icon-btn" onClick={() => setRewindModal(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={rewindRestoreFiles}
+                  onChange={(e) => setRewindRestoreFiles(e.target.checked)}
+                />
+                {tr(lang, 'Восстановить файлы из checkpoint (если доступен)')}
+              </label>
+              <div style={{ maxHeight: '52vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {[...rewindModal].reverse().map((entry) => (
+                  <button
+                    key={entry.turnIndex}
+                    type="button"
+                    className="devx-btn"
+                    style={{
+                      justifyContent: 'space-between',
+                      textAlign: 'left',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                    }}
+                    onClick={async () => {
+                      const res = await client.call<{ ok?: boolean; draft?: string; text?: string }>(
+                        'session.rewindTo',
+                        { s: activeSessionId, turnIndex: entry.turnIndex, restoreFiles: rewindRestoreFiles },
+                      );
+                      setRewindModal(null);
+                      if (res?.ok) {
+                        if (res.draft) setDraftRestore({ key: Date.now(), text: res.draft });
+                        if (res.text) appendSystemNotice(res.text);
+                      } else {
+                        setErrorBanner(res?.text || tr(lang, 'Не удалось выполнить откат.'));
+                      }
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {entry.label}
+                    </span>
+                    <span style={{ fontSize: 11, opacity: 0.65, flexShrink: 0 }}>
+                      {entry.hasCheckpoint ? 'checkpoint · ' : ''}
+                      {entry.timeAgo}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="devx-modal-foot">
+              <button type="button" className="devx-btn" onClick={() => setRewindModal(null)}>
+                {tr(lang, 'Отмена')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tasksModal && (
+        <div className="devx-modal-backdrop" onClick={() => setTasksModal(null)}>
+          <div className="devx-modal" style={{ maxWidth: 640, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="devx-modal-head">
+              <h3>{tr(lang, 'Фоновые задачи')}</h3>
+              <button type="button" className="devx-icon-btn" onClick={() => setTasksModal(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '12px 18px', maxHeight: '55vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {tasksModal.map((t) => (
+                <div
+                  key={t.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>
+                      {t.label || t.id} <span style={{ opacity: 0.65 }}>[{t.status}]</span>
+                    </div>
+                    {t.command && (
+                      <div style={{ fontSize: 12, opacity: 0.7, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {t.command}
+                      </div>
+                    )}
+                  </div>
+                  {t.status === 'running' && (
+                    <button
+                      type="button"
+                      className="devx-btn"
+                      onClick={async () => {
+                        await client.call('session.stopTask', { s: activeSessionId, id: t.id });
+                        const updated = await client.call<any[]>('session.tasks', { s: activeSessionId });
+                        setTasksModal(Array.isArray(updated) ? updated : []);
+                      }}
+                    >
+                      {tr(lang, 'Остановить')}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="devx-modal-foot">
+              <button type="button" className="devx-btn" onClick={() => setTasksModal(null)}>
+                {tr(lang, 'Закрыть')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
