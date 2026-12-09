@@ -6,7 +6,7 @@ import { fetchUrlTool } from '../tools/web.js';
 import type { ChatStore } from './chat-store.js';
 import type { NotebookStore } from './notebook-store.js';
 import type { PersonalStore } from './personal-store.js';
-import { getGuideTopicText } from './system-prompt.js';
+import { buildStudyTodayText, getGuideTopicText } from './system-prompt.js';
 
 export interface ChatToolContext {
   chatId: string;
@@ -85,6 +85,17 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
       {
         name: 'library_read',
         description: 'Read a file from the user library by id or name.',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: 'Library item id (from library_search)' },
+            name: { type: 'string', description: 'Optional filename if id is unknown' },
+          },
+        },
+      },
+      {
+        name: 'library_use',
+        description: 'Make a file from the user library available in this conversation or notebook.',
         parameters: {
           type: 'object',
           properties: {
@@ -185,6 +196,30 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
             text: { type: 'string' },
           },
           required: ['title', 'text'],
+        },
+      },
+      {
+        name: 'source_edit',
+        description: 'Rename or update the text of an existing text/note source in the current notebook.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Exact source name or 1-based index from the list of sources.' },
+            title: { type: 'string', description: 'Optional new title.' },
+            text: { type: 'string', description: 'Optional new text content.' },
+          },
+          required: ['name'],
+        },
+      },
+      {
+        name: 'source_remove',
+        description: 'Remove a source from the current notebook.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Exact source name or 1-based index from the list of sources.' },
+          },
+          required: ['name'],
         },
       },
       {
@@ -317,7 +352,51 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
         description: 'Get today study status: goal, deadline, lessons, due cards, streak.',
         parameters: { type: 'object', properties: {} },
       },
+      {
+        name: 'study_exam',
+        description: 'Record an exam result and create due flashcards for any mistakes.',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            correct: { type: 'number' },
+            total: { type: 'number' },
+            mistakes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string' },
+                  answer: { type: 'string' },
+                  topic: { type: 'string' },
+                },
+                required: ['question', 'answer'],
+              },
+            },
+          },
+          required: ['correct', 'total'],
+        },
+      },
     );
+  }
+
+  if (!ctx.spaceId && ctx.notebookStore) {
+    defs.push({
+      name: 'space_create',
+      description: 'Create a new study notebook, ideas notebook, or project and move this chat into it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['study', 'notebook', 'project'] },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          goal: { type: 'string' },
+          icon: { type: 'string' },
+          color: { type: 'string' },
+        },
+        required: ['kind', 'name'],
+      },
+    });
   }
 
   defs.push({
@@ -404,6 +483,75 @@ export async function executeChatTool(
     return files
       .map((f) => `- ${f.name} (${f.kind}, ${f.size} bytes, id=${f.id})${f.summary ? `: ${f.summary}` : ''}`)
       .join('\n');
+  }
+
+  if (name === 'library_use' && pStore) {
+    const reqId = typeof args?.id === 'string' ? args.id.trim() : '';
+    const reqName = typeof args?.name === 'string' ? args.name.trim().toLowerCase() : '';
+    const all = pStore.listLibrary();
+    const entry = reqId
+      ? all.find((f) => f.id === reqId)
+      : reqName
+        ? all.find((f) => f.name.toLowerCase() === reqName || f.name.toLowerCase().includes(reqName))
+        : undefined;
+    if (!entry) return 'Library file not found.';
+    if (nbStore && ctx.spaceId && (ctx.spaceKind === 'study' || ctx.spaceKind === 'ideas' || ctx.spaceKind === 'notebook')) {
+      const existing = nbStore.listSources(ctx.spaceId).find((s) => s.title === entry.name || (entry.blobHash && s.blobHash === entry.blobHash));
+      if (existing) {
+        if (!existing.enabled) nbStore.toggleSource(ctx.spaceId, existing.id, true);
+        ctx.broadcast({ e: 'notebook.updated', notebookId: ctx.spaceId });
+        return `"${entry.name}" is already in this notebook.`;
+      }
+      let textContent = '';
+      if (entry.blobHash) {
+        const buf = ctx.chatStore.readBlob(entry.blobHash);
+        if (buf && (entry.kind === 'text' || entry.kind === 'code')) textContent = buf.toString('utf8');
+      }
+      const kindMap: Record<string, 'text' | 'web' | 'file' | 'image' | 'pdf' | 'video'> = {
+        image: 'image',
+        pdf: 'pdf',
+        video: 'video',
+        site: 'web',
+        text: 'text',
+        code: 'text',
+      };
+      nbStore.addSource(ctx.spaceId, {
+        kind: kindMap[entry.kind] ?? 'file',
+        title: entry.name,
+        mime: entry.mime,
+        url: entry.url ?? undefined,
+        blobHash: entry.blobHash ?? undefined,
+        text: textContent || undefined,
+      });
+      ctx.broadcast({ e: 'notebook.updated', notebookId: ctx.spaceId });
+      return `Added "${entry.name}" from the library to this notebook.`;
+    }
+    return `Library file "${entry.name}" is ready to read with library_read (id=${entry.id}).`;
+  }
+
+  if (name === 'space_create' && nbStore && !ctx.spaceId) {
+    const rawKind = String(args?.kind ?? 'notebook').trim().toLowerCase();
+    const spaceName = String(args?.name ?? '').trim();
+    if (!spaceName) return 'Name is required.';
+    const description = typeof args?.description === 'string' ? args.description.trim() : '';
+    const goal = typeof args?.goal === 'string' ? args.goal.trim() : '';
+    const look = {
+      icon: typeof args?.icon === 'string' && args.icon.trim() ? args.icon.trim() : 'notebook',
+      color: typeof args?.color === 'string' && args.color.trim() ? args.color.trim() : 'blue',
+    };
+    if (rawKind === 'project') {
+      const proj = ctx.chatStore.createProject({ name: spaceName, description, look });
+      ctx.chatStore.updateChat(ctx.chatId, { spaceKind: 'project', spaceId: proj.id, spaceName: proj.name });
+      ctx.broadcast({ e: 'project.list.updated' });
+      ctx.broadcast({ e: 'chat.updated', chatId: ctx.chatId });
+      return `Created project "${proj.name}" and moved this chat into it.`;
+    }
+    const nbKind = rawKind === 'study' ? 'study' : 'ideas';
+    const nb = nbStore.createNotebook({ kind: nbKind, name: spaceName, description, goal, look });
+    ctx.chatStore.updateChat(ctx.chatId, { spaceKind: nbKind, spaceId: nb.id, spaceName: nb.name });
+    ctx.broadcast({ e: 'notebook.list.updated' });
+    ctx.broadcast({ e: 'chat.updated', chatId: ctx.chatId });
+    return `Created ${nbKind === 'study' ? 'study notebook' : 'notebook'} "${nb.name}" and moved this chat into it.`;
   }
 
   if (name === 'library_read' && pStore) {
@@ -560,6 +708,39 @@ export async function executeChatTool(
     return `Added source "${s.title}".`;
   }
 
+  if (name === 'source_edit') {
+    const ref = String(args?.name ?? '').trim();
+    const sources = nbStore.listSources(nbId);
+    const num = Number(ref);
+    const target =
+      Number.isInteger(num) && num >= 1 && num <= sources.length
+        ? sources[num - 1]
+        : sources.find((s) => s.title.toLowerCase() === ref.toLowerCase()) ??
+          sources.find((s) => s.title.toLowerCase().includes(ref.toLowerCase()));
+    if (!target) return `Source "${ref}" not found.`;
+    const updated = nbStore.updateSourceContent(nbId, target.id, {
+      ...(args?.title !== undefined ? { title: String(args.title) } : {}),
+      ...(args?.text !== undefined ? { text: String(args.text) } : {}),
+    });
+    ctx.broadcast({ e: 'notebook.updated', notebookId: nbId });
+    return `Updated source "${updated.title}".`;
+  }
+
+  if (name === 'source_remove') {
+    const ref = String(args?.name ?? '').trim();
+    const sources = nbStore.listSources(nbId);
+    const num = Number(ref);
+    const target =
+      Number.isInteger(num) && num >= 1 && num <= sources.length
+        ? sources[num - 1]
+        : sources.find((s) => s.title.toLowerCase() === ref.toLowerCase()) ??
+          sources.find((s) => s.title.toLowerCase().includes(ref.toLowerCase()));
+    if (!target) return `Source "${ref}" not found.`;
+    nbStore.deleteSource(nbId, target.id);
+    ctx.broadcast({ e: 'notebook.updated', notebookId: nbId });
+    return `Removed source "${target.title}".`;
+  }
+
   if (name === 'sources_search') {
     const q = String(args?.query ?? '').toLowerCase().trim();
     const limit = Math.min(12, Math.max(1, Number(args?.limit) || 6));
@@ -688,20 +869,35 @@ export async function executeChatTool(
   }
 
   if (name === 'study_today') {
-    const cards = nbStore.listCards(nbId);
-    const dueCount = cards.filter((c) => c.srs.dueAt <= Date.now()).length;
-    const lessons = nb.lessons ?? [];
-    const done = lessons.filter((l) => l.status === 'done').length;
-    const next = lessons.find((l) => l.status !== 'done')?.title ?? 'Все уроки завершены';
-    return JSON.stringify({
-      goal: nb.goal,
-      deadline: nb.deadline ?? null,
-      lessonsDone: done,
-      lessonsTotal: lessons.length,
-      nextLesson: next,
-      dueCards: dueCount,
-      totalCards: cards.length,
+    return buildStudyTodayText({
+      lessons: nb.lessons ?? [],
+      deadline: nb.deadline,
+      cards: nbStore.listCards(nbId),
+      studyLog: nb.studyLog,
+      lastExam: nb.lastExam,
     });
+  }
+
+  if (name === 'study_exam') {
+    const total = Math.max(1, Math.round(Number(args?.total) || 1));
+    const correct = Math.max(0, Math.min(total, Math.round(Number(args?.correct) || 0)));
+    const title = String(args?.title ?? 'Exam').trim() || 'Exam';
+    nbStore.updateNotebook(nbId, {
+      lastExam: { title, correct, total, at: Date.now() },
+    });
+    const mistakes = Array.isArray(args?.mistakes) ? args.mistakes : [];
+    const cardInputs = mistakes
+      .map((m: any) => ({
+        front: String(m?.question ?? '').trim(),
+        back: String(m?.answer ?? '').trim(),
+        topic: String(m?.topic ?? '').trim(),
+      }))
+      .filter((c: { front: string; back: string }) => c.front && c.back);
+    const added = cardInputs.length ? nbStore.createCardsBatch(nbId, cardInputs) : [];
+    nbStore.logStudyMinutes(nbId, 5);
+    ctx.broadcast({ e: 'notebook.updated', notebookId: nbId });
+    const pct = Math.round((correct / total) * 100);
+    return `Recorded exam "${title}": ${correct} of ${total} (${pct}%). Created ${added.length} review card(s) from mistakes.`;
   }
 
   return null;

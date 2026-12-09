@@ -157,6 +157,8 @@ export class CoreServer {
   private peerAutoPullTimer: NodeJS.Timeout | null = null;
   private peerTransferGen = 0;
   private peerProgress: any = null;
+  private peerSyncCancelledAt = 0;
+  private peerSyncAbortedUntil = 0;
   private sockets = new Set<WebSocket>();
   private externalWatchers: fsSync.FSWatcher[] = [];
   private vaultWatcher: fsSync.FSWatcher | null = null;
@@ -1926,8 +1928,13 @@ export class CoreServer {
         };
       }
       case 'sync.cancel': {
-        this.clearPeerSyncSession();
+        const now = Date.now();
+        this.peerSyncCancelledAt = now;
+        this.peerSyncAbortedUntil = now + 15_000;
+        this.peerUploads.clear();
+        this.clearPeerSyncSession(true);
         this.syncEngine.cancelSync();
+        this.host.broadcastSyncCancel();
         return {
           handled: true,
           result: { status: { ...this.syncEngine.status(), activePeerName: null } },
@@ -1994,6 +2001,7 @@ export class CoreServer {
         return { handled: true, result: res };
       }
       case 'sync.now': {
+        this.peerSyncAbortedUntil = 0;
         const vaultDir = path.join(this.devxDir, 'sync-vault');
         if (fsSync.existsSync(path.join(vaultDir, 'meta.json')) && !this.syncEngine.status().configured) {
           await this.syncEngine.ensurePeerVault(vaultDir);
@@ -2046,6 +2054,57 @@ export class CoreServer {
       case 'sync.disable': {
         const status = this.syncEngine.disable(params?.clearConfig === true);
         return { handled: true, result: { status } };
+      }
+      case 'card.states.list': {
+        const cardFile = path.join(this.devxDir, 'card-states.json');
+        let states: Record<string, any> = {};
+        try {
+          if (fsSync.existsSync(cardFile)) {
+            states = JSON.parse(fsSync.readFileSync(cardFile, 'utf8')) || {};
+          }
+        } catch {}
+        return { handled: true, result: { states } };
+      }
+      case 'card.states.set': {
+        const key = String(params?.key ?? '').trim();
+        if (!key) throw new Error('card key is required');
+        const rawSt = params?.state ?? {};
+        const entry = {
+          v: rawSt.v && typeof rawSt.v === 'object' ? rawSt.v : {},
+          o: rawSt.o && typeof rawSt.o === 'object' ? rawSt.o : {},
+          c: Boolean(rawSt.c),
+          s: Boolean(rawSt.s),
+          t: Number(rawSt.t) || Date.now(),
+        };
+        const cardFile = path.join(this.devxDir, 'card-states.json');
+        let all: Record<string, any> = {};
+        try {
+          if (fsSync.existsSync(cardFile)) {
+            all = JSON.parse(fsSync.readFileSync(cardFile, 'utf8')) || {};
+          }
+        } catch {}
+        all[key] = entry;
+        const entries = Object.entries(all);
+        if (entries.length > 100) {
+          entries.sort((a, b) => Number(a[1]?.t || 0) - Number(b[1]?.t || 0));
+          for (const [oldKey] of entries.slice(0, entries.length - 90)) {
+            delete all[oldKey];
+          }
+        }
+        fsSync.mkdirSync(this.devxDir, { recursive: true, mode: 0o700 });
+        fsSync.writeFileSync(cardFile, JSON.stringify(all), { mode: 0o600 });
+        this.host.broadcastLocal({ e: 'card.state', key, state: entry });
+        this.scheduleLiveSync();
+        const st = this.syncEngine.status();
+        if (st.configured && st.enabled) {
+          this.host.broadcastSyncRequest(st.deviceName);
+        }
+        return { handled: true, result: { ok: true, state: entry } };
+      }
+      case 'link.preview': {
+        const rawUrl = String(params?.url ?? '').trim();
+        const preview = await fetchLinkPreview(rawUrl);
+        return { handled: true, result: { preview } };
       }
       default:
         return { handled: false };
@@ -2303,6 +2362,14 @@ export class CoreServer {
 
   private async handlePeerRpc(ctx: PeerCtx, method: string, params: any): Promise<{ handled: boolean; result?: any }> {
     const vaultDir = path.join(this.devxDir, 'sync-vault');
+    if (method.startsWith('sync.peer.')) {
+      const now = Date.now();
+      if (method === 'sync.peer.info' && now - this.peerSyncCancelledAt > 1500) {
+        this.peerSyncAbortedUntil = 0;
+      } else if (now < this.peerSyncAbortedUntil) {
+        throw new Error('Синхронизация отменена на ПК');
+      }
+    }
     switch (method) {
       case 'sync.peer.info': {
         this.store.touch(ctx.did, true);
@@ -2409,14 +2476,14 @@ export class CoreServer {
         const relPath = String(params?.path ?? '');
         const chunk = Buffer.from(String(params?.dataBase64 ?? ''), 'base64');
         const totalChunks = Math.max(1, Number(params?.totalChunks || 1));
-        this.recordPeerTransfer(ctx, 'pulling', chunk.length, totalChunks <= 1 ? 1 : 0);
+        const chunkIndex = Number(params?.chunkIndex ?? 0);
+        this.recordPeerTransfer(ctx, 'pulling', chunk.length, totalChunks <= 1 || chunkIndex === 0 ? 1 : 0);
         if (totalChunks <= 1) {
           await backend.put(relPath, chunk);
           this.schedulePeerVaultPull(ctx);
           return { handled: true, result: { ok: true } };
         }
         const uploadId = String(params?.uploadId ?? '');
-        const chunkIndex = Number(params?.chunkIndex ?? 0);
         const key = `${ctx.did}:${uploadId}`;
         let entry = this.peerUploads.get(key);
         if (!entry) {
@@ -2433,7 +2500,6 @@ export class CoreServer {
           }
           this.peerUploads.delete(key);
           await backend.put(entry.path, Buffer.concat(ordered));
-          this.recordPeerTransfer(ctx, 'pulling', 0, 1);
           if (!entry.path.startsWith('blobs/')) {
             this.schedulePeerVaultPull(ctx);
           }
@@ -2446,7 +2512,10 @@ export class CoreServer {
         return { handled: true, result: { ok: true } };
       }
       case 'sync.peer.pull': {
-        await this.syncEngine.ensurePeerVault(vaultDir);
+        const skipPull = params?.skipPull === true;
+        if (!skipPull) {
+          await this.syncEngine.ensurePeerVault(vaultDir);
+        }
         if (this.peerSyncIdleTimer) {
           clearTimeout(this.peerSyncIdleTimer);
           this.peerSyncIdleTimer = null;
@@ -2458,9 +2527,14 @@ export class CoreServer {
         this.activeSyncPeerName = ctx.name || 'Телефон';
         this.host.broadcastLocal({ e: 'sync.peer.active', deviceName: this.activeSyncPeerName, did: ctx.did });
         try {
-          this.lastVaultPullAt = Date.now();
-          const stats = await this.syncEngine.syncNow();
-          this.lastVaultPullAt = Date.now();
+          let stats: any;
+          if (skipPull) {
+            stats = { pulled: 0, pushed: 0, merged: 0, blobsUp: 0, blobsDown: 0, at: Date.now() };
+          } else {
+            this.lastVaultPullAt = Date.now();
+            stats = await this.syncEngine.syncNow();
+            this.lastVaultPullAt = Date.now();
+          }
           const st = this.syncEngine.status();
           this.store.touch(ctx.did, true);
           this.broadcastRemoteDevices();
@@ -2540,4 +2614,81 @@ async function generateQrMatrix(text: string): Promise<boolean[][]> {
       resolve(rows);
     });
   });
+}
+
+const linkPreviewCache = new Map<string, { title: string; description: string; image: string | null; host: string } | null>();
+
+function isPublicHttpsUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)));
+}
+
+function extractMetaTag(html: string, names: string[]): string | null {
+  for (const name of names) {
+    const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${name}["'][^>]+content=["']([^"']+)["']`, 'i');
+    const re2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${name}["']`, 'i');
+    const m = html.match(re1) || html.match(re2);
+    if (m?.[1]?.trim()) return decodeHtmlEntities(m[1].trim());
+  }
+  return null;
+}
+
+async function fetchLinkPreview(rawUrl: string): Promise<{ title: string; description: string; image: string | null; host: string } | null> {
+  if (!isPublicHttpsUrl(rawUrl)) return null;
+  if (linkPreviewCache.has(rawUrl)) return linkPreviewCache.get(rawUrl) ?? null;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(rawUrl, {
+      signal: ctrl.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; DevX/1.0)', Accept: 'text/html' },
+    }).finally(() => clearTimeout(timer));
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.toLowerCase().includes('html')) {
+      linkPreviewCache.set(rawUrl, null);
+      return null;
+    }
+    const html = (await res.text()).slice(0, 250_000);
+    const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim();
+    const title = extractMetaTag(html, ['og:title', 'twitter:title']) || (titleTag ? decodeHtmlEntities(titleTag) : '') || new URL(rawUrl).hostname;
+    const description = (extractMetaTag(html, ['og:description', 'description', 'twitter:description']) || '').slice(0, 220);
+    const rawImg = extractMetaTag(html, ['og:image', 'twitter:image']);
+    let image: string | null = null;
+    if (rawImg) {
+      try {
+        const resolved = new URL(rawImg, rawUrl).toString();
+        if (resolved.startsWith('https://')) image = resolved;
+      } catch {}
+    }
+    const preview = {
+      title,
+      description,
+      image,
+      host: new URL(rawUrl).hostname.replace(/^www\./i, ''),
+    };
+    linkPreviewCache.set(rawUrl, preview);
+    return preview;
+  } catch {
+    linkPreviewCache.set(rawUrl, null);
+    return null;
+  }
 }

@@ -33,6 +33,11 @@ export interface Message {
    */
   thinking_blocks?: ThinkingBlock[];
   /**
+   * Thinking text from an assistant tool-calling turn (OpenAI-compatible format used by
+   * DeepSeek and similar reasoning models, which expect it back on tool rounds).
+   */
+  reasoning_content?: string;
+  /**
    * The reasoning the model showed before this reply, kept with the saved session so a resumed
    * chat can unfold it again (ctrl+p). For the screen only: never sent to a provider and not
    * counted in the context.

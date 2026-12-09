@@ -1,7 +1,38 @@
-import React, { useMemo, useState } from 'react';
-import { IconCheck, IconCode, IconCopy, IconExternalLink, IconGraph, IconMapPin, IconSend } from '@tabler/icons-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  IconCheck,
+  IconCircleCheck,
+  IconCircleX,
+  IconCode,
+  IconCopy,
+  IconExternalLink,
+  IconGraph,
+  IconMapPin,
+} from '@tabler/icons-react';
+import { getActiveCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { DevxImageBlock } from './RichAnswerBlocks';
+
+let cardStatesCache: Record<string, any> | null = null;
+let cardStatesFetchPromise: Promise<Record<string, any>> | null = null;
+
+async function ensureCardStates(): Promise<Record<string, any>> {
+  if (cardStatesCache) return cardStatesCache;
+  if (cardStatesFetchPromise) return cardStatesFetchPromise;
+  const client = getActiveCoreClient();
+  if (!client) return {};
+  cardStatesFetchPromise = client
+    .call<{ states?: Record<string, any> }>('card.states.list', {})
+    .then((res) => {
+      cardStatesCache = res?.states ?? {};
+      return cardStatesCache;
+    })
+    .catch(() => ({}))
+    .finally(() => {
+      cardStatesFetchPromise = null;
+    });
+  return cardStatesFetchPromise;
+}
 
 const CHART_PALETTE = ['#60A5FA', '#4ADE80', '#FBBF24', '#C084FC', '#F87171', '#2DD4BF', '#FB923C'];
 
@@ -293,44 +324,293 @@ function isFieldCorrect(field: any, val: any): boolean | null {
   return accepted.includes(normalizeAnswer(String(val ?? '')));
 }
 
+function hashCardJson(str: string): string {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) {
+    h = (Math.imul(31, h) + str.charCodeAt(i)) | 0;
+  }
+  return String(h);
+}
+
+function asFlag(v: any, def = false): boolean {
+  if (v === undefined || v === null) return def;
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v !== 0;
+  if (typeof v === 'string') return /^(true|yes|1)$/i.test(v.trim());
+  return def;
+}
+
+function pickStr(obj: any, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = obj?.[k];
+    if (v !== undefined && v !== null && String(v).trim() !== '') return String(v);
+  }
+  return undefined;
+}
+
+function extractOptions(obj: any): string[] {
+  const arr = obj?.options ?? obj?.choices ?? obj?.items;
+  if (!Array.isArray(arr)) return [];
+  const out: string[] = [];
+  for (const item of arr.slice(0, 16)) {
+    if (item && typeof item === 'object') {
+      const s = pickStr(item, 'label', 'text', 'title', 'value');
+      if (s) out.push(s);
+    } else if (item !== null && item !== undefined && String(item).trim() !== '') {
+      out.push(String(item));
+    }
+  }
+  return out;
+}
+
+function normalizeCardTree(rawNode: any, depth = 0, counter = { n: 0 }): any | null {
+  if (!rawNode || typeof rawNode !== 'object' || depth > 8 || ++counter.n > 150) return null;
+  const rawType = String(rawNode.type ?? '').toLowerCase().trim();
+  const id = pickStr(rawNode, 'id') ?? `f${counter.n}`;
+  const label = pickStr(rawNode, 'label', 'question', 'title', 'name');
+  const hint = pickStr(rawNode, 'hint', 'help', 'description', 'helper');
+  const children = Array.isArray(rawNode.children)
+    ? rawNode.children.map((c: any) => normalizeCardTree(c, depth + 1, counter)).filter(Boolean)
+    : [];
+
+  switch (rawType) {
+    case 'card':
+      return { type: 'card', title: pickStr(rawNode, 'title'), subtitle: pickStr(rawNode, 'subtitle'), children };
+    case 'section':
+      return { type: 'section', title: pickStr(rawNode, 'title'), children };
+    case 'text':
+    case 'heading':
+    case 'paragraph':
+    case 'title':
+    case 'caption':
+      return {
+        type: 'text',
+        text: pickStr(rawNode, 'text', 'label', 'title') ?? '',
+        style:
+          pickStr(rawNode, 'style') ??
+          (rawType === 'heading' || rawType === 'title' ? 'heading' : rawType === 'caption' ? 'caption' : 'body'),
+        color: pickStr(rawNode, 'color') ?? 'default',
+      };
+    case 'input':
+    case 'textarea':
+    case 'field':
+    case 'text_input':
+    case 'textfield':
+    case 'text_field':
+      return {
+        type: 'input',
+        id,
+        label,
+        hint,
+        placeholder: pickStr(rawNode, 'placeholder', 'example'),
+        multiline: rawType === 'textarea' || asFlag(rawNode.multiline) || Number(rawNode.lines ?? 1) > 1,
+        keyboard: (pickStr(rawNode, 'keyboard', 'kind') ?? 'text').toLowerCase(),
+        required: asFlag(rawNode.required),
+        value: rawNode.value ?? rawNode.default,
+        answer: rawNode.answer !== undefined && rawNode.answer !== null ? String(rawNode.answer) : undefined,
+      };
+    case 'choice':
+    case 'radio':
+    case 'select':
+    case 'single':
+    case 'checkboxes':
+    case 'multiselect':
+    case 'multi':
+    case 'checkbox_group':
+    case 'chips': {
+      const multiple =
+        asFlag(rawNode.multiple) ||
+        ['checkboxes', 'multiselect', 'multi', 'checkbox_group'].includes(rawType);
+      return {
+        type: 'choice',
+        id,
+        label,
+        hint,
+        options: extractOptions(rawNode),
+        answer: rawNode.answer !== undefined && rawNode.answer !== null ? String(rawNode.answer) : undefined,
+        multiple,
+        chips: asFlag(rawNode.chips) || rawType === 'chips' || rawNode.layout === 'chips',
+        other: asFlag(rawNode.other) || asFlag(rawNode.allowOther),
+        required: asFlag(rawNode.required),
+      };
+    }
+    case 'slider':
+    case 'range':
+    case 'scale': {
+      const min = Number(rawNode.min ?? 0);
+      const rawMax = Number(rawNode.max ?? 10);
+      const max = rawMax <= min ? min + 1 : rawMax;
+      const step = Math.max(0.01, Number(rawNode.step ?? 1) || 1);
+      const val = Math.min(max, Math.max(min, Number(rawNode.value ?? min)));
+      return {
+        type: 'slider',
+        id,
+        label,
+        hint,
+        min,
+        max,
+        step,
+        unit: pickStr(rawNode, 'unit'),
+        value: val,
+      };
+    }
+    case 'toggle':
+    case 'switch':
+    case 'yesno':
+    case 'yes_no':
+      return { type: 'toggle', id, label, hint, value: asFlag(rawNode.value) };
+    case 'button':
+    case 'submit':
+      return {
+        type: 'button',
+        label: pickStr(rawNode, 'label') ?? '',
+        action: pickStr(rawNode, 'action') ?? (rawType === 'submit' ? 'submit' : 'submit'),
+        style: pickStr(rawNode, 'style') ?? 'filled',
+        when: pickStr(rawNode, 'when') ?? 'always',
+        header: pickStr(rawNode, 'header'),
+        sentLabel: pickStr(rawNode, 'sentLabel'),
+      };
+    case 'score':
+      return {
+        type: 'score',
+        label: pickStr(rawNode, 'label') ?? '',
+        when: pickStr(rawNode, 'when') ?? 'checked',
+      };
+    case 'svg':
+    case 'code':
+    case 'chart':
+    case 'map':
+    case 'image':
+    case 'divider':
+      return { ...rawNode, type: rawType };
+    default:
+      return null;
+  }
+}
+
+function collectInitialValues(node: any, out: Record<string, any> = {}): Record<string, any> {
+  if (!node || typeof node !== 'object') return out;
+  if (node.id && node.value !== undefined) out[node.id] = node.value;
+  if (Array.isArray(node.children)) {
+    for (const ch of node.children) collectInitialValues(ch, out);
+  }
+  return out;
+}
+
 export function DevxCardBlock({
   data,
+  rawJson,
   onSubmitAnswers,
   renderCode,
 }: {
   data: any;
+  rawJson?: string;
   onSubmitAnswers?: (formatted: string) => void;
   renderCode?: (code: string, lang?: string) => React.ReactNode;
 }) {
   const lang = useAppLang();
-  const [values, setValues] = useState<Record<string, any>>(() => {
-    const init: Record<string, any> = {};
-    const collect = (nodes: any[]) => {
-      for (const n of nodes || []) {
-        if (!n || typeof n !== 'object') continue;
-        if (n.id && n.value !== undefined) init[n.id] = n.value;
-        if (Array.isArray(n.children)) collect(n.children);
-      }
-    };
-    collect(data?.children || []);
-    return init;
-  });
-  const [otherText, setOtherText] = useState<Record<string, string>>({});
-  const [checked, setChecked] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const root = useMemo(() => normalizeCardTree(data), [data]);
+  const cardKey = useMemo(() => hashCardJson(rawJson ?? JSON.stringify(data ?? {})), [rawJson, data]);
+  const storageKey = `devx.card.${cardKey}`;
 
-  const answerFields = useMemo(() => {
-    const fields: any[] = [];
-    const collect = (nodes: any[]) => {
-      for (const n of nodes || []) {
-        if (!n || typeof n !== 'object') continue;
-        if (n.answer !== undefined) fields.push(n);
-        if (Array.isArray(n.children)) collect(n.children);
+  const savedState = useMemo(() => {
+    const cached = cardStatesCache?.[cardKey];
+    if (cached && typeof cached === 'object') {
+      return { values: cached.v, otherText: cached.o, checked: cached.c, submitted: cached.s };
+    }
+    try {
+      const raw = localStorage.getItem(storageKey);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }, [cardKey, storageKey]);
+
+  const [values, setValues] = useState<Record<string, any>>(() => {
+    if (savedState?.values && typeof savedState.values === 'object') return savedState.values;
+    return collectInitialValues(root);
+  });
+  const [otherText, setOtherText] = useState<Record<string, string>>(() =>
+    savedState?.otherText && typeof savedState.otherText === 'object' ? savedState.otherText : {},
+  );
+  const [checked, setChecked] = useState<boolean>(() => Boolean(savedState?.checked));
+  const [submitted, setSubmitted] = useState<boolean>(() => Boolean(savedState?.submitted));
+
+  const pushStateToServer = (next: { v: Record<string, any>; o: Record<string, string>; c: boolean; s: boolean }) => {
+    const entry = { ...next, t: Date.now() };
+    if (cardStatesCache) cardStatesCache[cardKey] = entry;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ values: next.v, otherText: next.o, checked: next.c, submitted: next.s }));
+    } catch {}
+    const client = getActiveCoreClient();
+    if (client) {
+      void client.call('card.states.set', { key: cardKey, state: entry }).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    let alive = true;
+    void ensureCardStates().then((all) => {
+      if (!alive) return;
+      const remote = all[cardKey];
+      if (remote && typeof remote === 'object') {
+        if (remote.v && typeof remote.v === 'object') setValues(remote.v);
+        if (remote.o && typeof remote.o === 'object') setOtherText(remote.o);
+        setChecked(Boolean(remote.c));
+        setSubmitted(Boolean(remote.s));
+      }
+    });
+    const client = getActiveCoreClient();
+    const unsub = client?.addGlobalListener((ev) => {
+      if (ev?.e === 'card.state' && String(ev.key) === cardKey && ev.state) {
+        const st = ev.state;
+        if (cardStatesCache) cardStatesCache[cardKey] = st;
+        if (st.v && typeof st.v === 'object') setValues(st.v);
+        if (st.o && typeof st.o === 'object') setOtherText(st.o);
+        setChecked(Boolean(st.c));
+        setSubmitted(Boolean(st.s));
+      }
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [cardKey]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ values, otherText, checked, submitted }));
+    } catch {}
+    const timer = window.setTimeout(() => {
+      const client = getActiveCoreClient();
+      if (!client) return;
+      const entry = { v: values, o: otherText, c: checked, s: submitted, t: Date.now() };
+      if (cardStatesCache) cardStatesCache[cardKey] = entry;
+      void client.call('card.states.set', { key: cardKey, state: entry }).catch(() => {});
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [cardKey, storageKey, values, otherText, checked, submitted]);
+
+  const allFields = useMemo(() => {
+    const fields: Array<{ node: any; section?: string }> = [];
+    const walk = (n: any, section?: string) => {
+      if (!n || typeof n !== 'object') return;
+      if (['input', 'choice', 'slider', 'toggle'].includes(n.type)) {
+        fields.push({ node: n, section });
+      }
+      const nextSec = n.type === 'section' && n.title ? String(n.title) : section;
+      if (Array.isArray(n.children)) {
+        for (const ch of n.children) walk(ch, nextSec);
       }
     };
-    collect(data?.children || []);
+    walk(root);
     return fields;
-  }, [data]);
+  }, [root]);
+
+  const answerFields = useMemo(
+    () => allFields.map((f) => f.node).filter((n) => n.answer !== undefined),
+    [allFields],
+  );
 
   const checkScore = useMemo(() => {
     let ok = 0;
@@ -340,39 +620,89 @@ export function DevxCardBlock({
     return { ok, total: answerFields.length };
   }, [answerFields, values]);
 
+  const hasAnyInput = useMemo(() => {
+    return allFields.some(({ node: f }) => {
+      if (f.type === 'slider' || f.type === 'toggle') return true;
+      const v = values[f.id];
+      const extra = otherText[f.id]?.trim();
+      if (Array.isArray(v)) return v.length > 0 || Boolean(extra);
+      return (v !== undefined && String(v).trim() !== '') || Boolean(extra);
+    });
+  }, [allFields, values, otherText]);
+
+  const missingRequired = useMemo(() => {
+    return allFields.some(({ node: f }) => {
+      if (!f.required) return false;
+      const v = values[f.id];
+      const extra = otherText[f.id]?.trim();
+      if (Array.isArray(v)) return v.length === 0 && !extra;
+      return (v === undefined || String(v).trim() === '') && !extra;
+    });
+  }, [allFields, values, otherText]);
+
   const handleSubmit = (header?: string) => {
-    const lines: string[] = [];
-    if (header) lines.push(header);
-    let idx = 1;
-    const walk = (nodes: any[]) => {
-      for (const n of nodes || []) {
-        if (!n || typeof n !== 'object') continue;
-        if (n.type === 'section') {
-          if (n.title) lines.push(`\n**${n.title}**`);
-          walk(n.children || []);
-        } else if (['input', 'choice', 'slider', 'toggle'].includes(n.type)) {
-          const val = values[n.id];
-          let formatted = '(skipped)';
-          if (n.type === 'toggle') formatted = val ? tr(lang, 'Да') : tr(lang, 'Нет');
-          else if (Array.isArray(val)) {
-            const extra = otherText[n.id]?.trim();
-            const list = extra ? [...val, extra] : val;
-            formatted = list.length > 0 ? list.join(', ') : '(skipped)';
-          } else if (val !== undefined && String(val).trim() !== '') {
-            formatted = val === '__other__' ? otherText[n.id]?.trim() || '(skipped)' : String(val);
-          } else if (otherText[n.id]?.trim()) {
-            formatted = otherText[n.id].trim();
-          }
-          lines.push(`${idx++}. ${n.label || n.id}: ${formatted}`);
-        } else if (Array.isArray(n.children)) {
-          walk(n.children);
-        }
+    const groups = new Map<string | undefined, string[]>();
+    let skipped = 0;
+
+    allFields.forEach(({ node: f, section }, i) => {
+      const label = f.label || f.placeholder;
+      let valStr = '';
+      if (f.type === 'input') {
+        valStr = String(values[f.id] ?? '').trim();
+      } else if (f.type === 'choice') {
+        const rawVal = values[f.id];
+        const picked = Array.isArray(rawVal)
+          ? rawVal.map(String)
+          : rawVal !== undefined && String(rawVal).trim() !== ''
+            ? [String(rawVal)]
+            : [];
+        const extra = otherText[f.id]?.trim();
+        if (extra) picked.push(extra);
+        valStr = picked.join(', ');
+      } else if (f.type === 'slider') {
+        const cur = values[f.id] ?? f.value ?? f.min ?? 0;
+        valStr = `${cur}${f.unit ? ` ${f.unit}` : ''}`;
+      } else if (f.type === 'toggle') {
+        const on = Boolean(values[f.id] ?? f.value);
+        valStr = on ? tr(lang, 'Да') : tr(lang, 'Нет');
       }
-    };
-    walk(data?.children || []);
+
+      if (!valStr) {
+        skipped++;
+        return;
+      }
+      const prefix = label ? `${String(label).trim()} — ` : `Field ${i + 1} — `;
+      const list = groups.get(section) ?? [];
+      list.push(`- ${prefix}${valStr.replace(/\n+/g, ' ')}`);
+      groups.set(section, list);
+    });
+
+    const out: string[] = [header || tr(lang, 'Мой ответ:')];
+    groups.forEach((lines, sec) => {
+      out.push('');
+      if (sec) out.push(`**${sec}**\n`);
+      out.push(lines.join('\n'));
+    });
+    if (skipped > 0) out.push(`\n${tr(lang, '(Остальные поля оставлены пустыми.)')}`);
+
     setSubmitted(true);
-    onSubmitAnswers?.(lines.join('\n').trim());
+    pushStateToServer({ v: values, o: otherText, c: checked, s: true });
+    onSubmitAnswers?.(out.join('\n').trim());
   };
+
+  if (!root) return null;
+  const locked = checked || submitted;
+
+  const renderFeedback = (correct: boolean, answer: string) => (
+    <div className={`devx-card-verdict ${correct ? 'ok' : 'bad'}`}>
+      {correct ? <IconCircleCheck size={18} stroke={1.9} /> : <IconCircleX size={18} stroke={1.9} />}
+      <span>
+        {correct
+          ? tr(lang, 'Верно!')
+          : tr(lang, 'Ответ: {0}', String(answer).split('|')[0].trim())}
+      </span>
+    </div>
+  );
 
   const renderNode = (node: any, key: string): React.ReactNode => {
     if (!node || typeof node !== 'object') return null;
@@ -381,8 +711,12 @@ export function DevxCardBlock({
       case 'section':
         return (
           <div key={key} className={node.type === 'card' ? 'devx-form-card' : 'devx-card-section'}>
-            {node.title && <div className={node.type === 'card' ? 'devx-form-title' : 'devx-card-section-title'}>{node.title}</div>}
-            {node.subtitle && <div className="devx-session-meta" style={{ marginBottom: 8 }}>{node.subtitle}</div>}
+            {node.title && (
+              <div className={node.type === 'card' ? 'devx-form-title' : 'devx-card-section-title'}>
+                {node.title}
+              </div>
+            )}
+            {node.subtitle && <div className="devx-form-subtitle">{node.subtitle}</div>}
             <div className="devx-card-stack">
               {(node.children || []).map((ch: any, i: number) => renderNode(ch, `${key}-${i}`))}
             </div>
@@ -397,7 +731,17 @@ export function DevxCardBlock({
       case 'divider':
         return <hr key={key} className="devx-card-divider" />;
       case 'code':
-        return <React.Fragment key={key}>{renderCode ? renderCode(String(node.code ?? ''), node.lang) : <pre className="devx-code-pre"><code>{node.code}</code></pre>}</React.Fragment>;
+        return (
+          <React.Fragment key={key}>
+            {renderCode ? (
+              renderCode(String(node.code ?? ''), node.language || node.lang)
+            ) : (
+              <pre className="devx-code-pre">
+                <code>{node.code}</code>
+              </pre>
+            )}
+          </React.Fragment>
+        );
       case 'svg':
         return <SvgArtifactBlock key={key} code={String(node.svg ?? node.code ?? '')} />;
       case 'chart':
@@ -407,98 +751,138 @@ export function DevxCardBlock({
       case 'image':
         return <DevxImageBlock key={key} data={node} />;
       case 'input': {
-        const verdict = checked ? isFieldCorrect(node, values[node.id]) : null;
+        const verdict = checked && node.answer !== undefined ? isFieldCorrect(node, values[node.id]) : null;
+        const borderState = verdict === true ? ' ok' : verdict === false ? ' bad' : '';
         return (
           <div key={key} className="devx-form-field">
-            <label className="devx-form-label">{node.label}</label>
-            {node.hint && <div className="devx-session-meta">{node.hint}</div>}
+            {(node.label || node.hint) && (
+              <div className="devx-form-head">
+                {node.label && (
+                  <label className="devx-form-label">
+                    {node.required ? `${node.label} *` : node.label}
+                  </label>
+                )}
+                {node.hint && <div className="devx-form-hint">{node.hint}</div>}
+              </div>
+            )}
             {node.multiline ? (
               <textarea
-                className="devx-input"
+                className={`devx-card-input multiline${borderState}`}
                 rows={3}
-                disabled={submitted}
-                placeholder={node.placeholder}
+                disabled={locked}
+                placeholder={node.placeholder || tr(lang, 'Впиши свой ответ…')}
                 value={String(values[node.id] ?? '')}
                 onChange={(e) => setValues((p) => ({ ...p, [node.id]: e.target.value }))}
               />
             ) : (
               <input
-                type={node.keyboard === 'number' ? 'number' : 'text'}
-                className="devx-input"
-                disabled={submitted}
-                placeholder={node.placeholder}
+                type={node.keyboard === 'number' || node.keyboard === 'numeric' || node.keyboard === 'integer' || node.keyboard === 'decimal' ? 'number' : node.keyboard === 'email' ? 'email' : node.keyboard === 'tel' || node.keyboard === 'phone' ? 'tel' : node.keyboard === 'url' ? 'url' : 'text'}
+                className={`devx-card-input${borderState}`}
+                disabled={locked}
+                placeholder={node.placeholder || tr(lang, 'Впиши свой ответ…')}
                 value={String(values[node.id] ?? '')}
                 onChange={(e) => setValues((p) => ({ ...p, [node.id]: e.target.value }))}
               />
             )}
-            {verdict !== null && (
-              <div className={`devx-card-verdict ${verdict ? 'ok' : 'bad'}`}>
-                {verdict ? tr(lang, 'Верно') : tr(lang, 'Правильный ответ: {0}', String(node.answer).split('|')[0])}
-              </div>
-            )}
+            {verdict !== null && renderFeedback(verdict, String(node.answer))}
           </div>
         );
       }
       case 'choice': {
         const opts: string[] = Array.isArray(node.options) ? node.options.map(String) : [];
         const multi = Boolean(node.multiple);
+        const isChips = Boolean(node.chips);
         const cur = values[node.id];
-        const verdict = checked ? isFieldCorrect(node, cur) : null;
+        const pickedList = multi
+          ? Array.isArray(cur)
+            ? cur.map(String)
+            : []
+          : cur !== undefined && cur !== ''
+            ? [String(cur)]
+            : [];
+        const hintText = node.hint || (multi ? tr(lang, 'Можно выбрать несколько') : undefined);
+
+        const toggleOption = (opt: string) => {
+          if (locked) return;
+          if (multi) {
+            const prev = Array.isArray(cur) ? cur.map(String) : [];
+            const next = prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt];
+            setValues((p) => ({ ...p, [node.id]: next }));
+          } else {
+            setValues((p) => ({ ...p, [node.id]: opt }));
+          }
+        };
+
+        const fieldVerdict =
+          checked && node.answer !== undefined
+            ? pickedList.length > 0 && pickedList.every((it) => isFieldCorrect(node, it) === true)
+            : null;
+
         return (
           <div key={key} className="devx-form-field">
-            <div className="devx-form-label">{node.label}</div>
-            {node.hint && <div className="devx-session-meta">{node.hint}</div>}
-            <div className="devx-form-chips">
+            {(node.label || hintText) && (
+              <div className="devx-form-head">
+                {node.label && (
+                  <div className="devx-form-label">
+                    {node.required ? `${node.label} *` : node.label}
+                  </div>
+                )}
+                {hintText && <div className="devx-form-hint">{hintText}</div>}
+              </div>
+            )}
+            <div className={isChips ? 'devx-form-chips' : 'devx-form-choice-list'}>
               {opts.map((opt) => {
-                const active = multi
-                  ? Array.isArray(cur) && cur.includes(opt)
-                  : cur === opt;
+                const active = pickedList.includes(opt);
+                const optVerdict =
+                  checked && node.answer !== undefined && active ? isFieldCorrect(node, opt) : null;
+                const stateCls =
+                  optVerdict === true
+                    ? ' ok'
+                    : optVerdict === false
+                      ? ' bad'
+                      : active
+                        ? ' active'
+                        : '';
+                if (isChips) {
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      disabled={locked}
+                      className={`devx-form-chip${stateCls}`}
+                      onClick={() => toggleOption(opt)}
+                    >
+                      {opt}
+                    </button>
+                  );
+                }
                 return (
                   <button
                     key={opt}
                     type="button"
-                    disabled={submitted}
-                    className={`devx-form-chip ${active ? 'active' : ''}`}
-                    onClick={() => {
-                      if (multi) {
-                        const prev = Array.isArray(cur) ? cur : [];
-                        const next = prev.includes(opt) ? prev.filter((x) => x !== opt) : [...prev, opt];
-                        setValues((p) => ({ ...p, [node.id]: next }));
-                      } else {
-                        setValues((p) => ({ ...p, [node.id]: opt }));
-                      }
-                    }}
+                    disabled={locked}
+                    className={`devx-form-choice-row${stateCls}`}
+                    onClick={() => toggleOption(opt)}
                   >
-                    {opt}
+                    <span className={`devx-form-choice-mark${multi ? ' multi' : ''}`}>
+                      {active && <span className="devx-form-choice-dot" />}
+                    </span>
+                    <span className="devx-form-choice-text">{opt}</span>
                   </button>
                 );
               })}
-              {node.other && !multi && (
-                <button
-                  type="button"
-                  disabled={submitted}
-                  className={`devx-form-chip ${cur === '__other__' ? 'active' : ''}`}
-                  onClick={() => setValues((p) => ({ ...p, [node.id]: '__other__' }))}
-                >
-                  {tr(lang, 'Другое…')}
-                </button>
-              )}
             </div>
-            {(node.other && (multi || cur === '__other__')) && (
+            {node.other && (
               <input
                 type="text"
-                className="devx-input"
-                disabled={submitted}
+                className="devx-card-input"
+                disabled={locked}
                 placeholder={tr(lang, 'Свой вариант…')}
                 value={otherText[node.id] ?? ''}
                 onChange={(e) => setOtherText((p) => ({ ...p, [node.id]: e.target.value }))}
               />
             )}
-            {verdict !== null && (
-              <div className={`devx-card-verdict ${verdict ? 'ok' : 'bad'}`}>
-                {verdict ? tr(lang, 'Верно') : tr(lang, 'Правильный ответ: {0}', String(node.answer).split('|')[0])}
-              </div>
-            )}
+            {fieldVerdict !== null && renderFeedback(fieldVerdict, String(node.answer))}
           </div>
         );
       }
@@ -506,20 +890,26 @@ export function DevxCardBlock({
         const min = Number(node.min ?? 0);
         const max = Number(node.max ?? 10);
         const step = Number(node.step ?? 1);
-        const val = Number(values[node.id] ?? min);
+        const val = Number(values[node.id] ?? node.value ?? min);
         return (
           <div key={key} className="devx-form-field">
             <div className="devx-bars-top">
-              <span className="devx-form-label">{node.label}</span>
-              <span className="devx-bars-val">{val}{node.unit ? ` ${node.unit}` : ''}</span>
+              <div className="devx-form-head">
+                {node.label && <span className="devx-form-label">{node.label}</span>}
+                {node.hint && <span className="devx-form-hint">{node.hint}</span>}
+              </div>
+              <span className="devx-bars-val">
+                {val}
+                {node.unit ? ` ${node.unit}` : ''}
+              </span>
             </div>
-            {node.hint && <div className="devx-session-meta">{node.hint}</div>}
             <input
               type="range"
+              className="devx-card-slider"
               min={min}
               max={max}
               step={step}
-              disabled={submitted}
+              disabled={locked}
               value={val}
               onChange={(e) => setValues((p) => ({ ...p, [node.id]: Number(e.target.value) }))}
             />
@@ -527,16 +917,16 @@ export function DevxCardBlock({
         );
       }
       case 'toggle': {
-        const on = Boolean(values[node.id]);
+        const on = Boolean(values[node.id] ?? node.value);
         return (
           <div key={key} className="devx-card-toggle-row">
-            <div>
-              <div className="devx-form-label">{node.label}</div>
-              {node.hint && <div className="devx-session-meta">{node.hint}</div>}
+            <div className="devx-form-head">
+              {node.label && <div className="devx-form-label">{node.label}</div>}
+              {node.hint && <div className="devx-form-hint">{node.hint}</div>}
             </div>
             <button
               type="button"
-              disabled={submitted}
+              disabled={locked}
               className={`devx-toggle ${on ? 'on' : ''}`}
               onClick={() => setValues((p) => ({ ...p, [node.id]: !on }))}
             >
@@ -545,40 +935,63 @@ export function DevxCardBlock({
           </div>
         );
       }
-      case 'score':
+      case 'score': {
         if (node.when === 'checked' && !checked) return null;
+        if (node.when === 'unchecked' && checked) return null;
+        if (node.when === 'unsubmitted' && submitted) return null;
+        const toneCls =
+          checkScore.total === 0
+            ? ''
+            : checkScore.ok === checkScore.total
+              ? ' ok'
+              : checkScore.ok === 0
+                ? ' bad'
+                : ' warn';
         return (
           <div key={key} className="devx-card-score">
-            <span>{node.label || tr(lang, 'Результат')}</span>
-            <strong>{checkScore.ok} / {checkScore.total}</strong>
+            <div className={`devx-card-score-num${toneCls}`}>
+              {checkScore.ok} / {checkScore.total}
+            </div>
+            {node.label && <div className="devx-card-score-label">{node.label}</div>}
           </div>
         );
+      }
       case 'button': {
         const when = node.when || 'always';
         if (when === 'unchecked' && checked) return null;
         if (when === 'checked' && !checked) return null;
         if (when === 'unsubmitted' && submitted) return null;
         const action = node.action || 'submit';
+        const isSubmit = action === 'submit';
+        const disabled = isSubmit ? submitted || !hasAnyInput || missingRequired : false;
+        const isOutline = node.style === 'outline';
+        const btnLabel =
+          submitted && isSubmit
+            ? node.sentLabel || tr(lang, 'Отправлено')
+            : node.label || tr(lang, 'Отправить');
         return (
           <button
             key={key}
             type="button"
-            disabled={action === 'submit' && submitted}
-            className={node.style === 'outline' ? 'devx-ghost-pill' : 'devx-btn-primary'}
+            disabled={disabled}
+            className={`devx-pill-btn ${isOutline ? 'outline' : 'filled'}`}
             onClick={() => {
-              if (action === 'check') setChecked(true);
-              else if (action === 'reset') {
+              if (action === 'check') {
+                setChecked(true);
+                pushStateToServer({ v: values, o: otherText, c: true, s: submitted });
+              } else if (action === 'reset') {
+                const initVals = collectInitialValues(root);
                 setChecked(false);
                 setSubmitted(false);
-                setValues({});
+                setValues(initVals);
                 setOtherText({});
-              } else {
+                pushStateToServer({ v: initVals, o: {}, c: false, s: false });
+              } else if (action === 'submit') {
                 handleSubmit(node.header);
               }
             }}
           >
-            {action === 'submit' && <IconSend size={14} />}
-            <span>{submitted && action === 'submit' ? node.sentLabel || tr(lang, 'Отправлено') : node.label || tr(lang, 'Отправить')}</span>
+            {btnLabel}
           </button>
         );
       }
@@ -587,5 +1000,5 @@ export function DevxCardBlock({
     }
   };
 
-  return <>{renderNode(data, 'root')}</>;
+  return <>{renderNode(root, 'root')}</>;
 }

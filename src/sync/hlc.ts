@@ -11,7 +11,8 @@ export type RecordType =
   | 'Skill'
   | 'Persona'
   | 'Provider'
-  | 'Settings';
+  | 'Settings'
+  | 'CardState';
 
 export interface SyncEnvelope {
   id: string;

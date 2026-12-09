@@ -82,6 +82,7 @@ export function isRecordAllowed(type: RecordType, id: string, cats: SyncCategori
       return cats.providers;
     case 'Chat':
     case 'Message':
+    case 'CardState':
       return cats.chats;
     case 'Project':
       return cats.projects;
@@ -1120,6 +1121,22 @@ export class SyncEngine {
           },
         });
       }
+
+      const cardStates = readJsonSafe<Record<string, any>>(path.join(path.dirname(this.configFile), 'card-states.json'), {});
+      for (const [cardKey, st] of Object.entries(cardStates)) {
+        if (!st || typeof st !== 'object') continue;
+        out.set(`CardState:${cardKey}`, {
+          type: 'CardState',
+          id: cardKey,
+          fields: {
+            v: st.v && typeof st.v === 'object' ? st.v : {},
+            o: st.o && typeof st.o === 'object' ? st.o : {},
+            c: Boolean(st.c),
+            s: Boolean(st.s),
+            t: Number(st.t) || 0,
+          },
+        });
+      }
     }
 
     return out;
@@ -1338,6 +1355,33 @@ export class SyncEngine {
           if (typeof clean.maxContextTokens === 'number') cfg.maxContextTokens = clean.maxContextTokens;
           if (typeof clean.maxIterations === 'number') cfg.maxIterations = clean.maxIterations;
         });
+        break;
+      }
+      case 'CardState': {
+        const cardFile = path.join(path.dirname(this.configFile), 'card-states.json');
+        const all = readJsonSafe<Record<string, any>>(cardFile, {});
+        if (env.deleted) {
+          delete all[env.id];
+        } else {
+          const entry = {
+            v: clean.v && typeof clean.v === 'object' ? clean.v : {},
+            o: clean.o && typeof clean.o === 'object' ? clean.o : {},
+            c: Boolean(clean.c),
+            s: Boolean(clean.s),
+            t: Number(clean.t) || Date.now(),
+          };
+          all[env.id] = entry;
+          const entries = Object.entries(all);
+          if (entries.length > 100) {
+            entries.sort((a, b) => Number(a[1]?.t || 0) - Number(b[1]?.t || 0));
+            for (const [oldKey] of entries.slice(0, entries.length - 90)) {
+              delete all[oldKey];
+            }
+          }
+        }
+        fs.mkdirSync(path.dirname(cardFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(cardFile, JSON.stringify(all), { mode: 0o600 });
+        this.broadcast({ e: 'card.state', key: env.id, state: env.deleted ? null : all[env.id] });
         break;
       }
     }

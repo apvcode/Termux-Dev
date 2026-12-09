@@ -203,22 +203,19 @@ export function createQuoteAttachment(rawText: string): DraftAttachment | null {
 
 export function extractClipboardFiles(clipboardData: DataTransfer | null | undefined): File[] {
   if (!clipboardData) return [];
-  const out: File[] = [];
-  const seen = new Set<string>();
-  const push = (file: File | null | undefined) => {
-    if (!file) return;
-    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(file);
-  };
-  if (clipboardData.files) {
-    for (const f of Array.from(clipboardData.files)) push(f);
+  // Prefer `files` and only fall back to `items` when `files` is empty:
+  // in WebKitGTK/Chromium, `item.getAsFile()` creates a new File with a fresh
+  // `lastModified` (and sometimes different name), causing the same pasted image
+  // to be extracted twice if both lists are scanned.
+  if (clipboardData.files && clipboardData.files.length > 0) {
+    return Array.from(clipboardData.files).filter((f): f is File => Boolean(f));
   }
+  const out: File[] = [];
   if (clipboardData.items) {
     for (const item of Array.from(clipboardData.items)) {
       if (item.kind === 'file') {
-        push(item.getAsFile());
+        const file = item.getAsFile();
+        if (file) out.push(file);
       }
     }
   }

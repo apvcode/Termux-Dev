@@ -202,7 +202,7 @@ describe('CoreServer Stage 5b Notebooks, Sources, Flashcards SM-2 & Concept Map'
     expect(capturedChatReqs).toHaveLength(1);
     const sysPrompt = capturedChatReqs[0].messages.find((m) => m.role === 'system')?.content || '';
     expect(sysPrompt).toContain('Be concise and Socratic.');
-    expect(sysPrompt).toContain('BFS explores neighbors layer by layer');
+    expect(sysPrompt).toContain('BFS Notes (text)');
     expect(sysPrompt).not.toContain('DISABLED_SOURCE_MARKER');
 
     // Project workspace parity: project.get returns sources & space memory notes and injects enabled sources into chat

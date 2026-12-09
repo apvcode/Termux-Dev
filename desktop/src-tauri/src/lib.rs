@@ -16,6 +16,17 @@ fn bootstrap_core(
     ensure_core_running(&app, &state)
 }
 
+#[tauri::command]
+fn read_dropped_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let p = std::path::Path::new(&path);
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a file".to_string());
+    }
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 fn dispatch_cli_args(app: &tauri::AppHandle, args: &[String]) {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -77,8 +88,8 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let has_tray = window.app_handle().state::<TrayActive>().0.load(Ordering::Relaxed);
                 if has_tray {
                     api.prevent_close();
@@ -87,8 +98,28 @@ pub fn run() {
                     state.stop_child();
                 }
             }
+            WindowEvent::DragDrop(drag_event) => match drag_event {
+                tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
+                    let _ = window.emit("desktop://drag-enter", ());
+                }
+                tauri::DragDropEvent::Leave => {
+                    let _ = window.emit("desktop://drag-leave", ());
+                }
+                tauri::DragDropEvent::Drop { paths, .. } => {
+                    let _ = window.emit("desktop://drag-leave", ());
+                    let list: Vec<String> = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect();
+                    if !list.is_empty() {
+                        let _ = window.emit("desktop://file-drop", list);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
         })
-        .invoke_handler(tauri::generate_handler![bootstrap_core])
+        .invoke_handler(tauri::generate_handler![bootstrap_core, read_dropped_file])
         .run(tauri::generate_context!())
         .expect("error while running DevX Desktop");
 }

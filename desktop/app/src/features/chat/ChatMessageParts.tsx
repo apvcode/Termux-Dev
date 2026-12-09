@@ -37,7 +37,7 @@ import {
 } from '@tabler/icons-react';
 import { tr, useAppLang } from '../../i18n';
 import { ThinkingSparkle } from '../../components/Ceremony';
-import { MarkdownView } from '../../components/MarkdownView';
+import { BlockCachedMarkdownView, MarkdownView, snapCodePoint } from '../../components/MarkdownView';
 import { ChatSource, ChatStep } from '../../stores/chatStore';
 import { AndroidModal } from '../settings/SettingsPrimitives';
 import { consumeSendFlight } from './composerFlight';
@@ -111,65 +111,131 @@ function extractHost(url: string, explicitHost?: string): string {
   }
 }
 
+const HEADLINE_TAIL = 3000;
+const HEADLINE_MIN_WORDS = 3;
+const HEADLINE_MAX_WORDS = 5;
+const HEADLINE_MIN_SHOWN_MS = 2500;
+const HEADLINE_TITLE_RE = /\*\*([^*\n]{3,70})\*\*/g;
+const HEADLINE_SENTENCE_RE = /[^.!?\n]+/g;
+const HEADLINE_FILLER_RE =
+  /^(okay|ok|alright|so|hmm+|well|now|first|then|wait|actually|let me|let's|i need to|i should|i'll|i will|the user (wants|is asking|asks) (me )?(to )?|хорошо|итак|ладно|так|значит|теперь|сначала|потом|давай(те)?|посмотрим|подожди|нужно|надо|мне нужно|пользователь (хочет|просит|спрашивает)( чтобы)?)[,:]?\s+/i;
+
+function stripThinkingFiller(sentence: string): string {
+  let stripped = sentence;
+  while (true) {
+    const next = stripped.replace(HEADLINE_FILLER_RE, '');
+    if (next === stripped) return stripped;
+    stripped = next;
+  }
+}
+
 /**
- * Reveals streaming text character-by-character at 60fps so chunked reasoning
- * deltas read like smooth live typing instead of sudden jumps.
+ * Extracts a short 3-5 word live headline from the tail of the model's reasoning,
+ * matching devx-android's ThinkingHeadline.kt.
  */
-function useCharStream(text: string, active: boolean): string {
-  const [shownLen, setShownLen] = useState(() => (active ? 0 : text.length));
-  const shownRef = useRef(shownLen);
-  const targetRef = useRef(text);
-  targetRef.current = text;
-  const rafRef = useRef<number>(0);
+function extractThinkingHeadline(reasoning: string): string | null {
+  if (!reasoning) return null;
+  const tail = reasoning.length > HEADLINE_TAIL ? reasoning.slice(-HEADLINE_TAIL) : reasoning;
+
+  let lastTitle: string | null = null;
+  HEADLINE_TITLE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HEADLINE_TITLE_RE.exec(tail)) !== null) {
+    lastTitle = match[1].trim().replace(/[:.…]+$/, '');
+  }
+  if (lastTitle) return lastTitle;
+
+  const paragraphs = tail.trim().split(/\n\s*\n/).filter((p) => p.trim().length > 0);
+  for (let pIdx = paragraphs.length - 1; pIdx >= 0; pIdx--) {
+    const plain = paragraphs[pIdx].replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim();
+    const sentences: string[] = [];
+    HEADLINE_SENTENCE_RE.lastIndex = 0;
+    let sMatch: RegExpExecArray | null;
+    while ((sMatch = HEADLINE_SENTENCE_RE.exec(plain)) !== null) {
+      const s = sMatch[0].trim();
+      if (s) sentences.push(s);
+    }
+    for (let sIdx = sentences.length - 1; sIdx >= 0; sIdx--) {
+      const words = stripThinkingFiller(sentences[sIdx]).split(' ').filter(Boolean);
+      if (words.length >= HEADLINE_MIN_WORDS) {
+        const head = words.slice(0, HEADLINE_MAX_WORDS).join(' ');
+        const capitalized = head.charAt(0).toUpperCase() + head.slice(1);
+        return words.length > HEADLINE_MAX_WORDS ? `${capitalized}…` : capitalized;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Throttles live thinking headlines so each one stays readable for at least
+ * HEADLINE_MIN_SHOWN_MS before morphing to the newest headline.
+ */
+function useThinkingHeadline(reasoning: string, active: boolean): string | null {
+  const [shown, setShown] = useState<string | null>(() =>
+    active && reasoning ? extractThinkingHeadline(reasoning) : null,
+  );
+  const shownRef = useRef<string | null>(shown);
+  shownRef.current = shown;
+  const lastUpdatedRef = useRef<number>(shown ? Date.now() : 0);
+  const pendingRef = useRef<string | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const candidate = useMemo(
+    () => (active && reasoning ? extractThinkingHeadline(reasoning) : null),
+    [active, reasoning],
+  );
 
   useEffect(() => {
     return () => {
-      if (rafRef.current) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = 0;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
     };
   }, []);
 
   useEffect(() => {
-    if (!active) {
-      if (rafRef.current) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = 0;
+    if (!reasoning) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
-      shownRef.current = text.length;
-      setShownLen(text.length);
+      pendingRef.current = null;
+      lastUpdatedRef.current = 0;
+      if (shownRef.current !== null) setShown(null);
       return;
     }
-    if (text.length < shownRef.current) {
-      if (rafRef.current) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = 0;
+    if (!active || !candidate || candidate === shownRef.current) return;
+
+    const elapsed = Date.now() - lastUpdatedRef.current;
+    if (shownRef.current === null || elapsed >= HEADLINE_MIN_SHOWN_MS) {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
-      shownRef.current = text.length;
-      setShownLen(text.length);
+      pendingRef.current = null;
+      lastUpdatedRef.current = Date.now();
+      setShown(candidate);
       return;
     }
-    if (shownRef.current >= text.length || rafRef.current) return;
 
-    const step = () => {
-      rafRef.current = 0;
-      const targetLen = targetRef.current.length;
-      const cur = shownRef.current;
-      if (cur >= targetLen) return;
-      const backlog = targetLen - cur;
-      const advance = backlog <= 24 ? 1 : Math.ceil(backlog / 12);
-      const next = Math.min(targetLen, cur + advance);
-      shownRef.current = next;
-      setShownLen(next);
-      if (next < targetLen) {
-        rafRef.current = window.requestAnimationFrame(step);
-      }
-    };
-    rafRef.current = window.requestAnimationFrame(step);
-  }, [text, active]);
+    pendingRef.current = candidate;
+    if (timerRef.current === null) {
+      const waitMs = Math.max(0, HEADLINE_MIN_SHOWN_MS - elapsed);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        const next = pendingRef.current;
+        pendingRef.current = null;
+        if (next && next !== shownRef.current) {
+          lastUpdatedRef.current = Date.now();
+          setShown(next);
+        }
+      }, waitMs);
+    }
+  }, [active, reasoning, candidate]);
 
-  return text.slice(0, shownLen);
+  return shown;
 }
 
 function useHeldStep(
@@ -357,14 +423,45 @@ export function FlyingUserBubble({
   );
 }
 
+const INLINE_FORMULA_RE = /(?<![\\$])\$[^$\n]{1,120}\$(?![\d$])/;
+const MD_LIST_LINE_RE = /^(?:[-*+]|\d+\.)\s+\S/;
+
+export function looksMarkdown(text: string): boolean {
+  if (text.length < 4) return false;
+  if (text.includes('**')) return true;
+  if (text.includes('$') && INLINE_FORMULA_RE.test(text)) return true;
+  return text.split('\n').some((line) => {
+    const t = line.trimStart();
+    return (
+      t.startsWith('# ') ||
+      t.startsWith('## ') ||
+      t.startsWith('### ') ||
+      t.startsWith('> ') ||
+      t.startsWith('```') ||
+      t.startsWith('- [ ] ') ||
+      t.startsWith('- [x] ') ||
+      t.startsWith('$$') ||
+      (t.startsWith('|') && t.trimEnd().endsWith('|')) ||
+      MD_LIST_LINE_RE.test(t)
+    );
+  });
+}
+
 export function FoldedUserText({ text }: { text: string }) {
   const lang = useAppLang();
   const needsFold = text.length >= 500 || text.split('\n').length > 14;
   const [expanded, setExpanded] = useState(false);
+  const renderMarkdown = !needsFold && looksMarkdown(text);
 
   return (
     <div className={`devx-user-fold-wrap${needsFold && !expanded ? ' folded' : ''}`}>
-      <div className="devx-user-text">{text}</div>
+      {renderMarkdown ? (
+        <div className="devx-user-text devx-user-md">
+          <MarkdownView text={text} serif={true} />
+        </div>
+      ) : (
+        <div className="devx-user-text">{text}</div>
+      )}
       {needsFold && (
         <button
           type="button"
@@ -454,6 +551,7 @@ export function LiveAssistantStatus({
 }) {
   const lang = useAppLang();
   const heldStep = useHeldStep(steps, reasoning.length, hasContent, streaming);
+  const headline = useThinkingHeadline(reasoning, streaming);
   const hasReasoning = Boolean(reasoning.trim());
   const hasSteps = steps.length > 0;
   const hasAnyThinking = hasReasoning || hasSteps;
@@ -462,64 +560,103 @@ export function LiveAssistantStatus({
   const StepIcon = activeInfo?.icon;
   const statusText = activeInfo
     ? `${tr(lang, activeInfo.label)}${heldStep?.detail ? ` · ${heldStep.detail}` : ''}`
-    : hasReasoning
-      ? tr(lang, 'Мысли')
-      : '';
+    : (headline ?? '');
   const show = streaming && (!hasContent || Boolean(heldStep) || hasAnyThinking);
-  const showThoughtPreview = streaming && !hasContent && !heldStep && hasReasoning;
-  const streamedReasoning = useCharStream(reasoning, showThoughtPreview);
-  const previewText = useMemo(() => {
-    if (!streamedReasoning) return '';
-    const firstLine = streamedReasoning
-      .replace(/\*\*/g, '')
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find(Boolean) ?? '';
-    if (!firstLine) return '';
-    const words = firstLine.split(/\s+/);
-    let out = '';
-    let truncated = false;
-    for (let i = 0; i < words.length; i++) {
-      const next = out ? `${out} ${words[i]}` : words[i];
-      if (i >= 5 || next.length > 42) {
-        truncated = true;
-        break;
-      }
-      out = next;
-    }
-    if (!out) out = firstLine.slice(0, 42).trimEnd();
-    return truncated ? `${out}…` : out;
-  }, [streamedReasoning]);
-  const lastPreviewRef = useRef<string>('');
-  if (previewText) lastPreviewRef.current = previewText;
-  const renderedPreview = showThoughtPreview ? previewText : lastPreviewRef.current;
 
-  const lastLabelRef = useRef<{ key: string; text: string; iconKey: string; stepKind?: string; stepName?: string }>({
+  const lastLabelRef = useRef<{
+    key: string;
+    text: string;
+    iconKey: string;
+    IconComp: typeof StepIcon;
+  }>({
     key: 'thoughts-label',
     text: statusText,
     iconKey: 'sparkle',
+    IconComp: StepIcon,
   });
   if (streaming && statusText) {
     lastLabelRef.current = {
-      key: activeInfo ? statusText : 'thoughts-label',
+      key: activeInfo ? `step:${statusText}` : `thought:${statusText}`,
       text: statusText,
       iconKey: activeInfo ? `step-${heldStep?.kind || heldStep?.name}` : 'sparkle',
-      stepKind: heldStep?.kind,
-      stepName: heldStep?.name,
+      IconComp: StepIcon,
     };
   }
   const effectiveStatusText = streaming ? statusText : lastLabelRef.current.text;
-  const effectiveLabelKey = streaming ? (activeInfo ? statusText : 'thoughts-label') : lastLabelRef.current.key;
+  const effectiveLabelKey = streaming
+    ? activeInfo
+      ? `step:${statusText}`
+      : `thought:${statusText}`
+    : lastLabelRef.current.key;
   const effectiveIconKey = streaming
     ? activeInfo
       ? `step-${heldStep?.kind || heldStep?.name}`
       : 'sparkle'
     : lastLabelRef.current.iconKey;
+  const EffectiveIcon = streaming ? StepIcon : lastLabelRef.current.IconComp;
 
-  const showSitesRow = streaming && sources.length > 0 && (heldStep !== null || !hasContent);
+  // Smooth 2-layer crossfade for label and icon so switching tools or headlines never snaps or shifts layout
+  const [labelTransition, setLabelTransition] = useState<{
+    current: { key: string; text: string };
+    exiting: { key: string; text: string } | null;
+  }>(() => ({
+    current: { key: effectiveLabelKey, text: effectiveStatusText },
+    exiting: null,
+  }));
+
+  const [iconTransition, setIconTransition] = useState<{
+    current: { key: string; IconComp: typeof StepIcon };
+    exiting: { key: string; IconComp: typeof StepIcon } | null;
+  }>(() => ({
+    current: { key: effectiveIconKey, IconComp: EffectiveIcon },
+    exiting: null,
+  }));
+
+  useEffect(() => {
+    setLabelTransition((prev) => {
+      if (prev.current.key === effectiveLabelKey && prev.current.text === effectiveStatusText) {
+        return prev;
+      }
+      return {
+        current: { key: effectiveLabelKey, text: effectiveStatusText },
+        exiting: prev.current.text ? prev.current : null,
+      };
+    });
+  }, [effectiveLabelKey, effectiveStatusText]);
+
+  useEffect(() => {
+    if (!labelTransition.exiting) return;
+    const t = window.setTimeout(() => {
+      setLabelTransition((prev) => (prev.exiting ? { ...prev, exiting: null } : prev));
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [labelTransition.exiting]);
+
+  useEffect(() => {
+    setIconTransition((prev) => {
+      if (prev.current.key === effectiveIconKey) return prev;
+      return {
+        current: { key: effectiveIconKey, IconComp: EffectiveIcon },
+        exiting: prev.current,
+      };
+    });
+  }, [effectiveIconKey, EffectiveIcon]);
+
+  useEffect(() => {
+    if (!iconTransition.exiting) return;
+    const t = window.setTimeout(() => {
+      setIconTransition((prev) => (prev.exiting ? { ...prev, exiting: null } : prev));
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [iconTransition.exiting]);
+
+  const showSitesRow = streaming && sources.length > 0;
   const lastSourcesRef = useRef<ChatSource[]>(sources);
   if (sources.length > 0) lastSourcesRef.current = sources;
   const renderedSources = showSitesRow ? sources : lastSourcesRef.current;
+
+  const CurrentIcon = iconTransition.current.IconComp;
+  const ExitingIcon = iconTransition.exiting?.IconComp;
 
   return (
     <div className={`devx-live-status-wrap${show ? '' : ' collapsed'}`}>
@@ -530,26 +667,42 @@ export function LiveAssistantStatus({
           onClick={tappable ? onOpenThinking : undefined}
           disabled={!tappable}
         >
-          <span key={effectiveIconKey} className="devx-live-icon-slot">
-            {StepIcon ? <StepIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={19} />}
-          </span>
-          {effectiveStatusText && (
-            <span key={effectiveLabelKey} className="devx-live-status-label">
-              {effectiveStatusText}
+          <span className="devx-live-icon-stage" aria-hidden="true">
+            {iconTransition.exiting && (
+              <span key={`exit-${iconTransition.exiting.key}`} className="devx-live-icon-layer exiting">
+                {ExitingIcon ? <ExitingIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={19} />}
+              </span>
+            )}
+            <span key={`cur-${iconTransition.current.key}`} className="devx-live-icon-layer entering">
+              {CurrentIcon ? <CurrentIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={19} />}
             </span>
-          )}
-          {tappable && (
-            <IconChevronRight size={15} stroke={1.8} style={{ color: 'var(--devx-text-disabled)', flexShrink: 0 }} />
-          )}
-        </button>
+          </span>
 
-        <div className={`devx-live-thought-wrap${showThoughtPreview && previewText ? '' : ' collapsed'}`}>
-          <div className="devx-live-thought-inner">
-            <div className="devx-live-thought-preview">
-              {renderedPreview}
-            </div>
-          </div>
-        </div>
+          <span className="devx-live-label-stage">
+            {labelTransition.exiting && (
+              <span key={`exit-${labelTransition.exiting.key}`} className="devx-live-label-layer exiting">
+                <span className="devx-live-status-label">{labelTransition.exiting.text}</span>
+                {tappable && (
+                  <IconChevronRight size={15} stroke={1.8} className="devx-live-status-chev" />
+                )}
+              </span>
+            )}
+            {labelTransition.current.text ? (
+              <span key={`cur-${labelTransition.current.key}`} className="devx-live-label-layer entering">
+                <span className="devx-live-status-label active">{labelTransition.current.text}</span>
+                {tappable && (
+                  <IconChevronRight size={15} stroke={1.8} className="devx-live-status-chev" />
+                )}
+              </span>
+            ) : (
+              tappable && (
+                <span key="cur-chevron-only" className="devx-live-label-layer entering">
+                  <IconChevronRight size={15} stroke={1.8} className="devx-live-status-chev" />
+                </span>
+              )
+            )}
+          </span>
+        </button>
 
         <div className={`devx-sites-row-wrap${showSitesRow ? '' : ' collapsed'}`}>
           <div className="devx-sites-row-inner">
@@ -775,10 +928,10 @@ function splitThoughtSegments(raw: string, baseKey: string): ThinkingTimelineIte
   let curTitle: string | undefined;
   let buf: string[] = [];
 
-  const flush = (idx: number) => {
+  const flush = () => {
     const body = buf.join('\n').trim();
     if (curTitle || body) {
-      out.push({ type: 'thought', key: `${baseKey}-${idx}`, title: curTitle, body });
+      out.push({ type: 'thought', key: `${baseKey}-seg-${out.length}`, title: curTitle, body });
     }
     curTitle = undefined;
     buf = [];
@@ -790,20 +943,20 @@ function splitThoughtSegments(raw: string, baseKey: string): ThinkingTimelineIte
     const unclosedTrailingTitle =
       i === lines.length - 1 ? line.match(/^\*\*([^*\n]{2,90})$/) : null;
     if (boldTitle) {
-      if (curTitle || buf.length > 0) flush(i);
+      if (curTitle || buf.length > 0) flush();
       curTitle = boldTitle[1].trim();
     } else if (unclosedTrailingTitle) {
-      if (curTitle || buf.length > 0) flush(i);
+      if (curTitle || buf.length > 0) flush();
       curTitle = unclosedTrailingTitle[1].trim();
     } else {
       buf.push(lines[i]);
     }
   }
-  flush(lines.length);
+  flush();
   return out;
 }
 
-function buildThinkingTimeline(reasoning: string, steps: ChatStep[]): ThinkingTimelineItem[] {
+export function buildThinkingTimeline(reasoning: string, steps: ChatStep[]): ThinkingTimelineItem[] {
   const sorted = [...steps].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
   if (!reasoning) {
     return sorted.map((step, i) => ({ type: 'step', key: `s-${step.id}-${i}`, step }));
@@ -815,14 +968,14 @@ function buildThinkingTimeline(reasoning: string, steps: ChatStep[]): ThinkingTi
   sorted.forEach((step, idx) => {
     const cut = Math.max(cursor, Math.min(reasoning.length, step.at ?? 0));
     if (cut > cursor) {
-      out.push(...splitThoughtSegments(reasoning.slice(cursor, cut), `w-${idx}-${cursor}`));
+      out.push(...splitThoughtSegments(reasoning.slice(cursor, cut), `w-${cursor}`));
       cursor = cut;
     }
     out.push({ type: 'step', key: `s-${step.id}-${idx}`, step });
   });
 
   if (cursor < reasoning.length) {
-    out.push(...splitThoughtSegments(reasoning.slice(cursor), `w-tail-${cursor}`));
+    out.push(...splitThoughtSegments(reasoning.slice(cursor), `w-${cursor}`));
   }
   return out;
 }
@@ -883,7 +1036,60 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
   const followRef = useRef(true);
   const [showAllSources, setShowAllSources] = useState(false);
 
-  const timeline = useMemo(() => buildThinkingTimeline(reasoning, steps), [reasoning, steps]);
+  const [shownLen, setShownLen] = useState(reasoning.length);
+  const shownLenRef = useRef(reasoning.length);
+  const shownFloatRef = useRef(reasoning.length);
+  const speedRef = useRef(90);
+  const lastGrowthRef = useRef(0);
+  const prevReasoningRef = useRef(reasoning);
+  const targetReasoningRef = useRef(reasoning);
+  const streamingRef = useRef(streaming);
+  const openRef = useRef(open);
+  const prevOpenRef = useRef(open);
+
+  targetReasoningRef.current = reasoning;
+  streamingRef.current = streaming;
+  openRef.current = open;
+
+  if (open !== prevOpenRef.current) {
+    prevOpenRef.current = open;
+    if (open) {
+      shownFloatRef.current = reasoning.length;
+      shownLenRef.current = reasoning.length;
+      if (shownLen !== reasoning.length) setShownLen(reasoning.length);
+    }
+  }
+
+  if (reasoning !== prevReasoningRef.current) {
+    const prev = prevReasoningRef.current;
+    const samePrefix = open && reasoning.length >= prev.length && reasoning.startsWith(prev);
+    if (samePrefix) {
+      lastGrowthRef.current = typeof performance !== 'undefined' ? performance.now() : 0;
+    } else {
+      shownFloatRef.current = reasoning.length;
+      shownLenRef.current = reasoning.length;
+      if (shownLen !== reasoning.length) setShownLen(reasoning.length);
+    }
+    prevReasoningRef.current = reasoning;
+  }
+
+  const isRevealing = open && (streaming || shownLen < reasoning.length);
+  const visibleReasoning =
+    open && shownLen < reasoning.length
+      ? reasoning.slice(0, snapCodePoint(reasoning, shownLen))
+      : reasoning;
+  const visibleSteps = useMemo(
+    () =>
+      isRevealing && shownLen < reasoning.length
+        ? steps.filter((s) => (s.at ?? 0) <= visibleReasoning.length)
+        : steps,
+    [isRevealing, shownLen, reasoning.length, steps, visibleReasoning.length],
+  );
+
+  const timeline = useMemo(
+    () => buildThinkingTimeline(visibleReasoning, visibleSteps),
+    [visibleReasoning, visibleSteps],
+  );
   const hasSearch = useMemo(
     () =>
       sources.length > 0 ||
@@ -913,15 +1119,68 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
     return () => window.cancelAnimationFrame(raf);
   }, [open]);
 
+  const needsPace = open && shownLen < reasoning.length;
+
   useEffect(() => {
-    if (!open || !streaming || !followRef.current) return;
+    if (!open) return;
     const el = bodyRef.current;
-    if (!el) return;
-    const raf = window.requestAnimationFrame(() => {
-      el.scrollTop = el.scrollHeight;
-    });
+    const initialScrollDiff =
+      followRef.current && el ? Math.max(0, el.scrollHeight - el.clientHeight) - el.scrollTop : 0;
+    if (!needsPace && initialScrollDiff <= 0.8) return;
+
+    let raf = 0;
+    let lastTick = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
+      lastTick = now;
+
+      const targetText = targetReasoningRef.current;
+      const targetLen = targetText.length;
+      const cur = shownLenRef.current;
+
+      if (cur < targetLen) {
+        const behind = targetLen - cur;
+        const growing = streamingRef.current && now - lastGrowthRef.current < 450;
+        const lagSec = streamingRef.current ? (growing ? 0.45 : 0.25) : 0.14;
+        const maxCps = streamingRef.current ? 2400 : 6400;
+        const wanted = Math.min(maxCps, Math.max(55, behind / lagSec));
+        speedRef.current += (wanted - speedRef.current) * (1 - Math.exp(-dt / 0.22));
+
+        shownFloatRef.current = Math.min(targetLen, shownFloatRef.current + speedRef.current * dt);
+        let next = snapCodePoint(targetText, Math.floor(shownFloatRef.current));
+        if (next === cur && shownFloatRef.current - cur >= 1) {
+          next = snapCodePoint(targetText, cur + 1);
+        }
+        next = Math.min(targetLen, next);
+        if (next !== cur) {
+          if (shownFloatRef.current < next) shownFloatRef.current = next;
+          shownLenRef.current = next;
+          setShownLen(next);
+        }
+      }
+
+      let stillScrolling = false;
+      const scrollEl = bodyRef.current;
+      if (followRef.current && scrollEl) {
+        const targetTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        const diff = targetTop - scrollEl.scrollTop;
+        if (diff > 0.8) {
+          scrollEl.scrollTop += diff * (1 - Math.exp(-dt / 0.08));
+          stillScrolling = targetTop - scrollEl.scrollTop > 0.8;
+        } else if (diff > 0) {
+          scrollEl.scrollTop = targetTop;
+        }
+      }
+
+      if (openRef.current && (shownLenRef.current < targetReasoningRef.current.length || stillScrolling)) {
+        raf = window.requestAnimationFrame(step);
+      }
+    };
+
+    raf = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(raf);
-  }, [open, streaming, reasoning, steps.length]);
+  }, [open, needsPace, visibleSteps.length]);
 
   const openedSources = useMemo(() => sources.filter((s) => s.opened), [sources]);
 
@@ -958,10 +1217,20 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
         <div
           ref={bodyRef}
           className="devx-thinking-drawer-body"
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              followRef.current = false;
+            }
+          }}
           onScroll={() => {
             const el = bodyRef.current;
             if (!el) return;
-            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (distFromBottom < 24) {
+              followRef.current = true;
+            } else if (distFromBottom > 64) {
+              followRef.current = false;
+            }
           }}
         >
           {timeline.length === 0 ? (
@@ -990,7 +1259,11 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
                         {item.title && <div className="devx-qwen-step-title">{item.title}</div>}
                         {item.body && (
                           <div className="devx-qwen-thought-body">
-                            <MarkdownView text={item.body} serif={false} />
+                            <BlockCachedMarkdownView
+                              text={item.body}
+                              serif={false}
+                              streaming={activeThought || isRevealing}
+                            />
                           </div>
                         )}
                       </div>

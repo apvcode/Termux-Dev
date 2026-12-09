@@ -508,18 +508,21 @@ export function DevxFlashcardBlock({
   const cards: Array<{ front: string; back: string; hint?: string }> = Array.isArray(data?.cards) ? data.cards : [];
   const [idx, setIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
+  const [showHint, setShowHint] = useState(false);
   if (cards.length === 0) return null;
   const cur = cards[idx] || cards[0];
 
   return (
     <div className="devx-rich-card">
-      <div className="devx-bars-top" style={{ marginBottom: 8 }}>
+      <div className="devx-bars-top" style={{ marginBottom: 10 }}>
         <span className="devx-rich-card-title" style={{ marginBottom: 0 }}>
-          {data?.title || tr(lang, 'Карточки')}
+          {data?.title || tr(lang, 'Карточки для запоминания')}
         </span>
-        <span className="devx-session-meta">
-          {idx + 1} / {cards.length}
-        </span>
+        {cards.length > 1 && (
+          <span className="devx-session-meta">
+            {idx + 1} / {cards.length}
+          </span>
+        )}
       </div>
       <div
         role="button"
@@ -533,40 +536,64 @@ export function DevxFlashcardBlock({
           }
         }}
       >
-        <div className="devx-flashcard-tag">{flipped ? tr(lang, 'Ответ') : tr(lang, 'Вопрос')}</div>
+        <div className="devx-flashcard-head">
+          <span className="devx-flashcard-tag">{flipped ? tr(lang, 'Ответ') : tr(lang, 'Вопрос')}</span>
+          <span className="devx-flashcard-tap">{tr(lang, 'Нажми, чтобы перевернуть')}</span>
+        </div>
         <div className="devx-flashcard-content">{renderMd(flipped ? String(cur.back) : String(cur.front))}</div>
-        {!flipped && cur.hint && <div className="devx-session-meta">{tr(lang, 'Подсказка: {0}', cur.hint)}</div>}
-        <div className="devx-flashcard-tap">
-          <IconRotate size={13} />
-          <span>{tr(lang, 'Нажмите, чтобы перевернуть')}</span>
+        {!flipped && showHint && cur.hint && (
+          <div className="devx-flashcard-hint">{tr(lang, 'Подсказка: {0}', cur.hint)}</div>
+        )}
+      </div>
+      <div className="devx-flashcard-nav">
+        <div className="devx-flashcard-nav-group">
+          {cards.length > 1 ? (
+            <>
+              <button
+                type="button"
+                className="devx-ghost-pill"
+                onClick={() => {
+                  setIdx((i) => (i > 0 ? i - 1 : cards.length - 1));
+                  setFlipped(false);
+                  setShowHint(false);
+                }}
+              >
+                {tr(lang, 'Назад')}
+              </button>
+              <button
+                type="button"
+                className="devx-ghost-pill"
+                onClick={() => {
+                  setIdx((i) => (i + 1) % cards.length);
+                  setFlipped(false);
+                  setShowHint(false);
+                }}
+              >
+                {tr(lang, 'Дальше')}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="devx-ghost-pill"
+              onClick={() => setFlipped((v) => !v)}
+            >
+              {flipped ? tr(lang, 'Показать вопрос') : tr(lang, 'Показать ответ')}
+            </button>
+          )}
+        </div>
+        <div className="devx-flashcard-nav-group">
+          {!flipped && cur.hint && (
+            <button
+              type="button"
+              className="devx-ghost-pill"
+              onClick={() => setShowHint((v) => !v)}
+            >
+              {showHint ? tr(lang, 'Скрыть подсказку') : tr(lang, 'Подсказка')}
+            </button>
+          )}
         </div>
       </div>
-      {cards.length > 1 && (
-        <div className="devx-flashcard-nav">
-          <button
-            type="button"
-            className="devx-ghost-pill"
-            disabled={idx === 0}
-            onClick={() => {
-              setIdx((i) => Math.max(0, i - 1));
-              setFlipped(false);
-            }}
-          >
-            <IconChevronLeft size={14} />
-          </button>
-          <button
-            type="button"
-            className="devx-ghost-pill"
-            disabled={idx >= cards.length - 1}
-            onClick={() => {
-              setIdx((i) => Math.min(cards.length - 1, i + 1));
-              setFlipped(false);
-            }}
-          >
-            <IconChevronRight size={14} />
-          </button>
-        </div>
-      )}
     </div>
   );
 }

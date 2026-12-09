@@ -1062,8 +1062,12 @@ export function ChatWorkspace({
     const curSpacer = spacer.offsetHeight;
     const contentBottom = feed.scrollHeight - curSpacer - 146;
     const turnHeight = Math.max(0, contentBottom - userTop);
-    const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
-    spacer.style.height = `${desired}px`;
+    const computed = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
+    // Never grow an already-initialized spacer back up when transient status/preview height fluctuates.
+    const desired = curSpacer > 0 ? Math.min(curSpacer, computed) : computed;
+    if (desired !== curSpacer) {
+      spacer.style.height = `${desired}px`;
+    }
   }, [
     activePath.length,
     streaming?.content,
@@ -1112,14 +1116,18 @@ export function ChatWorkspace({
         }
       }
       const diff = target - feed.scrollTop;
-      if (Math.abs(diff) <= 0.8) {
+      // Auto-follow only advances downward; never yank the viewport back up.
+      if (diff <= 0) {
+        return;
+      }
+      if (diff <= 0.8) {
         programmaticScrollRef.current = true;
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
         programmaticScrollRef.current = false;
         return;
       }
-      const step = diff > 0 ? Math.max(0.8, diff * 0.16) : Math.min(-0.8, diff * 0.16);
+      const step = Math.max(0.8, diff * 0.16);
       programmaticScrollRef.current = true;
       feed.scrollTop += step;
       lastScrollTopRef.current = feed.scrollTop;
@@ -1318,23 +1326,32 @@ export function ChatWorkspace({
       lastScrollTopRef.current = curTop;
 
       if (curTop < prevTop - 1) {
+        pinTurnRef.current = false;
         stickBottomRef.current = false;
         stopAutoScroll();
         return;
       }
+      if (curTop > prevTop + 2 && pinTurnRef.current) {
+        pinTurnRef.current = false;
+      }
       if (!stickBottomRef.current && distFromBottom <= 14) {
+        pinTurnRef.current = false;
         stickBottomRef.current = true;
       }
     };
 
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < 0) {
+        pinTurnRef.current = false;
         stickBottomRef.current = false;
         stopAutoScroll();
+      } else if (e.deltaY > 0 && pinTurnRef.current) {
+        pinTurnRef.current = false;
       }
     };
 
     const onTouchStart = () => {
+      pinTurnRef.current = false;
       stopAutoScroll();
     };
 

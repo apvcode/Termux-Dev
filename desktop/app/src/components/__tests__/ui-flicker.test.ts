@@ -11,12 +11,15 @@ import {
 } from '../Ceremony';
 import { MarkdownView, StreamingMarkdownView } from '../MarkdownView';
 import {
+  buildThinkingTimeline,
+  FoldedUserText,
   LiveAssistantStatus,
   SourcesListModal,
   ThinkingSidePanel,
 } from '../../features/chat/ChatMessageParts';
 import { useChatStore } from '../../stores/chatStore';
 import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
+import { DevxCardBlock } from '../blocks/InteractiveCardBlock';
 import { FileTypeIcon, getFileIconKey } from '../FileTypeIcon';
 import { LANGUAGES } from '../../i18n';
 
@@ -485,5 +488,113 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
     const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
     expect(css).toContain('contain: layout style;');
     expect(css).not.toContain('content-visibility: auto;');
+  });
+
+  it('keeps ThinkingSidePanel timeline keys stable across growing words, newlines, and appended steps', () => {
+    const chunks = [
+      'Первая строка',
+      'Первая строка\nВторая строка',
+      'Первая строка\nВторая строка\n\nТретий абзац со словом',
+      'Первая строка\nВторая строка\n\nТретий абзац со словом\nЧетвёртая строка',
+    ];
+    const keys = chunks.map((text) => {
+      const items = buildThinkingTimeline(text, []);
+      expect(items).toHaveLength(1);
+      expect(items[0]?.type).toBe('thought');
+      return items[0]?.key;
+    });
+    expect(new Set(keys).size).toBe(1);
+
+    const prevText = chunks[3];
+    const withStep = buildThinkingTimeline(`${prevText}\nПятая строка после шага`, [
+      {
+        id: 'step-1',
+        name: 'web_search',
+        kind: 'search',
+        label: 'Поиск',
+        status: 'done',
+        at: prevText.length,
+      },
+    ]);
+    expect(withStep[0]?.type).toBe('thought');
+    expect(withStep[0]?.key).toBe(keys[0]);
+    expect(withStep[1]?.type).toBe('step');
+    expect(withStep[2]?.type).toBe('thought');
+
+    const streamingPanelHtml = renderToStaticMarkup(
+      React.createElement(ThinkingSidePanel, {
+        open: true,
+        onClose: () => {},
+        reasoning: prevText,
+        steps: [],
+        sources: [],
+        streaming: true,
+      }),
+    );
+    expect(streamingPanelHtml).toContain('devx-qwen-timeline');
+    expect(streamingPanelHtml).toContain('devx-md-stream');
+
+    const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
+    expect(css).toMatch(/\.devx-qwen-thought-body\s+\.devx-md-settled-block[\s\S]*?animation:\s*none;/);
+  });
+
+  it('uses inline devx-card forms instead of CLI ask_questions in Desktop Chat and matches Android submit styling', () => {
+    const devxRoot = path.resolve(DESKTOP_ROOT, '..');
+    const chatEngineSrc = fs.readFileSync(path.join(devxRoot, 'src/serve/chat-engine.ts'), 'utf8');
+    const systemPromptSrc = fs.readFileSync(path.join(devxRoot, 'src/serve/system-prompt.ts'), 'utf8');
+
+    expect(chatEngineSrc).not.toContain('askQuestionsTool.definition');
+    expect(chatEngineSrc).toContain('ask in a devx-card form or in plain words');
+    expect(systemPromptSrc).not.toContain('clarifying questions via ask_questions');
+    expect(systemPromptSrc).toContain('use an inline devx-card form');
+
+    const cardObj = {
+      type: 'card',
+      title: 'Вопрос',
+      subtitle: 'Напиши ответ и нажми «Отправить»',
+      children: [
+        { type: 'input', id: 'q1', label: 'Что отправить?', multiline: true },
+        { type: 'button', label: 'Отправить', action: 'submit' },
+      ],
+    };
+    const cardHtml = renderToStaticMarkup(
+      React.createElement(DevxCardBlock, {
+        data: cardObj,
+        rawJson: JSON.stringify(cardObj),
+      }),
+    );
+    expect(cardHtml).toContain('devx-form-card');
+    expect(cardHtml).toContain('devx-pill-btn filled');
+    expect(cardHtml).toContain('Отправить');
+
+    const cardBlockSrc = fs.readFileSync(
+      path.join(DESKTOP_ROOT, 'app/src/components/blocks/InteractiveCardBlock.tsx'),
+      'utf8',
+    );
+    expect(cardBlockSrc).toContain("header || tr(lang, 'Мой ответ:')");
+    expect(cardBlockSrc).toContain("submitted && isSubmit\n            ? node.sentLabel || tr(lang, 'Отправлено')");
+
+    const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
+    expect(css).toMatch(/\.devx-form-card\s+\.devx-pill-btn\s*\{[^}]*width:\s*100%;/);
+  });
+
+  it('renders Markdown-formatted user replies (such as card answers) in serif MarkdownView while keeping plain messages sans-serif', () => {
+    const cardAnswerHtml = renderToStaticMarkup(
+      React.createElement(FoldedUserText, {
+        text: 'Мой ответ:\n\n- Что отправить? — Ответ',
+      }),
+    );
+    expect(cardAnswerHtml).toContain('devx-user-md');
+    expect(cardAnswerHtml).toContain('devx-md-serif');
+    expect(cardAnswerHtml).toContain('<li>');
+
+    const plainUserHtml = renderToStaticMarkup(
+      React.createElement(FoldedUserText, {
+        text: 'Сделай карточку с вопросом отправки',
+      }),
+    );
+    expect(plainUserHtml).toContain('devx-user-text');
+    expect(plainUserHtml).not.toContain('devx-md-serif');
+    expect(plainUserHtml).not.toContain('devx-user-md');
   });
 });

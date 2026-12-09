@@ -1,16 +1,53 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { extractClipboardFiles } from '../features/chat/attachments';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { extractClipboardFiles, inferMimeFromName } from '../features/chat/attachments';
+
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
 
 function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
   if (!dt) return false;
   if (dt.files && dt.files.length > 0) return true;
+  if (dt.items) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === 'file') return true;
+    }
+  }
   if (dt.types) {
-    return Array.from(dt.types).includes('Files');
+    const types = Array.from(dt.types);
+    if (
+      types.includes('Files') ||
+      types.includes('text/uri-list') ||
+      types.includes('application/x-moz-file') ||
+      types.includes('public.file-url')
+    ) {
+      return true;
+    }
   }
   return false;
 }
 
-export function useFileDrop(onFiles: (files: FileList | File[]) => void | Promise<void>) {
+async function pathsToFiles(paths: string[]): Promise<File[]> {
+  const out: File[] = [];
+  for (const p of paths) {
+    try {
+      const buf = await invoke<ArrayBuffer>('read_dropped_file', { path: p });
+      const name = p.split(/[/\\]/).pop() || 'file';
+      const mime = inferMimeFromName(name) || 'application/octet-stream';
+      out.push(new File([buf], name, { type: mime }));
+    } catch {
+      // Skip directories or unreadable paths
+    }
+  }
+  return out;
+}
+
+export function useFileDrop(
+  onFiles: (files: FileList | File[]) => void | Promise<void>,
+  enabled = true,
+) {
   const [dragActive, setDragActive] = useState(false);
   const depthRef = useRef(0);
   const onFilesRef = useRef(onFiles);
@@ -28,6 +65,50 @@ export function useFileDrop(onFiles: (files: FileList | File[]) => void | Promis
       window.removeEventListener('dragend', reset);
     };
   }, []);
+
+  useEffect(() => {
+    if (!enabled) {
+      depthRef.current = 0;
+      setDragActive(false);
+      return;
+    }
+    if (!isTauriRuntime()) return;
+
+    let cancelled = false;
+    const unlisteners: Array<() => void> = [];
+
+    void (async () => {
+      const u1 = await listen('desktop://drag-enter', () => {
+        if (!cancelled) setDragActive(true);
+      });
+      const u2 = await listen('desktop://drag-leave', () => {
+        if (!cancelled) setDragActive(false);
+      });
+      const u3 = await listen<string[]>('desktop://file-drop', (ev) => {
+        if (cancelled) return;
+        setDragActive(false);
+        const paths = Array.isArray(ev.payload) ? ev.payload : [];
+        if (paths.length === 0) return;
+        void pathsToFiles(paths).then((files) => {
+          if (!cancelled && files.length > 0) {
+            void onFilesRef.current(files);
+          }
+        });
+      });
+      if (cancelled) {
+        u1();
+        u2();
+        u3();
+      } else {
+        unlisteners.push(u1, u2, u3);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      for (const unlisten of unlisteners) unlisten();
+    };
+  }, [enabled]);
 
   const onDragEnter = useCallback((e: React.DragEvent) => {
     if (!hasDraggedFiles(e.dataTransfer)) return;

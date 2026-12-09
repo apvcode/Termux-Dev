@@ -34,6 +34,12 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+let activeCoreClient: DesktopCoreClient | null = null;
+
+export function getActiveCoreClient(): DesktopCoreClient | null {
+  return activeCoreClient;
+}
+
 export class DesktopCoreClient {
   private ws: WebSocket | null = null;
   private nextId = 1;
@@ -85,6 +91,7 @@ export class DesktopCoreClient {
   }
 
   private openWs(conn: CoreConnectionInfo): Promise<void> {
+    activeCoreClient = this;
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(conn.wsUrl);
       this.ws = ws;

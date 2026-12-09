@@ -381,17 +381,14 @@ function InlineFormBlock({
       </div>
       {onFormSubmit && (
         <div className="devx-md-form-footer">
-          <button type="submit" className="devx-btn-primary" disabled={submitted}>
+          <button type="submit" className="devx-pill-btn filled" disabled={submitted}>
             {submitted ? (
               <>
-                <IconCheck size={15} />
+                <IconCheck size={16} />
                 <span>{tr(lang, 'Отправлено')}</span>
               </>
             ) : (
-              <>
-                <IconSend size={15} />
-                <span>{spec.submitLabel || tr(lang, 'Отправить')}</span>
-              </>
+              <span>{spec.submitLabel || tr(lang, 'Отправить')}</span>
             )}
           </button>
         </div>
@@ -521,6 +518,13 @@ function CodeBlock({
 
   if (RICH_JSON_LANGS.has(lang)) {
     const data = safeParseBlockJson(raw);
+    if (data === null) {
+      return (
+        <div className="devx-rich-card devx-session-meta">
+          {tr(_appLang, 'Собираем карточку…')}
+        </div>
+      );
+    }
     if (data !== null) {
       const renderMd = (t: string) => <MarkdownView text={t} serif={false} onFormSubmit={onFormSubmit} />;
       switch (lang) {
@@ -528,6 +532,7 @@ function CodeBlock({
           return (
             <DevxCardBlock
               data={data}
+              rawJson={raw}
               onSubmitAnswers={onFormSubmit}
               renderCode={(code, codeLang) => <PlainCodeCard raw={code} lang={codeLang || 'text'} appLang={_appLang} />}
             />
@@ -684,7 +689,7 @@ function splitCompletedMarkdownBlocks(text: string): { settled: string[]; tail: 
 /**
  * Snaps character cursor cleanly after UTF-16 surrogate pairs so emoji/multibyte never slice mid-point.
  */
-function snapCodePoint(text: string, idx: number): number {
+export function snapCodePoint(text: string, idx: number): number {
   if (idx <= 0) return 0;
   if (idx >= text.length) return text.length;
   const code = text.charCodeAt(idx - 1);
@@ -700,6 +705,38 @@ const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
   return (
     <div className="devx-md-settled-block">
       <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} />
+    </div>
+  );
+});
+
+/**
+ * Renders markdown with completed paragraph blocks memoized separately from the active tail.
+ */
+export const BlockCachedMarkdownView = memo(function BlockCachedMarkdownView({
+  text,
+  serif = false,
+  streaming = false,
+  onFormSubmit,
+}: MarkdownViewProps & { streaming?: boolean }) {
+  const { settled, tail } = useMemo(
+    () => (streaming ? splitCompletedMarkdownBlocks(text) : { settled: [], tail: text }),
+    [streaming, text],
+  );
+
+  if (!streaming) {
+    return <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} />;
+  }
+
+  return (
+    <div className={`devx-md-stream${serif ? ' serif' : ''}`}>
+      {settled.map((block, idx) => (
+        <SettledMarkdownBlock key={idx} text={block} serif={serif} onFormSubmit={onFormSubmit} />
+      ))}
+      {tail && (
+        <div className="devx-md-live-tail">
+          <MarkdownView text={tail} serif={serif} onFormSubmit={onFormSubmit} />
+        </div>
+      )}
     </div>
   );
 });

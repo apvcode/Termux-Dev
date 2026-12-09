@@ -151,6 +151,9 @@ export class OpenAIProvider implements LLMProvider {
       }
       const msg: any = { role: m.role, content };
       if (m.name) msg.name = m.name;
+      if (m.role === 'assistant' && m.tool_calls && m.reasoning_content && !this.baseUrl.includes('api.openai.com')) {
+        msg.reasoning_content = m.reasoning_content;
+      }
       if (m.tool_calls) msg.tool_calls = m.tool_calls.map(tc => ({
         id: tc.id,
         type: 'function',

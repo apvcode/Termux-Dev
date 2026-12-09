@@ -374,9 +374,11 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     };
 
     const scheduleRebuild = () => {
+      if (document.documentElement.dataset.sidebarAnimating === '1') return;
       if (rebuildRaf) return;
       rebuildRaf = window.requestAnimationFrame(() => {
         rebuildRaf = 0;
+        if (document.documentElement.dataset.sidebarAnimating === '1') return;
         rebuildBackdrop();
       });
     };
@@ -387,6 +389,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     feedEl?.addEventListener('scroll', scheduleTransform, { passive: true });
     feedEl?.addEventListener('load', scheduleRebuild, true);
     window.addEventListener('resize', scheduleRebuild, { passive: true });
+    window.addEventListener('devx:sidebar-settled', scheduleRebuild);
 
     const ro = new ResizeObserver(scheduleRebuild);
     ro.observe(pill);
@@ -403,6 +406,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       feedEl?.removeEventListener('scroll', scheduleTransform);
       feedEl?.removeEventListener('load', scheduleRebuild, true);
       window.removeEventListener('resize', scheduleRebuild);
+      window.removeEventListener('devx:sidebar-settled', scheduleRebuild);
       ro.disconnect();
       mo.disconnect();
     };

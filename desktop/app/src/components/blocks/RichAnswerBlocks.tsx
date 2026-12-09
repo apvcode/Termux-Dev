@@ -21,6 +21,7 @@ import {
   IconSun,
   IconWorld,
 } from '@tabler/icons-react';
+import { getActiveCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { resolveDevxColor } from './InlineRichText';
 import { buildCsvFromRows, buildMarkdownTable, downloadCsvFile } from './tableExport';
@@ -216,22 +217,29 @@ export function DevxReplyBlock({
 }
 
 export function DevxChecklistBlock({ raw, data }: { raw: string; data: any }) {
-  const items: string[] = Array.isArray(data?.items)
-    ? data.items.map((it: any) => (typeof it === 'string' ? it : String(it?.label ?? it?.text ?? '')))
+  const parsedItems: Array<{ label: string; done: boolean }> = Array.isArray(data?.items)
+    ? data.items.map((it: any) =>
+        typeof it === 'string'
+          ? { label: it, done: false }
+          : { label: String(it?.label ?? it?.text ?? ''), done: Boolean(it?.done) },
+      )
     : [];
   const storageKey = useMemo(() => {
     let h = 0;
-    for (let i = 0; i < raw.length; i++) h = (h * 31 + raw.charCodeAt(i)) | 0;
+    for (let i = 0; i < raw.length; i++) h = (Math.imul(31, h) + raw.charCodeAt(i)) | 0;
     return `devx.checklist.${h}`;
   }, [raw]);
 
   const [checked, setChecked] = useState<Record<number, boolean>>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    const init: Record<number, boolean> = {};
+    parsedItems.forEach((it, idx) => {
+      if (it.done) init[idx] = true;
+    });
+    return init;
   });
 
   const toggle = (idx: number) => {
@@ -244,17 +252,17 @@ export function DevxChecklistBlock({ raw, data }: { raw: string; data: any }) {
     });
   };
 
-  if (items.length === 0) return null;
+  if (parsedItems.length === 0) return null;
   return (
     <div className="devx-rich-card">
       {data?.title && <div className="devx-rich-card-title">{data.title}</div>}
       <div className="devx-checklist">
-        {items.map((label, idx) => {
+        {parsedItems.map((item, idx) => {
           const on = Boolean(checked[idx]);
           return (
             <button key={idx} type="button" className={`devx-check-row${on ? ' checked' : ''}`} onClick={() => toggle(idx)}>
               <span className="devx-check-box">{on && <IconCheck size={12} stroke={2.6} />}</span>
-              <span className="devx-check-label">{label}</span>
+              <span className="devx-check-label">{item.label}</span>
             </button>
           );
         })}
@@ -554,22 +562,66 @@ export function DevxContactBlock({ data }: { data: any }) {
   );
 }
 
+const linkPreviewMemoryCache = new Map<
+  string,
+  { title: string; description: string; image: string | null; host: string } | null
+>();
+
 export function DevxLinkBlock({ data }: { data: any }) {
-  const url = String(data?.url ?? '');
+  const url = String(data?.url ?? '').trim();
+  const [preview, setPreview] = useState<{
+    title: string;
+    description: string;
+    image: string | null;
+    host: string;
+  } | null>(() => (url && linkPreviewMemoryCache.has(url) ? linkPreviewMemoryCache.get(url) ?? null : null));
+
+  useEffect(() => {
+    if (!url || linkPreviewMemoryCache.has(url)) return;
+    const client = getActiveCoreClient();
+    if (!client) return;
+    let alive = true;
+    void client
+      .call<{ preview?: { title: string; description: string; image: string | null; host: string } | null }>(
+        'link.preview',
+        { url },
+      )
+      .then((res) => {
+        const p = res?.preview ?? null;
+        linkPreviewMemoryCache.set(url, p);
+        if (alive) setPreview(p);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [url]);
+
   if (!url) return null;
-  const host = extractDomain(url);
+  const host = preview?.host || extractDomain(url);
+  const title = preview?.title || data?.title || host;
+  const description = preview?.description || data?.description || '';
+
   return (
-    <a href={url} target="_blank" rel="noreferrer noopener" className="devx-rich-card devx-link-card">
-      <IconWorld size={18} />
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <div className="devx-rich-card-title" style={{ marginBottom: 2 }}>
-          {data?.title || host}
+    <a href={url} target="_blank" rel="noreferrer noopener" className="devx-rich-card devx-link-card-rich">
+      {preview?.image && (
+        <div className="devx-link-banner">
+          <img src={preview.image} alt={title} loading="lazy" />
         </div>
-        <div className="devx-session-meta" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {url}
+      )}
+      <div className="devx-link-body">
+        <div className="devx-link-host-row">
+          <IconWorld size={14} />
+          <span>{host}</span>
+          <IconExternalLink size={14} style={{ marginLeft: 'auto', opacity: 0.6 }} />
         </div>
+        <div className="devx-link-title">{title}</div>
+        {description ? (
+          <div className="devx-link-desc">{description}</div>
+        ) : (
+          <div className="devx-link-url">{url}</div>
+        )}
       </div>
-      <IconExternalLink size={16} />
     </a>
   );
 }

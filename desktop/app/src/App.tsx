@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatedChatTitle } from './components/AnimatedChatTitle';
 import { AnimatedSidebarChatList } from './components/AnimatedSidebarChatList';
 import { ConfirmDeleteModal, ConfirmDeleteTarget } from './components/ConfirmDeleteModal';
@@ -11,7 +11,6 @@ import {
   IconCheck,
   IconChevronRight,
   IconCpu,
-  IconDotsVertical,
   IconEdit,
   IconFile,
   IconFolder,
@@ -577,6 +576,35 @@ export function App() {
   const [settingsPhase, setSettingsPhase] = useState<'closed' | 'open' | 'leaving'>('closed');
   const settingsCloseTimerRef = useRef<number | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarMotion, setSidebarMotion] = useState<'idle' | 'collapsing' | 'expanding'>('idle');
+  const sidebarMotionTimerRef = useRef<number | null>(null);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      setSidebarMotion(next ? 'collapsing' : 'expanding');
+      document.documentElement.dataset.sidebarAnimating = '1';
+      if (sidebarMotionTimerRef.current !== null) {
+        window.clearTimeout(sidebarMotionTimerRef.current);
+      }
+      sidebarMotionTimerRef.current = window.setTimeout(() => {
+        sidebarMotionTimerRef.current = null;
+        setSidebarMotion('idle');
+        delete document.documentElement.dataset.sidebarAnimating;
+        window.dispatchEvent(new Event('devx:sidebar-settled'));
+      }, 460);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (sidebarMotionTimerRef.current !== null) {
+        window.clearTimeout(sidebarMotionTimerRef.current);
+      }
+      delete document.documentElement.dataset.sidebarAnimating;
+    };
+  }, []);
   const [searchOpen, setSearchOpen] = useState(false);
 
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'detached' | 'error'>('connecting');
@@ -640,9 +668,6 @@ export function App() {
   const clientRef = useRef<DesktopCoreClient | null>(null);
   const pendingCwdRef = useRef<string | null>(null);
   const addHomeFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
-  const { dragActive: homeDragActive, dropProps: homeDropProps } = useFileDrop((files) => {
-    void addHomeFilesRef.current?.(files);
-  });
   const splashStartedAtRef = useRef<number>(performance.now());
   const splashExitedRef = useRef<boolean>(false);
 
@@ -664,6 +689,16 @@ export function App() {
   const chats = useChatStore((st) => st.chats);
   const projects = useChatStore((st) => st.projects);
   const activeChatId = useChatStore((st) => st.activeChatId);
+  const isHomeDropEnabled =
+    screen === 'workspace' &&
+    !(mode === 'chat' && Boolean(activeChatId)) &&
+    !(mode === 'agent' && Boolean(activeSessionId));
+  const { dragActive: homeDragActive, dropProps: homeDropProps } = useFileDrop(
+    (files) => {
+      void addHomeFilesRef.current?.(files);
+    },
+    isHomeDropEnabled,
+  );
   const activeChat = useChatStore((st) => st.activeChat);
   const hasChatMessages = useChatStore((st) => Boolean(st.activeChatId && st.activePath.length > 0));
   const isChatStreamAwaiting = useChatStore((st) =>
@@ -1360,8 +1395,15 @@ export function App() {
         setChatMenu(null);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setChatMenu(null);
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [chatMenu]);
 
   const toggleSelectChat = (id: string) => {
@@ -1472,14 +1514,27 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [settingsPhase, closeSettings]);
 
-  const projectById = new Map<string, ProjectRecord>(projects.map((p) => [p.id, p]));
-  const notebookById = new Map<string, NotebookListItem>(notebooks.map((nb) => [nb.id, nb]));
-  const selectedProject = activeProjectId ? projectById.get(activeProjectId) ?? null : null;
-  const sidebarChats = selectedProject
-    ? chats.filter((c) => c.spaceId === selectedProject.id)
-    : chats.filter(
-        (c) => !c.spaceId || (!projectById.has(c.spaceId) && !notebookById.has(c.spaceId)),
-      );
+  const projectById = useMemo(
+    () => new Map<string, ProjectRecord>(projects.map((p) => [p.id, p])),
+    [projects],
+  );
+  const notebookById = useMemo(
+    () => new Map<string, NotebookListItem>(notebooks.map((nb) => [nb.id, nb])),
+    [notebooks],
+  );
+  const selectedProject = useMemo(
+    () => (activeProjectId ? projectById.get(activeProjectId) ?? null : null),
+    [activeProjectId, projectById],
+  );
+  const sidebarChats = useMemo(
+    () =>
+      selectedProject
+        ? chats.filter((c) => c.spaceId === selectedProject.id)
+        : chats.filter(
+            (c) => !c.spaceId || (!projectById.has(c.spaceId) && !notebookById.has(c.spaceId)),
+          ),
+    [chats, selectedProject, projectById, notebookById],
+  );
 
   const statusDotClass = (item: SessionListItem) => {
     if (item.running) return 'running';
@@ -1501,122 +1556,198 @@ export function App() {
         className={`devx-shell ${settingsPhase === 'open' ? 'settings-behind' : ''}`}
         aria-hidden={settingsPhase === 'open'}
       >
-      <aside className={`devx-sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
-        <div className="devx-sidebar-top">
-          {!sidebarCollapsed && <span className="devx-logo-word">DevX</span>}
-          <button
-            type="button"
-            className="devx-icon-btn"
-            onClick={() => setSidebarCollapsed((v) => !v)}
-            title={sidebarCollapsed ? tr(lang, 'Развернуть панель') : tr(lang, 'Свернуть панель')}
-          >
-            {sidebarCollapsed ? (
-              <IconLayoutSidebarLeftExpand size={19} stroke={1.65} />
-            ) : (
-              <IconLayoutSidebarLeftCollapse size={19} stroke={1.65} />
-            )}
-          </button>
-        </div>
+      <aside
+        className={`devx-sidebar${sidebarCollapsed ? ' collapsed' : ''}${sidebarMotion !== 'idle' ? ` is-${sidebarMotion}` : ''}`}
+      >
+        <div className="devx-sidebar-inner">
+          <div className="devx-sidebar-top">
+            <span className="devx-logo-word" aria-hidden={sidebarCollapsed}>DevX</span>
+            <div className="devx-sidebar-toggle-slot">
+              <button
+                type="button"
+                className="devx-icon-btn devx-sidebar-toggle"
+                onClick={toggleSidebar}
+                title={sidebarCollapsed ? tr(lang, 'Развернуть панель') : tr(lang, 'Свернуть панель')}
+                aria-label={sidebarCollapsed ? tr(lang, 'Развернуть панель') : tr(lang, 'Свернуть панель')}
+                aria-expanded={!sidebarCollapsed}
+              >
+                <span className="devx-sidebar-toggle-icons" aria-hidden="true">
+                  <span className="devx-toggle-ico collapse-ico">
+                    <IconLayoutSidebarLeftCollapse size={19} stroke={1.65} />
+                  </span>
+                  <span className="devx-toggle-ico logo-ico">
+                    <svg viewBox="52 40 172 172" width={24} height={24} fill="none">
+                      <path
+                        d="M141.5,144.5 A38.5,38.5 0 1 1 64.5,144.5 A38.5,38.5 0 1 1 141.5,144.5 Z"
+                        stroke="var(--devx-text)"
+                        strokeWidth={18}
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M141.5,65 L141.5,183"
+                        stroke="var(--devx-text)"
+                        strokeWidth={18}
+                        strokeLinecap="round"
+                      />
+                      <path
+                        d="M170,141 L212,183 M212,141 L170,183"
+                        stroke="var(--devx-text-secondary)"
+                        strokeWidth={17}
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  </span>
+                  <span className="devx-toggle-ico expand-ico">
+                    <IconLayoutSidebarLeftExpand size={19} stroke={1.65} />
+                  </span>
+                </span>
+              </button>
+            </div>
+          </div>
 
-        <nav className="devx-sidebar-nav">
-          <button
-            type="button"
-            className={`devx-nav-row ${
-              screen === 'workspace' &&
-              (mode === 'chat' ? !activeChatId : !activeSessionId)
-                ? 'active'
-                : ''
-            }`}
-            onClick={() => void startNewHome()}
-            title={mode === 'chat' ? s.newChat : s.newAgentSession}
-          >
-            <IconMessagePlus size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{mode === 'chat' ? s.newChat : s.newAgentSession}</span>}
-          </button>
+          <nav className="devx-sidebar-nav">
+            <button
+              type="button"
+              className={`devx-nav-row ${
+                screen === 'workspace' &&
+                (mode === 'chat' ? !activeChatId : !activeSessionId)
+                  ? 'active'
+                  : ''
+              }`}
+              style={{ '--nav-i': 0 } as CSSProperties}
+              onClick={() => void startNewHome()}
+              title={mode === 'chat' ? s.newChat : s.newAgentSession}
+            >
+              <span className="devx-nav-icon">
+                <IconMessagePlus size={18} stroke={1.65} />
+              </span>
+              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                {mode === 'chat' ? s.newChat : s.newAgentSession}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            className={`devx-nav-row ${searchOpen ? 'active' : ''}`}
-            onClick={() => setSearchOpen(true)}
-            title={tr(lang, 'Поиск')}
-          >
-            <IconMessageSearch size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{tr(lang, 'Поиск')}</span>}
-          </button>
+            <button
+              type="button"
+              className={`devx-nav-row ${searchOpen ? 'active' : ''}`}
+              style={{ '--nav-i': 1 } as CSSProperties}
+              onClick={() => setSearchOpen(true)}
+              title={tr(lang, 'Поиск')}
+            >
+              <span className="devx-nav-icon">
+                <IconMessageSearch size={18} stroke={1.65} />
+              </span>
+              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                {tr(lang, 'Поиск')}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            className={`devx-nav-row ${screen === 'projects' ? 'active' : ''}`}
-            onClick={() => setScreen('projects')}
-            title={tr(lang, 'Проекты')}
-          >
-            <IconFolder size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{tr(lang, 'Проекты')}</span>}
-          </button>
+            <button
+              type="button"
+              className={`devx-nav-row ${screen === 'projects' ? 'active' : ''}`}
+              style={{ '--nav-i': 2 } as CSSProperties}
+              onClick={() => setScreen('projects')}
+              title={tr(lang, 'Проекты')}
+            >
+              <span className="devx-nav-icon">
+                <IconFolder size={18} stroke={1.65} />
+              </span>
+              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                {tr(lang, 'Проекты')}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            className={`devx-nav-row ${screen === 'notebooks' ? 'active' : ''}`}
-            onClick={() => setScreen('notebooks')}
-            title={tr(lang, 'Блокноты')}
-          >
-            <IconVocabulary size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{tr(lang, 'Блокноты')}</span>}
-          </button>
+            <button
+              type="button"
+              className={`devx-nav-row ${screen === 'notebooks' ? 'active' : ''}`}
+              style={{ '--nav-i': 3 } as CSSProperties}
+              onClick={() => setScreen('notebooks')}
+              title={tr(lang, 'Блокноты')}
+            >
+              <span className="devx-nav-icon">
+                <IconVocabulary size={18} stroke={1.65} />
+              </span>
+              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                {tr(lang, 'Блокноты')}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            className={`devx-nav-row ${screen === 'library' ? 'active' : ''}`}
-            onClick={() => setScreen('library')}
-            title={tr(lang, 'Библиотека')}
-          >
-            <IconBook2 size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{tr(lang, 'Библиотека')}</span>}
-          </button>
+            <button
+              type="button"
+              className={`devx-nav-row ${screen === 'library' ? 'active' : ''}`}
+              style={{ '--nav-i': 4 } as CSSProperties}
+              onClick={() => setScreen('library')}
+              title={tr(lang, 'Библиотека')}
+            >
+              <span className="devx-nav-icon">
+                <IconBook2 size={18} stroke={1.65} />
+              </span>
+              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                {tr(lang, 'Библиотека')}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            className="devx-nav-row"
-            onClick={() => openSettingsAt('skills')}
-            title={tr(lang, 'Навыки')}
-          >
-            <IconBolt size={18} stroke={1.65} />
-            {!sidebarCollapsed && <span>{tr(lang, 'Навыки')}</span>}
-          </button>
-        </nav>
+            <button
+              type="button"
+              className="devx-nav-row"
+              style={{ '--nav-i': 5 } as CSSProperties}
+              onClick={() => openSettingsAt('skills')}
+              title={tr(lang, 'Навыки')}
+            >
+              <span className="devx-nav-icon">
+                <IconBolt size={18} stroke={1.65} />
+              </span>
+              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                {tr(lang, 'Навыки')}
+              </span>
+            </button>
+          </nav>
 
-        {!sidebarCollapsed && (
-          <div key={mode} className="devx-sidebar-mode-body">
-            {mode === 'chat' ? (
-              <>
-                <div className="devx-sidebar-section">
-                  {selectedProject ? `${tr(lang, 'Чаты')} · ${selectedProject.name}` : tr(lang, 'Чаты')}
-                </div>
-                <div className="devx-session-list">
-                  {sidebarChats.length === 0 ? (
-                    <div className="devx-session-empty">
-                      {connState === 'connected' ? tr(lang, 'Чатов пока нет') : tr(lang, 'Ожидание подключения…')}
-                    </div>
-                  ) : (
-                    <AnimatedSidebarChatList
-                      items={sidebarChats}
-                      scopeKey={selectedProject?.id ?? '__main__'}
-                      listLoaded={chatListLoaded}
-                      exitingIds={exitingChatIds}
-                      renderItem={(item) => {
-                        const proj = item.spaceId ? projectById.get(item.spaceId) : null;
-                        const checked = selectedChatIds.has(item.id);
-                        return (
-                          <div
-                            className="devx-sidebar-proj-wrap"
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              openChatMenuAt(item, e.clientX, e.clientY);
-                            }}
-                          >
+          <div className="devx-sidebar-rail-divider" aria-hidden="true" />
+
+          <div className="devx-sidebar-stage-wrap">
+            <button
+              type="button"
+              className="devx-sidebar-rail-expand"
+              onClick={() => {
+                if (sidebarCollapsed) toggleSidebar();
+              }}
+              title={tr(lang, 'Развернуть панель')}
+              aria-label={tr(lang, 'Развернуть панель')}
+              aria-hidden={!sidebarCollapsed}
+              tabIndex={sidebarCollapsed ? 0 : -1}
+            />
+            <div className="devx-sidebar-body-stage" aria-hidden={sidebarCollapsed}>
+            <div key={mode} className="devx-sidebar-mode-body">
+              {mode === 'chat' ? (
+                <>
+                  <div className="devx-sidebar-section">
+                    {selectedProject ? `${tr(lang, 'Чаты')} · ${selectedProject.name}` : tr(lang, 'Чаты')}
+                  </div>
+                  <div className="devx-session-list">
+                    {sidebarChats.length === 0 ? (
+                      <div className="devx-session-empty">
+                        {connState === 'connected' ? tr(lang, 'Чатов пока нет') : tr(lang, 'Ожидание подключения…')}
+                      </div>
+                    ) : (
+                      <AnimatedSidebarChatList
+                        items={sidebarChats}
+                        scopeKey={selectedProject?.id ?? '__main__'}
+                        listLoaded={chatListLoaded}
+                        exitingIds={exitingChatIds}
+                        renderItem={(item) => {
+                          const proj = item.spaceId ? projectById.get(item.spaceId) : null;
+                          const checked = selectedChatIds.has(item.id);
+                          const isActive = activeChatId === item.id && screen === 'workspace';
+                          const isMenuOpen = chatMenu?.chat.id === item.id;
+                          return (
                             <button
                               type="button"
-                              className={`devx-chat-row ${activeChatId === item.id && screen === 'workspace' ? 'active' : ''}`}
+                              className={`devx-chat-row${isActive ? ' active' : ''}${selectMode && checked ? ' selected' : ''}${isMenuOpen ? ' menu-open' : ''}`}
+                              tabIndex={sidebarCollapsed ? -1 : 0}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                openChatMenuAt(item, e.clientX, e.clientY);
+                              }}
                               onClick={() => {
                                 if (selectMode) {
                                   toggleSelectChat(item.id);
@@ -1643,135 +1774,133 @@ export function App() {
                                 naming={Boolean(item.naming)}
                               />
                             </button>
-                            {!selectMode && (
-                              <button
-                                type="button"
-                                className="devx-proj-edit-btn"
-                                title={tr(lang, 'Действия с чатом')}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const rect = e.currentTarget.getBoundingClientRect();
-                                  openChatMenuAt(item, rect.right + 4, rect.top);
-                                }}
-                              >
-                                <IconDotsVertical size={13} />
-                              </button>
-                            )}
-                          </div>
+                          );
+                        }}
+                      />
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="devx-sidebar-section">{tr(lang, 'Недавние')}</div>
+                  <div className="devx-session-list">
+                    {sessions.length === 0 ? (
+                      <div className="devx-session-empty">
+                        {connState === 'connected' ? tr(lang, 'Диалогов пока нет') : tr(lang, 'Ожидание подключения…')}
+                      </div>
+                    ) : (
+                      sessions.map((item) => {
+                        const dot = statusDotClass(item);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`devx-chat-row ${activeSessionId === item.id && screen === 'workspace' ? 'active' : ''}`}
+                            tabIndex={sidebarCollapsed ? -1 : 0}
+                            onClick={() => void openSession({ id: item.id })}
+                          >
+                            {dot && <span className={`devx-sess-dot ${dot}`} />}
+                            <span className="devx-chat-row-title">{item.title || tr(lang, 'Без названия')}</span>
+                          </button>
                         );
-                      }}
-                    />
-                  )}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="devx-sidebar-section">{tr(lang, 'Недавние')}</div>
-                <div className="devx-session-list">
-                  {sessions.length === 0 ? (
-                    <div className="devx-session-empty">
-                      {connState === 'connected' ? tr(lang, 'Диалогов пока нет') : tr(lang, 'Ожидание подключения…')}
-                    </div>
-                  ) : (
-                    sessions.map((item) => {
-                      const dot = statusDotClass(item);
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          className={`devx-chat-row ${activeSessionId === item.id && screen === 'workspace' ? 'active' : ''}`}
-                          onClick={() => void openSession({ id: item.id })}
-                        >
-                          {dot && <span className={`devx-sess-dot ${dot}`} />}
-                          <span className="devx-chat-row-title">{item.title || tr(lang, 'Без названия')}</span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        <div className="devx-sidebar-bottom">
-          {!sidebarCollapsed && selectMode ? (
-            <div className="devx-selection-bar">
-              <button
-                type="button"
-                className="devx-round-action"
-                title={tr(lang, 'Отмена')}
-                onClick={() => {
-                  setSelectMode(false);
-                  setSelectedChatIds(new Set());
-                }}
-              >
-                <IconX size={18} stroke={1.9} />
-              </button>
-              <div className="devx-selection-pill">
-                <span>
-                  {selectedChatIds.size === 0 ? tr(lang, 'Выберите') : tr(lang, 'Выбрано: {0}', selectedChatIds.size)}
-                </span>
-                <button
-                  type="button"
-                  className="devx-link-btn"
-                  style={{ fontSize: 12 }}
-                  onClick={() => {
-                    if (selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0) {
-                      setSelectedChatIds(new Set());
-                    } else {
-                      setSelectedChatIds(new Set(sidebarChats.map((c) => c.id)));
-                    }
-                  }}
-                >
-                  {selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0
-                    ? tr(lang, 'Снять')
-                    : tr(lang, 'Все')}
-                </button>
-              </div>
-              <button
-                type="button"
-                className="devx-round-action"
-                disabled={selectedChatIds.size === 0}
-                title={tr(lang, 'В архив')}
-                onClick={() => void batchArchiveSelected()}
-              >
-                <IconArchive size={17} stroke={1.85} />
-              </button>
-              <button
-                type="button"
-                className="devx-round-action"
-                disabled={selectedChatIds.size === 0}
-                title={tr(lang, 'Удалить')}
-                style={{ color: selectedChatIds.size > 0 ? 'var(--devx-danger)' : undefined }}
-                onClick={() => batchDeleteSelected()}
-              >
-                <IconMessageOff size={17} stroke={1.85} />
-              </button>
-            </div>
-          ) : (
-            <>
-              {!sidebarCollapsed && (
-                <button
-                  type="button"
-                  className="devx-sidebar-profile-btn"
-                  onClick={() => openSettingsAt('profile')}
-                  title={displayNickname}
-                >
-                  <span>{displayNickname}</span>
-                </button>
+                      })
+                    )}
+                  </div>
+                </>
               )}
+            </div>
+          </div>
+          </div>
+
+          <div className="devx-sidebar-bottom">
+            {selectMode ? (
+              <div className="devx-sidebar-selection-slot" aria-hidden={sidebarCollapsed}>
+                <div className="devx-selection-bar">
+                  <div className="devx-selection-pill">
+                    <span className="devx-selection-count">
+                      {selectedChatIds.size === 0 ? tr(lang, 'Выберите') : tr(lang, 'Выбрано: {0}', selectedChatIds.size)}
+                    </span>
+                    <button
+                      type="button"
+                      className="devx-link-btn devx-selection-toggle"
+                      tabIndex={sidebarCollapsed ? -1 : 0}
+                      onClick={() => {
+                        if (selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0) {
+                          setSelectedChatIds(new Set());
+                        } else {
+                          setSelectedChatIds(new Set(sidebarChats.map((c) => c.id)));
+                        }
+                      }}
+                    >
+                      {selectedChatIds.size === sidebarChats.length && sidebarChats.length > 0
+                        ? tr(lang, 'Снять')
+                        : tr(lang, 'Все')}
+                    </button>
+                  </div>
+                  <div className="devx-selection-actions">
+                    <button
+                      type="button"
+                      className="devx-round-action"
+                      title={tr(lang, 'Отмена')}
+                      aria-label={tr(lang, 'Отмена')}
+                      tabIndex={sidebarCollapsed ? -1 : 0}
+                      onClick={() => {
+                        setSelectMode(false);
+                        setSelectedChatIds(new Set());
+                      }}
+                    >
+                      <IconX size={18} stroke={1.9} />
+                    </button>
+                    <button
+                      type="button"
+                      className="devx-round-action"
+                      disabled={selectedChatIds.size === 0}
+                      title={tr(lang, 'В архив')}
+                      aria-label={tr(lang, 'В архив')}
+                      tabIndex={sidebarCollapsed ? -1 : 0}
+                      onClick={() => void batchArchiveSelected()}
+                    >
+                      <IconArchive size={17} stroke={1.85} />
+                    </button>
+                    <button
+                      type="button"
+                      className="devx-round-action"
+                      disabled={selectedChatIds.size === 0}
+                      title={tr(lang, 'Удалить')}
+                      aria-label={tr(lang, 'Удалить')}
+                      tabIndex={sidebarCollapsed ? -1 : 0}
+                      style={{ color: selectedChatIds.size > 0 ? 'var(--devx-danger)' : undefined }}
+                      onClick={() => batchDeleteSelected()}
+                    >
+                      <IconMessageOff size={17} stroke={1.85} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
               <button
                 type="button"
-                className="devx-round-action"
+                className="devx-sidebar-profile-btn"
+                aria-hidden={sidebarCollapsed}
+                tabIndex={sidebarCollapsed ? -1 : 0}
+                onClick={() => openSettingsAt('profile')}
+                title={displayNickname}
+              >
+                <span>{displayNickname}</span>
+              </button>
+            )}
+            <div className={`devx-sidebar-settings-slot${selectMode && !sidebarCollapsed ? ' hidden-by-select' : ''}`}>
+              <button
+                type="button"
+                className="devx-round-action devx-sidebar-settings-btn"
                 onClick={() => openSettingsAt()}
                 title={s.settings}
                 aria-label={s.settings}
               >
                 <IconSettings2 size={20} stroke={1.8} />
               </button>
-            </>
-          )}
+            </div>
+          </div>
         </div>
       </aside>
 

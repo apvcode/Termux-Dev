@@ -7,7 +7,6 @@ import { getModelContextInfo } from '../core/models.js';
 import type { LLMProvider, Message, ToolDefinition, TokenUsage } from '../core/types.js';
 import { createProvider } from '../providers/index.js';
 import { CONFIG_PATH, forProvider } from '../remote/config.js';
-import { askQuestionsTool } from '../tools/questions.js';
 import { fetchUrlTool, webSearchTool } from '../tools/web.js';
 import {
   AttachmentInput,
@@ -136,7 +135,7 @@ export interface RegenerateParams {
   userName?: string;
 }
 
-const MAX_TOOL_TURNS = 8;
+const MAX_TOOL_TURNS = 12;
 const MAX_TEXT_ATTACHMENT_CHARS = 32_000;
 
 interface PendingQuestion {
@@ -377,8 +376,8 @@ export class ChatEngine {
 
     if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
       const skillInstruction = opts.guidesAsTool
-        ? 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, first read it with skill_read (it says how to do that work well), then follow it. Read only the skill you need, once per conversation. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.'
-        : 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, follow it. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.';
+        ? 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, first read it with skill_read (it says how to do that work well), then follow it. Read only the skill you need, once per conversation. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.'
+        : 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, follow it. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.';
       sections.push(`## Skills\n${skillInstruction}\n\n${opts.skillsPrompt.trim()}`);
     }
 
@@ -1065,7 +1064,6 @@ export class ChatEngine {
       broadcast: this.broadcast,
     };
     const tools: ToolDefinition[] = [
-      askQuestionsTool.definition,
       ...(enableRichTools ? buildChatTools(toolCtx) : []),
     ];
     if (opts.webSearch) {
@@ -1143,7 +1141,10 @@ export class ChatEngine {
       configureWebSearch(cfg);
       const provider = this.providerFactory(cfg);
 
-      for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
+      let activeTools = tools;
+      let recoveredEmpty = false;
+
+      for (let turn = 0; turn <= MAX_TOOL_TURNS; turn++) {
         if (ctrl.signal.aborted) break;
 
         if (turn > 0 && content && !content.endsWith('\n\n')) {
@@ -1172,6 +1173,7 @@ export class ChatEngine {
         }
 
         let turnText = '';
+        let turnReasoning = '';
         let turnResponse: {
           content: string | null;
           reasoning?: string;
@@ -1183,7 +1185,7 @@ export class ChatEngine {
         if (typeof provider.chatStream === 'function') {
           const gen = provider.chatStream({
             messages: llmMessages,
-            tools,
+            tools: activeTools,
             signal: ctrl.signal,
           });
           while (true) {
@@ -1194,6 +1196,7 @@ export class ChatEngine {
             }
             const chunk = next.value;
             if (chunk.type === 'reasoning_delta' && chunk.delta) {
+              turnReasoning += chunk.delta;
               reasoning += chunk.delta;
               syncLive();
               this.broadcast({
@@ -1228,7 +1231,8 @@ export class ChatEngine {
               delta: turnResponse.content,
             });
           }
-          if (turnResponse?.reasoning && !reasoning) {
+          if (turnResponse?.reasoning && !turnReasoning) {
+            turnReasoning = turnResponse.reasoning;
             reasoning += turnResponse.reasoning;
             syncLive();
             this.broadcast({
@@ -1242,7 +1246,7 @@ export class ChatEngine {
         } else {
           turnResponse = await provider.chat({
             messages: llmMessages,
-            tools,
+            tools: activeTools,
             signal: ctrl.signal,
           });
           if (turnResponse.content) {
@@ -1257,6 +1261,18 @@ export class ChatEngine {
               delta: turnResponse.content,
             });
           }
+          if (turnResponse.reasoning) {
+            turnReasoning = turnResponse.reasoning;
+            reasoning += turnResponse.reasoning;
+            syncLive();
+            this.broadcast({
+              e: 'chat.stream',
+              chatId,
+              messageId: assistantMessageId,
+              kind: 'reasoning',
+              delta: turnResponse.reasoning,
+            });
+          }
         }
 
         if (turnResponse?.usage) {
@@ -1268,6 +1284,20 @@ export class ChatEngine {
 
         const toolCalls = turnResponse?.toolCalls;
         if (!toolCalls || toolCalls.length === 0 || ctrl.signal.aborted) {
+          if (
+            !ctrl.signal.aborted &&
+            !recoveredEmpty &&
+            !content.trim() &&
+            turn > 0
+          ) {
+            recoveredEmpty = true;
+            activeTools = [];
+            llmMessages.push({
+              role: 'user',
+              content: '(Now write your final answer for the user based on what you found and thought about above.)',
+            });
+            continue;
+          }
           break;
         }
 
@@ -1275,6 +1305,7 @@ export class ChatEngine {
           role: 'assistant',
           content: turnResponse?.content ?? turnText,
           tool_calls: toolCalls,
+          ...(turnReasoning ? { reasoning_content: turnReasoning } : {}),
           ...(turnResponse?.thinkingBlocks ? { thinking_blocks: turnResponse.thinkingBlocks } : {}),
         });
 
@@ -1452,6 +1483,14 @@ export class ChatEngine {
             tool_call_id: call.id,
             name: call.name,
             content: `Tool "${call.name}" is disabled in chat mode.`,
+          });
+        }
+
+        if (turn >= MAX_TOOL_TURNS - 1 && activeTools.length > 0 && !ctrl.signal.aborted) {
+          activeTools = [];
+          llmMessages.push({
+            role: 'user',
+            content: '(The limit of tool calls is reached. Answer now with what you have found.)',
           });
         }
       }

@@ -850,6 +850,18 @@ export class RemoteHost {
     return sent;
   }
 
+  /** Tells connected remote phones/peers to cancel any active DXS1 sync. */
+  broadcastSyncCancel(): number {
+    let sent = 0;
+    for (const ctx of this.peers) {
+      if (!ctx.trusted) {
+        ctx.peer.send({ k: 'g', e: { e: 'sync.cancel', at: Date.now() } });
+        sent += 1;
+      }
+    }
+    return sent;
+  }
+
   connectedRemotePeersCount(): number {
     let n = 0;
     for (const ctx of this.peers) if (!ctx.trusted) n += 1;

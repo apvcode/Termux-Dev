@@ -28,16 +28,19 @@ export function AnimatedSidebarChatList({
   const prevTopsRef = useRef<Map<string, number>>(new Map());
   const seenIdsRef = useRef<Set<string>>(new Set());
   const initializedScopeRef = useRef<string | null>(null);
+  const prevOrderKeyRef = useRef<string | null>(null);
 
   useLayoutEffect(() => {
+    const orderKey = items.map((i) => i.id).join('\n');
     const nextTops = new Map<string, number>();
     for (const item of items) {
       const el = rowRefs.current.get(item.id);
-      if (el) nextTops.set(item.id, el.getBoundingClientRect().top);
+      if (el) nextTops.set(item.id, el.offsetTop);
     }
 
     if (initializedScopeRef.current !== scopeKey) {
       prevTopsRef.current = nextTops;
+      prevOrderKeyRef.current = orderKey;
       if (listLoaded || items.length > 0) {
         seenIdsRef.current = new Set(items.map((i) => i.id));
         initializedScopeRef.current = scopeKey;
@@ -46,6 +49,12 @@ export function AnimatedSidebarChatList({
     }
 
     if (!listLoaded && items.length === 0) {
+      prevTopsRef.current = nextTops;
+      prevOrderKeyRef.current = orderKey;
+      return;
+    }
+
+    if (prevOrderKeyRef.current === orderKey) {
       prevTopsRef.current = nextTops;
       return;
     }
@@ -102,6 +111,7 @@ export function AnimatedSidebarChatList({
 
     seenIdsRef.current = new Set(items.map((i) => i.id));
     prevTopsRef.current = nextTops;
+    prevOrderKeyRef.current = orderKey;
   }, [items, listLoaded, scopeKey]);
 
   return (
