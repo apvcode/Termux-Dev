@@ -723,9 +723,9 @@ export function App() {
         if (!splashExitedRef.current) {
           splashExitedRef.current = true;
           setSplashPhase('leaving');
-          window.setTimeout(() => setSplashPhase('done'), 420);
+          window.setTimeout(() => setSplashPhase('done'), 480);
         }
-      }, 900);
+      }, 1280);
     };
     syncPrefs();
     window.addEventListener('devx:prefs-changed', syncPrefs);
@@ -736,7 +736,7 @@ export function App() {
     };
   }, []);
 
-  // Wake-up splash timer (minimum 900ms, never resets on state flips)
+  // Wake-up splash timer (minimum 1280ms, never resets on state flips)
   useEffect(() => {
     if (splashExitedRef.current) return;
     let leaveTimer = 0;
@@ -746,13 +746,13 @@ export function App() {
       if (splashExitedRef.current) return;
       splashExitedRef.current = true;
       setSplashPhase('leaving');
-      leaveTimer = window.setTimeout(() => setSplashPhase('done'), 420);
+      leaveTimer = window.setTimeout(() => setSplashPhase('done'), 480);
     };
 
     const elapsed = performance.now() - splashStartedAtRef.current;
-    const minRemaining = Math.max(0, 900 - elapsed);
+    const minRemaining = Math.max(0, 1280 - elapsed);
     const ready = connState === 'connected' || connState === 'detached' || connState === 'error';
-    doneTimer = window.setTimeout(triggerSplashExit, ready ? minRemaining : Math.max(minRemaining, 1350));
+    doneTimer = window.setTimeout(triggerSplashExit, ready ? minRemaining : Math.max(minRemaining, 1450));
 
     return () => {
       window.clearTimeout(doneTimer);
@@ -1911,6 +1911,7 @@ export function App() {
               clearActiveChat();
               if (clientRef.current) void refreshChatLists(clientRef.current);
             }}
+            onOpenSettings={() => openSettingsAt('providers')}
           />
         ) : mode === 'agent' && activeSessionId && clientRef.current ? (
           <AgentWorkspace
