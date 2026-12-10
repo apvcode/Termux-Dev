@@ -2593,7 +2593,7 @@ export class CoreServer {
   private async checkIdleShutdown(): Promise<void> {
     if (this.managedBy !== 'managed' || this.stopping) return;
     if (this.host.connectedClients().length > 0 || this.host.isRemoteActive()) return;
-    if (this.host.openSessions().some((s) => s.running)) {
+    if (this.chatEngine.hasActiveRuns() || (await this.host.hasActiveWork())) {
       this.scheduleIdleCheck();
       return;
     }

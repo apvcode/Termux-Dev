@@ -9,7 +9,7 @@ import { setPhoneAttached } from '../tools/send-file.js';
 import crypto from 'crypto';
 import { Agent, getActionDescription } from '../core/loop.js';
 import { History } from '../core/history.js';
-import { SessionManager, ChatSession } from '../core/session.js';
+import { SessionManager, ChatSession, SessionExecMode } from '../core/session.js';
 import { AgentConfig, DEVX_VERSION, LLMProvider, Message, TokenUsage, Tool, ToolSource } from '../core/types.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
@@ -69,6 +69,9 @@ export interface RuntimeOptions {
   /** Resume this saved chat; a new one is started when missing. */
   sessionId?: string;
   planMode?: boolean;
+  yolo?: boolean;
+  extra?: boolean;
+  clientType?: 'phone' | 'cli' | 'desktop';
   emit: (event: RtEvent) => void;
   /** Asks the host something (the phone's memory). */
   rpc: (method: string, params: any) => Promise<any>;
@@ -85,6 +88,7 @@ const TOOL_RESULT_CAP = 6000;
 const TOOL_ARGS_CAP = 1500;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_TEXT_FILE = 200 * 1024;
+export const BG_NOTE_MARK = '[devx · background tasks]';
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text);
 
@@ -110,9 +114,10 @@ export class SessionRuntime {
   private turnStartedAt = 0;
   private btwFeed = new ActivityFeed();
   private btwChat: BtwChat | null = null;
-  private profile: { name?: string; memory?: boolean } = {};
+  private profile: { name?: string; memory?: boolean; phone?: boolean; clientType?: 'phone' | 'cli' | 'desktop' } = {};
   private seen = new Set<string>();
   private closed = false;
+  private bgChangeListener: (() => void) | null = null;
 
   /** What is happening right now, for a phone that joins in the middle of a turn. */
   private live = {
@@ -130,6 +135,16 @@ export class SessionRuntime {
   constructor(opts: RuntimeOptions) {
     this.opts = opts;
     this.planMode = !!opts.planMode;
+    if (opts.clientType) {
+      this.profile.clientType = opts.clientType;
+      this.profile.phone = opts.clientType === 'phone';
+    }
+  }
+
+  private isPhoneClient(): boolean {
+    if (this.profile.phone !== undefined) return this.profile.phone;
+    if (this.profile.clientType !== undefined) return this.profile.clientType === 'phone';
+    return false;
   }
 
   // ───────────────────────── start ─────────────────────────
@@ -164,7 +179,7 @@ export class SessionRuntime {
   }
 
   async init(): Promise<void> {
-    setPhoneAttached(true);
+    setPhoneAttached(this.isPhoneClient());
     const loaded = await loadRemoteConfig(this.opts.cwd);
     this.config = loaded.config;
     this.trusted = loaded.trusted;
@@ -180,10 +195,24 @@ export class SessionRuntime {
       if (!saved) throw new Error('That chat no longer exists.');
       this.adopt(saved);
     } else {
+      if (this.opts.extra !== undefined) {
+        this.config.autoApproveAll = this.opts.extra;
+        if (this.opts.extra) this.config.autoApprove = true;
+      }
+      if (this.opts.yolo !== undefined) {
+        this.config.autoApprove = this.opts.yolo;
+        if (!this.opts.yolo) this.config.autoApproveAll = false;
+      }
+      this.sessions.setExecMode(this.currentExecMode());
       this.history = new History();
       this.history.addMessage({ role: 'system', content: await this.systemPrompt() });
     }
     this.installInteraction();
+    const bg = getBackgroundManager();
+    this.bgChangeListener = () => {
+      this.emit({ e: 'tasks', tasks: this.tasks() });
+    };
+    bg.on('change', this.bgChangeListener);
     void this.refreshEndpoint().then(() => this.emitState());
     // (Tests use a fake model and must not start the MCP servers of whoever runs them.)
     if (!this.opts.providerFactory) this.mcpReady = MCPManager.getInstance()
@@ -209,6 +238,13 @@ export class SessionRuntime {
       this.config.maxContextTokens = getModelContextInfo(saved.model).limit;
     }
     if (saved.planMode !== undefined) this.planMode = saved.planMode;
+    if (saved.execMode === 'extra') {
+      this.config = { ...this.config, autoApprove: true, autoApproveAll: true };
+    } else if (saved.execMode === 'yolo') {
+      this.config = { ...this.config, autoApprove: true, autoApproveAll: false };
+    } else if (saved.execMode === 'agent') {
+      this.config = { ...this.config, autoApprove: false, autoApproveAll: false };
+    }
     this.cost.restore(saved.totalCost || 0, saved.costEstimated === true);
     UsageTracker.getInstance().restoreCost(saved.totalCost || 0, saved.costEstimated === true);
     if (saved.title && saved.title !== 'New Session') this.titleAttempts = 2;
@@ -218,11 +254,18 @@ export class SessionRuntime {
 
   private async systemPrompt(): Promise<string> {
     let prompt = await buildSystemPrompt(this.planMode, this.config);
-    prompt += `\n\nPHONE CHAT\nThis chat is open on the person's phone. When they ask you to attach, send or show them a file, a photo, a screenshot, a document or an archive, call send_file with its path: it shows on their phone as a card they can open, zoom and save. Pictures you look at with read_file also show on their phone. In your answers you can also put, as fenced blocks holding one JSON object: a devx-map (a map with places and a route: {\"markers\":[{\"lat\":..,\"lon\":..,\"label\":\"A\"}],\"route\":{\"from\":{..},\"to\":{..},\"mode\":\"driving\"}}), a devx-image (a picture of this computer shown in the chat: {\"src\":\"pc:/path/to/image.png\",\"caption\":\"..\"}, or {\"images\":[...]}), a devx-chart ({\"kind\":\"bar|line|pie\",\"labels\":[..],\"series\":[{\"name\":\"..\",\"values\":[..]}]}), an svg block (a diagram or drawing), and devx-reply (a JSON array of 2 to 4 short answers the person can tap, put at the end when you ask a question with clear choices). Also: devx-weather ({\"place\":\"..\",\"lat\":..,\"lon\":..}), devx-timer ({\"title\":\"..\",\"minutes\":5}), devx-checklist ({\"title\":\"..\",\"items\":[..]}), devx-table ({\"columns\":[..],\"rows\":[[..]],\"highlight\":[0],\"best\":[{\"column\":1,\"mode\":\"max\"}]}), devx-contact ({\"name\":\"..\",\"phone\":\"..\",\"address\":\"..\"}), devx-link ({\"url\":\"https://..\"}) and a mermaid block (diagram code). Use them where they say it better than words.`;
+    const isPhone = this.isPhoneClient();
+    if (isPhone) {
+      prompt += `\n\nPHONE CHAT\nThis chat is open on the person's phone. When they ask you to attach, send or show them a file, a photo, a screenshot, a document or an archive, call send_file with its path: it shows on their phone as a card they can open, zoom and save. Pictures you look at with read_file also show on their phone. In your answers you can also put, as fenced blocks holding one JSON object: a devx-map (a map with places and a route: {\"markers\":[{\"lat\":..,\"lon\":..,\"label\":\"A\"}],\"route\":{\"from\":{..},\"to\":{..},\"mode\":\"driving\"}}), a devx-image (a picture of this computer shown in the chat: {\"src\":\"pc:/path/to/image.png\",\"caption\":\"..\"}, or {\"images\":[...]}), a devx-chart ({\"kind\":\"bar|line|pie\",\"labels\":[..],\"series\":[{\"name\":\"..\",\"values\":[..]}]}), an svg block (a diagram or drawing), and devx-reply (a JSON array of 2 to 4 short answers the person can tap, put at the end when you ask a question with clear choices). Also: devx-weather ({\"place\":\"..\",\"lat\":..,\"lon\":..}), devx-timer ({\"title\":\"..\",\"minutes\":5}), devx-checklist ({\"title\":\"..\",\"items\":[..]}), devx-table ({\"columns\":[..],\"rows\":[[..]],\"highlight\":[0],\"best\":[{\"column\":1,\"mode\":\"max\"}]}), devx-contact ({\"name\":\"..\",\"phone\":\"..\",\"address\":\"..\"}), devx-link ({\"url\":\"https://..\"}) and a mermaid block (diagram code). Use them where they say it better than words.`;
+    }
     if (this.profile.name) {
-      prompt += `\n\nTHE PERSON\nYou are talking with ${this.profile.name} through the devx app on their phone. Address them by name only when it is natural.`;
-      if (this.profile.memory) {
-        prompt += ` Their phone keeps notes about them (preferences, facts they asked to remember). When you need something personal that you do not know, look it up with the 'phone_memory' tool instead of asking again; never repeat what you find there beyond what the task needs.`;
+      if (isPhone) {
+        prompt += `\n\nTHE PERSON\nYou are talking with ${this.profile.name} through the devx app on their phone. Address them by name only when it is natural.`;
+        if (this.profile.memory) {
+          prompt += ` Their phone keeps notes about them (preferences, facts they asked to remember). When you need something personal that you do not know, look it up with the 'phone_memory' tool instead of asking again; never repeat what you find there beyond what the task needs.`;
+        }
+      } else {
+        prompt += `\n\nTHE PERSON\nYou are talking with ${this.profile.name}${this.profile.clientType === 'desktop' ? ' in DevX Desktop on their computer' : ''}. Address them by name only when it is natural.`;
       }
     }
     return prompt;
@@ -244,10 +287,26 @@ export class SessionRuntime {
 
   // ───────────────────────── what the phone may change ─────────────────────────
 
-  setProfile(profile: { name?: string; memory?: boolean }): void {
-    const changed = profile.name !== this.profile.name || !!profile.memory !== !!this.profile.memory;
-    this.profile = { name: profile.name?.slice(0, 60), memory: !!profile.memory };
+  setProfile(profile: { name?: string; memory?: boolean; phone?: boolean; clientType?: 'phone' | 'cli' | 'desktop' }): void {
+    const nextName = profile.name?.slice(0, 60);
+    const nextMemory = !!profile.memory;
+    const nextClientType = profile.clientType ?? this.profile.clientType;
+    const nextPhone = profile.phone !== undefined
+      ? !!profile.phone
+      : (profile.clientType !== undefined ? profile.clientType === 'phone' : this.profile.phone);
+    const changed = nextName !== this.profile.name
+      || nextMemory !== !!this.profile.memory
+      || nextPhone !== this.profile.phone
+      || nextClientType !== this.profile.clientType;
+    this.profile = { name: nextName, memory: nextMemory, phone: nextPhone, clientType: nextClientType };
+    setPhoneAttached(this.isPhoneClient());
     if (changed) void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p));
+  }
+
+  private currentExecMode(): SessionExecMode {
+    if (this.config.autoApprove && this.config.autoApproveAll) return 'extra';
+    if (this.config.autoApprove) return 'yolo';
+    return 'agent';
   }
 
   async setMode(opts: { plan?: boolean; yolo?: boolean; extra?: boolean }): Promise<void> {
@@ -262,6 +321,14 @@ export class SessionRuntime {
     if (opts.yolo !== undefined) {
       this.config.autoApprove = opts.yolo;
       if (!opts.yolo) this.config.autoApproveAll = false;
+    }
+    this.sessions.setExecMode(this.currentExecMode());
+    if (this.history.getMessages().some((m) => m.role !== 'system')) {
+      if (this.running) {
+        this.capture();
+      } else {
+        await this.save();
+      }
     }
     this.emitState();
   }
@@ -357,6 +424,7 @@ export class SessionRuntime {
       state: this.state(),
       items: ordered.slice(-limit),
       more,
+      tasks: this.tasks(),
       // A plan that waits for the person is live too: the turn is over (the model is idle), but the card must not vanish
       // from a chat that is opened again, or its buttons are gone for good.
       live: this.running || this.live.plan ? {
@@ -454,7 +522,7 @@ export class SessionRuntime {
       },
     };
     return {
-      current: () => [...base.current(), ...(this.profile.memory ? [memoryTool] : [])],
+      current: () => [...base.current(), ...(this.isPhoneClient() && this.profile.memory ? [memoryTool] : [])],
       explainMissing: (name) => ('explainMissing' in base ? (base as ToolSource).explainMissing?.(name) : undefined),
     };
   }
@@ -470,8 +538,15 @@ export class SessionRuntime {
     let tokensIn = 0;
     let failed: string | null = null;
 
+    const rawFirst = first.content.split('\n\n--- Attached Files ---')[0];
+    const isBgNote = rawFirst.startsWith(BG_NOTE_MARK);
+
     this.emit({ e: 'turn_start', at: this.turnStartedAt });
-    this.emit({ e: 'user', text: first.content.split('\n\n--- Attached Files ---')[0], files: attachedNames(first.content), images: first.images?.length ?? 0 });
+    if (isBgNote) {
+      this.emit({ e: 'note', kind: 'bg', text: rawFirst.slice(BG_NOTE_MARK.length).trim() });
+    } else {
+      this.emit({ e: 'user', text: rawFirst, files: attachedNames(first.content), images: first.images?.length ?? 0 });
+    }
     this.emitState();
 
     globalSnapshotManager.beginTurn();
@@ -482,8 +557,8 @@ export class SessionRuntime {
         if (checkpoint) this.checkpoints.push(checkpoint);
       }
       this.history.addMessage({ ...first, checkpoint: checkpoint?.sha });
-      if (this.sessions.getSession().title === 'New Session' && !this.sessions.hasGeneratedTitle) {
-        this.sessions.getSession().title = provisionalTitle(first.content.split('\n\n--- Attached Files ---')[0]);
+      if (!isBgNote && this.sessions.getSession().title === 'New Session' && !this.sessions.hasGeneratedTitle) {
+        this.sessions.getSession().title = provisionalTitle(rawFirst);
         this.emit({ e: 'title', title: this.sessions.getSession().title });
       }
       await this.refreshEndpoint();
@@ -565,7 +640,7 @@ export class SessionRuntime {
             this.emit({ e: 'queued_taken', text: event.content.split('\n\n--- Attached Files ---')[0].slice(0, 400) });
             break;
           case 'background_note':
-            this.emit({ e: 'note', text: event.content });
+            this.emit({ e: 'note', kind: 'bg', text: event.content.replace(/^\[devx · background tasks\]\s*/i, '').trim() });
             break;
           case 'reconnecting':
             this.emit({ e: 'reconnecting', attempt: event.attempt, max: event.maxAttempts, reason: event.reason });
@@ -744,7 +819,7 @@ export class SessionRuntime {
 
   private async save(): Promise<void> {
     try {
-      await this.sessions.save(this.history.getMessages(), this.cost.total, this.config.model, this.planMode, this.cost.estimated);
+      await this.sessions.save(this.history.getMessages(), this.cost.total, this.config.model, this.planMode, this.cost.estimated, this.currentExecMode());
     } catch (err: any) {
       this.emit({ e: 'system', text: `Could not save the chat: ${err?.message ?? err}` });
     }
@@ -756,7 +831,7 @@ export class SessionRuntime {
    */
   private capture(): void {
     void this.sessions
-      .capture(this.history.getMessages(), this.cost.total, this.config.model, this.planMode, this.cost.estimated)
+      .capture(this.history.getMessages(), this.cost.total, this.config.model, this.planMode, this.cost.estimated, this.currentExecMode())
       .catch(() => undefined);
   }
 
@@ -764,7 +839,7 @@ export class SessionRuntime {
     if (this.sessions.hasGeneratedTitle || this.titleAttempts >= 2 || this.opts.providerFactory) return;
     this.titleAttempts++;
     const msgs = this.history.getMessages();
-    const firstUser = msgs.find((m) => m.role === 'user')?.content ?? '';
+    const firstUser = msgs.find((m) => m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK))?.content ?? '';
     const reply = [...msgs].reverse().find((m) => m.role === 'assistant' && m.content?.trim())?.content ?? '';
     if (!firstUser.trim() || !reply.trim()) return;
     const forSession = this.sessions.getSession().id;
@@ -802,6 +877,7 @@ export class SessionRuntime {
     bg.clearFinished();
     bg.takeNotes();
     this.sessions.startNewSession(this.config.model, this.planMode).cwd = this.opts.cwd;
+    this.sessions.setExecMode(this.currentExecMode());
     this.checkpoints.length = 0;
     this.btwChat?.reset();
     this.titleAttempts = 0;
@@ -827,7 +903,7 @@ export class SessionRuntime {
     const out: number[] = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
-      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK)) {
+      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK)) {
         out.push(i);
       }
     }
@@ -938,7 +1014,15 @@ export class SessionRuntime {
   }
 
   tasks(): object[] {
-    return getBackgroundManager().list().map((t: any) => ({ id: t.id, label: t.label, command: t.command, status: t.status, startedAt: t.startedAt }));
+    return getBackgroundManager().list().map((t: any) => ({
+      id: t.id,
+      label: t.label,
+      command: t.command,
+      status: t.status,
+      startedAt: t.startedAt,
+      endedAt: t.endedAt,
+      code: t.code,
+    }));
   }
 
   async stopTask(id: string): Promise<boolean> {
@@ -1268,7 +1352,7 @@ export class SessionRuntime {
   }
 
   isRunning(): boolean {
-    return this.running;
+    return this.running || this.pending.length > 0;
   }
 
   hasBackgroundWork(): boolean {
@@ -1279,6 +1363,10 @@ export class SessionRuntime {
     this.stop();
     this.closed = true;
     delete interaction.askQuestions;
+    if (this.bgChangeListener) {
+      getBackgroundManager().off('change', this.bgChangeListener);
+      this.bgChangeListener = null;
+    }
     await getBackgroundManager().stopAll().catch(() => 0);
     MCPManager.getInstance().stopAll();
   }
@@ -1301,6 +1389,7 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
     if (m.role === 'user') {
       const text = m.content.split('\n\n--- Attached Files ---')[0];
       if (text.startsWith(COMPACT_MARK)) { items.push({ k: 'compact', text: text.slice(COMPACT_MARK.length).trim() }); continue; }
+      if (text.startsWith(BG_NOTE_MARK)) { items.push({ k: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); continue; }
       items.push({ k: 'user', text, files: attachedNames(m.content), images: m.images?.length ?? 0, at: m.at });
     } else if (m.role === 'assistant') {
       if (m.reasoning?.text) items.push({ k: 'thought', text: clip(m.reasoning.text, 20000), sec: m.reasoning.sec });

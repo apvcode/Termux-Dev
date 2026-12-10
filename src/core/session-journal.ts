@@ -33,6 +33,7 @@ export interface JournalMeta {
   title?: string;
   model?: string;
   planMode?: boolean;
+  execMode?: 'agent' | 'yolo' | 'extra';
   totalCost?: number;
   costEstimated?: boolean;
   updatedAt?: number;
@@ -106,7 +107,7 @@ export async function readJournal(file: string): Promise<JournalRead> {
 /** The fields of a chat that a snapshot of it carries, without the messages. */
 function metaLineFields(meta: JournalMeta): string {
   const fields: JournalMeta = {};
-  for (const key of ['title', 'model', 'planMode', 'totalCost', 'costEstimated', 'updatedAt', 'createdAt', 'cwd'] as const) {
+  for (const key of ['title', 'model', 'planMode', 'execMode', 'totalCost', 'costEstimated', 'updatedAt', 'createdAt', 'cwd'] as const) {
     const value = (meta as any)[key];
     if (value !== undefined) (fields as any)[key] = value;
   }

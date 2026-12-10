@@ -43,6 +43,7 @@ process.on('message', async (msg: any) => {
   }
 });
 
+process.on('SIGHUP', () => {});
 process.on('uncaughtException', (err: any) => send({ ev: { e: 'error', text: `internal error: ${err?.message ?? err}`, fatal: false } }));
 process.on('unhandledRejection', (err: any) => send({ ev: { e: 'error', text: `internal error: ${err?.message ?? err}`, fatal: false } }));
 process.on('disconnect', () => process.exit(0));

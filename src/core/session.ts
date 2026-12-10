@@ -19,6 +19,8 @@ import {
 } from './session-journal.js';
 import { MediaIndex, externalizeImages, imagesDirFor, internalizeImages, pruneImages } from './session-media.js';
 
+export type SessionExecMode = 'agent' | 'yolo' | 'extra';
+
 export interface ChatSession {
   id: string;
   title: string;
@@ -26,6 +28,7 @@ export interface ChatSession {
   updatedAt: number;
   model: string;
   planMode: boolean;
+  execMode?: SessionExecMode;
   messages: Message[];
   /** The folder devx was started in (chats saved before this was recorded have none). */
   cwd?: string;
@@ -103,6 +106,10 @@ export class SessionManager {
     else delete this.currentSession.pinned;
   }
 
+  public setExecMode(mode: SessionExecMode): void {
+    this.currentSession.execMode = mode;
+  }
+
   public get hasGeneratedTitle(): boolean {
     return this.currentSession.titleGenerated === true;
   }
@@ -133,6 +140,7 @@ export class SessionManager {
       title: s.title,
       model: s.model,
       planMode: s.planMode,
+      execMode: s.execMode,
       totalCost: s.totalCost,
       costEstimated: s.costEstimated,
       updatedAt: s.updatedAt,
@@ -142,12 +150,13 @@ export class SessionManager {
   }
 
   /** Copies what the caller knows into the session (the same fields a save writes). */
-  private touch(totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean): void {
+  private touch(totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean, execMode?: SessionExecMode): void {
     this.currentSession.totalCost = totalCost;
     if (costEstimated !== undefined) this.currentSession.costEstimated = costEstimated;
     this.currentSession.updatedAt = Date.now();
     if (model) this.currentSession.model = model;
     if (planMode !== undefined) this.currentSession.planMode = planMode;
+    if (execMode !== undefined) this.currentSession.execMode = execMode;
   }
 
   private titleFromFirstMessage(messages: Message[]): void {
@@ -171,13 +180,13 @@ export class SessionManager {
    * cannot describe it with appends: a full snapshot is written instead, and a new generation
    * starts.
    */
-  public capture(messages: Message[], totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean): Promise<void> {
+  public capture(messages: Message[], totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean, execMode?: SessionExecMode): Promise<void> {
     // The chat this belongs to. A capture still waiting in the queue when the user starts or resumes
     // another one must not put its messages into the new chat's journal.
     const id = this.currentSession.id;
     const run = this.chain.then(async () => {
       if (this.currentSession.id !== id) return;
-      this.touch(totalCost, model, planMode, costEstimated);
+      this.touch(totalCost, model, planMode, costEstimated, execMode);
       this.titleFromFirstMessage(messages);
 
       // Nothing snapshotted yet, or the messages are not a continuation of what is on disk.
@@ -239,7 +248,7 @@ export class SessionManager {
   /** What makes a line about the fields around the messages worth writing. */
   private metaKey(): string {
     const m = this.journalMeta();
-    return JSON.stringify([m.title, m.model, m.planMode, m.totalCost, m.costEstimated]);
+    return JSON.stringify([m.title, m.model, m.planMode, m.execMode, m.totalCost, m.costEstimated]);
   }
 
   /**
@@ -264,12 +273,12 @@ export class SessionManager {
 
   // ───────────────────────────── the snapshot ─────────────────────────────
 
-  public save(messages: Message[], totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean): Promise<void> {
+  public save(messages: Message[], totalCost: number, model?: string, planMode?: boolean, costEstimated?: boolean, execMode?: SessionExecMode): Promise<void> {
     const id = this.currentSession.id;
     const run = this.chain.then(() => {
       // The chat this was called for is not the open one any more: its own save went first.
       if (this.currentSession.id !== id) return undefined;
-      return this.writeSnapshot(messages, totalCost, model, planMode, costEstimated);
+      return this.writeSnapshot(messages, totalCost, model, planMode, costEstimated, execMode);
     });
     this.chain = run.catch(() => undefined);
     return run;
@@ -279,12 +288,12 @@ export class SessionManager {
    * Writes the whole chat and cuts the journal. The snapshot names the generation that follows it,
    * so a crash between the two writes leaves a journal the loader ignores (see session-journal.ts).
    */
-  private async writeSnapshot(messages: Message[], totalCost?: number, model?: string, planMode?: boolean, costEstimated?: boolean): Promise<void> {
+  private async writeSnapshot(messages: Message[], totalCost?: number, model?: string, planMode?: boolean, costEstimated?: boolean, execMode?: SessionExecMode): Promise<void> {
     // Transcripts contain file contents and pasted images: keep them private to the user.
     await ensureSecureDir(path.dirname(sessionsRoot()));
     await ensureSecureDir(sessionsRoot());
 
-    this.touch(totalCost ?? this.currentSession.totalCost, model, planMode, costEstimated);
+    this.touch(totalCost ?? this.currentSession.totalCost, model, planMode, costEstimated, execMode);
 
     this.currentSession.messages = messages;
     this.titleFromFirstMessage(messages);
@@ -509,6 +518,7 @@ function applyJournalMeta(session: ChatSession, meta: JournalMeta): void {
   if (meta.title && (meta.updatedAt ?? 0) >= (session.updatedAt ?? 0)) session.title = meta.title;
   if (meta.model) session.model = meta.model;
   if (meta.planMode !== undefined) session.planMode = meta.planMode;
+  if (meta.execMode !== undefined) session.execMode = meta.execMode;
   if (meta.totalCost !== undefined) session.totalCost = meta.totalCost;
   if (meta.costEstimated !== undefined) session.costEstimated = meta.costEstimated;
   if (meta.updatedAt) session.updatedAt = Math.max(session.updatedAt ?? 0, meta.updatedAt);
@@ -528,6 +538,7 @@ function sessionFromJournal(sessionId: string, journal: { exists: boolean; gen: 
     updatedAt: meta.updatedAt || now,
     model: meta.model || '',
     planMode: meta.planMode === true,
+    ...(meta.execMode ? { execMode: meta.execMode } : {}),
     messages: journal.messages,
     cwd: meta.cwd,
     totalCost: meta.totalCost || 0,

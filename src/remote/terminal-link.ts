@@ -26,6 +26,7 @@ function controlPath(): string {
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text);
 const TOOL_RESULT_CAP = 6000;
 const TOOL_ARGS_CAP = 1500;
+const BG_NOTE_MARK = '[devx · background tasks]';
 
 export interface TerminalChatState {
   id: string;
@@ -297,7 +298,14 @@ export class TerminalLink {
     this.running = true;
     this.live = { text: '', reasoning: '', tools: new Map(), startedAt: Date.now() };
     this.event({ e: 'turn_start', at: this.live.startedAt });
-    if (userText) this.event({ e: 'user', text: userText.split('\n\n--- Attached Files ---')[0].slice(0, 4000), files: [], images: 0 });
+    if (userText) {
+      const clean = userText.split('\n\n--- Attached Files ---')[0].slice(0, 4000);
+      if (clean.startsWith(BG_NOTE_MARK)) {
+        this.event({ e: 'note', kind: 'bg', text: clean.slice(BG_NOTE_MARK.length).trim() });
+      } else {
+        this.event({ e: 'user', text: clean, files: [], images: 0 });
+      }
+    }
     this.pushState();
   }
 
@@ -330,10 +338,13 @@ export class TerminalLink {
         const text = String(event.content ?? '').split('\n\n--- Attached Files ---')[0].slice(0, 4000);
         const at = this.taken.indexOf(text);
         if (at >= 0) { this.taken.splice(at, 1); this.event({ e: 'queued_taken', text: text.slice(0, 400) }); }
+        else if (text.startsWith(BG_NOTE_MARK)) { this.event({ e: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); }
         else this.event({ e: 'user', text, files: [], images: 0 });
         break;
       }
-      case 'background_note': this.event({ e: 'note', text: event.content }); break;
+      case 'background_note':
+        this.event({ e: 'note', kind: 'bg', text: String(event.content ?? '').replace(/^\[devx · background tasks\]\s*/i, '').trim() });
+        break;
       case 'reconnecting': this.event({ e: 'reconnecting', attempt: event.attempt, max: event.maxAttempts, reason: event.reason }); break;
       case 'reconnected': this.event({ e: 'reconnected' }); break;
       case 'system': this.event({ e: 'system', text: event.message }); break;

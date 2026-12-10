@@ -12,7 +12,7 @@ export function createWorkerApi(io: {
   async function call(m: string, p: any): Promise<any> {
     if (m === 'init') {
       runtime = new SessionRuntime({
-        cwd: p.cwd, sessionId: p.sessionId, planMode: p.planMode, emit: io.emit, rpc: io.rpc, providerFactory: io.providerFactory,
+        cwd: p.cwd, sessionId: p.sessionId, planMode: p.planMode, yolo: p.yolo, extra: p.extra, clientType: p.clientType, emit: io.emit, rpc: io.rpc, providerFactory: io.providerFactory,
         // A person trying the countdown on a phone should not have to wait a whole minute for every card:
         // DEVX_PERM_TIMEOUT_MS=8000 makes the computer give up after eight seconds. Unset, the usual minute.
         permissionTimeoutMs: permissionTimeoutFromEnv(),
@@ -68,7 +68,7 @@ export function createWorkerApi(io: {
       case 'doctor': return rt.doctor();
       case 'export': return rt.exportChat(p?.format ? String(p.format) : 'markdown');
       case 'files': return rt.filesList(p?.query ? String(p.query) : '');
-      case 'busy': return { running: rt.isRunning(), background: rt.hasBackgroundWork() };
+      case 'busy': return { running: rt.isRunning(), background: rt.hasBackgroundWork(), planWaiting: rt.planWaiting() };
       case 'close': await rt.close(); return {};
       default: throw new Error(`unknown call ${m}`);
     }

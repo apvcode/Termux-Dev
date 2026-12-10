@@ -34,15 +34,6 @@ impl CoreState {
             child: Mutex::new(None),
         }
     }
-
-    pub fn stop_child(&self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
 }
 
 fn devx_dir() -> Result<PathBuf, String> {
@@ -165,11 +156,26 @@ pub fn ensure_core_running(app: &tauri::AppHandle, state: &CoreState) -> Result<
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
 
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                extern "C" {
+                    fn setsid() -> std::ffi::c_int;
+                }
+                unsafe {
+                    cmd.pre_exec(|| {
+                        let _ = setsid();
+                        Ok(())
+                    });
+                }
+            }
+
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
+                const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+                cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
             }
 
             let child = cmd.spawn().map_err(|e| format!("Failed to start devx serve: {e}"))?;

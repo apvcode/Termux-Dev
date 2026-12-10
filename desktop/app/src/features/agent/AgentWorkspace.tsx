@@ -15,6 +15,7 @@ import {
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { ThinkingSparkle } from '../../components/Ceremony';
+import { saveRememberedAgentExecMode } from '../../components/ComposerControls';
 import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import { DiffBlock } from '../../components/DiffBlock';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
@@ -35,6 +36,7 @@ import {
 } from '../chat/ChatMessageParts';
 import { consumeFreshSendPin } from '../chat/composerFlight';
 import { Composer } from './Composer';
+import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import { AskCard, PermCard, PlanCard } from './InteractiveCards';
 import { uploadFilesToCore } from './uploadAgentFiles';
@@ -852,6 +854,111 @@ function LiveTurnWork({
   );
 }
 
+interface ParsedBackgroundNote {
+  id: string;
+  label: string;
+  statusKind: 'ok' | 'warn' | 'err' | 'neutral';
+  statusText: string;
+  duration: string;
+  output: string;
+}
+
+function parseBackgroundNote(
+  text: string,
+  lang: ReturnType<typeof useAppLang>,
+): ParsedBackgroundNote {
+  const re =
+    /^(\S+)\s+"([^"]+)"\s+(finished \(exit code 0\)|was stopped: its time limit ran out|stopped unexpectedly|failed \(exit code (-?\d+)\))\s+after\s+([^.\n]+)\.(?:\nLast output:\n([\s\S]*))?$/;
+  const m = re.exec(text.trim());
+  if (!m) {
+    return {
+      id: '',
+      label: tr(lang, 'Фоновая задача'),
+      statusKind: 'neutral',
+      statusText: '',
+      duration: '',
+      output: text.trim(),
+    };
+  }
+  const [, id, label, statusRaw, exitCode, duration, outputRaw] = m;
+  let statusKind: ParsedBackgroundNote['statusKind'] = 'neutral';
+  let statusText = '';
+  if (statusRaw === 'finished (exit code 0)') {
+    statusKind = 'ok';
+    statusText = tr(lang, 'Завершена');
+  } else if (statusRaw === 'was stopped: its time limit ran out') {
+    statusKind = 'warn';
+    statusText = tr(lang, 'Таймаут');
+  } else if (statusRaw === 'stopped unexpectedly') {
+    statusKind = 'warn';
+    statusText = tr(lang, 'Остановлена');
+  } else if (exitCode !== undefined) {
+    statusKind = 'err';
+    statusText = tr(lang, 'Ошибка · код {0}', exitCode);
+  }
+  return {
+    id,
+    label,
+    statusKind,
+    statusText,
+    duration,
+    output: (outputRaw ?? '').trim(),
+  };
+}
+
+function BackgroundNoteCard({ text }: { text: string }) {
+  const lang = useAppLang();
+  const [open, setOpen] = useState(false);
+  const parsed = useMemo(() => parseBackgroundNote(text, lang), [text, lang]);
+  const hasOutput = parsed.output.length > 0;
+
+  return (
+    <div
+      className={`devx-ag-bg-card status-${parsed.statusKind}${open ? ' open' : ''} devx-ag-card-in`}
+    >
+      <button
+        type="button"
+        className={`devx-ag-bg-head${hasOutput ? '' : ' static'}`}
+        aria-expanded={hasOutput ? open : undefined}
+        disabled={!hasOutput}
+        onClick={() => {
+          if (hasOutput) setOpen((v) => !v);
+        }}
+      >
+        <span className="devx-ag-bg-left">
+          <span className="devx-ag-bg-ico" aria-hidden="true">
+            <IconTerminal2 size={14} stroke={1.9} />
+          </span>
+          <span className="devx-ag-bg-label" title={parsed.label}>
+            {parsed.label}
+          </span>
+          {parsed.id && <span className="devx-ag-bg-id">{parsed.id}</span>}
+        </span>
+        <span className="devx-ag-bg-meta">
+          {parsed.statusText && <span className="devx-ag-bg-pill">{parsed.statusText}</span>}
+          {parsed.duration && <span className="devx-ag-bg-dur">{parsed.duration}</span>}
+          {hasOutput && (
+            <IconChevronRight
+              size={14}
+              stroke={1.85}
+              className={`devx-ag-live-chev${open ? ' rot' : ''}`}
+            />
+          )}
+        </span>
+      </button>
+      {hasOutput && (
+        <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
+          <div className="devx-ag-collapse-inner">
+            <div className="devx-ag-bg-body-wrap">
+              <pre className="devx-ag-bg-output">{parsed.output}</pre>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AgentCompactCard({ text }: { text: string }) {
   const lang = useAppLang();
   const [open, setOpen] = useState(false);
@@ -897,12 +1004,11 @@ function renderSpecialFeedItem(
     case 'compact':
       return <AgentCompactCard key={`compact-${idx}`} text={item.text} />;
     case 'media':
-      return (
-        <div key={`media-${idx}`} className="devx-feed-notice">
-          {tr(lang, 'Файл от агента: {0} ({1} КБ)', item.name, Math.round(item.size / 1024))}
-        </div>
-      );
+      return null;
     case 'note':
+      if (item.kind === 'bg') {
+        return <BackgroundNoteCard key={`bg-note-${idx}`} text={item.text} />;
+      }
     case 'system':
       return (
         <div key={`note-${idx}`} className="devx-feed-notice">
@@ -942,6 +1048,7 @@ export function AgentWorkspace({
   const loadingSession = useAgentStore((s) => s.loadingSession);
   const errorBanner = useAgentStore((s) => s.errorBanner);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
+  const setBgTasks = useAgentStore((s) => s.setBgTasks);
   const appendSystemNotice = useAgentStore((s) => s.appendSystemNotice);
   const enqueueOptimisticUser = useAgentStore((s) => s.enqueueOptimisticUser);
   const rollbackOptimisticUser = useAgentStore((s) => s.rollbackOptimisticUser);
@@ -962,9 +1069,10 @@ export function AgentWorkspace({
   const [commitModal, setCommitModal] = useState<{ message: string; status: string; diff: string; busy?: boolean } | null>(null);
   const [rewindModal, setRewindModal] = useState<Array<{ turnIndex: number; msgIndex: number; label: string; timeAgo: string; hasCheckpoint: boolean }> | null>(null);
   const [rewindRestoreFiles, setRewindRestoreFiles] = useState(true);
-  const [tasksModal, setTasksModal] = useState<Array<{ id: string; label?: string; command?: string; status: string }> | null>(null);
+  const [bgTasksOpenSignal, setBgTasksOpenSignal] = useState(0);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
+  const feedInnerRef = useRef<HTMLDivElement | null>(null);
   const lastUserRef = useRef<HTMLDivElement | null>(null);
   const spacerRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
@@ -974,6 +1082,8 @@ export function AgentWorkspace({
   const prevSessionIdRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
+  const userInteractingRef = useRef(false);
+  const userInteractTimerRef = useRef<number | null>(null);
   const autoScrollRafRef = useRef(0);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
 
@@ -988,6 +1098,63 @@ export function AgentWorkspace({
     if (autoScrollRafRef.current) {
       window.cancelAnimationFrame(autoScrollRafRef.current);
       autoScrollRafRef.current = 0;
+    }
+  }, []);
+
+  const syncPinnedSpacerAndScroll = useCallback((instant: boolean) => {
+    const feed = feedRef.current;
+    const spacer = spacerRef.current;
+    if (!feed || !spacer) return;
+    const userEl = lastUserRef.current;
+
+    if (!pinTurnRef.current || !userEl) {
+      if (spacer.style.height !== '0px') spacer.style.height = '0px';
+      if (instant && stickBottomRef.current) {
+        const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
+        programmaticScrollRef.current = true;
+        feed.scrollTop = target;
+        lastScrollTopRef.current = feed.scrollTop;
+        programmaticScrollRef.current = false;
+        showScrollBottomRef.current = false;
+        setShowScrollBottom(false);
+      }
+      return;
+    }
+
+    const userTop =
+      userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
+    if (userTop <= 96) {
+      if (spacer.style.height !== '0px') spacer.style.height = '0px';
+      if (instant && stickBottomRef.current) {
+        const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
+        programmaticScrollRef.current = true;
+        feed.scrollTop = target;
+        lastScrollTopRef.current = feed.scrollTop;
+        programmaticScrollRef.current = false;
+        showScrollBottomRef.current = false;
+        setShowScrollBottom(false);
+      }
+      return;
+    }
+
+    const curSpacer = spacer.offsetHeight;
+    const contentBottom = feed.scrollHeight - curSpacer - 146;
+    const turnHeight = Math.max(0, contentBottom - userTop);
+    const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
+    const spacerChanged = desired === 0 ? curSpacer > 0 : Math.abs(desired - curSpacer) > 1;
+    if (spacerChanged) {
+      spacer.style.height = `${desired}px`;
+    }
+
+    if (stickBottomRef.current && (instant || (spacerChanged && desired > 0))) {
+      const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
+      programmaticScrollRef.current = true;
+      feed.scrollTop = target;
+      lastScrollTopRef.current = feed.scrollTop;
+      programmaticScrollRef.current = false;
+      showScrollBottomRef.current = false;
+      setShowScrollBottom(false);
     }
   }, []);
 
@@ -1013,8 +1180,9 @@ export function AgentWorkspace({
     stickBottomRef.current = true;
     showScrollBottomRef.current = false;
     setShowScrollBottom(false);
-    pinTurnRef.current = consumeFreshSendPin();
-    pendingInstantScrollRef.current = Boolean(activeSessionId) && !pinTurnRef.current;
+    consumeFreshSendPin();
+    pinTurnRef.current = Boolean(activeSessionId);
+    pendingInstantScrollRef.current = Boolean(activeSessionId);
     lastScrollTopRef.current = 0;
     if (spacerRef.current) spacerRef.current.style.height = '0px';
   }, [activeSessionId, stopAutoScroll]);
@@ -1031,25 +1199,8 @@ export function AgentWorkspace({
   }, [thinkingModalState, selectModalText]);
 
   useLayoutEffect(() => {
-    const feed = feedRef.current;
-    const spacer = spacerRef.current;
-    const userEl = lastUserRef.current;
-    if (!feed || !spacer) return;
-    const userTop = userEl
-      ? userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop
-      : 0;
-    if (!pinTurnRef.current || !userEl || userTop <= 96) {
-      if (spacer.style.height !== '0px') spacer.style.height = '0px';
-      return;
-    }
-    const curSpacer = spacer.offsetHeight;
-    const contentBottom = feed.scrollHeight - curSpacer - 146;
-    const turnHeight = Math.max(0, contentBottom - userTop);
-    const computed = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
-    const desired = curSpacer > 0 ? Math.min(curSpacer, computed) : computed;
-    if (desired !== curSpacer) {
-      spacer.style.height = `${desired}px`;
-    }
+    if (pendingInstantScrollRef.current) return;
+    syncPinnedSpacerAndScroll(false);
   }, [
     items.length,
     sessionState?.running,
@@ -1059,6 +1210,7 @@ export function AgentWorkspace({
     pendingPerm?.id,
     pendingAsk?.id,
     pendingPlan?.id,
+    syncPinnedSpacerAndScroll,
   ]);
 
   useLayoutEffect(() => {
@@ -1068,14 +1220,8 @@ export function AgentWorkspace({
 
     pendingInstantScrollRef.current = false;
     stopAutoScroll();
-    const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
-    programmaticScrollRef.current = true;
-    feed.scrollTop = target;
-    lastScrollTopRef.current = feed.scrollTop;
-    programmaticScrollRef.current = false;
-    showScrollBottomRef.current = false;
-    setShowScrollBottom(false);
-  }, [activeSessionId, items.length, loadingSession, stopAutoScroll]);
+    syncPinnedSpacerAndScroll(true);
+  }, [activeSessionId, items.length, loadingSession, stopAutoScroll, syncPinnedSpacerAndScroll]);
 
   useEffect(() => () => stopAutoScroll(), [stopAutoScroll]);
 
@@ -1091,23 +1237,32 @@ export function AgentWorkspace({
       const userEl = lastUserRef.current;
       const spacer = spacerRef.current;
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      const pinnedMode = Boolean(pinTurnRef.current && userEl && spacer && spacer.offsetHeight > 0);
       let target = maxScroll;
-      if (pinTurnRef.current && userEl && spacer && spacer.offsetHeight > 0) {
+      if (pinnedMode && userEl) {
         const userTop = userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
         if (userTop > 96) {
           target = Math.min(maxScroll, Math.max(0, userTop - 64));
         }
       }
       const diff = target - feed.scrollTop;
-      if (diff <= 0) return;
-      if (diff <= 0.8) {
+      if (pinnedMode ? Math.abs(diff) <= 0.8 : diff <= 0) {
+        if (pinnedMode && Math.abs(diff) > 0) {
+          programmaticScrollRef.current = true;
+          feed.scrollTop = target;
+          lastScrollTopRef.current = feed.scrollTop;
+          programmaticScrollRef.current = false;
+        }
+        return;
+      }
+      if (Math.abs(diff) <= 0.8) {
         programmaticScrollRef.current = true;
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
         programmaticScrollRef.current = false;
         return;
       }
-      const step = Math.max(0.8, diff * 0.16);
+      const step = diff > 0 ? Math.max(0.8, diff * 0.16) : Math.min(-0.8, diff * 0.16);
       programmaticScrollRef.current = true;
       feed.scrollTop += step;
       lastScrollTopRef.current = feed.scrollTop;
@@ -1131,10 +1286,37 @@ export function AgentWorkspace({
   const hasFeed = Boolean(activeSessionId && sessionState);
 
   useEffect(() => {
+    const feed = feedRef.current;
+    const inner = feedInnerRef.current;
+    if (!hasFeed || !feed || typeof ResizeObserver === 'undefined') return;
+
+    const ro = new ResizeObserver(() => {
+      if (pendingInstantScrollRef.current) return;
+      if (pinTurnRef.current) {
+        syncPinnedSpacerAndScroll(false);
+      }
+    });
+    ro.observe(feed);
+    if (inner) ro.observe(inner);
+    return () => ro.disconnect();
+  }, [hasFeed, activeSessionId, syncPinnedSpacerAndScroll]);
+
+  useEffect(() => {
     const el = feedRef.current;
     if (!hasFeed || !el) return;
 
     let metricsRaf = 0;
+
+    const markUserInteracting = () => {
+      userInteractingRef.current = true;
+      if (userInteractTimerRef.current !== null) {
+        window.clearTimeout(userInteractTimerRef.current);
+      }
+      userInteractTimerRef.current = window.setTimeout(() => {
+        userInteractingRef.current = false;
+        userInteractTimerRef.current = null;
+      }, 240);
+    };
 
     const flushScrollMetrics = () => {
       metricsRaf = 0;
@@ -1160,12 +1342,14 @@ export function AgentWorkspace({
         const prevTop = lastScrollTopRef.current;
         lastScrollTopRef.current = curTop;
 
-        if (curTop < prevTop - 1) {
-          pinTurnRef.current = false;
-          stickBottomRef.current = false;
-          stopAutoScroll();
-        } else if (curTop > prevTop + 2 && pinTurnRef.current) {
-          pinTurnRef.current = false;
+        if (userInteractingRef.current) {
+          if (curTop < prevTop - 1) {
+            pinTurnRef.current = false;
+            stickBottomRef.current = false;
+            stopAutoScroll();
+          } else if (curTop > prevTop + 2 && pinTurnRef.current) {
+            pinTurnRef.current = false;
+          }
         }
       }
 
@@ -1175,6 +1359,7 @@ export function AgentWorkspace({
     };
 
     const onWheel = (e: WheelEvent) => {
+      markUserInteracting();
       if (e.deltaY < 0) {
         pinTurnRef.current = false;
         stickBottomRef.current = false;
@@ -1185,18 +1370,30 @@ export function AgentWorkspace({
     };
 
     const onTouchStart = () => {
+      markUserInteracting();
       pinTurnRef.current = false;
       stopAutoScroll();
+    };
+
+    const onPointerDown = () => {
+      markUserInteracting();
     };
 
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('wheel', onWheel, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
     return () => {
       if (metricsRaf) window.cancelAnimationFrame(metricsRaf);
+      if (userInteractTimerRef.current !== null) {
+        window.clearTimeout(userInteractTimerRef.current);
+        userInteractTimerRef.current = null;
+      }
+      userInteractingRef.current = false;
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('pointerdown', onPointerDown);
     };
   }, [hasFeed, activeSessionId, stopAutoScroll]);
 
@@ -1391,14 +1588,17 @@ export function AgentWorkspace({
           return;
         }
         if (trimmed === '/agent') {
+          saveRememberedAgentExecMode('agent');
           await client.call('session.mode', { s: activeSessionId, plan: false, yolo: false, extra: false });
           return;
         }
         if (trimmed === '/yolo') {
+          saveRememberedAgentExecMode('yolo');
           await client.call('session.mode', { s: activeSessionId, plan: false, yolo: true, extra: false });
           return;
         }
         if (trimmed === '/extra') {
+          saveRememberedAgentExecMode('extra');
           await client.call('session.mode', { s: activeSessionId, plan: false, yolo: true, extra: true });
           return;
         }
@@ -1435,7 +1635,8 @@ export function AgentWorkspace({
           if (!Array.isArray(list) || list.length === 0) {
             appendSystemNotice(tr(lang, 'Нет активных фоновых задач.'));
           } else {
-            setTasksModal(list);
+            setBgTasks(list);
+            setBgTasksOpenSignal((n) => n + 1);
           }
           stickBottomRef.current = true;
           return;
@@ -1662,6 +1863,12 @@ export function AgentWorkspace({
       <div className="devx-workspace devx-chat-workspace" {...dropProps}>
         <DropZoneOverlay active={dragActive} />
 
+        <BackgroundTasksWidget
+          client={client}
+          sessionId={activeSessionId}
+          openSignal={bgTasksOpenSignal}
+        />
+
         <ContextUsagePopover
           client={client}
           sessionState={sessionState}
@@ -1673,7 +1880,7 @@ export function AgentWorkspace({
         {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
 
         <div className="devx-feed devx-chat-feed" ref={feedRef}>
-          <div className="devx-feed-inner">
+          <div className="devx-feed-inner" ref={feedInnerRef}>
             {loadingSession && items.length === 0 ? (
               <div className="devx-feed-empty">
                 <IconLoader2 size={20} className="devx-spin" />
@@ -2127,64 +2334,6 @@ export function AgentWorkspace({
             <div className="devx-modal-foot">
               <button type="button" className="devx-btn" onClick={() => setRewindModal(null)}>
                 {tr(lang, 'Отмена')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tasksModal && (
-        <div className="devx-modal-backdrop" onClick={() => setTasksModal(null)}>
-          <div className="devx-modal" style={{ maxWidth: 640, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
-            <div className="devx-modal-head">
-              <h3>{tr(lang, 'Фоновые задачи')}</h3>
-              <button type="button" className="devx-icon-btn" onClick={() => setTasksModal(null)}>
-                <IconX size={16} />
-              </button>
-            </div>
-            <div style={{ padding: '12px 18px', maxHeight: '55vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {tasksModal.map((t) => (
-                <div
-                  key={t.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    border: '1px solid var(--border-subtle)',
-                  }}
-                >
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>
-                      {t.label || t.id} <span style={{ opacity: 0.65 }}>[{t.status}]</span>
-                    </div>
-                    {t.command && (
-                      <div style={{ fontSize: 12, opacity: 0.7, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {t.command}
-                      </div>
-                    )}
-                  </div>
-                  {t.status === 'running' && (
-                    <button
-                      type="button"
-                      className="devx-btn"
-                      onClick={async () => {
-                        await client.call('session.stopTask', { s: activeSessionId, id: t.id });
-                        const updated = await client.call<any[]>('session.tasks', { s: activeSessionId });
-                        setTasksModal(Array.isArray(updated) ? updated : []);
-                      }}
-                    >
-                      {tr(lang, 'Остановить')}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-            <div className="devx-modal-foot">
-              <button type="button" className="devx-btn" onClick={() => setTasksModal(null)}>
-                {tr(lang, 'Закрыть')}
               </button>
             </div>
           </div>

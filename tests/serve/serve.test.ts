@@ -390,4 +390,70 @@ describe('CoreServer HTTP/WS auth, multi-client RPC, replay and lifecycle', () =
     expect(fetched.token).toBe(info.token);
     expect(fetched.hostId).toBe(info.hostId);
   });
+
+  it('keeps managed CoreServer alive while an agent turn runs after client disconnect, allows reconnecting mid-turn, and shuts down after completion', async () => {
+    const devxDir = makeDevxDir();
+    let stopped = false;
+    let enteredTurn!: () => void;
+    const turnStarted = new Promise<void>((r) => { enteredTurn = r; });
+    let releaseTurn!: () => void;
+    const turnGate = new Promise<void>((r) => { releaseTurn = r; });
+
+    const slowProvider: LLMProvider = {
+      id: 'slow',
+      async chat() {
+        enteredTurn();
+        await turnGate;
+        return { content: 'finished in background', usage };
+      },
+    };
+
+    const server = new CoreServer({
+      devxDir,
+      port: 0,
+      managedBy: 'managed',
+      idleGraceMs: 120,
+      withRemote: false,
+      withControl: false,
+      workerFactory: inProcessWorkerFactory(() => slowProvider),
+      onStop: () => { stopped = true; },
+    });
+    const info = await server.start();
+    closers.push(() => server.stop());
+
+    const desktop1 = await CoreClient.connect({ info, clientType: 'desktop' });
+    expect(desktop1).not.toBeNull();
+    const opened = await desktop1!.call('session.open', { cwd: work, yolo: true, extra: true });
+    const sid = String(opened.s);
+    expect(opened.state.yolo).toBe(true);
+    expect(opened.state.extra).toBe(true);
+
+    await desktop1!.call('session.send', { s: sid, text: 'run in background' });
+    await turnStarted;
+
+    // Close the Desktop client before the turn completes: CoreServer must stay running.
+    desktop1!.close();
+    await new Promise((r) => setTimeout(r, 260));
+    expect(stopped).toBe(false);
+    expect(fs.existsSync(serveInfoPath(devxDir))).toBe(true);
+
+    // Reconnect mid-turn and verify live running state + persisted execMode flags.
+    const desktop2 = await CoreClient.connect({ info, clientType: 'desktop' });
+    expect(desktop2).not.toBeNull();
+    const reopened = await desktop2!.call('session.open', { id: sid });
+    expect(reopened.state.running).toBe(true);
+    expect(reopened.state.yolo).toBe(true);
+    expect(reopened.state.extra).toBe(true);
+
+    desktop2!.close();
+    releaseTurn();
+
+    await until(() => stopped, 3000);
+    expect(stopped).toBe(true);
+
+    const { SessionManager } = await import('../../src/core/session.js');
+    const saved = await SessionManager.loadSession(sid);
+    expect(saved?.execMode).toBe('extra');
+    expect(saved?.messages.some((m) => m.role === 'assistant' && m.content === 'finished in background')).toBe(true);
+  });
 });

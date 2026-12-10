@@ -28,6 +28,7 @@ import {
   execModeFromSession,
   execModeToSessionFlags,
   ModelPickerDropdown,
+  saveRememberedAgentExecMode,
 } from '../../components/ComposerControls';
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
 import {
@@ -544,6 +545,7 @@ export function Composer({
                 value={execMode}
                 disabled={disabled}
                 onChange={(nextMode) => {
+                  saveRememberedAgentExecMode(nextMode);
                   const flags = execModeToSessionFlags(nextMode);
                   void client
                     .call('session.mode', {

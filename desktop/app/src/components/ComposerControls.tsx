@@ -44,6 +44,30 @@ export function execModeToSessionFlags(mode: AgentExecMode): { yolo: boolean; ex
   return { yolo: false, extra: false };
 }
 
+export const AGENT_EXEC_MODE_STORAGE_KEY = 'devx.agentExecMode';
+export const AGENT_EXEC_MODE_EVENT = 'devx:agent-exec-mode-changed';
+
+export function readRememberedAgentExecMode(): AgentExecMode {
+  try {
+    const saved = globalThis.localStorage?.getItem(AGENT_EXEC_MODE_STORAGE_KEY);
+    if (saved === 'agent' || saved === 'yolo' || saved === 'extra') {
+      return saved;
+    }
+  } catch {}
+  return 'agent';
+}
+
+export function saveRememberedAgentExecMode(mode: AgentExecMode): void {
+  try {
+    globalThis.localStorage?.setItem(AGENT_EXEC_MODE_STORAGE_KEY, mode);
+  } catch {}
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(AGENT_EXEC_MODE_EVENT, { detail: mode }));
+    }
+  } catch {}
+}
+
 function useDismissiblePopover(
   open: boolean,
   onClose: () => void,

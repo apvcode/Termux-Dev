@@ -186,7 +186,7 @@ describe('session runtime', () => {
     let toolNames: string[] = [];
     const provider: LLMProvider = { id: 'p', async chat(req) { system = req.messages[0].content; toolNames = (req.tools ?? []).map((t) => t.name); return { content: 'hi', usage }; } };
     const { rt, waitFor } = await make(provider);
-    rt.setProfile({ name: 'Mega', memory: true });
+    rt.setProfile({ name: 'Mega', memory: true, phone: true });
     await new Promise((r) => setTimeout(r, 100));
     await rt.send('hello');
     await waitFor((e) => e.e === 'turn_end');
@@ -202,7 +202,7 @@ describe('session runtime', () => {
       () => ({ content: '', toolCalls: [call], usage }),
       (req) => ({ content: 'got ' + req.messages.filter((m) => m.role === 'tool').map((m) => m.content).join(''), usage }),
     ]), { rpc: async (method: string, params: any) => { asked.push([method, params]); return 'email: a@b.c'; } });
-    rt.setProfile({ name: 'M', memory: true });
+    rt.setProfile({ name: 'M', memory: true, phone: true });
     await rt.send('what is my email');
     await waitFor((e) => e.e === 'turn_end');
     expect(asked).toEqual([['phone_memory', { action: 'search', query: 'email' }]]);
@@ -261,5 +261,44 @@ describe('session runtime', () => {
     expect(rt.resolveMedia([path.join(cwd, 'notes.txt')])[0].error).toMatch(/secret/);
     // What this chat already showed stays readable, wherever it lies.
     await expect(rt.fileChunk(inside.id!, 0, 10)).resolves.toMatchObject({ name: 'shot.png' });
+  });
+
+  it('persists execMode per chat across restarts and applies initial yolo/extra flags only to new chats', async () => {
+    const { SessionRuntime } = await import('../../src/remote/runtime.js');
+
+    const sessA = await make(scripted([() => ({ content: 'a-done', usage })]), { yolo: true, extra: false });
+    expect((sessA.rt.state() as any).yolo).toBe(true);
+    expect((sessA.rt.state() as any).extra).toBe(false);
+    await sessA.rt.send('hello A');
+    await sessA.waitFor((e) => e.e === 'turn_end');
+    await sessA.rt.setMode({ yolo: true, extra: true });
+    const idA = sessA.rt.sessionId();
+
+    const sessB = await make(scripted([() => ({ content: 'b-done', usage })]), { yolo: false, extra: false });
+    await sessB.rt.send('hello B');
+    await sessB.waitFor((e) => e.e === 'turn_end');
+    const idB = sessB.rt.sessionId();
+
+    const resumedA = new SessionRuntime({
+      cwd: sessA.cwd,
+      sessionId: idA,
+      emit: () => {},
+      rpc: async () => '',
+      providerFactory: () => scripted([() => ({ content: 'x', usage })]),
+    });
+    await resumedA.init();
+    expect((resumedA.state() as any).yolo).toBe(true);
+    expect((resumedA.state() as any).extra).toBe(true);
+
+    const resumedB = new SessionRuntime({
+      cwd: sessB.cwd,
+      sessionId: idB,
+      emit: () => {},
+      rpc: async () => '',
+      providerFactory: () => scripted([() => ({ content: 'x', usage })]),
+    });
+    await resumedB.init();
+    expect((resumedB.state() as any).yolo).toBe(false);
+    expect((resumedB.state() as any).extra).toBe(false);
   });
 });

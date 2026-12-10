@@ -429,7 +429,11 @@ export class RemoteHost {
     peer.onClose = () => {
       this.peers.delete(ctx);
       this.store.touch(ctx.did, true);
-      for (const s of ctx.attached) { s.peers.delete(ctx); this.dropIfEmpty(s); }
+      for (const s of ctx.attached) {
+        s.peers.delete(ctx);
+        if (s.peers.size > 0) void s.worker.call('profile', this.profileFor(s)).catch(() => null);
+        this.dropIfEmpty(s);
+      }
       for (const w of ctx.rpcWaiting.values()) { clearTimeout(w.timer); w.reject(new Error('the phone disconnected')); }
       this.log(`phone left: ${ctx.name}`);
       this.onChange();
@@ -450,7 +454,11 @@ export class RemoteHost {
       onMessage: (msg: any) => this.onMessage(ctx, msg),
       onClose: () => {
         this.peers.delete(ctx);
-        for (const s of ctx.attached) { s.peers.delete(ctx); this.dropIfEmpty(s); }
+        for (const s of ctx.attached) {
+          s.peers.delete(ctx);
+          if (s.peers.size > 0) void s.worker.call('profile', this.profileFor(s)).catch(() => null);
+          this.dropIfEmpty(s);
+        }
         for (const w of ctx.rpcWaiting.values()) { clearTimeout(w.timer); w.reject(new Error('the client disconnected')); }
         this.log(`local ${meta.clientType} left: ${meta.name}`);
         this.onChange();
@@ -481,6 +489,17 @@ export class RemoteHost {
 
   openSessions(): Array<{ id: string; cwd: string; running: boolean; peers: number; title?: string }> {
     return [...this.sessions].map((s) => ({ id: s.id, cwd: s.cwd, running: !!s.state?.running, peers: s.peers.size, title: s.state?.title }));
+  }
+
+  async hasActiveWork(): Promise<boolean> {
+    for (const s of [...this.sessions]) {
+      if (s.terminal || s.state?.running || s.pending.size > 0) return true;
+      const busy = await s.worker
+        .call('busy', {}, 5000)
+        .catch(() => ({ running: false, background: false, planWaiting: false }));
+      if (busy.running || busy.background || busy.planWaiting) return true;
+    }
+    return false;
   }
 
   relayStatus() { return this.relay?.status() ?? []; }
@@ -525,7 +544,16 @@ export class RemoteHost {
       case 'sessions.list': return this.listSessions(p);
       case 'attention': return this.attention();
       case 'session.open': return this.openSession(ctx, p);
-      case 'session.detach': { const s = this.byId(p.s); if (s) { s.peers.delete(ctx); ctx.attached.delete(s); this.dropIfEmpty(s); } return {}; }
+      case 'session.detach': {
+        const s = this.byId(p.s);
+        if (s) {
+          s.peers.delete(ctx);
+          ctx.attached.delete(s);
+          if (s.peers.size > 0) void s.worker.call('profile', this.profileFor(s)).catch(() => null);
+          this.dropIfEmpty(s);
+        }
+        return {};
+      }
       case 'session.delete': return this.deleteSession(String(p.id));
       case 'session.rename': {
         const id = String(p.id ?? p.s ?? '');
@@ -624,8 +652,8 @@ export class RemoteHost {
       // A title is shown on this computer too (the chat list of `devx remote status`): words, not escape sequences.
       case 'session.rename': { await s.worker.call('rename', { title: plainLine(p.title, 200) }); clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); return {}; }
       case 'session.compact': return s.worker.call('compact', {}, 180_000);
-      case 'session.regenerate': return s.worker.call('regenerate', { turnIndex: p.turnIndex });
-      case 'session.edit': return s.worker.call('edit', { turnIndex: p.turnIndex, text: String(p.text ?? '') });
+      case 'session.regenerate': { s.used = true; return s.worker.call('regenerate', { turnIndex: p.turnIndex }); }
+      case 'session.edit': { s.used = true; return s.worker.call('edit', { turnIndex: p.turnIndex, text: String(p.text ?? '') }); }
       case 'session.undo': return s.worker.call('undo');
       case 'session.info': return s.worker.call('info');
       case 'session.tasks': return s.worker.call('tasks');
@@ -719,10 +747,13 @@ export class RemoteHost {
     );
   }
 
-  private profileFor(s: OpenSession): { name?: string; memory?: boolean } {
+  private profileFor(s: OpenSession): { name?: string; memory?: boolean; clientType: PeerClientType; phone: boolean } {
+    const hasPhone = [...s.peers].some((p) => p.clientType === 'phone');
+    const hasDesktop = [...s.peers].some((p) => p.clientType === 'desktop');
+    const clientType: PeerClientType = hasPhone ? 'phone' : hasDesktop ? 'desktop' : 'cli';
     const holders = [...s.peers].filter((p) => p.profile.name || p.profile.memory);
     const last = holders[holders.length - 1];
-    return { name: last?.profile.name, memory: holders.some((p) => p.profile.memory) };
+    return { name: last?.profile.name, memory: hasPhone && holders.some((p) => p.profile.memory), clientType, phone: hasPhone };
   }
 
   // ───────────────────────── sessions ─────────────────────────
@@ -747,7 +778,7 @@ export class RemoteHost {
     return { sessions: rows };
   }
 
-  private async openSession(ctx: PeerCtx, p: { id?: string; cwd?: string; plan?: boolean }) {
+  private async openSession(ctx: PeerCtx, p: { id?: string; cwd?: string; plan?: boolean; yolo?: boolean; extra?: boolean }) {
     let s = p.id ? this.byId(p.id) : undefined;
     if (!s) {
       let cwd = p.cwd;
@@ -762,7 +793,14 @@ export class RemoteHost {
         // The folder of an old chat was moved or deleted: the chat still opens (its words are what the person wants), in the home folder.
         cwd = os.homedir();
       }
-      s = await this.spawn(cwd, p.id, p.plan);
+      s = await this.spawn(
+        cwd,
+        p.id,
+        p.plan,
+        ctx.clientType,
+        !p.id && typeof p.yolo === 'boolean' ? p.yolo : undefined,
+        !p.id && typeof p.extra === 'boolean' ? p.extra : undefined,
+      );
     }
     s.peers.add(ctx);
     ctx.attached.add(s);
@@ -804,7 +842,7 @@ export class RemoteHost {
     if (s) worker.onExit();
   }
 
-  private async spawn(cwd: string, sessionId?: string, plan?: boolean): Promise<OpenSession> {
+  private async spawn(cwd: string, sessionId?: string, plan?: boolean, clientType?: PeerClientType, yolo?: boolean, extra?: boolean): Promise<OpenSession> {
     const worker = await this.workerFactory(cwd);
     const s: OpenSession = { worker, id: '', cwd, seq: 0, history: [], peers: new Set(), lastActive: Date.now(), used: !!sessionId, pending: new Set(), batch: null, flush: null, state: null };
     worker.onEvent = (e) => this.onSessionEvent(s, e);
@@ -815,7 +853,7 @@ export class RemoteHost {
       this.onChange();
     };
     try {
-      const r = await worker.call('init', { cwd, sessionId, planMode: plan }, 120_000);
+      const r = await worker.call('init', { cwd, sessionId, planMode: plan, yolo, extra, clientType }, 120_000);
       s.id = r.id;
     } catch (err) {
       worker.kill();
@@ -837,10 +875,16 @@ export class RemoteHost {
     this.flush(s);
     if (e.e === 'perm' || e.e === 'ask' || e.e === 'plan') { s.pending.add(e.e); this.broadcastGlobal({ e: 'sessions' }); }
     if (e.e === 'perm_done' || e.e === 'ask_done' || e.e === 'plan_done') { s.pending.delete(e.e.replace('_done', '')); this.broadcastGlobal({ e: 'sessions' }); }
-    if (e.e === 'turn_start') { s.pending.clear(); this.setMark(s.id, null); }
+    if (e.e === 'turn_start') {
+      s.pending.clear();
+      if (s.state) s.state = { ...s.state, running: true };
+      this.setMark(s.id, null);
+      this.broadcastGlobal({ e: 'sessions' });
+    }
     if (e.e === 'error') this.setMark(s.id, 'error');
     if (e.e === 'turn_end') {
       s.pending.clear();
+      if (s.state) s.state = { ...s.state, running: false };
       if (!e.aborted) {
         if (e.failed) this.setMark(s.id, 'error');
         else if (s.peers.size === 0 && !s.terminal) this.setMark(s.id, 'unread');
@@ -848,9 +892,10 @@ export class RemoteHost {
     }
     if (e.e === 'state') {
       const changedTitle = s.state?.title !== e.title;
+      const changedRunning = s.state?.running !== e.running;
       s.state = e;
       if (e.id && e.id !== s.id) s.id = e.id;
-      if (changedTitle || s.state?.running !== e.running) { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
+      if (changedTitle || changedRunning) { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     }
     if (e.e === 'reset' && e.id) { s.id = e.id; s.seq = 0; s.history = []; clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     if (e.e === 'turn_end') { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
@@ -941,7 +986,7 @@ export class RemoteHost {
 
   /** A new chat that nobody wrote in is gone as soon as the phone leaves it: nothing stays behind on the computer. */
   private dropIfEmpty(s: OpenSession): void {
-    if (s.used || s.peers.size > 0) return;
+    if (s.used || s.peers.size > 0 || s.state?.running || s.pending.size > 0) return;
     void s.worker.call('close').catch(() => null);
     setTimeout(() => s.worker.kill(), 500).unref();
     this.sessions.delete(s);
@@ -951,8 +996,11 @@ export class RemoteHost {
   private async reapIdle(): Promise<void> {
     for (const s of [...this.sessions]) {
       if (s.terminal || s.peers.size > 0 || Date.now() - s.lastActive < IDLE_WORKER_MS) continue;
-      const busy = await s.worker.call('busy', {}, 5000).catch(() => ({ running: true }));
-      if (busy.running || busy.background) { s.lastActive = Date.now(); continue; }
+      if (s.pending.size > 0) { s.lastActive = Date.now(); continue; }
+      const busy = await s.worker
+        .call('busy', {}, 5000)
+        .catch(() => ({ running: true, background: false, planWaiting: false }));
+      if (busy.running || busy.background || busy.planWaiting) { s.lastActive = Date.now(); continue; }
       void s.worker.call('close').catch(() => null);
       setTimeout(() => s.worker.kill(), 500).unref();
       this.sessions.delete(s);

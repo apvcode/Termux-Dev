@@ -267,4 +267,19 @@ describe('the journal of a chat', () => {
     // Only the fields line, and only when they really changed: never the messages again.
     expect(await journalText(id)).toBe(before);
   });
+
+  it('persists execMode in snapshots and journal meta', async () => {
+    const m = new SessionManager('model', false);
+    const id = m.getSession().id;
+    m.setExecMode('yolo');
+    await m.save([user('first')], 0, 'model', false, false);
+    expect((await SessionManager.loadSession(id))?.execMode).toBe('yolo');
+
+    await m.capture([user('first'), assistant('second')], 0.02, 'model', false, false, 'extra');
+    expect((await SessionManager.loadSession(id))?.execMode).toBe('extra');
+
+    m.setExecMode('agent');
+    await m.capture([user('first'), assistant('second')], 0.02);
+    expect((await SessionManager.loadSession(id))?.execMode).toBe('agent');
+  });
 });

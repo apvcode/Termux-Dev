@@ -6,11 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { IconBolt } from '@tabler/icons-react';
 import {
   AGENT_EXEC_MODES,
+  AGENT_EXEC_MODE_STORAGE_KEY,
   AgentModeDropdown,
   CommandPlusPopover,
   execModeFromSession,
   execModeToSessionFlags,
   ModelPickerDropdown,
+  readRememberedAgentExecMode,
+  saveRememberedAgentExecMode,
   WorkspaceFolderDropdown,
 } from '../ComposerControls';
 import { SearchScreen } from '../../features/search/SearchScreen';
@@ -32,6 +35,36 @@ describe('DeepSeek Harness composer controls & smooth Chat↔Agent transitions',
     expect(execModeToSessionFlags('yolo')).toEqual({ yolo: true, extra: false });
     expect(execModeToSessionFlags('extra')).toEqual({ yolo: true, extra: true });
     expect(AGENT_EXEC_MODES.map((m) => m.id)).toEqual(['agent', 'yolo', 'extra']);
+  });
+
+  it('persists and restores remembered AgentExecMode cleanly', () => {
+    const prevStorage = (globalThis as any).localStorage;
+    const backing = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (backing.has(k) ? backing.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+    };
+    try {
+      expect(readRememberedAgentExecMode()).toBe('agent');
+      backing.set(AGENT_EXEC_MODE_STORAGE_KEY, 'invalid-mode');
+      expect(readRememberedAgentExecMode()).toBe('agent');
+
+      saveRememberedAgentExecMode('yolo');
+      expect(readRememberedAgentExecMode()).toBe('yolo');
+
+      saveRememberedAgentExecMode('extra');
+      expect(readRememberedAgentExecMode()).toBe('extra');
+
+      saveRememberedAgentExecMode('agent');
+      expect(readRememberedAgentExecMode()).toBe('agent');
+    } finally {
+      (globalThis as any).localStorage = prevStorage;
+    }
   });
 
   it('computes exact decoded byte lengths from base64 strings', () => {

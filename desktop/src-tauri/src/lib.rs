@@ -203,8 +203,6 @@ pub fn run() {
                 if has_tray {
                     api.prevent_close();
                     let _ = window.hide();
-                } else if let Some(state) = window.app_handle().try_state::<CoreState>() {
-                    state.stop_child();
                 }
             }
             WindowEvent::DragDrop(drag_event) => match drag_event {

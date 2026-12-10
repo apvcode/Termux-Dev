@@ -1,4 +1,3 @@
-use crate::sidecar::CoreState;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -28,9 +27,6 @@ pub fn setup_tray(app: &tauri::AppHandle) -> bool {
                 }
             }
             "quit" => {
-                if let Some(state) = app.try_state::<CoreState>() {
-                    state.stop_child();
-                }
                 app.exit(0);
             }
             _ => {}

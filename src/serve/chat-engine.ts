@@ -579,6 +579,10 @@ export class ChatEngine {
     return out;
   }
 
+  hasActiveRuns(): boolean {
+    return this.activeRuns.size > 0;
+  }
+
   stop(chatId: string): boolean {
     const pending = this.pendingQuestions.get(chatId);
     if (pending) {

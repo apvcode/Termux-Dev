@@ -34,13 +34,17 @@ import {
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
 import { ComposerAttachmentBar, DropZoneOverlay } from './components/ComposerAttachmentBar';
 import {
+  AGENT_EXEC_MODE_EVENT,
   AgentExecMode,
   AgentModeDropdown,
   CommandPlusPopover,
   CommandPopoverSection,
+  execModeFromSession,
   execModeToSessionFlags,
   extractAtMentionQuery,
   ModelPickerDropdown,
+  readRememberedAgentExecMode,
+  saveRememberedAgentExecMode,
   SpaceMentionCandidate,
   SpaceMentionPopover,
   WorkspaceFolderDropdown,
@@ -671,7 +675,22 @@ export function App() {
   // Home screen composer options
   const [homeCwd, setHomeCwd] = useState<string | null>(null);
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
-  const [agentExecMode, setAgentExecMode] = useState<AgentExecMode>('agent');
+  const [agentExecMode, setAgentExecMode] = useState<AgentExecMode>(() => readRememberedAgentExecMode());
+  const handleSetAgentExecMode = useCallback((nextMode: AgentExecMode) => {
+    setAgentExecMode(nextMode);
+    saveRememberedAgentExecMode(nextMode);
+  }, []);
+
+  useEffect(() => {
+    const onModeChanged = (ev: Event) => {
+      const next = (ev as CustomEvent<AgentExecMode>).detail;
+      if (next === 'agent' || next === 'yolo' || next === 'extra') {
+        setAgentExecMode(next);
+      }
+    };
+    window.addEventListener(AGENT_EXEC_MODE_EVENT, onModeChanged);
+    return () => window.removeEventListener(AGENT_EXEC_MODE_EVENT, onModeChanged);
+  }, []);
   const [agentPlanMode, setAgentPlanMode] = useState(false);
   const [defaultProvider, setDefaultProvider] = useState<string>('');
   const [defaultModel, setDefaultModel] = useState<string>('');
@@ -790,9 +809,32 @@ export function App() {
     };
   }, []);
 
-  // Wake-up splash timer (minimum 1280ms, never resets on state flips)
+  const [splashMinReady, setSplashMinReady] = useState(false);
+
+  // Start minimum splash timer from actual first painted frame so the devx animation never gets cut off
   useEffect(() => {
-    if (splashExitedRef.current) return;
+    if (splashPhase !== 'show') {
+      setSplashMinReady(false);
+      return;
+    }
+    let raf1 = 0;
+    let raf2 = 0;
+    let timer = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        timer = window.setTimeout(() => setSplashMinReady(true), 1450);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [splashPhase]);
+
+  // Wake-up splash exit: waits for both full animation (splashMinReady) and connection (or max 2.6s fallback)
+  useEffect(() => {
+    if (splashExitedRef.current || !splashMinReady) return;
     let leaveTimer = 0;
     let doneTimer = 0;
 
@@ -803,16 +845,14 @@ export function App() {
       leaveTimer = window.setTimeout(() => setSplashPhase('done'), 480);
     };
 
-    const elapsed = performance.now() - splashStartedAtRef.current;
-    const minRemaining = Math.max(0, 1280 - elapsed);
     const ready = connState === 'connected' || connState === 'detached' || connState === 'error';
-    doneTimer = window.setTimeout(triggerSplashExit, ready ? minRemaining : Math.max(minRemaining, 1450));
+    doneTimer = window.setTimeout(triggerSplashExit, ready ? 0 : 950);
 
     return () => {
       window.clearTimeout(doneTimer);
       window.clearTimeout(leaveTimer);
     };
-  }, [connState, welcomeShown]);
+  }, [connState, welcomeShown, splashMinReady]);
 
   // First-launch Welcome completion -> Save name BEFORE overlay fades out to reveal chat + glow
   const handleBeginIris = useCallback((enteredName: string) => {
@@ -1001,7 +1041,8 @@ export function App() {
         return;
       }
 
-      const usePlan = opts.plan ?? agentPlanMode;
+      const isNew = !opts.id;
+      const usePlan = isNew ? (opts.plan ?? agentPlanMode) : opts.plan;
       const execFlags = execModeToSessionFlags(agentExecMode);
 
       setLoadingSession(true);
@@ -1012,7 +1053,12 @@ export function App() {
         }
         const snap = await client.call<any>(
           'session.open',
-          { id: opts.id, cwd: opts.cwd, plan: usePlan },
+          {
+            id: opts.id,
+            cwd: opts.cwd,
+            ...(usePlan !== undefined ? { plan: usePlan } : {}),
+            ...(isNew ? { yolo: execFlags.yolo, extra: execFlags.extra } : {}),
+          },
           120_000,
         );
         const sid = String(snap.s);
@@ -1066,7 +1112,7 @@ export function App() {
         setCommands(Array.isArray(cmds) ? cmds : []);
         setProviders(Array.isArray(provs?.providers) ? provs.providers : []);
 
-        if (execFlags.yolo || execFlags.extra) {
+        if (isNew && execModeFromSession(snap?.state) !== agentExecMode) {
           await client
             .call('session.mode', {
               s: sid,
@@ -1117,6 +1163,17 @@ export function App() {
       setConnDetail(detail ?? '');
       if (state === 'connected') {
         void refreshListAndStatus(client, '');
+        const currentActiveId = useAgentStore.getState().activeSessionId;
+        if (currentActiveId) {
+          void client
+            .call<any>('session.open', { id: currentActiveId }, 120_000)
+            .then((snap) => {
+              if (snap?.s && useAgentStore.getState().activeSessionId === currentActiveId) {
+                loadSnapshot(String(snap.s), snap, Number(snap.seq ?? 0));
+              }
+            })
+            .catch(() => {});
+        }
         void Promise.all([
           client.call<{
             settings: { language?: string; theme?: string; provider?: string; model?: string };
@@ -1660,6 +1717,7 @@ export function App() {
     if (item.running) return 'running';
     if (item.status === 'ask') return 'ask';
     if (item.status === 'error') return 'error';
+    if (item.status === 'unread') return 'unread';
     return '';
   };
 
@@ -2128,6 +2186,7 @@ export function App() {
                 >
                   <IconTerminal2 size={15} stroke={1.75} />
                   <span>{s.agentMode}</span>
+                  {sessions.some((x) => x.running) && <span className="devx-sess-dot running" />}
                 </button>
               </div>
 
@@ -2261,7 +2320,7 @@ export function App() {
                 defaultProvider={defaultProvider}
                 defaultModel={defaultModel}
                 defaultEffort={defaultEffort}
-                onSetAgentExecMode={setAgentExecMode}
+                onSetAgentExecMode={handleSetAgentExecMode}
                 onToggleAgentPlanMode={() => setAgentPlanMode((v) => !v)}
                 onSelectHomeCwd={setHomeCwd}
                 onOpenFolderPicker={() => setFolderPickerOpen(true)}

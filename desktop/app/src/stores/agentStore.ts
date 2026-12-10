@@ -27,6 +27,18 @@ export interface SessionState {
   terminal?: boolean;
 }
 
+export interface BackgroundTaskItem {
+  id: string;
+  label: string;
+  command: string;
+  status: 'running' | 'exited' | 'failed' | 'stopped';
+  startedAt?: number;
+  endedAt?: number;
+  code?: number | null;
+}
+
+const BG_NOTE_MARK = '[devx · background tasks]';
+
 export type FeedItem =
   | { k: 'user'; text: string; files?: string[]; images?: number; at?: number; optimistic?: boolean }
   | { k: 'thought'; text: string; sec?: string }
@@ -35,9 +47,16 @@ export type FeedItem =
   | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit' }
   | { k: 'compact'; text: string }
   | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string }
-  | { k: 'note'; text: string }
+  | { k: 'note'; text: string; kind?: 'bg' }
   | { k: 'system'; text: string }
   | { k: 'error'; text: string; fatal?: boolean };
+
+function normalizeFeedItem(item: FeedItem): FeedItem {
+  if ((item.k === 'user' || item.k === 'note') && typeof item.text === 'string' && item.text.startsWith(BG_NOTE_MARK)) {
+    return { k: 'note', kind: 'bg', text: item.text.slice(BG_NOTE_MARK.length).trim() };
+  }
+  return item;
+}
 
 export interface PermEvent {
   id: string;
@@ -127,6 +146,7 @@ interface AgentStoreState {
   pendingPerm: PermEvent | null;
   pendingAsk: AskEvent | null;
   pendingPlan: PlanEvent | null;
+  bgTasks: BackgroundTaskItem[];
   commands: SlashCommand[];
   providers: ProviderInfo[];
   models: ModelInfo[];
@@ -140,6 +160,7 @@ interface AgentStoreState {
   setLoadingSession: (loading: boolean) => void;
   setErrorBanner: (msg: string | null) => void;
   setCommands: (commands: SlashCommand[]) => void;
+  setBgTasks: (bgTasks: BackgroundTaskItem[]) => void;
   setProviders: (providers: ProviderInfo[]) => void;
   setModels: (models: ModelInfo[]) => void;
   setModelsByProvider: (map: Record<string, ModelInfo[]>) => void;
@@ -163,6 +184,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   pendingPerm: null,
   pendingAsk: null,
   pendingPlan: null,
+  bgTasks: [],
   commands: [],
   providers: [],
   models: [],
@@ -176,6 +198,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   setLoadingSession: (loadingSession) => set({ loadingSession }),
   setErrorBanner: (errorBanner) => set({ errorBanner }),
   setCommands: (commands) => set({ commands }),
+  setBgTasks: (bgTasks) => set({ bgTasks }),
   setProviders: (providers) => set({ providers }),
   setModels: (models) => set({ models }),
   setModelsByProvider: (map) => {
@@ -231,6 +254,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingPerm: null,
       pendingAsk: null,
       pendingPlan: null,
+      bgTasks: [],
       commands: [],
       seq: 0,
       turnStartedAt: null,
@@ -239,7 +263,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     }),
 
   loadSnapshot: (sessionId, snap, seq) => {
-    const baseItems: FeedItem[] = Array.isArray(snap?.items) ? [...snap.items] : [];
+    const baseItems: FeedItem[] = Array.isArray(snap?.items) ? snap.items.map((it: FeedItem) => normalizeFeedItem(it)) : [];
     const live = snap?.live ?? null;
     const liveTools: Array<{ id: string; name: string; args: string; desc?: string }> = Array.isArray(live?.tools)
       ? live.tools
@@ -259,8 +283,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingPerm: live?.perm ?? null,
       pendingAsk: live?.ask ?? null,
       pendingPlan: live?.plan ?? null,
+      bgTasks: Array.isArray(snap?.tasks) ? snap.tasks : [],
       seq: Number(seq ?? snap?.seq ?? 0),
-      turnStartedAt: snap?.state?.running ? Date.now() : null,
+      turnStartedAt: snap?.state?.running ? Number(live?.startedAt) || Date.now() : null,
       loadingSession: false,
       errorBanner: null,
     });
@@ -280,6 +305,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     let pendingPerm = state.pendingPerm;
     let pendingAsk = state.pendingAsk;
     let pendingPlan = state.pendingPlan;
+    let bgTasks = state.bgTasks;
     let activeSessionId = state.activeSessionId;
     let errorBanner = state.errorBanner;
     let nextSeq = n > state.seq ? n : state.seq;
@@ -306,9 +332,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         if (sessionState) sessionState = { ...sessionState, running: true };
         break;
       case 'user': {
+        const rawText = String(ev.text ?? '');
+        if (rawText.startsWith(BG_NOTE_MARK)) {
+          items.push({ k: 'note', kind: 'bg', text: rawText.slice(BG_NOTE_MARK.length).trim() });
+          break;
+        }
         const nextUser: FeedItem = {
           k: 'user',
-          text: String(ev.text ?? ''),
+          text: rawText,
           files: Array.isArray(ev.files) ? ev.files : [],
           images: Number(ev.images ?? 0),
           at: ev.at,
@@ -324,9 +355,15 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       case 'queued':
         items.push({ k: 'note', text: trStatic('В очереди (#{0}): {1}', ev.n ?? 1, String(ev.text ?? '')) });
         break;
-      case 'queued_taken':
-        items.push({ k: 'user', text: String(ev.text ?? '') });
+      case 'queued_taken': {
+        const rawText = String(ev.text ?? '');
+        if (rawText.startsWith(BG_NOTE_MARK)) {
+          items.push({ k: 'note', kind: 'bg', text: rawText.slice(BG_NOTE_MARK.length).trim() });
+        } else {
+          items.push({ k: 'user', text: rawText });
+        }
         break;
+      }
       case 'reasoning':
         liveReasoning += String(ev.d ?? '');
         break;
@@ -422,7 +459,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       case 'replace':
         items.length = 0;
-        if (Array.isArray(ev.items)) items.push(...ev.items);
+        if (Array.isArray(ev.items)) items.push(...ev.items.map((it: FeedItem) => normalizeFeedItem(it)));
         liveText = '';
         liveReasoning = '';
         liveTools = [];
@@ -439,13 +476,23 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         pendingPerm = null;
         pendingAsk = null;
         pendingPlan = null;
+        bgTasks = [];
         nextSeq = 0;
         turnStartedAt = null;
         if (ev.id) activeSessionId = String(ev.id);
         break;
-      case 'note':
-        items.push({ k: 'note', text: String(ev.text ?? '') });
+      case 'tasks':
+        bgTasks = Array.isArray(ev.tasks) ? ev.tasks : [];
         break;
+      case 'note': {
+        const rawText = String(ev.text ?? '');
+        const isBg = ev.kind === 'bg' || rawText.startsWith(BG_NOTE_MARK);
+        const text = rawText.startsWith(BG_NOTE_MARK)
+          ? rawText.slice(BG_NOTE_MARK.length).trim()
+          : rawText;
+        items.push({ k: 'note', ...(isBg ? { kind: 'bg' as const } : {}), text });
+        break;
+      }
       case 'system':
         items.push({ k: 'system', text: String(ev.text ?? '') });
         break;
@@ -482,6 +529,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingPerm,
       pendingAsk,
       pendingPlan,
+      bgTasks,
       seq: nextSeq,
       turnStartedAt,
       errorBanner,
