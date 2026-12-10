@@ -980,8 +980,9 @@ export function ChatWorkspace({
     stickBottomRef.current = true;
     showScrollBottomRef.current = false;
     setShowScrollBottom(false);
-    pinTurnRef.current = consumeFreshSendPin();
-    pendingInstantScrollRef.current = Boolean(activeChatId) && !pinTurnRef.current;
+    const freshSend = consumeFreshSendPin();
+    pinTurnRef.current = Boolean(activeChatId);
+    pendingInstantScrollRef.current = Boolean(activeChatId) && !freshSend;
     lastScrollTopRef.current = 0;
     if (spacerRef.current) spacerRef.current.style.height = '0px';
   }, [activeChatId, stopAutoScroll]);
@@ -1052,34 +1053,55 @@ export function ChatWorkspace({
     return () => window.removeEventListener('keydown', onKey);
   }, [lightboxImage]);
 
-  useLayoutEffect(() => {
+  const syncPinSpacer = useCallback(() => {
     const feed = feedRef.current;
     const spacer = spacerRef.current;
     const userEl = lastUserRef.current;
-    if (!feed || !spacer) return;
+    if (!feed || !spacer) return { pinned: false, target: 0 };
     const userTop = userEl
       ? userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop
       : 0;
     if (!pinTurnRef.current || !userEl || userTop <= 96) {
-      if (spacer.style.height !== '0px') spacer.style.height = '0px';
-      return;
+      if (spacer.style.height !== '0px') {
+        spacer.style.height = '0px';
+        lastScrollTopRef.current = feed.scrollTop;
+      }
+      return { pinned: false, target: Math.max(0, feed.scrollHeight - feed.clientHeight) };
     }
     const curSpacer = spacer.offsetHeight;
     const contentBottom = feed.scrollHeight - curSpacer - 146;
     const turnHeight = Math.max(0, contentBottom - userTop);
-    const computed = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
-    // Never grow an already-initialized spacer back up when transient status/preview height fluctuates.
-    const desired = curSpacer > 0 ? Math.min(curSpacer, computed) : computed;
+    const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
     if (desired !== curSpacer) {
       spacer.style.height = `${desired}px`;
+      lastScrollTopRef.current = feed.scrollTop;
     }
+    const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+    const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
+    return { pinned: desired > 0, target };
+  }, []);
+
+  const lastPathMsg = activePath[activePath.length - 1];
+
+  useLayoutEffect(() => {
+    if (pendingInstantScrollRef.current) return;
+    syncPinSpacer();
   }, [
     activePath.length,
+    lastPathMsg?.id,
+    lastPathMsg?.status,
+    lastPathMsg?.content,
+    lastPathMsg?.reasoning?.text,
+    lastPathMsg?.steps?.length,
+    lastPathMsg?.sources?.length,
+    streaming?.messageId,
     streaming?.content,
     streaming?.reasoning,
     streaming?.steps.length,
     streaming?.sources.length,
     streaming?.pendingQuestion?.qid,
+    Object.keys(blobUrls).length,
+    syncPinSpacer,
   ]);
 
   useLayoutEffect(() => {
@@ -1090,14 +1112,14 @@ export function ChatWorkspace({
 
     pendingInstantScrollRef.current = false;
     stopAutoScroll();
-    const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
+    const { target } = syncPinSpacer();
     programmaticScrollRef.current = true;
     feed.scrollTop = target;
     lastScrollTopRef.current = feed.scrollTop;
     programmaticScrollRef.current = false;
     showScrollBottomRef.current = false;
     setShowScrollBottom(false);
-  }, [activeChatId, activeChat?.id, activePath.length, loadingChat, stopAutoScroll]);
+  }, [activeChatId, activeChat?.id, activePath.length, loadingChat, stopAutoScroll, syncPinSpacer]);
 
   useEffect(() => () => stopAutoScroll(), [stopAutoScroll]);
 
@@ -1114,25 +1136,33 @@ export function ChatWorkspace({
       const spacer = spacerRef.current;
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
       let target = maxScroll;
+      let pinnedMode = false;
       if (pinTurnRef.current && userEl && spacer && spacer.offsetHeight > 0) {
         const userTop = userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
         if (userTop > 96) {
+          pinnedMode = true;
           target = Math.min(maxScroll, Math.max(0, userTop - 64));
         }
       }
       const diff = target - feed.scrollTop;
-      // Auto-follow only advances downward; never yank the viewport back up.
-      if (diff <= 0) {
+      // Auto-follow only advances downward; in pinned mode, align the user message to the top.
+      if (pinnedMode ? Math.abs(diff) <= 0.8 : diff <= 0) {
+        if (pinnedMode && Math.abs(diff) > 0) {
+          programmaticScrollRef.current = true;
+          feed.scrollTop = target;
+          lastScrollTopRef.current = feed.scrollTop;
+          programmaticScrollRef.current = false;
+        }
         return;
       }
-      if (diff <= 0.8) {
+      if (Math.abs(diff) <= 0.8) {
         programmaticScrollRef.current = true;
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
         programmaticScrollRef.current = false;
         return;
       }
-      const step = Math.max(0.8, diff * 0.16);
+      const step = diff > 0 ? Math.max(0.8, diff * 0.16) : Math.min(-0.8, diff * 0.16);
       programmaticScrollRef.current = true;
       feed.scrollTop += step;
       lastScrollTopRef.current = feed.scrollTop;
@@ -1143,11 +1173,19 @@ export function ChatWorkspace({
     autoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
   }, [
     activePath.length,
+    lastPathMsg?.id,
+    lastPathMsg?.status,
+    lastPathMsg?.content,
+    lastPathMsg?.reasoning?.text,
+    lastPathMsg?.steps?.length,
+    lastPathMsg?.sources?.length,
+    streaming?.messageId,
     streaming?.content,
     streaming?.reasoning,
     streaming?.steps.length,
     streaming?.sources.length,
     streaming?.pendingQuestion?.qid,
+    Object.keys(blobUrls).length,
   ]);
 
   const sendMessage = useCallback(
@@ -1344,8 +1382,6 @@ export function ChatWorkspace({
           pinTurnRef.current = false;
           stickBottomRef.current = false;
           stopAutoScroll();
-        } else if (curTop > prevTop + 2 && pinTurnRef.current) {
-          pinTurnRef.current = false;
         }
       }
 
