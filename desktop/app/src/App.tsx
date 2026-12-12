@@ -832,25 +832,28 @@ export function App() {
     };
   }, [splashPhase]);
 
+  // Complete splash leaving -> done in its own effect so connState changes cannot cancel the timer.
+  useEffect(() => {
+    if (splashPhase !== 'leaving') return;
+    const leaveTimer = window.setTimeout(() => setSplashPhase('done'), 480);
+    return () => window.clearTimeout(leaveTimer);
+  }, [splashPhase]);
+
   // Wake-up splash exit: waits for both full animation (splashMinReady) and connection (or max 2.6s fallback)
   useEffect(() => {
     if (splashExitedRef.current || !splashMinReady) return;
-    let leaveTimer = 0;
-    let doneTimer = 0;
 
     const triggerSplashExit = () => {
       if (splashExitedRef.current) return;
       splashExitedRef.current = true;
       setSplashPhase('leaving');
-      leaveTimer = window.setTimeout(() => setSplashPhase('done'), 480);
     };
 
     const ready = connState === 'connected' || connState === 'detached' || connState === 'error';
-    doneTimer = window.setTimeout(triggerSplashExit, ready ? 0 : 950);
+    const doneTimer = window.setTimeout(triggerSplashExit, ready ? 0 : 950);
 
     return () => {
       window.clearTimeout(doneTimer);
-      window.clearTimeout(leaveTimer);
     };
   }, [connState, welcomeShown, splashMinReady]);
 
@@ -1047,6 +1050,23 @@ export function App() {
 
       setLoadingSession(true);
       setErrorBanner(null);
+      if (opts.id) {
+        useAgentStore.setState({
+          activeSessionId: opts.id,
+          items: [],
+          moreCount: 0,
+          liveText: '',
+          liveReasoning: '',
+          liveTools: [],
+          pendingPerm: null,
+          pendingAsk: null,
+          pendingPlan: null,
+          bgTasks: [],
+          loadingSession: true,
+        });
+        switchWorkspaceMode('agent');
+        setScreen('workspace');
+      }
       try {
         if (prevId) {
           await client.call('session.detach', { s: prevId }).catch(() => {});
@@ -1995,7 +2015,7 @@ export function App() {
                               if (selectMode) {
                                 toggleSelectSession(item.id);
                               } else {
-                                void openSession({ id: item.id });
+                                void openSession({ id: item.id, cwd: item.cwd ?? undefined });
                               }
                             }}
                           >

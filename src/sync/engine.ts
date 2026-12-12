@@ -1031,6 +1031,19 @@ export class SyncEngine {
       out.set(`LibraryFile:${lf.id}`, { type: 'LibraryFile', id: lf.id, fields: lfRest });
     }
 
+    const libHidden = this.personalStore.getLibraryHidden();
+    if (Object.keys(libHidden.ids).length > 0 || Object.keys(libHidden.blobs).length > 0) {
+      out.set('LibraryFile:__hidden__', {
+        type: 'LibraryFile',
+        id: '__hidden__',
+        fields: {
+          id: '__hidden__',
+          ids: libHidden.ids,
+          blobs: libHidden.blobs,
+        },
+      });
+    }
+
     for (const mem of this.personalStore.listMemory({ includeExpired: true })) {
       const { deletedAt: _mmd, ...memRest } = mem;
       out.set(`MemoryNote:${mem.id}`, { type: 'MemoryNote', id: mem.id, fields: memRest });
@@ -1208,7 +1221,8 @@ export class SyncEngine {
             this.notebookStore.deleteNotebook(env.id);
             break;
           case 'LibraryFile':
-            this.personalStore.deleteLibraryFile(env.id);
+            if (env.id === '__hidden__') this.personalStore.clearLibraryHidden();
+            else this.personalStore.deleteLibraryFile(env.id);
             break;
           case 'MemoryNote':
             if (env.id === 'summary') {
@@ -1256,7 +1270,14 @@ export class SyncEngine {
         this.notebookStore.importConceptMap(clean as any);
         break;
       case 'LibraryFile':
-        this.personalStore.importLibraryFile(clean as any);
+        if (env.id === '__hidden__') {
+          this.personalStore.mergeLibraryHidden(
+            clean.ids && typeof clean.ids === 'object' ? clean.ids : {},
+            clean.blobs && typeof clean.blobs === 'object' ? clean.blobs : {},
+          );
+        } else {
+          this.personalStore.importLibraryFile(clean as any);
+        }
         break;
       case 'MemoryNote':
         if (env.id === 'summary') {

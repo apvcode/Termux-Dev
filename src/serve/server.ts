@@ -26,7 +26,7 @@ import { backupPathFor } from '../core/atomic-file.js';
 import { CONFIG_PATH, patchGlobalConfig } from '../remote/config.js';
 import { ConfirmAnswer, ConfirmRequest, PeerChannel, PeerCtx, RemoteHost, WorkerFactory } from '../remote/host.js';
 import { RemoteStore } from '../remote/store.js';
-import { serveControl } from '../remote/control.js';
+import { ControlClient, serveControl } from '../remote/control.js';
 import {
   ServeInfo,
   acquireServeLock,
@@ -676,7 +676,19 @@ export class CoreServer {
         const target = String(params?.did ?? '').trim();
         const before = this.store.listDevices();
         const removed = before.find((d) => d.did === target);
-        if (target) this.store.removeDevice(target);
+        if (target) {
+          this.store.removeDevice(target);
+          this.host.kick(target);
+          if (!this.controlServer) {
+            try {
+              const ctrl = await ControlClient.connect();
+              if (ctrl) {
+                await ctrl.call('revoke', { device: target }).catch(() => {});
+                ctrl.close();
+              }
+            } catch {}
+          }
+        }
         const devices = this.store.listDevices().map((d) => ({ did: d.did, name: d.name, lastSeen: d.lastSeen }));
         this.host.broadcastLocal({ e: 'remote.devices', devices });
         if (devices.length === 0 || (removed && this.activeSyncPeerName === removed.name)) {
@@ -1625,6 +1637,11 @@ export class CoreServer {
         });
         return { handled: true, result: { files } };
       }
+      case 'library.get': {
+        const id = typeof params?.id === 'string' ? params.id.trim() : '';
+        const file = id ? this.personalStore.getLibraryFile(id) : null;
+        return { handled: true, result: { file } };
+      }
       case 'library.upload': {
         const file = this.personalStore.uploadLibraryFile({
           name: String(params?.name ?? 'file'),
@@ -1745,12 +1762,19 @@ export class CoreServer {
         this.clearPeerSyncSession();
         this.syncEngine.wipeAllSyncData();
         const remoteStats = await this.host.wipeAllSessionsAndRemote();
+        if (!this.controlServer) {
+          try {
+            const ctrl = await ControlClient.connect();
+            if (ctrl) {
+              await ctrl.call('clear-devices').catch(() => {});
+              ctrl.close();
+            }
+          } catch {}
+        }
 
-        const cfgFile = this.configPath || CONFIG_PATH();
+        // Preserve devx CLI config (cfgFile, backupPathFor(cfgFile), userMcpFile()) and providers.
+        // Only clear Desktop-specific runtime directories.
         for (const target of [
-          cfgFile,
-          backupPathFor(cfgFile),
-          userMcpFile(),
           path.join(this.devxDir, 'mcp-state.json'),
           path.join(this.devxDir, 'sandbox'),
           path.join(this.devxDir, 'backups'),

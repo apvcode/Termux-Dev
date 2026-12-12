@@ -8,6 +8,7 @@ import type { LLMProvider, Message, ToolDefinition, TokenUsage } from '../core/t
 import { createProvider } from '../providers/index.js';
 import { CONFIG_PATH, forProvider } from '../remote/config.js';
 import { fetchUrlTool, webSearchTool } from '../tools/web.js';
+import { extractOfficeText, listZipEntries, OFFICE_EXTENSIONS } from './file-text.js';
 import {
   AttachmentInput,
   AttachmentRecord,
@@ -556,12 +557,39 @@ export class ChatEngine {
             .join('\n');
           content = `[Quoted from the conversation:]\n${quoteBody}${content ? `\n\n${content}` : ''}`;
         } else if (att.kind === 'text') {
+          const dot = att.name.lastIndexOf('.');
+          const ext = dot >= 0 ? att.name.slice(dot + 1).toLowerCase() : '';
+          const isZipMagic = buf.length >= 2 && buf[0] === 0x50 && buf[1] === 0x4b;
+          if (OFFICE_EXTENSIONS.has(ext) && isZipMagic) {
+            const officeText = extractOfficeText(buf, ext, MAX_TEXT_ATTACHMENT_CHARS);
+            if (officeText) {
+              content = `${content}\n\n--- File: ${att.name} ---\n${officeText}`;
+              continue;
+            }
+          }
           let text = buf.toString('utf8');
           if (text.length > MAX_TEXT_ATTACHMENT_CHARS) {
             text = `${text.slice(0, MAX_TEXT_ATTACHMENT_CHARS)}\n...[truncated]`;
           }
           content = `${content}\n\n--- File: ${att.name} ---\n${text}`;
         } else {
+          const dot = att.name.lastIndexOf('.');
+          const ext = dot >= 0 ? att.name.slice(dot + 1).toLowerCase() : '';
+          if (OFFICE_EXTENSIONS.has(ext)) {
+            const officeText = extractOfficeText(buf, ext, MAX_TEXT_ATTACHMENT_CHARS);
+            if (officeText) {
+              content = `${content}\n\n--- File: ${att.name} ---\n${officeText}`;
+              continue;
+            }
+          }
+          if (ext === 'zip' || att.mime === 'application/zip') {
+            const entries = listZipEntries(buf);
+            if (entries && entries.length > 0) {
+              const listing = entries.map((e) => `${e.name} (${e.size} B)`).join(', ');
+              content = `${content}\n\n[Attached archive: ${att.name} (${att.size} bytes), files: ${listing}]`;
+              continue;
+            }
+          }
           content = `${content}\n\n[Attached file: ${att.name} (${att.mime}, ${att.size} bytes)]`;
         }
       }

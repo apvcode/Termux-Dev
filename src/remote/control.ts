@@ -159,6 +159,13 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
             if (d) host.kick(d.did);
             return reply(!!d, d ? { name: d.name } : undefined, d ? undefined : 'No such device.');
           }
+          case 'clear-devices': {
+            for (const d of host.store.listDevices()) {
+              host.kick(d.did);
+            }
+            host.store.clearAll();
+            return reply(true);
+          }
           case 'rename': {
             host.store.settings.name = String(msg.name ?? '').trim().slice(0, 40) || host.store.settings.name;
             host.store.saveSettings();

@@ -371,6 +371,12 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
       }
     }
 
+    const cleanDuration = hasDuration
+      ? totalDurationSec >= 10
+        ? Math.round(totalDurationSec)
+        : Math.round(totalDurationSec * 10) / 10
+      : null;
+
     return {
       key: turn.key,
       userItem: turn.userItem,
@@ -381,7 +387,7 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
       finalAssistant,
       tasks,
       diffs,
-      durationSec: hasDuration ? totalDurationSec : null,
+      durationSec: cleanDuration,
     };
   });
 }
@@ -532,6 +538,83 @@ function TurnDiffSummaryCard({
   );
 }
 
+function ScrollableToolList({
+  open,
+  tools,
+}: {
+  open: boolean;
+  tools: Array<{
+    key: string;
+    name: string;
+    desc?: string;
+    args: string;
+    result: string | null;
+  }>;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [fadeTop, setFadeTop] = useState(false);
+  const [fadeBottom, setFadeBottom] = useState(false);
+
+  const updateFades = useCallback(() => {
+    const el = listRef.current;
+    if (!el || !open) {
+      setFadeTop(false);
+      setFadeBottom(false);
+      return;
+    }
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 4) {
+      setFadeTop(false);
+      setFadeBottom(false);
+      return;
+    }
+    setFadeTop(el.scrollTop > 4);
+    setFadeBottom(maxScroll - el.scrollTop > 4);
+  }, [open]);
+
+  useEffect(() => {
+    updateFades();
+    const el = listRef.current;
+    const inner = innerRef.current;
+    if (!el || !open) return;
+    const ro = new ResizeObserver(updateFades);
+    ro.observe(el);
+    if (inner) ro.observe(inner);
+    return () => ro.disconnect();
+  }, [open, tools.length, updateFades]);
+
+  const cls = [
+    'devx-ag-tool-list',
+    open ? 'open' : '',
+    fadeTop ? 'fade-top' : '',
+    fadeBottom ? 'fade-bottom' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return (
+    <div ref={listRef} className={cls} onScroll={updateFades}>
+      <div ref={innerRef} className="devx-ag-tool-list-inner">
+        {tools.map((t, i) => (
+          <div
+            key={t.key}
+            className="devx-ag-tool-item"
+            style={{ '--row-i': Math.min(i, 10) } as CSSProperties}
+          >
+            <ToolCard
+              name={t.name}
+              desc={t.desc}
+              args={t.args}
+              result={t.result}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function CollapsibleTurnWork({
   turn,
   isLastTurn,
@@ -653,22 +736,16 @@ function CollapsibleTurnWork({
                   </button>
                   <div className={`devx-ag-collapse${toolsOpen ? ' open' : ''}`}>
                     <div className="devx-ag-collapse-inner">
-                      <div className={`devx-ag-tool-list${toolsOpen ? ' open' : ''}`}>
-                        {tools.map((t, i) => (
-                          <div
-                            key={t.id || `tool-${i}`}
-                            className="devx-ag-tool-item"
-                            style={{ '--row-i': Math.min(i, 10) } as CSSProperties}
-                          >
-                            <ToolCard
-                              name={t.name}
-                              desc={t.desc}
-                              args={t.args}
-                              result={t.result}
-                            />
-                          </div>
-                        ))}
-                      </div>
+                      <ScrollableToolList
+                        open={toolsOpen}
+                        tools={tools.map((t, i) => ({
+                          key: t.id || `tool-${i}`,
+                          name: t.name,
+                          desc: t.desc,
+                          args: t.args,
+                          result: t.result,
+                        }))}
+                      />
                     </div>
                   </div>
                 </div>
@@ -822,22 +899,16 @@ function LiveTurnWork({
                 )}
 
                 {liveToolsList.length > 0 && (
-                  <div className="devx-ag-tool-list open">
-                    {liveToolsList.map((entry, i) => (
-                      <div
-                        key={entry.item.id || `live-tool-${entry.idx}`}
-                        className="devx-ag-tool-item"
-                        style={{ '--row-i': Math.min(i, 10) } as CSSProperties}
-                      >
-                        <ToolCard
-                          name={entry.item.name}
-                          desc={entry.item.desc}
-                          args={entry.item.args}
-                          result={entry.item.result}
-                        />
-                      </div>
-                    ))}
-                  </div>
+                  <ScrollableToolList
+                    open={activityOpen}
+                    tools={liveToolsList.map((entry) => ({
+                      key: entry.item.id || `live-tool-${entry.idx}`,
+                      name: entry.item.name,
+                      desc: entry.item.desc,
+                      args: entry.item.args,
+                      result: entry.item.result,
+                    }))}
+                  />
                 )}
 
                 {visibleLiveToolsCount > 0 && (
@@ -1037,6 +1108,8 @@ export function AgentWorkspace({
   const activeSessionId = useAgentStore((s) => s.activeSessionId);
   const sessionState = useAgentStore((s) => s.sessionState);
   const items = useAgentStore((s) => s.items);
+  const moreCount = useAgentStore((s) => s.moreCount);
+  const loadSnapshot = useAgentStore((s) => s.loadSnapshot);
   const liveText = useAgentStore((s) => s.liveText);
   const liveReasoning = useAgentStore((s) => s.liveReasoning);
   const liveTools = useAgentStore((s) => s.liveTools);
@@ -1053,6 +1126,7 @@ export function AgentWorkspace({
   const enqueueOptimisticUser = useAgentStore((s) => s.enqueueOptimisticUser);
   const rollbackOptimisticUser = useAgentStore((s) => s.rollbackOptimisticUser);
 
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [thinkingModalState, setThinkingModalState] = useState<
     | { kind: 'live' }
     | { kind: 'settled'; reasoning: string; steps: ChatStep[]; sec?: string }
@@ -1896,7 +1970,40 @@ export function AgentWorkspace({
                 </p>
               </div>
             ) : (
-              turns.map((turn, turnIdx) => {
+              <>
+                {moreCount > 0 && (
+                  <div className="devx-ag-load-more-wrap">
+                    <button
+                      type="button"
+                      className="devx-ag-steps-pill"
+                      disabled={loadingOlder}
+                      onClick={async () => {
+                        if (!activeSessionId || loadingOlder) return;
+                        setLoadingOlder(true);
+                        try {
+                          const snap = await client.call<any>(
+                            'session.snapshot',
+                            { s: activeSessionId, limit: 0 },
+                            60_000,
+                          );
+                          if (snap && Array.isArray(snap.items)) {
+                            loadSnapshot(activeSessionId, snap, Number(snap.seq ?? 0));
+                          }
+                        } catch (err: any) {
+                          setErrorBanner(err?.message ?? tr(lang, 'Не удалось загрузить ранние сообщения'));
+                        } finally {
+                          setLoadingOlder(false);
+                        }
+                      }}
+                    >
+                      {loadingOlder ? (
+                        <IconLoader2 size={13} className="devx-spin" />
+                      ) : null}
+                      <span>{tr(lang, 'Показать ранние сообщения ({0})', moreCount)}</span>
+                    </button>
+                  </div>
+                )}
+                {turns.map((turn, turnIdx) => {
                 const isLastTurn = turnIdx === turns.length - 1;
                 const isLiveTurn = isLastTurn && Boolean(sessionState.running);
                 const turnThinking = buildTurnThinkingData(turn.workItems);
@@ -2077,7 +2184,8 @@ export function AgentWorkspace({
                     {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang))}
                   </div>
                 );
-              })
+              })}
+              </>
             )}
 
             {turns.length === 0 && (sessionState.running || liveReasoning) && (

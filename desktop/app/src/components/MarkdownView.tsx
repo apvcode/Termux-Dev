@@ -458,7 +458,6 @@ const RICH_JSON_LANGS = new Set([
   'devx-collapse',
   'devx-quote',
   'devx-reply',
-  'devx-file',
   'devx-column',
   'devx-given',
   'devx-numberline',
@@ -516,6 +515,29 @@ function CodeBlock({
     return <InlineFormBlock raw={raw} onFormSubmit={onFormSubmit} />;
   }
 
+  if (lang === 'devx-file') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return (
+        <div className="devx-rich-card devx-session-meta">
+          {tr(_appLang, 'Собираем карточку…')}
+        </div>
+      );
+    }
+    if (trimmed.startsWith('{')) {
+      const data = safeParseBlockJson(raw);
+      if (data === null) {
+        return (
+          <div className="devx-rich-card devx-session-meta">
+            {tr(_appLang, 'Собираем карточку…')}
+          </div>
+        );
+      }
+      return <DevxFileBlock data={data} />;
+    }
+    return <DevxFileBlock artifactId={trimmed} />;
+  }
+
   if (RICH_JSON_LANGS.has(lang)) {
     const data = safeParseBlockJson(raw);
     if (data === null) {
@@ -571,8 +593,6 @@ function CodeBlock({
           return <DevxQuoteBlock data={data} />;
         case 'devx-reply':
           return <DevxReplyBlock data={data} onSend={onFormSubmit} />;
-        case 'devx-file':
-          return <DevxFileBlock data={data} />;
         case 'devx-column':
           return <DevxColumnBlock data={data} />;
         case 'devx-given':

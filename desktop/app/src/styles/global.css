@@ -1622,6 +1622,8 @@ body,
   gap: 2px;
   z-index: 40;
   contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
   animation: devx-popover-in 0.09s ease-out both;
 }
 
@@ -2069,6 +2071,8 @@ body,
   gap: 8px;
   z-index: 45;
   contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
   animation: devx-popover-in 0.09s ease-out both;
 }
 
@@ -2521,6 +2525,8 @@ body,
   overflow-y: auto;
   padding: 16px 24px 12px;
   contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
   will-change: scroll-position;
 }
 
@@ -8472,6 +8478,8 @@ body,
   flex-direction: column;
   cursor: pointer;
   contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
   animation: devx-lib-card-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
   transition:
     transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
@@ -13961,8 +13969,16 @@ body,
   }
 }
 
+.devx-ag-load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 12px;
+}
+
 .devx-ag-turn {
   contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -14202,9 +14218,84 @@ body,
 }
 
 .devx-ag-tool-list {
+  max-height: 280px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(128, 128, 128, 0.25) transparent;
+}
+
+.devx-ag-tool-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.devx-ag-tool-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.devx-ag-tool-list::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.25);
+  border-radius: 999px;
+}
+
+.devx-ag-tool-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.42);
+}
+
+.devx-ag-tool-list.fade-top.fade-bottom {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 24px,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+}
+
+.devx-ag-tool-list.fade-top:not(.fade-bottom) {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 24px,
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 24px,
+    #000 100%
+  );
+}
+
+.devx-ag-tool-list.fade-bottom:not(.fade-top) {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 calc(100% - 24px),
+    transparent 100%
+  );
+}
+
+.devx-ag-tool-list-inner {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.devx-ag-tool-item {
+  flex-shrink: 0;
 }
 
 .devx-ag-tool-list.open .devx-ag-tool-item {

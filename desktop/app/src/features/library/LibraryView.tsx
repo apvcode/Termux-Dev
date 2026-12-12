@@ -146,6 +146,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
   const [usesItem, setUsesItem] = useState<LibraryFileItem | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [renderLimit, setRenderLimit] = useState(48);
   const [thumbIndicator, setThumbIndicator] = useState<{ left: number; width: number; ready: boolean }>({
     left: 0,
     width: 0,
@@ -154,9 +155,13 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const requestedThumbsRef = useRef<Set<string>>(new Set());
+  const pendingThumbsRef = useRef<Record<string, string | null>>({});
+  const flushTimerRef = useRef<number | null>(null);
   const thumbsRef = useRef<Record<string, string | null>>({});
   thumbsRef.current = thumbs;
   const mountedRef = useRef(true);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const filterTrackRef = useRef<HTMLDivElement | null>(null);
   const chipRefs = useRef<Partial<Record<FilterGroup, HTMLButtonElement | null>>>({});
 
@@ -303,13 +308,43 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     return () => ro.disconnect();
   }, [syncFilterThumb]);
 
+  const renderedFiles = useMemo(
+    () => visibleFiles.slice(0, renderLimit),
+    [visibleFiles, renderLimit],
+  );
+
+  useEffect(() => {
+    setRenderLimit(48);
+  }, [filter, search]);
+
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    const root = scrollRef.current;
+    if (!sentinel || !root || renderLimit >= visibleFiles.length) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setRenderLimit((prev) => Math.min(visibleFiles.length, prev + 48));
+        }
+      },
+      { root, rootMargin: '600px 0px' },
+    );
+    io.observe(sentinel);
+    return () => io.disconnect();
+  }, [renderLimit, visibleFiles.length]);
+
   useEffect(() => {
     if (!client || !connected) {
       requestedThumbsRef.current.clear();
+      pendingThumbsRef.current = {};
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
       return;
     }
     let cancelled = false;
-    const queue = visibleFiles.filter(
+    const queue = renderedFiles.filter(
       (f) =>
         hasRenderableThumb(f) &&
         f.blobHash &&
@@ -317,6 +352,25 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         !requestedThumbsRef.current.has(f.blobHash),
     );
     if (queue.length === 0) return;
+
+    const flushPending = () => {
+      if (flushTimerRef.current !== null) {
+        window.clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      const batch = pendingThumbsRef.current;
+      const keys = Object.keys(batch);
+      if (keys.length === 0 || !mountedRef.current) return;
+      pendingThumbsRef.current = {};
+      setThumbs((prev) => ({ ...prev, ...batch }));
+    };
+
+    const scheduleThumbUpdate = (hash: string, value: string | null) => {
+      pendingThumbsRef.current[hash] = value;
+      if (flushTimerRef.current === null) {
+        flushTimerRef.current = window.setTimeout(flushPending, 90);
+      }
+    };
 
     let cursor = 0;
     const workerCount = Math.min(3, queue.length);
@@ -338,7 +392,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
             });
             dataUrl = res?.dataUrl ?? null;
           } catch {
-            if (f.kind === 'image') {
+            if (f.kind === 'image' && f.size <= 4 * 1024 * 1024) {
               const fb = await client
                 .call<{ dataUrl?: string }>('blob.get', { hash, mime: f.mime })
                 .catch(() => null);
@@ -346,20 +400,23 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
             }
           }
           if (mountedRef.current) {
-            setThumbs((prev) => ({ ...prev, [hash]: dataUrl }));
+            scheduleThumbUpdate(hash, dataUrl);
           }
         } catch {
           if (mountedRef.current) {
-            setThumbs((prev) => ({ ...prev, [hash]: null }));
+            scheduleThumbUpdate(hash, null);
           }
         }
       }
     });
-    void Promise.all(workers);
+    void Promise.all(workers).then(() => {
+      if (!cancelled) flushPending();
+    });
     return () => {
       cancelled = true;
+      flushPending();
     };
-  }, [visibleFiles, client, connected]);
+  }, [renderedFiles, client, connected]);
 
   const uploadFiles = async (fileList: FileList) => {
     if (!client || !connected) return;
@@ -660,6 +717,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
       </div>
 
       <div
+        ref={scrollRef}
         className="devx-lib-scroll"
         onScroll={() => {
           if (menuState) setMenuState(null);
@@ -674,8 +732,9 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               : tr(lang, 'Ничего не найдено')}
           </div>
         ) : (
+          <>
           <div key={filter} className="devx-lib-grid">
-            {visibleFiles.map((item, idx) => {
+            {renderedFiles.map((item, idx) => {
               const checked = selectedIds.has(item.id);
               const thumbUrl = item.blobHash ? thumbs[item.blobHash] : undefined;
               const thumbLoading =
@@ -693,7 +752,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
                 <div
                   key={item.id}
                   className={`devx-lib-card${checked ? ' selected' : ''}${menuState?.item.id === item.id ? ' menu-open' : ''}`}
-                  style={{ animationDelay: `${Math.min(idx * 22, 220)}ms` }}
+                  style={idx < 16 ? { animationDelay: `${idx * 18}ms` } : undefined}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -790,6 +849,10 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               );
             })}
           </div>
+          {renderLimit < visibleFiles.length && (
+            <div ref={loadMoreRef} style={{ height: 1, width: '100%' }} aria-hidden="true" />
+          )}
+          </>
         )}
       </div>
 

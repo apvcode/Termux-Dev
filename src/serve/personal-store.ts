@@ -1127,19 +1127,22 @@ export class PersonalStore {
       const normalizedFirst = validTs(entry.firstSeenAt) ?? validTs(entry.updatedAt) ?? nowFallback;
       const normalizedUpdated = validTs(entry.updatedAt) ?? normalizedFirst;
       const key = entry.blobHash ? `blob:${entry.blobHash}` : `id:${entry.id}`;
+      const entryUses = Array.isArray(entry.uses) ? entry.uses : [];
+      const entrySpaceIds = Array.isArray(entry.spaceIds) ? entry.spaceIds : [];
       const existing = byKey.get(key);
       if (!existing) {
         byKey.set(key, {
           ...entry,
+          summary: typeof entry.summary === 'string' ? entry.summary : '',
           firstSeenAt: normalizedFirst,
           updatedAt: normalizedUpdated,
-          uses: [...entry.uses],
-          spaceIds: [...entry.spaceIds],
+          uses: [...entryUses],
+          spaceIds: [...entrySpaceIds],
         });
         return;
       }
       const seenUses = new Set(existing.uses.map((u) => `${u.chatId}:${u.messageId}`));
-      for (const u of entry.uses) {
+      for (const u of entryUses) {
         const uk = `${u.chatId}:${u.messageId}`;
         if (!seenUses.has(uk)) {
           seenUses.add(uk);
@@ -1147,7 +1150,7 @@ export class PersonalStore {
         }
       }
       const seenSpaces = new Set(existing.spaceIds);
-      for (const sid of entry.spaceIds) {
+      for (const sid of entrySpaceIds) {
         if (!seenSpaces.has(sid)) {
           seenSpaces.add(sid);
           existing.spaceIds.push(sid);
@@ -1260,10 +1263,10 @@ export class PersonalStore {
       .filter((item) => !kindFilter || item.kind === kindFilter)
       .filter((item) => {
         if (!q) return true;
-        if (item.name.toLowerCase().includes(q)) return true;
-        if (item.summary.toLowerCase().includes(q)) return true;
+        if ((item.name ?? '').toLowerCase().includes(q)) return true;
+        if ((item.summary ?? '').toLowerCase().includes(q)) return true;
         if (item.url && item.url.toLowerCase().includes(q)) return true;
-        return item.uses.some((u) => u.chatTitle.toLowerCase().includes(q));
+        return item.uses.some((u) => (u.chatTitle ?? '').toLowerCase().includes(q));
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
   }
@@ -1320,6 +1323,20 @@ export class PersonalStore {
     list.push(rec);
     this.writeLibraryRaw(list);
     return rec;
+  }
+
+  getLibraryFile(id: string): LibraryFileRecord | null {
+    const clean = id.trim();
+    if (!clean) return null;
+    const candidates = new Set<string>([clean]);
+    if (clean.startsWith('art-')) {
+      candidates.add(clean.slice(4));
+    } else {
+      candidates.add(`art-${clean}`);
+    }
+    const raw = this.readLibraryRaw().find((f) => !f.deletedAt && candidates.has(f.id));
+    if (raw) return raw;
+    return this.listLibrary().find((f) => candidates.has(f.id)) ?? null;
   }
 
   readLibraryFile(opts: {
@@ -1666,6 +1683,47 @@ export class PersonalStore {
       else store.userSkills.push({ ...skill, deletedAt: null });
     }
     this.writeSkillsFile(store);
+  }
+
+  getLibraryHidden(): { ids: Record<string, number>; blobs: Record<string, number> } {
+    return this.readLibraryHidden();
+  }
+
+  clearLibraryHidden(): void {
+    this.writeLibraryHidden({ ids: {}, blobs: {} });
+  }
+
+  mergeLibraryHidden(
+    ids: Record<string, number>,
+    blobs: Record<string, number>,
+  ): void {
+    const cur = this.readLibraryHidden();
+    let changed = false;
+    for (const [id, ts] of Object.entries(ids)) {
+      const n = typeof ts === 'number' && Number.isFinite(ts) ? ts : 0;
+      if (n > 0 && (!(id in cur.ids) || n > cur.ids[id])) {
+        cur.ids[id] = n;
+        changed = true;
+      }
+    }
+    for (const [blob, ts] of Object.entries(blobs)) {
+      const n = typeof ts === 'number' && Number.isFinite(ts) ? ts : 0;
+      if (n > 0 && (!(blob in cur.blobs) || n > cur.blobs[blob])) {
+        cur.blobs[blob] = n;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.writeLibraryHidden(cur);
+    }
+    const raw = this.readLibraryRaw();
+    const kept = raw.filter((f) => {
+      const ts = validTs(f.updatedAt) ?? validTs(f.firstSeenAt) ?? 0;
+      return !this.isHiddenInLibrary(f.id, f.blobHash, ts, cur);
+    });
+    if (kept.length !== raw.length) {
+      this.writeLibraryRaw(kept);
+    }
   }
 
   importLibraryFile(file: LibraryFileRecord): void {

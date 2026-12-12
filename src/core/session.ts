@@ -419,6 +419,13 @@ export class SessionManager {
     return session;
   }
 
+  public static async getSessionCwd(sessionId: string): Promise<string | undefined> {
+    const filePath = SessionManager.sessionFile(sessionId);
+    if (!filePath) return undefined;
+    const snap = await SessionManager.readSnapshot(filePath);
+    return snap?.cwd;
+  }
+
   public static async updateMeta(sessionId: string, patch: { title?: string; pinned?: boolean }): Promise<boolean> {
     const filePath = SessionManager.sessionFile(sessionId);
     if (!filePath) return false;

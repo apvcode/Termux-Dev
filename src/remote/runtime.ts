@@ -418,11 +418,12 @@ export class SessionRuntime {
   snapshot(limit = 120): RtEvent {
     const items = snapshotItems(this.history.getMessages(), this.opts.cwd, (ref) => this.media.set(ref.id, ref));
     const ordered = items;
-    const more = Math.max(0, ordered.length - limit);
+    const effectiveLimit = limit > 0 ? limit : ordered.length;
+    const more = Math.max(0, ordered.length - effectiveLimit);
     return {
       e: 'snapshot',
       state: this.state(),
-      items: ordered.slice(-limit),
+      items: effectiveLimit === ordered.length ? ordered : ordered.slice(-effectiveLimit),
       more,
       tasks: this.tasks(),
       // A plan that waits for the person is live too: the turn is over (the model is idle), but the card must not vanish

@@ -782,9 +782,13 @@ export class RemoteHost {
     let s = p.id ? this.byId(p.id) : undefined;
     if (!s) {
       let cwd = p.cwd;
-      if (p.id) {
-        const entries = await loadChatIndex();
-        cwd = entries.find((e) => e.id === p.id)?.cwd ?? cwd ?? os.homedir();
+      if (p.id && !cwd) {
+        cwd = await SessionManager.getSessionCwd(p.id);
+        if (!cwd) {
+          const entries = await loadChatIndex();
+          cwd = entries.find((e) => e.id === p.id)?.cwd;
+        }
+        cwd = cwd ?? os.homedir();
       }
       cwd = path.resolve(String(cwd || os.homedir()).replace(/^~(?=\/|$)/, os.homedir()));
       const st = await fs.stat(cwd).catch(() => null);
@@ -806,7 +810,7 @@ export class RemoteHost {
     ctx.attached.add(s);
     this.setMark(s.id, null);
     void s.worker.call('profile', this.profileFor(s)).catch(() => null);
-    const snap = await s.worker.call('snapshot', {});
+    const snap = await s.worker.call('snapshot', ctx.clientType === 'desktop' ? { limit: 2000 } : {});
     s.state = snap.state;
     return { s: s.id, ...snap, seq: s.seq };
   }

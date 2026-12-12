@@ -207,7 +207,8 @@ function classifyAttachmentKind(mime: string, name: string): AttachmentRecord['k
     m === 'application/xml' ||
     m === 'application/javascript' ||
     m === 'application/typescript' ||
-    /\.(txt|md|markdown|json|ts|tsx|js|jsx|py|rs|go|java|kt|c|cpp|h|hpp|css|html|yml|yaml|toml|sh|sql|csv|log)$/i.test(name)
+    m === 'image/svg+xml' ||
+    /\.(txt|md|markdown|json|ts|tsx|js|jsx|py|rs|go|java|kt|kts|c|cpp|h|hpp|cs|rb|php|swift|gradle|properties|css|scss|less|html|htm|xhtml|xml|svg|yml|yaml|toml|ini|conf|env|sh|bash|zsh|ps1|bat|sql|csv|tsv|log|tex|bib|rst|rtf)$/i.test(name)
   ) {
     return 'text';
   }

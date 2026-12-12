@@ -149,8 +149,6 @@ export function DataSecuritySection({
       useNotebookStore.getState().clearActiveNotebook();
       useNotebookStore.getState().setNotebooks([]);
       useAgentStore.getState().clearSession();
-      useAgentStore.getState().setProviders([]);
-      useAgentStore.getState().setModels([]);
       useAgentStore.getState().setCommands([]);
       try {
         for (const k of Object.keys(localStorage)) {

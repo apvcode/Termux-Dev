@@ -22,7 +22,9 @@ import {
   IconWorld,
 } from '@tabler/icons-react';
 import { getActiveCoreClient } from '../../api/coreClient';
+import { formatFileSize } from '../../features/chat/attachments';
 import { tr, useAppLang } from '../../i18n';
+import { FileTypeIcon } from '../FileTypeIcon';
 import { resolveDevxColor } from './InlineRichText';
 import { buildCsvFromRows, buildMarkdownTable, downloadCsvFile } from './tableExport';
 
@@ -738,7 +740,163 @@ export function DevxImageBlock({ data }: { data: any }) {
   );
 }
 
-export function DevxFileBlock({ data }: { data: any }) {
+type ArtifactRecord = {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: string;
+  blobHash: string;
+};
+
+const artifactRecordCache = new Map<string, ArtifactRecord>();
+const ARCHIVE_EXT_RE = /\.(zip|7z|rar|tar|gz|bz2|xz)$/i;
+
+function artifactKindLabel(lang: ReturnType<typeof useAppLang>, rec: ArtifactRecord): string {
+  const dot = rec.name.lastIndexOf('.');
+  const ext = dot >= 0 ? rec.name.slice(dot + 1).trim() : '';
+  let kind: string;
+  switch (rec.kind) {
+    case 'word':
+      kind = tr(lang, 'Документ');
+      break;
+    case 'sheet':
+      kind = tr(lang, 'Таблица');
+      break;
+    case 'slides':
+      kind = tr(lang, 'Презентация');
+      break;
+    case 'pdf':
+      kind = 'PDF';
+      break;
+    case 'image':
+      kind = tr(lang, 'Изображение');
+      break;
+    case 'video':
+      kind = tr(lang, 'Видео');
+      break;
+    case 'code':
+      kind = tr(lang, 'Код');
+      break;
+    case 'text':
+      kind = tr(lang, 'Текст');
+      break;
+    case 'site':
+      kind = tr(lang, 'Сайт');
+      break;
+    default:
+      kind = ARCHIVE_EXT_RE.test(rec.name) ? tr(lang, 'Архив') : tr(lang, 'Файл');
+      break;
+  }
+  const withExt = ext && ext.toUpperCase() !== kind.toUpperCase() ? `${kind} · ${ext.toUpperCase()}` : kind;
+  return rec.size > 0 ? `${withExt} · ${formatFileSize(rec.size)}` : withExt;
+}
+
+function DevxArtifactFileCard({ artifactId }: { artifactId: string }) {
+  const lang = useAppLang();
+  const [record, setRecord] = useState<ArtifactRecord | null | undefined>(() =>
+    artifactRecordCache.get(artifactId),
+  );
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    const cached = artifactRecordCache.get(artifactId);
+    if (cached) {
+      setRecord(cached);
+      return;
+    }
+    const client = getActiveCoreClient();
+    if (!client) {
+      setRecord(null);
+      return;
+    }
+    let cancelled = false;
+    setRecord(undefined);
+    void client
+      .call<{ file?: ArtifactRecord | null }>('library.get', { id: artifactId })
+      .then((res) => {
+        if (cancelled) return;
+        const found = res?.file ?? null;
+        if (found) artifactRecordCache.set(artifactId, found);
+        setRecord(found);
+      })
+      .catch(() => {
+        if (!cancelled) setRecord(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [artifactId]);
+
+  if (record === undefined) {
+    return (
+      <div className="devx-rich-card devx-session-meta">
+        {tr(lang, 'Загрузка файла…')}
+      </div>
+    );
+  }
+
+  if (!record) {
+    return (
+      <div className="devx-rich-card devx-session-meta">
+        {tr(lang, 'Файл недоступен')}
+      </div>
+    );
+  }
+
+  const handleDownload = async () => {
+    const client = getActiveCoreClient();
+    if (!client || !record.blobHash || downloading) return;
+    setDownloading(true);
+    try {
+      const res = await client.call<{ dataUrl?: string }>('blob.get', {
+        hash: record.blobHash,
+        mime: record.mime || 'application/octet-stream',
+      });
+      if (!res?.dataUrl) return;
+      const a = document.createElement('a');
+      a.href = res.dataUrl;
+      a.download = record.name || 'file';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  return (
+    <div className="devx-rich-card devx-file-card">
+      <div className="devx-file-head">
+        <div className="devx-file-info">
+          <FileTypeIcon name={record.name} size={28} strokeWidth={1.75} />
+          <div style={{ minWidth: 0 }}>
+            <div className="devx-rich-card-title" style={{ marginBottom: 0 }}>{record.name}</div>
+            <div className="devx-session-meta">{artifactKindLabel(lang, record)}</div>
+          </div>
+        </div>
+        <div className="devx-file-actions">
+          {record.blobHash && (
+            <button
+              type="button"
+              className="devx-ghost-pill"
+              onClick={() => void handleDownload()}
+              disabled={downloading}
+              title={tr(lang, 'Скачать')}
+            >
+              <IconDownload size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function DevxFileBlock({ data, artifactId }: { data?: any; artifactId?: string }) {
+  if (artifactId) {
+    return <DevxArtifactFileCard artifactId={artifactId} />;
+  }
   const lang = useAppLang();
   const name = String(data?.name || data?.filename || 'file.txt');
   const content = String(data?.content ?? data?.text ?? '');

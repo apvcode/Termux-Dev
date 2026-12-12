@@ -140,6 +140,7 @@ interface AgentStoreState {
   activeSessionId: string | null;
   sessionState: SessionState | null;
   items: FeedItem[];
+  moreCount: number;
   liveText: string;
   liveReasoning: string;
   liveTools: Array<{ id: string; name: string; args: string; desc?: string }>;
@@ -178,6 +179,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   activeSessionId: null,
   sessionState: null,
   items: [],
+  moreCount: 0,
   liveText: '',
   liveReasoning: '',
   liveTools: [],
@@ -248,6 +250,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       activeSessionId: null,
       sessionState: null,
       items: [],
+      moreCount: 0,
       liveText: '',
       liveReasoning: '',
       liveTools: [],
@@ -277,6 +280,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       activeSessionId: sessionId,
       sessionState: snap?.state ?? null,
       items: baseItems,
+      moreCount: Math.max(0, Number(snap?.more ?? 0)),
       liveText: typeof live?.text === 'string' ? live.text : '',
       liveReasoning: typeof live?.reasoning === 'string' ? live.reasoning : '',
       liveTools,
