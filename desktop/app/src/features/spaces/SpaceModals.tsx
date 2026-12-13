@@ -18,6 +18,7 @@ import {
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
+import { FullscreenFileViewer } from '../../components/FullscreenFileViewer';
 import { MarkdownView } from '../../components/MarkdownView';
 import { hexToTint } from '../../components/SpaceLook';
 import { tr, useAppLang } from '../../i18n';
@@ -400,6 +401,7 @@ export function SourcesManagerModal({
 interface SourceViewerModalProps {
   source: SourceRecord | null;
   spaceId: string;
+  initialPage?: number;
   client: DesktopCoreClient;
   onClose: () => void;
   onChanged: () => Promise<void>;
@@ -409,6 +411,7 @@ interface SourceViewerModalProps {
 export function SourceViewerModal({
   source,
   spaceId,
+  initialPage = 1,
   client,
   onClose,
   onChanged,
@@ -465,7 +468,7 @@ export function SourceViewerModal({
       setLoading(true);
       try {
         if (isPdf && source.blobHash) {
-          await loadPdfPage(source, 1);
+          await loadPdfPage(source, initialPage > 0 ? initialPage : 1);
         } else if ((isImage || isVideo) && source.blobHash) {
           const res = await client.call<{ dataUrl: string }>('blob.get', {
             hash: source.blobHash,
@@ -473,11 +476,30 @@ export function SourceViewerModal({
           });
           if (!cancelled) setDataUrl(res.dataUrl);
         } else {
-          const res = await client.call<{ text: string }>('notebook.source.read', {
-            notebookId: spaceId,
-            sourceId: source.id,
-          });
-          if (!cancelled) setTextContent(res.text || '');
+          let loadedText = '';
+          if (spaceId) {
+            try {
+              const res = await client.call<{ text: string }>('notebook.source.read', {
+                notebookId: spaceId,
+                sourceId: source.id,
+              });
+              loadedText = res.text || '';
+            } catch {}
+          }
+          if (!loadedText && source.blobHash) {
+            const res = await client.call<{ dataUrl: string }>('blob.get', {
+              hash: source.blobHash,
+              mime: source.mime || 'text/plain',
+            });
+            const comma = res.dataUrl?.indexOf(',') ?? -1;
+            if (comma >= 0) {
+              const bin = atob(res.dataUrl.slice(comma + 1));
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+              loadedText = new TextDecoder('utf-8').decode(bytes);
+            }
+          }
+          if (!cancelled) setTextContent(loadedText);
         }
       } catch {
         if (!cancelled) setTextContent(source.summary || '');
@@ -489,129 +511,52 @@ export function SourceViewerModal({
     return () => {
       cancelled = true;
     };
-  }, [client, isImage, isPdf, isVideo, loadPdfPage, source, spaceId]);
-
-  if (!source) return null;
+  }, [client, initialPage, isImage, isPdf, isVideo, loadPdfPage, source, spaceId]);
 
   return (
-    <AndroidModal
-      open={Boolean(source)}
+    <FullscreenFileViewer
+      file={
+        source
+          ? {
+              id: source.id,
+              name: source.title,
+              mime: source.mime,
+              size: source.size,
+              blobHash: source.blobHash,
+              url: source.url,
+              spaceId,
+              initialPage,
+              summary: source.summary,
+            }
+          : null
+      }
+      client={client}
       onClose={onClose}
-      title={source.title}
-      width={860}
-    >
-      <div className="devx-sp-modal-col">
-        <div className="devx-sp-src-viewer-head">
-          <div className="devx-sp-src-viewer-meta">
-            <span>{source.kind}</span>
-            <span>•</span>
-            <span>{formatBytes(source.size)}</span>
-            {source.url && (
-              <>
-                <span>•</span>
-                <a href={source.url} target="_blank" rel="noreferrer" className="devx-link-btn">
-                  <span>{source.url}</span>
-                  <IconExternalLink size={12} />
-                </a>
-              </>
-            )}
-          </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <PillButton
-              variant="outline"
-              disabled={summarizing}
-              onClick={async () => {
-                setSummarizing(true);
-                try {
-                  await client.call('notebook.source.summarize', { spaceId, sourceId: source.id }, 35_000);
-                  await onChanged();
-                  onToast(tr(lang, 'Описание обновлено'));
-                } catch (e: any) {
-                  onToast(e?.message || tr(lang, 'Не удалось описать источник'), 'error');
-                } finally {
-                  setSummarizing(false);
-                }
-              }}
-            >
-              <IconSparkles size={14} />
-              <span>{summarizing ? tr(lang, 'Анализ…') : tr(lang, 'Описать заново')}</span>
-            </PillButton>
-            {source.blobHash && (
-              <PillButton
-                variant="outline"
-                onClick={async () => {
-                  try {
-                    const res = await client.call<{ dataUrl: string }>('blob.get', {
-                      hash: source.blobHash,
-                      mime: source.mime || 'application/octet-stream',
-                    });
-                    const a = document.createElement('a');
-                    a.href = res.dataUrl;
-                    a.download = source.title;
-                    a.click();
-                  } catch {}
-                }}
-              >
-                <span>{tr(lang, 'Скачать')}</span>
-              </PillButton>
-            )}
-          </div>
-        </div>
-
-        {source.summary && (
-          <div className="devx-sp-src-ai-summary">
-            <div className="devx-sp-src-ai-label">{tr(lang, 'Что взял ассистент')}</div>
-            <div>{source.summary}</div>
-          </div>
-        )}
-
-        {loading && !pdfImgUrl ? (
-          <div className="devx-projects-empty">{tr(lang, 'Загрузка содержимого…')}</div>
-        ) : isPdf ? (
-          <div className="devx-sp-pdf-viewer">
-            {pdfTotal > 1 && (
-              <div className="devx-lib-pdf-pager">
-                <button
-                  type="button"
-                  className="devx-icon-btn"
-                  disabled={pdfPage <= 1 || pdfLoading}
-                  onClick={() => void loadPdfPage(source, pdfPage - 1)}
-                >
-                  <IconChevronLeft size={16} />
-                </button>
-                <span>
-                  {tr(lang, 'Стр. {0}', pdfPage)}
-                  {pdfTotal > 0 ? ` / ${pdfTotal}` : ''}
-                </span>
-                <button
-                  type="button"
-                  className="devx-icon-btn"
-                  disabled={(pdfTotal > 0 && pdfPage >= pdfTotal) || pdfLoading}
-                  onClick={() => void loadPdfPage(source, pdfPage + 1)}
-                >
-                  <IconChevronRight size={16} />
-                </button>
-              </div>
-            )}
-            {pdfImgUrl ? (
-              <img src={pdfImgUrl} alt={source.title} className="devx-sp-pdf-page-img" />
-            ) : (
-              <div className="devx-projects-empty">{tr(lang, 'Не удалось отрендерить страницу PDF')}</div>
-            )}
-          </div>
-        ) : isImage && dataUrl ? (
-          <div className="devx-lib-preview-img-wrap">
-            <img src={dataUrl} alt={source.title} className="devx-lib-preview-img" />
-          </div>
-        ) : isVideo && dataUrl ? (
-          <video controls src={dataUrl} style={{ width: '100%', maxHeight: '62vh', borderRadius: 16 }} />
-        ) : (
-          <div className="devx-source-viewer">
-            <pre>{textContent || tr(lang, '(Пусто)')}</pre>
-          </div>
-        )}
-      </div>
-    </AndroidModal>
+      onToast={onToast}
+      extraActions={
+        source && spaceId ? (
+          <PillButton
+            variant="outline"
+            disabled={summarizing}
+            onClick={async () => {
+              setSummarizing(true);
+              try {
+                await client.call('notebook.source.summarize', { spaceId, sourceId: source.id }, 35_000);
+                await onChanged();
+                onToast(tr(lang, 'Описание обновлено'));
+              } catch (e: any) {
+                onToast(e?.message || tr(lang, 'Не удалось описать источник'), 'error');
+              } finally {
+                setSummarizing(false);
+              }
+            }}
+          >
+            <IconSparkles size={14} />
+            <span>{summarizing ? tr(lang, 'Анализ…') : tr(lang, 'Описать заново')}</span>
+          </PillButton>
+        ) : undefined
+      }
+    />
   );
 }
 

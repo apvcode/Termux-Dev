@@ -21,12 +21,16 @@ import {
   CommandPlusPopover,
   CommandPopoverSection,
   extractAtMentionQuery,
+  filterMentionItems,
+  type MentionKind,
   ModelPickerDropdown,
   SpaceMentionCandidate,
   SpaceMentionPopover,
 } from '../../components/ComposerControls';
+import { FeedSkeleton } from '../../components/FeedSkeleton';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
+import { CiteOpenContext } from '../../components/blocks/InlineRichText';
 import { DevxImageTile } from '../../components/blocks/RichAnswerBlocks';
 import { extractLeadingDevxImage, StreamingMarkdownView } from '../../components/MarkdownView';
 import {
@@ -37,9 +41,10 @@ import {
 import { useFileDrop, useWindowPasteFiles } from '../../hooks/useFileDropAndPaste';
 import { useAgentStore } from '../../stores/agentStore';
 import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
-import { useNotebookStore } from '../../stores/notebookStore';
+import { SourceRecord, useNotebookStore } from '../../stores/notebookStore';
+import { SourceViewerModal } from '../spaces/SpaceModals';
 import {
-  createQuoteAttachment,
+  createSnippetAttachment,
   DraftAttachment,
   extractClipboardFiles,
   filesToDraftAttachments,
@@ -529,6 +534,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
   );
 });
 
+type DraftInput = DraftAttachment | ((existingNames: string[]) => DraftAttachment | null);
+
 interface ChatComposerDockProps {
   client: DesktopCoreClient;
   currentModel: string;
@@ -541,7 +548,7 @@ interface ChatComposerDockProps {
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<boolean>;
   onStop: () => void;
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
-  registerAddDraft: (fn: ((draft: DraftAttachment) => void) | null) => void;
+  registerAddDraft: (fn: ((draft: DraftInput) => void) | null) => void;
   feedRef?: React.RefObject<HTMLDivElement | null>;
   contentKey?: string | number;
   currentSpaceId?: string | null;
@@ -621,6 +628,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   });
   const [caretPos, setCaretPos] = useState(0);
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [mentionKind, setMentionKind] = useState<MentionKind | null>(null);
   const [draftFiles, setDraftFiles] = useState<DraftAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -645,8 +653,11 @@ const ChatComposerDock = memo(function ChatComposerDock({
     }
   }, []);
 
-  const addDraft = useCallback((draft: DraftAttachment) => {
-    setDraftFiles((prev) => [...prev, draft]);
+  const addDraft = useCallback((input: DraftInput) => {
+    setDraftFiles((prev) => {
+      const next = typeof input === 'function' ? input(prev.map((d) => d.name)) : input;
+      return next ? [...prev, next] : prev;
+    });
     window.setTimeout(() => {
       textareaRef.current?.focus();
     }, 20);
@@ -688,8 +699,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
 
   const mentionCandidates = useMemo<SpaceMentionCandidate[]>(() => {
     if (!activeMention) return [];
-    const q = activeMention.query.trim().toLowerCase();
-    const list: SpaceMentionCandidate[] = [
+    return [
       ...notebooks
         .filter((nb) => !nb.archived && nb.id !== currentSpaceId)
         .map((nb) => ({
@@ -697,6 +707,8 @@ const ChatComposerDock = memo(function ChatComposerDock({
           name: nb.name,
           kind: nb.kind,
           color: nb.look?.color,
+          icon: nb.look?.icon,
+          subtitle: nb.goal || nb.description,
         })),
       ...projects
         .filter((p) => !p.archived && p.id !== currentSpaceId)
@@ -705,12 +717,33 @@ const ChatComposerDock = memo(function ChatComposerDock({
           name: p.name,
           kind: 'project' as const,
           color: p.look?.color,
+          icon: p.look?.icon,
+          subtitle: p.description,
         })),
     ];
-    return list
-      .filter((it) => !q || it.name.toLowerCase().includes(q))
-      .slice(0, 8);
   }, [activeMention, currentSpaceId, notebooks, projects]);
+
+  const mentionActionList = useMemo<
+    Array<{ type: 'kind'; kind: MentionKind } | { type: 'item'; item: SpaceMentionCandidate }>
+  >(() => {
+    if (!activeMention) return [];
+    if (mentionKind) {
+      const scoped = mentionCandidates.filter((it) =>
+        mentionKind === 'project' ? it.kind === 'project' : it.kind !== 'project',
+      );
+      return filterMentionItems(scoped, activeMention.query).map((item) => ({ type: 'item', item }));
+    }
+    const q = activeMention.query.trim();
+    if (q) {
+      return filterMentionItems(mentionCandidates, q)
+        .slice(0, 12)
+        .map((item) => ({ type: 'item', item }));
+    }
+    const out: Array<{ type: 'kind'; kind: MentionKind }> = [];
+    if (mentionCandidates.some((it) => it.kind !== 'project')) out.push({ type: 'kind', kind: 'notebook' });
+    if (mentionCandidates.some((it) => it.kind === 'project')) out.push({ type: 'kind', kind: 'project' });
+    return out;
+  }, [activeMention, mentionCandidates, mentionKind]);
 
   const pickMention = useCallback(
     (item: SpaceMentionCandidate) => {
@@ -797,14 +830,18 @@ const ChatComposerDock = memo(function ChatComposerDock({
           sections={plusSections}
         />
 
-        {!plusOpen && mentionCandidates.length > 0 && (
-          <SpaceMentionPopover
-            open
-            items={mentionCandidates}
-            selectedIdx={mentionIdx >= mentionCandidates.length ? 0 : mentionIdx}
-            onPick={pickMention}
-          />
-        )}
+        <SpaceMentionPopover
+          open={!plusOpen && Boolean(activeMention)}
+          query={activeMention?.query ?? ''}
+          items={mentionCandidates}
+          selectedIdx={mentionIdx >= mentionActionList.length ? 0 : mentionIdx}
+          kind={mentionKind}
+          onKindChange={(k) => {
+            setMentionKind(k);
+            setMentionIdx(0);
+          }}
+          onPick={pickMention}
+        />
 
         <button
           type="button"
@@ -863,21 +900,35 @@ const ChatComposerDock = memo(function ChatComposerDock({
               }}
               onKeyDown={(e) => {
                 if (plusOpen) return;
-                if (mentionCandidates.length > 0) {
-                  if (e.key === 'ArrowDown') {
+                if (activeMention) {
+                  if (e.key === 'Escape' && mentionKind) {
                     e.preventDefault();
-                    setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                    setMentionKind(null);
+                    setMentionIdx(0);
                     return;
                   }
-                  if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
-                    return;
-                  }
-                  if (e.key === 'Enter' || e.key === 'Tab') {
-                    e.preventDefault();
-                    pickMention(mentionCandidates[mentionIdx] || mentionCandidates[0]);
-                    return;
+                  if (mentionActionList.length > 0) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setMentionIdx((i) => (i + 1) % mentionActionList.length);
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setMentionIdx((i) => (i - 1 + mentionActionList.length) % mentionActionList.length);
+                      return;
+                    }
+                    if (e.key === 'Enter' || e.key === 'Tab') {
+                      e.preventDefault();
+                      const chosen = mentionActionList[mentionIdx] || mentionActionList[0];
+                      if (chosen.type === 'kind') {
+                        setMentionKind(chosen.kind);
+                        setMentionIdx(0);
+                      } else {
+                        pickMention(chosen.item);
+                      }
+                      return;
+                    }
                   }
                 }
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -988,7 +1039,13 @@ export function ChatWorkspace({
   const lastUserRef = useRef<HTMLDivElement | null>(null);
   const spacerRef = useRef<HTMLDivElement | null>(null);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
-  const addDraftRef = useRef<((draft: DraftAttachment) => void) | null>(null);
+  const addDraftRef = useRef<((draft: DraftInput) => void) | null>(null);
+  const attachmentsByMsgIdRef = useRef<Record<string, AttachmentRecord[]>>({});
+  const [viewerSource, setViewerSource] = useState<{
+    source: SourceRecord;
+    spaceId: string;
+    page: number;
+  } | null>(null);
   const [selectionPrompt, setSelectionPrompt] = useState<{
     text: string;
     top: number;
@@ -1317,19 +1374,124 @@ export function ChatWorkspace({
   );
 
   const registerAddDraft = useCallback(
-    (fn: ((draft: DraftAttachment) => void) | null) => {
+    (fn: ((draft: DraftInput) => void) | null) => {
       addDraftRef.current = fn;
     },
     [],
   );
 
   const askWithQuote = useCallback((quotedText: string) => {
-    const draft = createQuoteAttachment(quotedText);
-    if (!draft) return;
-    addDraftRef.current?.(draft);
+    addDraftRef.current?.((existingNames) => createSnippetAttachment(quotedText, existingNames, 'Fragment {0}.txt'));
     window.getSelection()?.removeAllRanges();
     setSelectionPrompt(null);
   }, []);
+
+  const handleOpenCite = useCallback(
+    (rawCite: string) => {
+      const pageMatch = rawCite.match(/(?:,|\s)\s*(?:p\.?|pp\.?|page|стр\.?|страница|с\.|s\.)\s*(\d{1,4})\s*$/i);
+      const page = pageMatch ? Number.parseInt(pageMatch[1], 10) || 1 : 1;
+      const name = (pageMatch ? rawCite.slice(0, pageMatch.index) : rawCite).trim().replace(/[,;]+$/, '');
+      const want = name.toLowerCase();
+      if (!want) return;
+
+      const matchByName = <T,>(items: T[], getTitle: (x: T) => string): T | undefined =>
+        items.find((x) => getTitle(x).toLowerCase() === want) ??
+        (want.length >= 3 ? items.find((x) => getTitle(x).toLowerCase().includes(want)) : undefined);
+
+      void (async () => {
+        const allAtts = Object.values(attachmentsByMsgIdRef.current).flat();
+        const attMatch = matchByName(allAtts, (a) => a.name);
+        if (attMatch && attMatch.blobHash) {
+          const kind: SourceRecord['kind'] =
+            attMatch.mime?.includes('pdf') || attMatch.name.toLowerCase().endsWith('.pdf')
+              ? 'pdf'
+              : attMatch.mime?.startsWith('image/')
+                ? 'image'
+                : attMatch.mime?.startsWith('video/')
+                  ? 'video'
+                  : 'file';
+          setViewerSource({
+            spaceId: '',
+            page,
+            source: {
+              id: attMatch.id,
+              spaceKind: 'project',
+              spaceId: '',
+              kind,
+              title: attMatch.name,
+              mime: attMatch.mime || 'text/plain',
+              size: attMatch.size || 0,
+              url: null,
+              blobHash: attMatch.blobHash,
+              summary: '',
+              enabled: true,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            },
+          });
+          return;
+        }
+
+        const spaceId = activeChat?.spaceId;
+        if (spaceId) {
+          try {
+            let sources: SourceRecord[] = [];
+            try {
+              const nb = await client.call<{ sources?: SourceRecord[] }>('notebook.get', { notebookId: spaceId });
+              sources = nb.sources ?? [];
+            } catch {
+              const pr = await client.call<{ sources?: SourceRecord[] }>('project.get', { projectId: spaceId });
+              sources = pr.sources ?? [];
+            }
+            const srcMatch = matchByName(sources, (s) => s.title);
+            if (srcMatch) {
+              setViewerSource({ source: srcMatch, spaceId, page });
+              return;
+            }
+          } catch {}
+        }
+
+        try {
+          const lib = await client.call<{ files?: any[] }>('library.list', {});
+          const libMatch = matchByName(lib.files ?? [], (f) => f.name || f.title || '');
+          if (libMatch) {
+            const title = libMatch.name || libMatch.title || name;
+            const kind: SourceRecord['kind'] =
+              libMatch.mime?.includes('pdf') || title.toLowerCase().endsWith('.pdf')
+                ? 'pdf'
+                : libMatch.mime?.startsWith('image/')
+                  ? 'image'
+                  : libMatch.mime?.startsWith('video/')
+                    ? 'video'
+                    : 'file';
+            setViewerSource({
+              spaceId: '',
+              page,
+              source: {
+                id: libMatch.id,
+                spaceKind: 'project',
+                spaceId: '',
+                kind,
+                title,
+                mime: libMatch.mime || 'text/plain',
+                size: libMatch.size || 0,
+                url: libMatch.url || null,
+                blobHash: libMatch.blobHash || null,
+                summary: libMatch.summary || '',
+                enabled: true,
+                createdAt: libMatch.createdAt || Date.now(),
+                updatedAt: libMatch.updatedAt || libMatch.createdAt || Date.now(),
+              },
+            });
+            return;
+          }
+        } catch {}
+
+        setErrorBanner(tr(lang, 'Источник «{0}» не найден', name));
+      })();
+    },
+    [activeChat?.spaceId, client, lang, setErrorBanner],
+  );
 
   const updateSelectionPrompt = useCallback(() => {
     const sel = window.getSelection();
@@ -1352,14 +1514,18 @@ export function ChatWorkspace({
       range.endContainer instanceof Element
         ? range.endContainer
         : range.endContainer.parentElement;
-    const startWrap = startEl?.closest('.devx-msg-assistant-wrap');
-    const endWrap = endEl?.closest('.devx-msg-assistant-wrap');
+    const startWrap =
+      startEl?.closest('.devx-msg-assistant-wrap') ??
+      startEl?.closest('.devx-thinking-drawer-body');
+    const endWrap =
+      endEl?.closest('.devx-msg-assistant-wrap') ??
+      endEl?.closest('.devx-thinking-drawer-body');
     if (
-      !startWrap ||
-      !endWrap ||
-      !feedEl.contains(startWrap) ||
+      (!startWrap && !endWrap) ||
       startEl?.closest('.devx-msg-actions') ||
-      endEl?.closest('.devx-msg-actions')
+      endEl?.closest('.devx-msg-actions') ||
+      startEl?.closest('.devx-composer') ||
+      endEl?.closest('.devx-composer')
     ) {
       setSelectionPrompt(null);
       return;
@@ -1381,14 +1547,17 @@ export function ChatWorkspace({
         setSelectionPrompt(null);
       }
     };
+    const onWindowMouseUp = () => window.setTimeout(updateSelectionPrompt, 0);
     const hide = () => setSelectionPrompt(null);
     document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('mouseup', onWindowMouseUp);
     window.addEventListener('resize', hide);
     return () => {
       document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('mouseup', onWindowMouseUp);
       window.removeEventListener('resize', hide);
     };
-  }, []);
+  }, [updateSelectionPrompt]);
 
   useEffect(() => {
     setSelectionPrompt(null);
@@ -1560,27 +1729,35 @@ export function ChatWorkspace({
 
   const handleDownloadAttachment = useCallback(
     async (att: AttachmentRecord) => {
-      try {
-        let dataUrl = blobUrls[att.blobHash];
-        if (!dataUrl) {
-          const res = await client.call<{ dataUrl: string }>('blob.get', {
-            hash: att.blobHash,
-            mime: att.mime || 'application/octet-stream',
-          });
-          dataUrl = res?.dataUrl;
-        }
-        if (!dataUrl) return;
-        const a = document.createElement('a');
-        a.href = dataUrl;
-        a.download = att.name || 'file';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      } catch (err: any) {
-        setErrorBanner(err?.message || tr(lang, 'Не удалось скачать файл'));
-      }
+      const kind: SourceRecord['kind'] =
+        att.mime?.includes('pdf') || att.name.toLowerCase().endsWith('.pdf')
+          ? 'pdf'
+          : att.mime?.startsWith('image/')
+            ? 'image'
+            : att.mime?.startsWith('video/')
+              ? 'video'
+              : 'file';
+      setViewerSource({
+        spaceId: '',
+        page: 1,
+        source: {
+          id: att.id,
+          spaceKind: 'project',
+          spaceId: '',
+          kind,
+          title: att.name,
+          mime: att.mime || 'application/octet-stream',
+          size: att.size || 0,
+          url: null,
+          blobHash: att.blobHash,
+          summary: '',
+          enabled: true,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      });
     },
-    [blobUrls, client, lang, setErrorBanner],
+    [],
   );
 
   const handleCopy = useCallback((_id: string, text: string) => {
@@ -1703,6 +1880,7 @@ export function ChatWorkspace({
     }
     return out;
   }, [activePath, attachmentsById]);
+  attachmentsByMsgIdRef.current = attachmentsByMsgId;
 
   const stopGeneration = async () => {
     try {
@@ -1731,6 +1909,7 @@ export function ChatWorkspace({
   if (!activeChatId || !activeChat) return null;
 
   return (
+    <CiteOpenContext.Provider value={handleOpenCite}>
     <div className="devx-chat-layout">
       <div
         className="devx-workspace devx-chat-workspace"
@@ -1748,9 +1927,9 @@ export function ChatWorkspace({
           if (selectionPrompt) setSelectionPrompt(null);
         }}
       >
-        <div className="devx-feed-inner">
+        <div key={activeChatId || 'empty'} className="devx-feed-inner devx-feed-switch-in">
           {loadingChat && activePath.length === 0 ? (
-            <div className="devx-feed-empty">{tr(lang, 'Загрузка чата…')}</div>
+            <FeedSkeleton label={tr(lang, 'Загрузка чата…')} />
           ) : activePath.length === 0 ? (
             <div className="devx-feed-empty">{tr(lang, 'Напишите сообщение, чтобы начать диалог.')}</div>
           ) : (
@@ -2018,6 +2197,18 @@ export function ChatWorkspace({
           </div>
         </div>
       )}
+      <SourceViewerModal
+        source={viewerSource?.source ?? null}
+        spaceId={viewerSource?.spaceId ?? ''}
+        initialPage={viewerSource?.page ?? 1}
+        client={client}
+        onClose={() => setViewerSource(null)}
+        onChanged={async () => {}}
+        onToast={(msg, kind) => {
+          if (kind === 'error') setErrorBanner(msg);
+        }}
+      />
     </div>
+    </CiteOpenContext.Provider>
   );
 }

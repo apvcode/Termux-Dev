@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import { tr, useAppLang } from '../../i18n';
+
+export const CiteOpenContext = React.createContext<((rawCite: string) => void) | null>(null);
 
 const COLOR_MAP: Record<string, string> = {
   blue: '#6BA6FF',
@@ -301,6 +303,7 @@ function extractTextContent(children: React.ReactNode): string {
 
 export function DevxInlineSpan(props: any) {
   const lang = useAppLang();
+  const onCiteOpen = useContext(CiteOpenContext);
   const tag = props['data-devx-tag'] as string | undefined;
   if (!tag) return <span {...props} />;
 
@@ -406,8 +409,25 @@ export function DevxInlineSpan(props: any) {
         </span>
       );
     }
-    case 'cite':
+    case 'cite': {
+      const rawCite = extractTextContent(children).trim();
+      if (onCiteOpen && rawCite) {
+        return (
+          <button
+            type="button"
+            className="devx-rich-cite clickable"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCiteOpen(rawCite);
+            }}
+            title={rawCite}
+          >
+            {children}
+          </button>
+        );
+      }
       return <span className="devx-rich-cite">{children}</span>;
+    }
     default:
       return <span>{children}</span>;
   }

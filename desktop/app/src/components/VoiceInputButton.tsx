@@ -161,20 +161,26 @@ export function useVoiceDictation({
         }
         setListening(false);
         setFinishing(false);
-        setSettling(true);
         setLevel(0);
         if (settleTimerRef.current !== null) {
           window.clearTimeout(settleTimerRef.current);
-        }
-        settleTimerRef.current = window.setTimeout(() => {
           settleTimerRef.current = null;
-          if (!active) return;
+        }
+        if (sendCb) {
+          // On Send Now, dismiss the stage cleanly right away so the composer doesn't linger empty for 380ms.
           setSettling(false);
           setConfirmed('');
           setPending('');
-        }, 380);
-        if (sendCb) {
           window.requestAnimationFrame(() => sendCb());
+        } else {
+          setSettling(true);
+          settleTimerRef.current = window.setTimeout(() => {
+            settleTimerRef.current = null;
+            if (!active) return;
+            setSettling(false);
+            setConfirmed('');
+            setPending('');
+          }, 220);
         }
       });
       const u3 = await tauriListen<AsrCancelledEvent>('asr://cancelled', (ev) => {

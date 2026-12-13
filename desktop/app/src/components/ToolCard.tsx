@@ -128,8 +128,13 @@ export function ToolCard({ name, desc, args, result }: ToolCardProps) {
   };
 
   return (
-    <div className={`devx-tool devx-ag-tool${open ? ' open' : ''}`}>
-      <button type="button" className="devx-tool-header devx-ag-tool-header" onClick={() => setOpen((v) => !v)}>
+    <div className={`devx-tool devx-ag-tool${open ? ' open' : ''}${running ? ' running' : ''}`}>
+      <button
+        type="button"
+        className="devx-tool-header devx-ag-tool-header"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
         <span className="devx-tool-left">
           {renderActionIcon()}
           <span className="devx-ag-tool-verb">{verb}</span>

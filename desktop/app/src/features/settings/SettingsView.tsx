@@ -227,15 +227,29 @@ export function SettingsView({
   const saveLimits = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!client) return;
+    const nextMaxIter = Math.max(1, Number(maxIterDraft) || 50);
+    const nextMaxCtx = Math.max(0, Number(maxCtxDraft) || 0);
     try {
       await client.call('settings.patch', {
         patch: {
-          maxIterations: Number(maxIterDraft) || 50,
-          maxContextTokens: Number(maxCtxDraft) || 0,
+          maxIterations: nextMaxIter,
+          maxContextTokens: nextMaxCtx,
         },
       });
       showNotice(tr(lang, 'Параметры агента сохранены.'));
       await loadAll();
+    } catch (err: any) {
+      showError(err?.message ?? tr(lang, 'Ошибка сохранения'));
+    }
+  };
+
+  const selectMaxIterationsPreset = async (preset: number) => {
+    setMaxIterDraft(String(preset));
+    if (!client) return;
+    try {
+      await client.call('settings.patch', { patch: { maxIterations: preset } });
+      setCoreSettings((prev) => (prev ? { ...prev, maxIterations: preset } : prev));
+      showNotice(tr(lang, 'Параметры агента сохранены.'));
     } catch (err: any) {
       showError(err?.message ?? tr(lang, 'Ошибка сохранения'));
     }
@@ -342,7 +356,16 @@ export function SettingsView({
         { id: 'providers', title: s.tabProviders, icon: <IconCloud size={18} stroke={1.65} /> },
         { id: 'mcp', title: tr(lang, 'Возможности и MCP'), icon: <IconBrain size={18} stroke={1.65} /> },
         { id: 'voice', title: tr(lang, 'Голосовой ввод'), icon: <IconMicrophone size={18} stroke={1.65} /> },
-        { id: 'limits', title: tr(lang, 'Лимиты агента'), icon: <IconAdjustments size={18} stroke={1.65} /> },
+        {
+          id: 'limits',
+          title: tr(lang, 'Лимиты агента'),
+          icon: <IconAdjustments size={18} stroke={1.65} />,
+          value: coreSettings
+            ? coreSettings.maxIterations >= 9999
+              ? '∞'
+              : String(coreSettings.maxIterations)
+            : undefined,
+        },
       ],
     },
     {
@@ -538,6 +561,29 @@ export function SettingsView({
                       style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}
                       onSubmit={(e) => void saveLimits(e)}
                     >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div className="devx-android-row-title">{s.maxIterationsLabel}</div>
+                        <div className="devx-session-meta">
+                          {tr(
+                            lang,
+                            'Сколько шагов с инструментами (правки файлов, команды) агент может сделать на один запрос.',
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 2 }}>
+                          {[10, 20, 30, 50, 100, 200, 500, 9999].map((preset) => {
+                            const active = (Number(maxIterDraft) || coreSettings.maxIterations) === preset;
+                            return (
+                              <PillButton
+                                key={preset}
+                                variant={active ? 'primary' : 'outline'}
+                                onClick={() => void selectMaxIterationsPreset(preset)}
+                              >
+                                {preset >= 9999 ? tr(lang, 'Без лимита') : String(preset)}
+                              </PillButton>
+                            );
+                          })}
+                        </div>
+                      </div>
                       <DevxField
                         label={s.maxIterationsLabel}
                         value={maxIterDraft}

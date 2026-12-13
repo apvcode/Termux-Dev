@@ -1705,6 +1705,7 @@ export class CoreServer {
           id: typeof params?.id === 'string' ? params.id : undefined,
           blobHash: typeof params?.blobHash === 'string' ? params.blobHash : undefined,
           mime: typeof params?.mime === 'string' ? params.mime : undefined,
+          name: typeof params?.name === 'string' ? params.name : undefined,
         });
         return { handled: true, result: content };
       }

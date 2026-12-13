@@ -5,6 +5,13 @@ import path from 'path';
 import { promisify } from 'util';
 import { BUILTIN_SKILLS_DATA } from './builtin-skills.js';
 import { ChatStore, newId } from './chat-store.js';
+import {
+  extractOfficePreview,
+  extractOfficeText,
+  listZipEntries,
+  OFFICE_EXTENSIONS,
+  type OfficePreviewPayload,
+} from './file-text.js';
 import type { NotebookStore } from './notebook-store.js';
 
 const execFileAsync = promisify(execFile);
@@ -1343,7 +1350,16 @@ export class PersonalStore {
     id?: string;
     blobHash?: string;
     mime?: string;
-  }): { kind: 'image' | 'video' | 'pdf' | 'text' | 'binary'; dataUrl?: string; text?: string; mime: string; size: number } {
+    name?: string;
+  }): {
+    kind: 'image' | 'video' | 'pdf' | 'text' | 'office' | 'archive' | 'binary';
+    dataUrl?: string;
+    text?: string;
+    office?: OfficePreviewPayload;
+    archiveEntries?: Array<{ name: string; size: number }>;
+    mime: string;
+    size: number;
+  } {
     let entry: LibraryFileRecord | undefined;
     if (opts.id) {
       entry = this.listLibrary().find((f) => f.id === opts.id);
@@ -1353,7 +1369,9 @@ export class PersonalStore {
 
     const hash = opts.blobHash || entry?.blobHash || '';
     const mime = opts.mime || entry?.mime || 'application/octet-stream';
-    const fileKind = entry?.kind ?? classifyLibraryKind(mime, entry?.name || 'file', entry?.url);
+    const fileName = opts.name || entry?.name || 'file';
+    const fileKind = entry?.kind ?? classifyLibraryKind(mime, fileName, entry?.url);
+    const ext = fileName.includes('.') ? fileName.split('.').pop()!.toLowerCase() : '';
 
     if (!hash) {
       return { kind: 'text', text: entry?.url ? `URL: ${entry.url}` : '', mime, size: entry?.size || 0 };
@@ -1375,7 +1393,29 @@ export class PersonalStore {
     if (fileKind === 'pdf' || mime === 'application/pdf') {
       return { kind: 'pdf', mime, size: buf.length };
     }
-    if (fileKind === 'text' || fileKind === 'code' || fileKind === 'site' || mime.startsWith('text/')) {
+    if (OFFICE_EXTENSIONS.has(ext) || fileKind === 'word' || fileKind === 'slides' || fileKind === 'sheet') {
+      const office = extractOfficePreview(buf, ext);
+      const plain = extractOfficeText(buf, ext, 250_000) || '';
+      if (office) {
+        return { kind: 'office', office, text: plain, mime, size: buf.length };
+      }
+      if (plain) {
+        return { kind: 'text', text: plain, mime, size: buf.length };
+      }
+    }
+    if (ext === 'zip' || mime === 'application/zip' || mime === 'application/x-zip-compressed') {
+      const archiveEntries = listZipEntries(buf, 500);
+      if (archiveEntries) {
+        return { kind: 'archive', archiveEntries, mime, size: buf.length };
+      }
+    }
+    if (
+      fileKind === 'text' ||
+      fileKind === 'code' ||
+      fileKind === 'site' ||
+      mime.startsWith('text/') ||
+      /json|xml|javascript|typescript|yaml|markdown|csv/.test(mime)
+    ) {
       return { kind: 'text', text: buf.toString('utf8'), mime, size: buf.length };
     }
     return { kind: 'binary', mime, size: buf.length };

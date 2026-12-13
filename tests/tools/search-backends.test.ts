@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   askBrave, askCustom, askDeepSeek, askExa, askMdn, askProvider, askSerper, askStackExchange, askTavily,
-  isRelevant, mapMdn, mapStackExchange, normalizeResults, parseBing, parseDuckDuckGo, queryWords, searchWeb,
+  isRelevant, mapMdn, mapStackExchange, mapWikipedia, normalizeResults, parseBing, parseDuckDuckGo, queryWords, searchWeb,
 } from '../../src/tools/search-backends.js';
 import {
   configureWebSearch, EMPTY_WEB_SEARCH, webSearchReady, webSearchSettings, withWebProvider, withWebSearchKey, withWebSearchUrl,
@@ -165,9 +165,40 @@ describe('search chain', () => {
     expect(await searchWeb('vitest fake timers setSystemTime')).toBeNull();
   });
 
+  it('rejects off-topic MDN fallback results and batches where only a single hit matches', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.includes('developer.mozilla.org')) {
+        return new Response(JSON.stringify({
+          documents: [
+            { mdn_url: '/en-US/docs/Web/API/WebGL_API', title: 'WebGL API', summary: 'Render 2D and 3D graphics in canvas.' },
+            { mdn_url: '/en-US/docs/Web/API/Navigator', title: 'Navigator', summary: 'Browser user agent state.' },
+          ],
+        }), { status: 200 });
+      }
+      if (u.includes('api.stackexchange.com')) return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      if (u.includes('wikipedia.org')) return new Response(JSON.stringify({ query: { search: [] } }), { status: 200 });
+      return new Response('<html>anomaly-modal</html>', { status: 202 });
+    }));
+    expect(await searchWeb('Kerbal Space Program 1.12.5 graphics mods')).toBeNull();
+    expect(isRelevant('vitest fake timers', [vitest[0], baseball[0]])).toBe(false);
+  });
+
   it('survives every backend failing', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
     expect(await searchWeb('vitest fake timers')).toBeNull();
+  });
+
+  it('maps Wikipedia search hits cleanly', () => {
+    const hits = mapWikipedia({
+      query: { search: [{ title: 'Kerbal Space Program', snippet: 'Space flight <span class="searchmatch">simulation</span>.' }] },
+    }, 'en');
+    expect(hits[0]).toEqual({
+      title: 'Kerbal Space Program',
+      link: 'https://en.wikipedia.org/wiki/Kerbal_Space_Program',
+      snippet: 'Space flight simulation.',
+      via: 'Wikipedia',
+    });
   });
 });
 

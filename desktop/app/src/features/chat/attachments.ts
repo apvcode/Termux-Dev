@@ -246,6 +246,31 @@ export function createQuoteAttachment(rawText: string): DraftAttachment | null {
   };
 }
 
+export function createSnippetAttachment(
+  rawText: string,
+  existingNames: Iterable<string> = [],
+  nameTemplate = 'Fragment {0}.txt',
+): DraftAttachment | null {
+  const trimmed = rawText.trim().slice(0, 12_000);
+  if (!trimmed) return null;
+  const taken = new Set(existingNames);
+  let n = 1;
+  let name = nameTemplate.replace('{0}', String(n));
+  while (taken.has(name)) {
+    n += 1;
+    name = nameTemplate.replace('{0}', String(n));
+  }
+  const size = new TextEncoder().encode(trimmed).length;
+  return {
+    id: `snippet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name,
+    mime: 'text/plain',
+    size,
+    dataBase64: encodeUtf8Base64(trimmed),
+    isImage: false,
+  };
+}
+
 export function extractClipboardFiles(clipboardData: DataTransfer | null | undefined): File[] {
   if (!clipboardData) return [];
   // Prefer `files` and only fall back to `items` when `files` is empty:

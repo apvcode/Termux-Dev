@@ -518,8 +518,10 @@ export class SessionRuntime {
     this.emitQueue();
     this.emitState();
     if (this.running) {
+      // Abort only the active turn without wiping remaining queued items or urgentNext.
       this.urgentNext = entry.message;
-      this.stop();
+      this.abort?.abort();
+      this.resolveOpen();
     } else {
       void this.turn(entry.message);
     }
@@ -642,6 +644,17 @@ export class SessionRuntime {
       }
       await this.refreshEndpoint();
       await this.mcpReady;
+      if (!this.opts.providerFactory) {
+        const latest = await loadRemoteConfig(this.opts.cwd).catch(() => null);
+        if (latest?.config) {
+          if (typeof latest.config.maxIterations === 'number' && latest.config.maxIterations > 0) {
+            this.config.maxIterations = latest.config.maxIterations;
+          }
+          if (typeof latest.config.maxContextTokens === 'number' && latest.config.maxContextTokens > 0) {
+            this.config.maxContextTokens = latest.config.maxContextTokens;
+          }
+        }
+      }
 
       const guard = new CLIConsoleGuard(this.config.autoApprove, [...(this.config.bashAllowlist || [])], {
         extra: !!this.config.autoApproveAll,

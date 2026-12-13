@@ -44,15 +44,32 @@ export function QueuedMessagesPanel({
   const queuedMessages = useAgentStore((s) => s.queuedMessages);
   const [collapsed, setCollapsed] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [leavingIds, setLeavingIds] = useState<Record<string, boolean>>({});
 
   if (!activeSessionId || queuedMessages.length === 0) return null;
+
+  const waitRowExit = (id: string) =>
+    new Promise<void>((resolve) => {
+      setLeavingIds((prev) => ({ ...prev, [id]: true }));
+      window.setTimeout(resolve, 160);
+    });
+
+  const clearLeaving = (id: string) => {
+    setLeavingIds((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
 
   const handleSendNow = async (id: string) => {
     setBusyId(id);
     try {
+      await waitRowExit(id);
       await client.call('session.queueSendNow', { s: activeSessionId, id });
     } catch {
-      // live events reconcile
+      clearLeaving(id);
     } finally {
       setBusyId(null);
     }
@@ -61,13 +78,14 @@ export function QueuedMessagesPanel({
   const handleEdit = async (item: QueuedMessageItem) => {
     setBusyId(item.id);
     try {
+      await waitRowExit(item.id);
       await client.call('session.queueRemove', { s: activeSessionId, id: item.id });
       const restoredImages = item.images
         .map((img, i) => queuedImageToDraft(img, i))
         .filter((x): x is DraftAttachment => x !== null);
       onEditRestore(item.text, restoredImages);
     } catch {
-      // ignore
+      clearLeaving(item.id);
     } finally {
       setBusyId(null);
     }
@@ -76,9 +94,10 @@ export function QueuedMessagesPanel({
   const handleDelete = async (id: string) => {
     setBusyId(id);
     try {
+      await waitRowExit(id);
       await client.call('session.queueRemove', { s: activeSessionId, id });
     } catch {
-      // ignore
+      clearLeaving(id);
     } finally {
       setBusyId(null);
     }
@@ -109,9 +128,10 @@ export function QueuedMessagesPanel({
           <div className="devx-queue-list">
             {queuedMessages.map((q) => {
               const isBusy = busyId === q.id;
+              const isLeaving = Boolean(leavingIds[q.id]);
               const hasMedia = q.images.length > 0 || q.files.length > 0;
               return (
-                <div key={q.id} className="devx-queue-row">
+                <div key={q.id} className={`devx-queue-row${isLeaving ? ' leaving' : ''}`}>
                   <div className="devx-queue-row-content">
                     {hasMedia && (
                       <div className="devx-queue-attachments">

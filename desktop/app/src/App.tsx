@@ -48,6 +48,8 @@ import {
   execModeFromSession,
   execModeToSessionFlags,
   extractAtMentionQuery,
+  filterMentionItems,
+  type MentionKind,
   ModelPickerDropdown,
   readRememberedAgentExecMode,
   saveRememberedAgentExecMode,
@@ -197,6 +199,7 @@ const HomeComposer = memo(function HomeComposer({
   });
   const [homeCaretPos, setHomeCaretPos] = useState(0);
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [mentionKind, setMentionKind] = useState<MentionKind | null>(null);
   const [homeAttachments, setHomeAttachments] = useState<DraftAttachment[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -252,17 +255,51 @@ const HomeComposer = memo(function HomeComposer({
 
   const mentionCandidates = useMemo<SpaceMentionCandidate[]>(() => {
     if (!activeMention) return [];
-    const q = activeMention.query.trim().toLowerCase();
-    const list: SpaceMentionCandidate[] = [
+    return [
       ...notebooks
         .filter((nb) => !nb.archived)
-        .map((nb) => ({ id: nb.id, name: nb.name, kind: nb.kind, color: nb.look?.color })),
+        .map((nb) => ({
+          id: nb.id,
+          name: nb.name,
+          kind: nb.kind,
+          color: nb.look?.color,
+          icon: nb.look?.icon,
+          subtitle: nb.goal || nb.description,
+        })),
       ...projects
         .filter((p) => !p.archived)
-        .map((p) => ({ id: p.id, name: p.name, kind: 'project' as const, color: p.look?.color })),
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          kind: 'project' as const,
+          color: p.look?.color,
+          icon: p.look?.icon,
+          subtitle: p.description,
+        })),
     ];
-    return list.filter((it) => !q || it.name.toLowerCase().includes(q)).slice(0, 8);
   }, [activeMention, notebooks, projects]);
+
+  const mentionActionList = useMemo<
+    Array<{ type: 'kind'; kind: MentionKind } | { type: 'item'; item: SpaceMentionCandidate }>
+  >(() => {
+    if (!activeMention) return [];
+    if (mentionKind) {
+      const scoped = mentionCandidates.filter((it) =>
+        mentionKind === 'project' ? it.kind === 'project' : it.kind !== 'project',
+      );
+      return filterMentionItems(scoped, activeMention.query).map((item) => ({ type: 'item', item }));
+    }
+    const q = activeMention.query.trim();
+    if (q) {
+      return filterMentionItems(mentionCandidates, q)
+        .slice(0, 12)
+        .map((item) => ({ type: 'item', item }));
+    }
+    const out: Array<{ type: 'kind'; kind: MentionKind }> = [];
+    if (mentionCandidates.some((it) => it.kind !== 'project')) out.push({ type: 'kind', kind: 'notebook' });
+    if (mentionCandidates.some((it) => it.kind === 'project')) out.push({ type: 'kind', kind: 'project' });
+    return out;
+  }, [activeMention, mentionCandidates, mentionKind]);
 
   const pickMention = useCallback(
     (item: SpaceMentionCandidate) => {
@@ -424,14 +461,18 @@ const HomeComposer = memo(function HomeComposer({
         sections={plusSections}
       />
 
-      {!plusOpen && mentionCandidates.length > 0 && (
-        <SpaceMentionPopover
-          open
-          items={mentionCandidates}
-          selectedIdx={mentionIdx >= mentionCandidates.length ? 0 : mentionIdx}
-          onPick={pickMention}
-        />
-      )}
+      <SpaceMentionPopover
+        open={!plusOpen && Boolean(activeMention)}
+        query={activeMention?.query ?? ''}
+        items={mentionCandidates}
+        selectedIdx={mentionIdx >= mentionActionList.length ? 0 : mentionIdx}
+        kind={mentionKind}
+        onKindChange={(k) => {
+          setMentionKind(k);
+          setMentionIdx(0);
+        }}
+        onPick={pickMention}
+      />
 
       <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}${voice.listening || voice.finishing || voice.settling ? ' voice-stage-open' : ''}`}>
         <ComposerAttachmentBar
@@ -467,21 +508,35 @@ const HomeComposer = memo(function HomeComposer({
             }}
             onKeyDown={(e) => {
               if (plusOpen) return;
-              if (mentionCandidates.length > 0) {
-                if (e.key === 'ArrowDown') {
+              if (activeMention) {
+                if (e.key === 'Escape' && mentionKind) {
                   e.preventDefault();
-                  setMentionIdx((i) => (i + 1) % mentionCandidates.length);
+                  setMentionKind(null);
+                  setMentionIdx(0);
                   return;
                 }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setMentionIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
-                  return;
-                }
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                  e.preventDefault();
-                  pickMention(mentionCandidates[mentionIdx] || mentionCandidates[0]);
-                  return;
+                if (mentionActionList.length > 0) {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i + 1) % mentionActionList.length);
+                    return;
+                  }
+                  if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i - 1 + mentionActionList.length) % mentionActionList.length);
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    const chosen = mentionActionList[mentionIdx] || mentionActionList[0];
+                    if (chosen.type === 'kind') {
+                      setMentionKind(chosen.kind);
+                      setMentionIdx(0);
+                    } else {
+                      pickMention(chosen.item);
+                    }
+                    return;
+                  }
                 }
               }
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -699,6 +754,20 @@ export function App() {
   const [agentPlanMode, setAgentPlanMode] = useState(false);
   const [defaultProvider, setDefaultProvider] = useState<string>('');
   const [defaultModel, setDefaultModel] = useState<string>('');
+  const [agentDefaultProvider, setAgentDefaultProvider] = useState<string>(() => {
+    try {
+      return localStorage.getItem('devx.agentDefaultProvider') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [agentDefaultModel, setAgentDefaultModel] = useState<string>(() => {
+    try {
+      return localStorage.getItem('devx.agentDefaultModel') || '';
+    } catch {
+      return '';
+    }
+  });
   const [defaultEffort, setDefaultEffort] = useState<string | null>(() => {
     try {
       return localStorage.getItem('devx.chatEffort') || null;
@@ -1092,16 +1161,18 @@ export function App() {
         setScreen('workspace');
 
         if (!opts.id) {
+          const targetAgentModel = agentDefaultModel || defaultModel;
+          const targetAgentProvider = agentDefaultProvider || defaultProvider;
           if (
-            defaultModel &&
-            (snap?.state?.model !== defaultModel ||
-              (defaultProvider && snap?.state?.provider !== defaultProvider))
+            targetAgentModel &&
+            (snap?.state?.model !== targetAgentModel ||
+              (targetAgentProvider && snap?.state?.provider !== targetAgentProvider))
           ) {
             await client
               .call('session.model', {
                 s: sid,
-                model: defaultModel,
-                ...(defaultProvider ? { provider: defaultProvider } : {}),
+                model: targetAgentModel,
+                ...(targetAgentProvider ? { provider: targetAgentProvider } : {}),
               })
               .catch(() => {});
           }
@@ -1165,6 +1236,8 @@ export function App() {
       }
     },
     [
+      agentDefaultModel,
+      agentDefaultProvider,
       agentExecMode,
       agentPlanMode,
       defaultEffort,
@@ -1513,6 +1586,18 @@ export function App() {
     },
     [setErrorBanner, setProviders],
   );
+
+  const updateAgentDefaultModel = useCallback((model: string, provider?: string) => {
+    if (!model) return;
+    setAgentDefaultModel(model);
+    try {
+      localStorage.setItem('devx.agentDefaultModel', model);
+      if (provider) {
+        setAgentDefaultProvider(provider);
+        localStorage.setItem('devx.agentDefaultProvider', provider);
+      }
+    } catch {}
+  }, []);
 
   const openSettingsAt = useCallback((sec?: SettingsSectionId) => {
     if (settingsCloseTimerRef.current !== null) {
@@ -2354,14 +2439,14 @@ export function App() {
                 agentPlanMode={agentPlanMode}
                 homeCwd={homeCwd}
                 recentDirs={recentDirs}
-                defaultProvider={defaultProvider}
-                defaultModel={defaultModel}
+                defaultProvider={mode === 'agent' ? agentDefaultProvider || defaultProvider : defaultProvider}
+                defaultModel={mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel}
                 defaultEffort={defaultEffort}
                 onSetAgentExecMode={handleSetAgentExecMode}
                 onToggleAgentPlanMode={() => setAgentPlanMode((v) => !v)}
                 onSelectHomeCwd={setHomeCwd}
                 onOpenFolderPicker={() => setFolderPickerOpen(true)}
-                onSelectDefaultModel={updateDefaultModel}
+                onSelectDefaultModel={mode === 'agent' ? updateAgentDefaultModel : updateDefaultModel}
                 onSelectDefaultEffort={updateDefaultEffort}
                 onSubmit={submitHomeComposer}
                 registerAddFiles={registerHomeAddFiles}

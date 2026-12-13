@@ -4,7 +4,6 @@ import {
   IconArrowRight,
   IconBook,
   IconCheck,
-  IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconInfoCircle,
@@ -483,12 +482,19 @@ export function DevxStepsBlock({
         </div>
       )}
       {!allShown && (
-        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-          <button type="button" className="devx-btn-primary" onClick={() => setRevealedCount((c) => Math.min(steps.length, c + 1))}>
-            <IconChevronDown size={15} />
+        <div className="devx-steps-actions">
+          <button
+            type="button"
+            className="devx-step-pill primary"
+            onClick={() => setRevealedCount((c) => Math.min(steps.length, c + 1))}
+          >
             <span>{tr(lang, 'Следующий шаг ({0}/{1})', revealedCount, steps.length)}</span>
           </button>
-          <button type="button" className="devx-ghost-pill" onClick={() => setRevealedCount(steps.length)}>
+          <button
+            type="button"
+            className="devx-step-pill secondary"
+            onClick={() => setRevealedCount(steps.length)}
+          >
             <span>{tr(lang, 'Показать все')}</span>
           </button>
         </div>

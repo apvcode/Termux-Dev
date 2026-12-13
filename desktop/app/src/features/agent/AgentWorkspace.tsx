@@ -18,6 +18,7 @@ import { ThinkingSparkle } from '../../components/Ceremony';
 import { saveRememberedAgentExecMode } from '../../components/ComposerControls';
 import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import { DiffBlock } from '../../components/DiffBlock';
+import { FeedSkeleton } from '../../components/FeedSkeleton';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { MarkdownView, StreamingMarkdownView } from '../../components/MarkdownView';
 import { isFileEditDiff, ToolCard } from '../../components/ToolCard';
@@ -1251,6 +1252,9 @@ export function AgentWorkspace({
     }
   }, []);
 
+  const runningRef = useRef(false);
+  runningRef.current = Boolean(sessionState?.running);
+
   const syncPinnedSpacerAndScroll = useCallback((instant: boolean) => {
     const feed = feedRef.current;
     const spacer = spacerRef.current;
@@ -1300,7 +1304,8 @@ export function AgentWorkspace({
 
     if (stickBottomRef.current && (desired > 0 || instant)) {
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-      const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
+      const keepUserPinned = desired > 0 || (!instant && !runningRef.current);
+      const target = keepUserPinned ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
       if (Math.abs(feed.scrollTop - target) > 0.5) {
         programmaticScrollRef.current = true;
         feed.scrollTop = target;
@@ -1392,7 +1397,9 @@ export function AgentWorkspace({
       const userEl = lastUserRef.current;
       const spacer = spacerRef.current;
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-      const pinnedMode = Boolean(pinTurnRef.current && userEl && spacer && spacer.offsetHeight > 0);
+      const pinnedMode = Boolean(
+        pinTurnRef.current && userEl && (!runningRef.current || (spacer && spacer.offsetHeight > 0)),
+      );
       let target = maxScroll;
       if (pinnedMode && userEl) {
         const userTop = userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
@@ -2054,12 +2061,9 @@ export function AgentWorkspace({
         <div className="devx-feed devx-chat-feed" ref={feedRef}>
           <div className="devx-feed-inner" ref={feedInnerRef}>
             {loadingSession && items.length === 0 ? (
-              <div className="devx-feed-empty">
-                <IconLoader2 size={20} className="devx-spin" />
-                <span>{tr(lang, 'Загрузка сессии…')}</span>
-              </div>
+              <FeedSkeleton label={tr(lang, 'Загрузка сессии…')} />
             ) : turns.length === 0 && !liveText && !liveReasoning && !sessionState.running ? (
-              <div className="devx-feed-empty">
+              <div className="devx-feed-empty devx-feed-switch-in" key={`empty-${activeSessionId || 'none'}`}>
                 <h3 className="devx-greeting" style={{ fontSize: 24, lineHeight: '32px' }}>
                   {tr(lang, 'Готов к работе в {0}', folderName)}
                 </h3>
@@ -2068,7 +2072,7 @@ export function AgentWorkspace({
                 </p>
               </div>
             ) : (
-              <>
+              <div key={activeSessionId || 'session'} className="devx-feed-switch-in">
                 {moreCount > 0 && (
                   <div className="devx-ag-load-more-wrap">
                     <button
@@ -2328,7 +2332,7 @@ export function AgentWorkspace({
                   </div>
                 );
               })}
-              </>
+              </div>
             )}
 
             {turns.length === 0 && (sessionState.running || liveReasoning) && (

@@ -75,7 +75,27 @@ function bingLink(href: string): string {
   const h = href.replace(/&amp;/g, '&');
   const u = /[?&]u=a1([^&]+)/.exec(h)?.[1];
   if (!u) return h;
-  try { return Buffer.from(u.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch { return h; }
+  try {
+    const decoded = Buffer.from(u.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+    return /^https?:\/\//i.test(decoded) ? decoded : h;
+  } catch {
+    return h;
+  }
+}
+
+export function parseDuckDuckGoLite(html: string): SearchHit[] {
+  const hits: SearchHit[] = [];
+  const snippets = [...html.matchAll(/<td\b[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>(.*?)<\/td>/gs)].map((m) => clean(m[1]));
+  for (const m of html.matchAll(/<a\b([^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*)>(.*?)<\/a>/gs)) {
+    let link = (attr(m[1], 'href') ?? '').replace(/&amp;/g, '&');
+    const uddg = /[?&]uddg=([^&]+)/.exec(link)?.[1];
+    if (uddg) link = decodeURIComponent(uddg);
+    if (link.startsWith('//')) link = 'https:' + link;
+    if (!/^https?:\/\//.test(link) || /duckduckgo\.com\/y\.js/.test(link)) continue;
+    hits.push({ title: clean(m[2]), link, snippet: snippets[hits.length] ?? '' });
+    if (hits.length >= 8) break;
+  }
+  return hits;
 }
 
 export function parseBing(html: string): SearchHit[] {
@@ -92,7 +112,8 @@ export function parseBing(html: string): SearchHit[] {
   return hits;
 }
 
-const isBlocked = (html: string) => /anomaly(?:-modal|\.js)|id="challenge-form"|g-recaptcha|unusual traffic/i.test(html);
+const isBlocked = (html: string) =>
+  /anomaly(?:-modal|\.js)|id="challenge-form"|g-recaptcha|unusual traffic|<li\b[^>]*class="[^"]*\bb_no\b/i.test(html);
 
 // ───────────── relevance of a search page ─────────────
 // Bing in particular answers a perfectly formed page of links that have nothing to do with the query.
@@ -123,7 +144,7 @@ const stem = (w: string) => w.slice(0, 5);
 
 /**
  * True when the page actually answers the query: at least half of the query words (two of four, both of two) appear
- * in the first few hits, and the page has two results or more.
+ * across at least two distinct hits, and the page has two results or more.
  */
 export function isRelevant(query: string, hits: SearchHit[]): boolean {
   if (!Array.isArray(hits) || hits.length < 2) return false;
@@ -131,10 +152,18 @@ export function isRelevant(query: string, hits: SearchHit[]): boolean {
   if (words.length === 0) return true;
   const take = words.length <= 2 ? words.length : Math.ceil(words.length / 2);
   const seen = new Set<string>();
+  let matchedHits = 0;
   for (const hit of hits.slice(0, 6)) {
     const text = `${hit.title} ${hit.link} ${hit.snippet}`.toLowerCase();
-    for (const w of words) if (text.includes(w)) seen.add(w);
-    if (seen.size >= take) return true;
+    let hitMatched = false;
+    for (const w of words) {
+      if (text.includes(w)) {
+        seen.add(w);
+        hitMatched = true;
+      }
+    }
+    if (hitMatched) matchedHits++;
+    if (seen.size >= take && matchedHits >= 2) return true;
   }
   return false;
 }
@@ -184,6 +213,31 @@ export async function askMdn(query: string): Promise<SearchHit[]> {
   const locale = hasCyrillic(query) ? 'ru' : 'en-US';
   const url = `https://developer.mozilla.org/api/v1/search?q=${encodeURIComponent(query)}&locale=${locale}&size=5`;
   return mapMdn(await getJson(url));
+}
+
+export function mapWikipedia(json: unknown, langSub: 'ru' | 'en' = 'en'): SearchHit[] {
+  const list = (json as { query?: { search?: unknown } })?.query?.search;
+  if (!Array.isArray(list)) return [];
+  const hits: SearchHit[] = [];
+  for (const item of list.slice(0, 6)) {
+    const title = typeof item?.title === 'string' ? item.title.trim() : '';
+    if (!title) continue;
+    const slug = encodeURIComponent(title.replace(/ /g, '_'));
+    hits.push({
+      title,
+      link: `https://${langSub}.wikipedia.org/wiki/${slug}`,
+      snippet: clean(String(item.snippet ?? '')).slice(0, 300),
+      via: 'Wikipedia',
+    });
+  }
+  return hits;
+}
+
+/** Wikipedia's MediaWiki search API: clean factual fallback without a key. */
+export async function askWikipedia(query: string): Promise<SearchHit[]> {
+  const langSub: 'ru' | 'en' = hasCyrillic(query) ? 'ru' : 'en';
+  const url = `https://${langSub}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&utf8=1&srlimit=5`;
+  return mapWikipedia(await getJson(url), langSub);
 }
 
 // ───────────── search services that take a key ─────────────
@@ -357,10 +411,17 @@ async function searchFree(query: string): Promise<SearchResult | null> {
     { via: 'DuckDuckGo', run: fromDdg(`https://html.duckduckgo.com/html/?q=${q}&kl=${kl}`, FIREFOX) },
     { via: 'DuckDuckGo', run: fromDdg(`https://html.duckduckgo.com/html/?q=${q}&kl=${kl}`, CHROME) },
     { via: 'DuckDuckGo', run: async () => {
+      const html = await get(`https://lite.duckduckgo.com/lite/?q=${q}&kl=${kl}`, { ua: FIREFOX, lang });
+      return isBlocked(html) ? [] : parseDuckDuckGoLite(html);
+    } },
+    { via: 'DuckDuckGo', run: async () => {
       const html = await get('https://html.duckduckgo.com/html/', { method: 'POST', body: `q=${q}&kl=${kl}`, ua: FIREFOX, lang });
       return isBlocked(html) ? [] : parseDuckDuckGo(html);
     } },
-    { via: 'Bing', run: async () => parseBing(await get(`https://www.bing.com/search?q=${q}&setlang=${cyr ? 'ru' : 'en'}`, { ua: FIREFOX, lang })) },
+    { via: 'Bing', run: async () => {
+      const html = await get(`https://www.bing.com/search?q=${q}&setlang=${cyr ? 'ru' : 'en'}`, { ua: FIREFOX, lang });
+      return isBlocked(html) ? [] : parseBing(html);
+    } },
   ];
 
   for (const attempt of attempts) {
@@ -373,11 +434,12 @@ async function searchFree(query: string): Promise<SearchResult | null> {
   const reserves: Attempt[] = [
     { via: 'Stack Exchange', run: () => askStackExchange(query) },
     { via: 'MDN', run: () => askMdn(query) },
+    { via: 'Wikipedia', run: () => askWikipedia(query) },
   ];
   for (const attempt of reserves) {
     try {
       const hits = await attempt.run();
-      if (hits.length > 0) return { hits, via: attempt.via, hitCount: hits.length };
+      if (hits.length > 0 && isRelevant(query, hits)) return { hits, via: attempt.via, hitCount: hits.length };
     } catch { /* the next way */ }
   }
   return null;

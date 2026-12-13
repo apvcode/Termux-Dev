@@ -194,3 +194,213 @@ export function listZipEntries(
     return null;
   }
 }
+
+export type OfficePreviewPayload =
+  | {
+      format: 'slides';
+      slides: Array<{
+        index: number;
+        title: string;
+        blocks: Array<{ text: string; level: number; isBullet: boolean }>;
+        notes?: string;
+      }>;
+    }
+  | {
+      format: 'document';
+      blocks: Array<
+        | { type: 'heading'; level: number; text: string }
+        | { type: 'paragraph'; text: string }
+        | { type: 'list-item'; text: string }
+        | { type: 'table'; rows: string[][] }
+      >;
+    }
+  | {
+      format: 'sheets';
+      sheets: Array<{ name: string; rows: string[][] }>;
+    };
+
+function extractParagraphText(xml: string): string {
+  return unescapeXml(xml.replace(/<w:tab\/>/g, '  ').replace(/<w:br\/>|<a:br\/>/g, '\n').replace(/<[^>]+>/g, ''))
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+export function extractOfficePreview(buf: Buffer, extension: string): OfficePreviewPayload | null {
+  try {
+    const ext = extension.toLowerCase();
+    if (!OFFICE_EXTENSIONS.has(ext)) return null;
+    const entries = parseZipDirectory(buf);
+    if (!entries) return null;
+    const byName = new Map(entries.map((e) => [e.name, e]));
+    const readText = (name: string): string | null => {
+      const entry = byName.get(name);
+      if (!entry) return null;
+      const data = readZipEntryBuffer(buf, entry);
+      return data ? data.toString('utf8') : null;
+    };
+    const matchingNames = (re: RegExp): string[] =>
+      entries
+        .map((e) => e.name)
+        .filter((n) => re.test(n))
+        .sort((a, b) => digitsOf(a) - digitsOf(b));
+
+    if (ext === 'pptx') {
+      const slideNames = matchingNames(/^ppt\/slides\/slide\d+\.xml$/);
+      if (slideNames.length === 0) return null;
+      const slides = slideNames.map((n) => {
+        const index = digitsOf(n);
+        const xml = readText(n) ?? '';
+        let title = '';
+        const blocks: Array<{ text: string; level: number; isBullet: boolean }> = [];
+
+        for (const sp of xml.matchAll(/<p:sp\b[\s\S]*?<\/p:sp>/g)) {
+          const shapeXml = sp[0];
+          const isTitleShape = /<p:ph\b[^>]*type="(?:title|ctrTitle|subTitle)"/i.test(shapeXml);
+          const isCtrOrMainTitle = /<p:ph\b[^>]*type="(?:title|ctrTitle)"/i.test(shapeXml);
+          for (const pMatch of shapeXml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)) {
+            const pInner = pMatch[1];
+            const text = extractParagraphText(pInner);
+            if (!text) continue;
+            if (isCtrOrMainTitle && !title) {
+              title = text;
+              continue;
+            }
+            const lvlMatch = pInner.match(/<a:pPr\b[^>]*lvl="(\d)"/);
+            const level = lvlMatch ? Number.parseInt(lvlMatch[1], 10) : 0;
+            const hasNoBullet = /<a:buNone\b/.test(pInner);
+            const hasBullet = /<a:buChar\b|<a:buAutoNum\b/.test(pInner);
+            blocks.push({ text, level, isBullet: !isTitleShape && !hasNoBullet && (hasBullet || level > 0 || blocks.length > 0) });
+          }
+        }
+        if (!title && blocks.length > 0) {
+          title = blocks.shift()!.text;
+        }
+        const notesXml = readText(`ppt/notesSlides/notesSlide${index}.xml`);
+        const notes = notesXml
+          ? Array.from(notesXml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g))
+              .map((m) => extractParagraphText(m[1]))
+              .filter((t) => t && !/^\d+$/.test(t))
+              .join('\n')
+          : undefined;
+        return { index, title: title || `Слайд ${index}`, blocks, ...(notes ? { notes } : {}) };
+      });
+      return { format: 'slides', slides };
+    }
+
+    if (ext === 'docx' || ext === 'docm') {
+      const xml = readText('word/document.xml');
+      if (!xml) return null;
+      const bodyMatch = xml.match(/<w:body\b[^>]*>([\s\S]*)<\/w:body>/);
+      const body = bodyMatch ? bodyMatch[1] : xml;
+      const blocks: Extract<OfficePreviewPayload, { format: 'document' }>['blocks'] = [];
+      let pos = 0;
+      const tokenRe = /(<w:tbl\b[\s\S]*?<\/w:tbl>)|(<w:p\b[\s\S]*?<\/w:p>)/g;
+      for (const m of body.matchAll(tokenRe)) {
+        if ((m.index ?? 0) < pos) continue;
+        pos = (m.index ?? 0) + m[0].length;
+        if (m[1]) {
+          const rows: string[][] = [];
+          for (const tr of m[1].matchAll(/<w:tr\b[\s\S]*?<\/w:tr>/g)) {
+            const row: string[] = [];
+            for (const tc of tr[0].matchAll(/<w:tc\b[\s\S]*?<\/w:tc>/g)) {
+              const cellText = Array.from(tc[0].matchAll(/<w:p\b[\s\S]*?<\/w:p>/g))
+                .map((pm) => extractParagraphText(pm[0]))
+                .filter(Boolean)
+                .join(' ');
+              row.push(cellText);
+            }
+            if (row.some(Boolean)) rows.push(row);
+          }
+          if (rows.length > 0) blocks.push({ type: 'table', rows });
+        } else if (m[2]) {
+          const pXml = m[2];
+          const text = extractParagraphText(pXml);
+          if (!text) continue;
+          const styleMatch = pXml.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/i);
+          const style = styleMatch?.[1] ?? '';
+          const hMatch = style.match(/(?:Heading|Заголовок)\s*(\d)/i);
+          if (hMatch) {
+            blocks.push({ type: 'heading', level: Math.min(4, Math.max(1, Number.parseInt(hMatch[1], 10))), text });
+          } else if (/^Title$/i.test(style)) {
+            blocks.push({ type: 'heading', level: 1, text });
+          } else if (/^Subtitle$/i.test(style)) {
+            blocks.push({ type: 'heading', level: 2, text });
+          } else if (/<w:numPr\b/.test(pXml)) {
+            blocks.push({ type: 'list-item', text });
+          } else {
+            blocks.push({ type: 'paragraph', text });
+          }
+        }
+      }
+      return { format: 'document', blocks };
+    }
+
+    if (ext === 'xlsx' || ext === 'xlsm') {
+      const sharedXml = readText('xl/sharedStrings.xml');
+      const shared: string[] = [];
+      if (sharedXml) {
+        for (const si of sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
+          let cellText = '';
+          for (const t of si[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)) cellText += t[1];
+          shared.push(unescapeXml(cellText));
+        }
+      }
+      const workbookXml = readText('xl/workbook.xml') ?? '';
+      const sheetTitles = Array.from(workbookXml.matchAll(/<sheet\b[^>]*name="([^"]+)"/g)).map((m) => unescapeXml(m[1]));
+      const sheetPaths = matchingNames(/^xl\/worksheets\/sheet\d+\.xml$/);
+      if (sheetPaths.length === 0) return null;
+      const sheets = sheetPaths.map((n, idx) => {
+        const sheetXml = readText(n) ?? '';
+        const rows: string[][] = [];
+        for (const rowMatch of sheetXml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+          if (rows.length >= 1000) break;
+          const cells: string[] = [];
+          for (const cellMatch of rowMatch[1].matchAll(/<c(?:\s+([^>]*?))?(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+            const attrs = cellMatch[1] ?? '';
+            const body = cellMatch[2] ?? '';
+            const vMatch = body.match(/<v>([\s\S]*?)<\/v>/);
+            if (attrs.includes('t="s"')) {
+              const sIdx = vMatch ? Number.parseInt(vMatch[1], 10) : -1;
+              cells.push(Number.isFinite(sIdx) && sIdx >= 0 && sIdx < shared.length ? shared[sIdx] : '');
+            } else if (vMatch) {
+              cells.push(unescapeXml(vMatch[1]));
+            } else {
+              const tMatch = body.match(/<t[^>]*>([\s\S]*?)<\/t>/);
+              cells.push(tMatch ? unescapeXml(tMatch[1]) : '');
+            }
+          }
+          if (cells.some((c) => c !== '')) rows.push(cells);
+        }
+        return { name: sheetTitles[idx] || `Sheet ${idx + 1}`, rows };
+      });
+      return { format: 'sheets', sheets };
+    }
+
+    if (ext === 'odt' || ext === 'ods' || ext === 'odp') {
+      const fallback = extractOfficeText(buf, ext, 200_000);
+      if (!fallback) return null;
+      if (ext === 'odp') {
+        const slides = fallback.split(/\n{2,}/).map((chunk, i) => {
+          const lines = chunk.split('\n').filter(Boolean);
+          return {
+            index: i + 1,
+            title: lines[0] || `Слайд ${i + 1}`,
+            blocks: lines.slice(1).map((text) => ({ text, level: 0, isBullet: true })),
+          };
+        });
+        return { format: 'slides', slides };
+      }
+      return {
+        format: 'document',
+        blocks: fallback
+          .split(/\n{2,}/)
+          .filter(Boolean)
+          .map((text) => ({ type: 'paragraph' as const, text })),
+      };
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}

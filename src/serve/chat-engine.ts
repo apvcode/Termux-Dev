@@ -140,7 +140,7 @@ export interface RegenerateParams {
   userName?: string;
 }
 
-const MAX_TOOL_TURNS = 12;
+const DEFAULT_MAX_TOOL_TURNS = 50;
 const MAX_TEXT_ATTACHMENT_CHARS = 32_000;
 
 interface PendingQuestion {
@@ -1217,11 +1217,12 @@ export class ChatEngine {
       const cfg = this.loadRuntimeConfig(selectedProvider, selectedModel, selectedEffort);
       configureWebSearch(cfg);
       const provider = this.providerFactory(cfg);
+      const maxToolTurns = Math.max(1, Math.min(9999, Math.round(Number(cfg.maxIterations) || DEFAULT_MAX_TOOL_TURNS)));
 
       let activeTools = tools;
       let recoveredEmpty = false;
 
-      for (let turn = 0; turn <= MAX_TOOL_TURNS; turn++) {
+      for (let turn = 0; turn <= maxToolTurns; turn++) {
         if (ctrl.signal.aborted) break;
 
         if (turn > 0 && content && !content.endsWith('\n\n')) {
@@ -1563,7 +1564,7 @@ export class ChatEngine {
           });
         }
 
-        if (turn >= MAX_TOOL_TURNS - 1 && activeTools.length > 0 && !ctrl.signal.aborted) {
+        if (turn >= maxToolTurns - 1 && activeTools.length > 0 && !ctrl.signal.aborted) {
           activeTools = [];
           llmMessages.push({
             role: 'user',

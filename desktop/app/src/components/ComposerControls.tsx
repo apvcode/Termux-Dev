@@ -1,9 +1,11 @@
 import { memo, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  IconArrowLeft,
   IconBolt,
   IconBook2,
   IconCheck,
   IconChevronDown,
+  IconChevronRight,
   IconFlame,
   IconFolder,
   IconPlus,
@@ -16,6 +18,7 @@ import {
 import type { DesktopCoreClient } from '../api/coreClient';
 import { tr, useAppLang } from '../i18n';
 import { useAgentStore, type ModelInfo, type ProviderInfo, type SessionState } from '../stores/agentStore';
+import { hexToTint, SpaceGlyph } from './SpaceLook';
 
 export type AgentExecMode = 'agent' | 'yolo' | 'extra';
 
@@ -825,11 +828,56 @@ export const CommandPlusPopover = memo(function CommandPlusPopover({
   );
 });
 
+export type MentionKind = 'notebook' | 'project';
+
 export interface SpaceMentionCandidate {
   id: string;
   name: string;
   kind: 'study' | 'ideas' | 'project';
   color?: string;
+  icon?: string;
+  subtitle?: string;
+}
+
+function getMentionKindMeta(lang: ReturnType<typeof useAppLang>, id: MentionKind): {
+  id: MentionKind;
+  tint: string;
+  word: string;
+  hint: string;
+} {
+  if (id === 'project') {
+    return {
+      id: 'project',
+      tint: '#6C9BE8',
+      word: tr(lang, 'Проект'),
+      hint: tr(lang, 'Спросить про его инструкции, заметки и чаты'),
+    };
+  }
+  return {
+    id: 'notebook',
+    tint: '#E8A05C',
+    word: tr(lang, 'Блокнот'),
+    hint: tr(lang, 'Спросить про его источники, заметки и план'),
+  };
+}
+
+function candidateMentionKind(kind: SpaceMentionCandidate['kind']): MentionKind {
+  return kind === 'project' ? 'project' : 'notebook';
+}
+
+export function filterMentionItems(
+  items: SpaceMentionCandidate[],
+  query: string,
+): SpaceMentionCandidate[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return items;
+  return items
+    .filter((it) => it.name.toLowerCase().includes(q))
+    .sort((a, b) => {
+      const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+      const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+      return aStarts - bStarts;
+    });
 }
 
 export function extractAtMentionQuery(
@@ -847,56 +895,223 @@ export function extractAtMentionQuery(
 
 export const SpaceMentionPopover = memo(function SpaceMentionPopover({
   open,
+  query = '',
   items,
   selectedIdx,
   onPick,
+  kind: controlledKind,
+  onKindChange,
 }: {
   open: boolean;
+  query?: string;
   items: SpaceMentionCandidate[];
   selectedIdx: number;
   onPick: (item: SpaceMentionCandidate) => void;
+  kind?: MentionKind | null;
+  onKindChange?: (kind: MentionKind | null) => void;
 }) {
   const lang = useAppLang();
-  if (!open || items.length === 0) return null;
+  const [internalKind, setInternalKind] = useState<MentionKind | null>(null);
+  const kind = controlledKind !== undefined ? controlledKind : internalKind;
+  const setKind = (next: MentionKind | null) => {
+    setNavDir(next !== null ? 'deeper' : 'back');
+    if (onKindChange) onKindChange(next);
+    else setInternalKind(next);
+  };
+
+  const [mounted, setMounted] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const [navDir, setNavDir] = useState<'deeper' | 'back' | null>(null);
+  const heldRef = useRef<{ query: string; kind: MentionKind | null; items: SpaceMentionCandidate[] }>({
+    query,
+    kind,
+    items,
+  });
+
+  if (open) {
+    heldRef.current = { query, kind, items };
+  }
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      setClosing(false);
+      return;
+    }
+    if (!mounted) return;
+    setClosing(true);
+    const t = window.setTimeout(() => {
+      setMounted(false);
+      setClosing(false);
+      setNavDir(null);
+      if (onKindChange) onKindChange(null);
+      else setInternalKind(null);
+    }, 160);
+    return () => window.clearTimeout(t);
+  }, [open, mounted, onKindChange]);
+
+  if (!mounted) return null;
+
+  const activeQuery = open ? query : heldRef.current.query;
+  const activeKind = open ? kind : heldRef.current.kind;
+  const activeItems = open ? items : heldRef.current.items;
+  const q = activeQuery.trim().toLowerCase();
+
+  const kindMetas = [getMentionKindMeta(lang, 'notebook'), getMentionKindMeta(lang, 'project')];
+  const visibleKinds = kindMetas.filter(
+    (k) => !q || k.word.toLowerCase().startsWith(q),
+  );
+  const flatFound = q ? filterMentionItems(activeItems, activeQuery).slice(0, 12) : [];
+  const kindMeta = activeKind ? getMentionKindMeta(lang, activeKind) : null;
+  const kindItems = activeKind
+    ? activeItems.filter((it) => candidateMentionKind(it.kind) === activeKind)
+    : [];
+  const listingFound = activeKind ? filterMentionItems(kindItems, activeQuery) : [];
+
+  const slideClass =
+    navDir === 'deeper'
+      ? 'devx-mention-slide-deeper'
+      : navDir === 'back'
+        ? 'devx-mention-slide-back'
+        : '';
+
+  const renderItemRow = (item: SpaceMentionCandidate, riseIdx: number, isActive: boolean) => {
+    const kMeta = getMentionKindMeta(lang, candidateMentionKind(item.kind));
+    const tint = item.color || kMeta.tint;
+    const defaultSub =
+      item.kind === 'study'
+        ? tr(lang, 'Учебный блокнот')
+        : item.kind === 'ideas'
+          ? tr(lang, 'Блокнот')
+          : tr(lang, 'Проект');
+    const sub = (item.subtitle || '').replace(/\n/g, ' ').trim() || defaultSub;
+
+    return (
+      <button
+        key={`${item.kind}:${item.id}`}
+        type="button"
+        className={`devx-mention-row devx-mention-rise${isActive ? ' active' : ''}`}
+        style={{ animationDelay: `${Math.min(riseIdx * 34, 260)}ms` }}
+        onClick={() => onPick(item)}
+      >
+        <span
+          className="devx-mention-badge"
+          style={{ background: hexToTint(tint, 0.16), color: tint }}
+        >
+          <SpaceGlyph icon={item.icon || (item.kind === 'project' ? 'folder' : 'book')} size={22} color={tint} />
+        </span>
+        <span className="devx-mention-row-text">
+          <span className="devx-mention-row-title">{item.name}</span>
+          <span className="devx-mention-row-sub">{sub}</span>
+        </span>
+      </button>
+    );
+  };
 
   return (
     <div
-      className="devx-slash-popup"
+      className={`devx-mention-card${closing ? ' closing' : ' opening'}`}
       role="listbox"
       onMouseDown={(e) => {
         e.preventDefault();
       }}
     >
-      {items.map((item, idx) => (
-        <button
-          key={`${item.kind}:${item.id}`}
-          type="button"
-          className={`devx-slash-item ${idx === selectedIdx ? 'active' : ''}`}
-          onClick={() => onPick(item)}
-        >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <span
-              className="devx-project-dot"
-              style={{
-                background: item.color || 'var(--devx-accent)',
-                width: 8,
-                height: 8,
-                borderRadius: 999,
-                flexShrink: 0,
-              }}
-            />
-            {item.kind === 'project' ? <IconFolder size={15} /> : <IconBook2 size={15} />}
-            <span className="devx-slash-cmd">@{item.name}</span>
-          </span>
-          <span className="devx-slash-desc">
-            {item.kind === 'study'
-              ? tr(lang, 'Учебный блокнот')
-              : item.kind === 'ideas'
-                ? tr(lang, 'Блокнот')
-                : tr(lang, 'Проект')}
-          </span>
-        </button>
-      ))}
+      <div key={activeKind || 'menu'} className={`devx-mention-level ${slideClass}`}>
+        {activeKind === null ? (
+          <div className="devx-mention-menu">
+            {!q && <div className="devx-mention-title">{tr(lang, 'Упомянуть')}</div>}
+            <div className="devx-mention-scroll">
+              {visibleKinds.map((k, idx) => {
+                const count = activeItems.filter((it) => candidateMentionKind(it.kind) === k.id).length;
+                const has = count > 0;
+                const KindIcon = k.id === 'project' ? IconFolder : IconBook2;
+                const isActive = idx === selectedIdx && flatFound.length === 0;
+                return (
+                  <button
+                    key={k.id}
+                    type="button"
+                    disabled={!has}
+                    className={`devx-mention-row devx-mention-rise${!has ? ' disabled' : ''}${isActive ? ' active' : ''}`}
+                    style={{ animationDelay: `${Math.min(idx * 34, 260)}ms` }}
+                    onClick={() => {
+                      if (has) setKind(k.id);
+                    }}
+                  >
+                    <span
+                      className="devx-mention-badge"
+                      style={{
+                        background: hexToTint(k.tint, 0.16),
+                        color: k.tint,
+                        opacity: has ? 1 : 0.45,
+                      }}
+                    >
+                      <KindIcon size={22} stroke={1.9} />
+                    </span>
+                    <span className="devx-mention-row-text">
+                      <span className={`devx-mention-row-title${!has ? ' muted' : ''}`}>
+                        {k.word}
+                      </span>
+                      <span className="devx-mention-row-sub">
+                        {has ? k.hint : tr(lang, 'Пока пусто')}
+                      </span>
+                    </span>
+                    {has && (
+                      <span className="devx-mention-kind-right">
+                        <span className="devx-mention-count">{count}</span>
+                        <IconChevronRight size={20} stroke={1.8} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {flatFound.map((item, idx) =>
+                renderItemRow(
+                  item,
+                  visibleKinds.length + idx,
+                  idx === selectedIdx,
+                ),
+              )}
+
+              {visibleKinds.length === 0 && flatFound.length === 0 && (
+                <div className="devx-mention-empty">{tr(lang, 'Ничего не найдено')}</div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="devx-mention-listing">
+            <button
+              type="button"
+              className="devx-mention-back-head"
+              onClick={() => setKind(null)}
+            >
+              <span className="devx-mention-back-circle">
+                <IconArrowLeft size={18} stroke={2} />
+              </span>
+              {kindMeta && (
+                <>
+                  {kindMeta.id === 'project' ? (
+                    <IconFolder size={20} stroke={1.9} style={{ color: kindMeta.tint, flexShrink: 0 }} />
+                  ) : (
+                    <IconBook2 size={20} stroke={1.9} style={{ color: kindMeta.tint, flexShrink: 0 }} />
+                  )}
+                  <span className="devx-mention-back-title">{kindMeta.word}</span>
+                </>
+              )}
+              <span className="devx-mention-count">{kindItems.length}</span>
+            </button>
+
+            <div className="devx-mention-scroll listing">
+              {listingFound.map((item, idx) =>
+                renderItemRow(item, idx, idx === selectedIdx),
+              )}
+              {listingFound.length === 0 && (
+                <div className="devx-mention-empty">{tr(lang, 'Ничего не найдено')}</div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 });

@@ -144,6 +144,7 @@ export function VoiceWaveStage({
   const glowCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const textScrollRef = useRef<HTMLDivElement | null>(null);
   const wordRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const [overflowTop, setOverflowTop] = useState(false);
 
   const tokens = useMemo(() => tokenizeSegments(baseText, liveText), [baseText, liveText]);
   const tokensRef = useRef(tokens);
@@ -162,6 +163,8 @@ export function VoiceWaveStage({
     landings: [] as LandingBurst[],
     surges: [] as WaveSurge[],
     launchedLiveCount: 0,
+    maxSeenIdx: -1,
+    prevLiveWords: [] as string[],
     revealAt: new Map<number, number>(),
     lastTick: performance.now(),
     phaseStartedAt: performance.now(),
@@ -176,6 +179,8 @@ export function VoiceWaveStage({
     simRef.current.phaseStartedAt = performance.now();
     if (phase === 'idle') {
       simRef.current.launchedLiveCount = 0;
+      simRef.current.maxSeenIdx = -1;
+      simRef.current.prevLiveWords = [];
       simRef.current.revealAt.clear();
       simRef.current.particles = [];
       simRef.current.landings = [];
@@ -191,21 +196,60 @@ export function VoiceWaveStage({
     const liveTokens = tokens.filter((t) => !t.isBase);
     const sim = simRef.current;
 
-    if (liveTokens.length < sim.launchedLiveCount) {
-      // Truncated / reset (e.g., new demo cycle or ASR partial consolidation)
-      sim.launchedLiveCount = liveTokens.length;
-      if (liveTokens.length === 0) {
-        sim.revealAt.clear();
-      } else {
-        for (const k of Array.from(sim.revealAt.keys())) {
-          if (k >= tokens.length) sim.revealAt.delete(k);
+    // Always keep long dictation scrolled smoothly to the newest line
+    if (textScrollRef.current) {
+      const sc = textScrollRef.current;
+      if (sc.scrollHeight > sc.clientHeight + 2) {
+        sc.scrollTop = sc.scrollHeight;
+      }
+      setOverflowTop(sc.scrollTop > 2 && sc.scrollHeight > sc.clientHeight + 2);
+    }
+
+    const normWord = (s: string) => s.trim().toLowerCase().replace(/[.,!?;:«»"']+$/g, '');
+    const currWords = liveTokens.map((t) => normWord(t.text));
+    const prevWords = sim.prevLiveWords;
+    let commonPrefix = 0;
+    const maxCheck = Math.min(prevWords.length, currWords.length);
+    while (commonPrefix < maxCheck && prevWords[commonPrefix] === currWords[commonPrefix]) {
+      commonPrefix += 1;
+    }
+
+    // Keep already-seen token indices immediately visible so ASR revisions never hide words
+    const now = performance.now();
+    const prevMaxSeen = sim.maxSeenIdx;
+    for (let i = 0; i < liveTokens.length; i += 1) {
+      const tok = liveTokens[i];
+      if (i < commonPrefix || tok.idx <= prevMaxSeen) {
+        const curRev = sim.revealAt.get(tok.idx);
+        if (curRev === undefined || curRev > now) {
+          sim.revealAt.set(tok.idx, now);
         }
       }
+    }
+    if (liveTokens.length > 0) {
+      const lastIdx = liveTokens[liveTokens.length - 1].idx;
+      if (lastIdx > sim.maxSeenIdx) sim.maxSeenIdx = lastIdx;
+    }
+    if (textScrollRef.current) {
+      const sc = textScrollRef.current;
+      window.requestAnimationFrame(() => {
+        if (sc.scrollHeight > sc.clientHeight + 2) {
+          sc.scrollTop = sc.scrollHeight;
+        }
+      });
+    }
+    for (const k of Array.from(sim.revealAt.keys())) {
+      if (k >= tokens.length) sim.revealAt.delete(k);
+    }
+
+    sim.prevLiveWords = currWords;
+    if (liveTokens.length <= commonPrefix || liveTokens.length <= sim.launchedLiveCount && commonPrefix === liveTokens.length) {
+      sim.launchedLiveCount = liveTokens.length;
+      setRevealTick((v) => v + 1);
       return;
     }
 
-    if (liveTokens.length === sim.launchedLiveCount) return;
-
+    const startIdx = Math.max(commonPrefix, Math.min(sim.launchedLiveCount, liveTokens.length));
     const clipEl = clipRef.current;
     if (!clipEl) return;
     const clipRect = clipEl.getBoundingClientRect();
@@ -216,17 +260,12 @@ export function VoiceWaveStage({
       return;
     }
 
-    // Auto-scroll long dictation smoothly toward the newest line
-    if (textScrollRef.current) {
-      const sc = textScrollRef.current;
-      if (sc.scrollHeight > sc.clientHeight + 4) {
-        sc.scrollTop = sc.scrollHeight;
-      }
-    }
-
     const updatedClipRect = clipEl.getBoundingClientRect();
-    const now = performance.now();
-    const newSlice = liveTokens.slice(sim.launchedLiveCount);
+    const newSlice = liveTokens.slice(startIdx);
+    if (newSlice.length === 0) {
+      sim.launchedLiveCount = liveTokens.length;
+      return;
+    }
 
     newSlice.forEach((tok, offset) => {
       const el = wordRefs.current[tok.idx];
@@ -243,7 +282,7 @@ export function VoiceWaveStage({
         return;
       }
 
-      const staggerLaunch = offset * 62;
+      const staggerLaunch = Math.min(offset * 38, 120);
       const startTime = now + staggerLaunch;
       const launchNorm = clamp(sim.crestX + (Math.random() - 0.5) * 0.14, 0.24, 0.68);
       const startX = launchNorm * w;
@@ -314,7 +353,11 @@ export function VoiceWaveStage({
         dots: burstDots,
       });
 
-      sim.revealAt.set(tok.idx, Math.max(now + staggerLaunch + 210, minArrival - 20));
+      if (tok.idx <= prevMaxSeen) {
+        sim.revealAt.set(tok.idx, now);
+      } else {
+        sim.revealAt.set(tok.idx, Math.max(now + staggerLaunch + 170, minArrival - 20));
+      }
     });
 
     sim.launchedLiveCount = liveTokens.length;
@@ -677,7 +720,14 @@ export function VoiceWaveStage({
       </div>
 
       <div className="devx-voice-stage-top">
-        <div ref={textScrollRef} className="devx-voice-stage-text">
+        <div
+          ref={textScrollRef}
+          className={`devx-voice-stage-text${overflowTop ? ' overflow-top' : ''}`}
+          onScroll={(e) => {
+            const sc = e.currentTarget;
+            setOverflowTop(sc.scrollTop > 2 && sc.scrollHeight > sc.clientHeight + 2);
+          }}
+        >
           {!hasAnyWords && (
             <span className={`devx-voice-stage-placeholder${phase === 'idle' ? ' idle' : ''}`}>
               {phase === 'idle'

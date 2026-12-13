@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAdjustmentsHorizontal,
   IconAlertCircle,
@@ -456,34 +456,67 @@ export function FoldedUserText({ text }: { text: string }) {
   const lang = useAppLang();
   const needsFold = text.length >= 500 || text.split('\n').length > 14;
   const [expanded, setExpanded] = useState(false);
+  const [expandedHeight, setExpandedHeight] = useState<number | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const renderMarkdown = !needsFold && looksMarkdown(text);
 
+  useEffect(() => {
+    if (!needsFold) return;
+    const el = contentRef.current;
+    if (!el) return;
+    const measure = () => {
+      // Reserve 38px under the last line for the round toggle button (matching Android FoldedText).
+      setExpandedHeight(el.scrollHeight + 38);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [needsFold, text]);
+
+  if (!needsFold) {
+    return (
+      <div className="devx-user-fold-wrap">
+        {renderMarkdown ? (
+          <div className="devx-user-text devx-user-md">
+            <MarkdownView text={text} serif={true} />
+          </div>
+        ) : (
+          <div className="devx-user-text">{text}</div>
+        )}
+      </div>
+    );
+  }
+
+  const bodyStyle: CSSProperties = {
+    height: expanded && expandedHeight !== null ? `${expandedHeight}px` : '88px',
+  };
+
   return (
-    <div className={`devx-user-fold-wrap${needsFold && !expanded ? ' folded' : ''}`}>
-      {renderMarkdown ? (
-        <div className="devx-user-text devx-user-md">
-          <MarkdownView text={text} serif={true} />
+    <div className={`devx-user-fold-wrap${expanded ? ' expanded' : ' folded'}`}>
+      <div className="devx-user-fold-body" style={bodyStyle}>
+        <div ref={contentRef} className="devx-user-text">
+          {text}
         </div>
-      ) : (
-        <div className="devx-user-text">{text}</div>
-      )}
-      {needsFold && (
-        <button
-          type="button"
-          className="devx-fold-toggle"
-          onClick={() => setExpanded((v) => !v)}
-          title={expanded ? tr(lang, 'Свернуть') : tr(lang, 'Развернуть полностью')}
-        >
-          <IconChevronDown
-            size={16}
-            stroke={1.9}
-            style={{
-              transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)',
-              transition: 'transform 0.25s ease',
-            }}
-          />
-        </button>
-      )}
+        <div className="devx-user-fold-fade" aria-hidden="true" />
+      </div>
+      <button
+        type="button"
+        className="devx-fold-toggle"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        title={expanded ? tr(lang, 'Свернуть') : tr(lang, 'Развернуть полностью')}
+      >
+        <IconChevronDown
+          size={17}
+          stroke={2}
+          style={{
+            transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)',
+            transition: 'transform 340ms cubic-bezier(0.4, 0, 0.2, 1)',
+          }}
+        />
+      </button>
     </div>
   );
 }

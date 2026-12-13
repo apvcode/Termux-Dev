@@ -19,6 +19,7 @@ import {
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
+import { FullscreenFileViewer } from '../../components/FullscreenFileViewer';
 import { localeFor, tr, trStatic, useAppLang } from '../../i18n';
 import { filesToDraftAttachments, uploadBlobChunked } from '../chat/attachments';
 import { AndroidModal, PillButton, SettingsToast } from '../settings/SettingsPrimitives';
@@ -493,41 +494,11 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
   );
 
   const openPreview = async (item: LibraryFileItem) => {
-    if (!client) return;
-    if (item.kind === 'pdf' && item.blobHash) {
-      setPreview({
-        item,
-        kind: 'pdf',
-        dataUrl: thumbs[item.blobHash] ?? undefined,
-        size: item.size,
-        pdfPage: 1,
-        pdfTotalPages: 1,
-        pdfLoading: true,
-      });
-      void loadPdfPage(item, 1);
-      return;
-    }
-    try {
-      const res = await client.call<{
-        kind: 'image' | 'video' | 'pdf' | 'text' | 'binary';
-        dataUrl?: string;
-        text?: string;
-        size: number;
-      }>('library.read', {
-        id: item.id,
-        blobHash: item.blobHash || undefined,
-        mime: item.mime,
-      });
-      setPreview({
-        item,
-        kind: res.kind,
-        dataUrl: res.dataUrl,
-        text: res.text,
-        size: res.size,
-      });
-    } catch (error: any) {
-      setToast({ msg: error?.message || tr(lang, 'Не удалось открыть файл'), kind: 'error' });
-    }
+    setPreview({
+      item,
+      kind: item.kind === 'pdf' ? 'pdf' : 'text',
+      size: item.size,
+    });
   };
 
   const downloadFile = async (item: LibraryFileItem) => {
@@ -962,117 +933,54 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         </div>
       )}
 
-      <AndroidModal
-        open={Boolean(preview)}
-        title={preview?.item.name ?? ''}
-        onClose={() => setPreview(null)}
-        width={preview?.kind === 'pdf' ? 760 : 680}
-      >
-        {preview?.item.url && (
-          <div className="devx-lib-preview-url-bar">
-            <IconWorld size={15} />
-            <span className="devx-lib-preview-url-text">{preview.item.url}</span>
-            <button
-              type="button"
-              className="devx-ghost-pill"
-              onClick={() => window.open(preview.item.url!, '_blank', 'noreferrer')}
-            >
-              <IconExternalLink size={14} />
-              <span>{tr(lang, 'Открыть сайт')}</span>
-            </button>
-          </div>
-        )}
-        {preview?.kind === 'image' && preview.dataUrl && (
-          <div className="devx-lib-preview-img-wrap">
-            <img src={preview.dataUrl} alt={preview.item.name} className="devx-lib-preview-img" />
-          </div>
-        )}
-        {preview?.kind === 'video' && preview.dataUrl && (
-          <div className="devx-lib-preview-img-wrap">
-            <video src={preview.dataUrl} controls className="devx-lib-preview-img" />
-          </div>
-        )}
-        {preview?.kind === 'pdf' && (
-          <div className="devx-lib-pdf-viewer">
-            {preview.dataUrl && (
-              <div className="devx-lib-preview-img-wrap">
-                <img
-                  src={preview.dataUrl}
-                  alt={preview.item.name}
-                  className="devx-lib-preview-img"
-                  style={{ opacity: preview.pdfLoading ? 0.65 : 1, transition: 'opacity 0.16s ease' }}
-                />
-              </div>
-            )}
-            <div className="devx-lib-pdf-pager">
-              <PillButton
-                variant="outline"
-                disabled={preview.pdfLoading || (preview.pdfPage ?? 1) <= 1}
-                onClick={() => void loadPdfPage(preview.item, (preview.pdfPage ?? 1) - 1)}
-              >
-                <IconChevronLeft size={15} />
-                <span>{tr(lang, 'Назад')}</span>
-              </PillButton>
-              <span className="devx-session-meta">
-                {preview.pdfLoading
-                  ? tr(lang, 'Загрузка…')
-                  : `${preview.pdfPage ?? 1} / ${preview.pdfTotalPages ?? 1}`}
-              </span>
-              <PillButton
-                variant="outline"
-                disabled={preview.pdfLoading || (preview.pdfPage ?? 1) >= (preview.pdfTotalPages ?? 1)}
-                onClick={() => void loadPdfPage(preview.item, (preview.pdfPage ?? 1) + 1)}
-              >
-                <span>{tr(lang, 'Далее')}</span>
-                <IconChevronRight size={15} />
-              </PillButton>
-            </div>
-          </div>
-        )}
-        {preview?.kind === 'text' && (
-          <pre className="devx-source-pre">{preview.text || tr(lang, '(Пустой файл)')}</pre>
-        )}
-        {preview?.kind === 'binary' && (
-          <div className="devx-hint-caption" style={{ padding: 0 }}>
-            {tr(lang, 'Предпросмотр недоступен ({0}). Нажмите «Скачать», чтобы сохранить файл.', formatBytes(preview.size))}
-          </div>
-        )}
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-          {preview && (
-            <PillButton
-              variant="danger"
-              onClick={() => {
-                const target = preview.item;
-                setDeleteConfirmItems([target]);
-              }}
-            >
-              <IconTrash size={16} />
-              <span>{tr(lang, 'Удалить')}</span>
-            </PillButton>
-          )}
-          <div style={{ display: 'flex', gap: 8 }}>
-            {preview && preview.item.uses.length > 0 && onOpenChat && (
-              <PillButton
-                variant="outline"
-                onClick={() => {
-                  const chatId = preview.item.uses[0].chatId;
-                  setPreview(null);
-                  onOpenChat(chatId);
-                }}
-              >
-                <IconMessageCircle size={16} />
-                <span>{tr(lang, 'Открыть чат')}</span>
-              </PillButton>
-            )}
-            {preview?.item.blobHash && (
-              <PillButton variant="primary" onClick={() => void downloadFile(preview.item)}>
-                <IconDownload size={16} />
-                <span>{tr(lang, 'Скачать')}</span>
-              </PillButton>
-            )}
-          </div>
-        </div>
-      </AndroidModal>
+      {client && (
+        <FullscreenFileViewer
+          file={
+            preview
+              ? {
+                  id: preview.item.id,
+                  name: preview.item.name,
+                  mime: preview.item.mime,
+                  size: preview.item.size,
+                  blobHash: preview.item.blobHash,
+                  url: preview.item.url,
+                  summary: preview.item.summary,
+                }
+              : null
+          }
+          client={client}
+          onClose={() => setPreview(null)}
+          onToast={(msg, kind) => setToast({ msg, kind: kind || 'info' })}
+          extraActions={
+            preview ? (
+              <>
+                {preview.item.uses.length > 0 && onOpenChat && (
+                  <button
+                    type="button"
+                    className="devx-fv-action-btn"
+                    onClick={() => {
+                      const chatId = preview.item.uses[0].chatId;
+                      setPreview(null);
+                      onOpenChat(chatId);
+                    }}
+                    title={tr(lang, 'Открыть чат')}
+                  >
+                    <IconMessageCircle size={16} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="devx-fv-action-btn"
+                  onClick={() => setDeleteConfirmItems([preview.item])}
+                  title={tr(lang, 'Удалить')}
+                >
+                  <IconTrash size={16} />
+                </button>
+              </>
+            ) : undefined
+          }
+        />
+      )}
 
       <AndroidModal
         open={Boolean(usesItem)}
