@@ -53,6 +53,8 @@ export function createWorkerApi(io: {
       case 'info': return rt.info();
       case 'tasks': return rt.tasks();
       case 'stopTask': return { ok: await rt.stopTask(p.id) };
+      case 'queueRemove': return rt.removeQueued(String(p?.id ?? ''));
+      case 'queueSendNow': return { ok: rt.sendQueuedNow(String(p?.id ?? '')) };
       case 'mcp': return rt.mcp(String(p.args ?? ''));
       case 'commands': return rt.commandList();
       case 'expand': return { text: await rt.expandCustom(p.line) };

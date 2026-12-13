@@ -27,7 +27,13 @@ import {
 } from '../../components/ComposerControls';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
-import { StreamingMarkdownView } from '../../components/MarkdownView';
+import { DevxImageTile } from '../../components/blocks/RichAnswerBlocks';
+import { extractLeadingDevxImage, StreamingMarkdownView } from '../../components/MarkdownView';
+import {
+  ComposerActionCluster,
+  useVoiceDictation,
+  VoiceComposerOverlay,
+} from '../../components/VoiceInputButton';
 import { useFileDrop, useWindowPasteFiles } from '../../hooks/useFileDropAndPaste';
 import { useAgentStore } from '../../stores/agentStore';
 import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
@@ -396,6 +402,38 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
   const steps = displaySteps ?? EMPTY_STEPS;
   const hasThinking = Boolean(displayReasoning.trim() || steps.length > 0);
+  const runningImageStep = useMemo(
+    () =>
+      steps.find(
+        (s) => (s.name === 'generate_image' || s.kind === 'image_gen') && s.status === 'running',
+      ) ?? null,
+    [steps],
+  );
+  const leadingImg = useMemo(() => extractLeadingDevxImage(displayContent), [displayContent]);
+  const [hadLiveImageGen, setHadLiveImageGen] = useState(false);
+  const [liveRevealSettled, setLiveRevealSettled] = useState(false);
+
+  useEffect(() => {
+    if (isInflight && runningImageStep) {
+      setHadLiveImageGen(true);
+      setLiveRevealSettled(false);
+    }
+  }, [isInflight, runningImageStep]);
+
+  const hasLiveImageOrLeading = Boolean(
+    runningImageStep || leadingImg.unclosed || (hadLiveImageGen && leadingImg.item),
+  );
+  const hoistedActive = Boolean(
+    (runningImageStep && !leadingImg.item) ||
+      (hasLiveImageOrLeading && (isInflight || !liveRevealSettled)),
+  );
+  const markdownContent = hoistedActive
+    ? leadingImg.item
+      ? leadingImg.restText
+      : leadingImg.unclosed
+        ? ''
+        : displayContent
+    : displayContent;
 
   return (
     <div className="devx-msg-assistant-wrap">
@@ -409,9 +447,25 @@ const ChatMessageRow = memo(function ChatMessageRow({
         onOpenSources={() => onOpenSources(displaySources)}
       />
 
-      {displayContent ? (
+      {hoistedActive && (
+        <DevxImageTile
+          key={`live-img-${msg.id}`}
+          item={leadingImg.item}
+          forceLiveGenerating={!leadingImg.item}
+          forcePlayReveal={hadLiveImageGen || isInflight}
+          onRevealSettled={() => setLiveRevealSettled(true)}
+          onZoom={(src) =>
+            onOpenLightbox(
+              src,
+              leadingImg.item?.caption || tr(lang, 'Сгенерированное изображение'),
+            )
+          }
+        />
+      )}
+
+      {markdownContent ? (
         <StreamingMarkdownView
-          text={displayContent}
+          text={markdownContent}
           streaming={isInflight}
           serif
           onFormSubmit={onFormSubmit}
@@ -561,6 +615,10 @@ const ChatComposerDock = memo(function ChatComposerDock({
   const notebooks = useNotebookStore((s) => s.notebooks);
 
   const [prompt, setPrompt] = useState('');
+  const voice = useVoiceDictation({
+    value: prompt,
+    onChange: setPrompt,
+  });
   const [caretPos, setCaretPos] = useState(0);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [draftFiles, setDraftFiles] = useState<DraftAttachment[]>([]);
@@ -770,7 +828,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
 
         <div
           ref={pillRef}
-          className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}
+          className={`devx-pill-composer compact ${isStreaming || sending ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}${voice.listening || voice.finishing || voice.settling ? ' voice-stage-open' : ''}`}
         >
           {feedRef && (
             <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
@@ -779,6 +837,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}
           />
+          <VoiceComposerOverlay voice={voice} />
 
           <div className="devx-composer-input-wrap">
             <span className={`devx-composer-placeholder${prompt ? ' hidden' : ''}`}>
@@ -869,26 +928,16 @@ const ChatComposerDock = memo(function ChatComposerDock({
                 onSelectModel={onSelectModel}
               />
 
-              {isStreaming ? (
-                <button
-                  type="button"
-                  className={`devx-circle-send stop${sendPulse ? ' launching' : ''}`}
-                  onClick={onStop}
-                  title={tr(lang, 'Остановить генерацию')}
-                >
-                  <IconPlayerStop size={16} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={`devx-circle-send${sendPulse ? ' launching' : ''}`}
-                  disabled={(!prompt.trim() && draftFiles.length === 0) || sending}
-                  onClick={handleSend}
-                  title={tr(lang, 'Отправить')}
-                >
-                  <IconArrowUp size={18} stroke={2.2} />
-                </button>
-              )}
+              <ComposerActionCluster
+                voice={voice}
+                hasContent={Boolean(prompt.trim() || draftFiles.length > 0)}
+                running={isStreaming}
+                disabled={sending}
+                sendPulse={sendPulse}
+                onSend={handleSend}
+                onStop={onStop}
+                stopTitle={tr(lang, 'Остановить генерацию')}
+              />
             </div>
           </div>
         </div>
@@ -954,6 +1003,7 @@ export function ChatWorkspace({
   const pendingInstantScrollRef = useRef(false);
   const prevChatIdRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef(0);
+  const lastUserScrollInputRef = useRef(0);
   const programmaticScrollRef = useRef(false);
   const autoScrollRafRef = useRef(0);
   const requestedHashesRef = useRef<Set<string>>(new Set());
@@ -1061,7 +1111,7 @@ export function ChatWorkspace({
     const userTop = userEl
       ? userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop
       : 0;
-    if (!pinTurnRef.current || !userEl || userTop <= 96) {
+    if (!pinTurnRef.current || !userEl || userTop <= 80) {
       if (spacer.style.height !== '0px') {
         spacer.style.height = '0px';
         lastScrollTopRef.current = feed.scrollTop;
@@ -1069,15 +1119,14 @@ export function ChatWorkspace({
       return { pinned: false, target: Math.max(0, feed.scrollHeight - feed.clientHeight) };
     }
     const curSpacer = spacer.offsetHeight;
-    const contentBottom = feed.scrollHeight - curSpacer - 146;
-    const turnHeight = Math.max(0, contentBottom - userTop);
-    const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
+    const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
+    const desired = Math.max(0, Math.round(feed.clientHeight - 68 - contentBelowUser));
     if (desired !== curSpacer) {
       spacer.style.height = `${desired}px`;
       lastScrollTopRef.current = feed.scrollTop;
     }
     const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-    const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
+    const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 68)) : maxScroll;
     return { pinned: desired > 0, target };
   }, []);
 
@@ -1139,9 +1188,9 @@ export function ChatWorkspace({
       let pinnedMode = false;
       if (pinTurnRef.current && userEl && spacer && spacer.offsetHeight > 0) {
         const userTop = userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
-        if (userTop > 96) {
+        if (userTop > 80) {
           pinnedMode = true;
-          target = Math.min(maxScroll, Math.max(0, userTop - 64));
+          target = Math.min(maxScroll, Math.max(0, userTop - 68));
         }
       }
       const diff = target - feed.scrollTop;
@@ -1377,8 +1426,9 @@ export function ChatWorkspace({
       } else {
         const prevTop = lastScrollTopRef.current;
         lastScrollTopRef.current = curTop;
+        const userDriven = performance.now() - lastUserScrollInputRef.current < 450;
 
-        if (curTop < prevTop - 1) {
+        if (curTop < prevTop - 2 && userDriven) {
           pinTurnRef.current = false;
           stickBottomRef.current = false;
           stopAutoScroll();
@@ -1391,6 +1441,9 @@ export function ChatWorkspace({
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (e.deltaY !== 0) {
+        lastUserScrollInputRef.current = performance.now();
+      }
       if (e.deltaY < 0) {
         pinTurnRef.current = false;
         stickBottomRef.current = false;
@@ -1401,20 +1454,50 @@ export function ChatWorkspace({
     };
 
     const onTouchStart = () => {
+      lastUserScrollInputRef.current = performance.now();
       pinTurnRef.current = false;
       stopAutoScroll();
     };
 
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.target === el || e.clientX >= el.getBoundingClientRect().right - 20) {
+        lastUserScrollInputRef.current = performance.now();
+      }
+    };
+
+    let roRaf = 0;
+    const innerEl = el.firstElementChild;
+    const ro = innerEl
+      ? new ResizeObserver(() => {
+          if (roRaf || pendingInstantScrollRef.current) return;
+          roRaf = window.requestAnimationFrame(() => {
+            roRaf = 0;
+            const { pinned, target } = syncPinSpacer();
+            if (pinned && stickBottomRef.current && Math.abs(target - el.scrollTop) > 1) {
+              programmaticScrollRef.current = true;
+              el.scrollTop = target;
+              lastScrollTopRef.current = el.scrollTop;
+              programmaticScrollRef.current = false;
+            }
+          });
+        })
+      : null;
+    if (ro && innerEl) ro.observe(innerEl);
+
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('wheel', onWheel, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
     return () => {
+      if (ro) ro.disconnect();
+      if (roRaf) window.cancelAnimationFrame(roRaf);
       if (metricsRaf) window.cancelAnimationFrame(metricsRaf);
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [hasFeed, activeChatId, stopAutoScroll]);
+  }, [hasFeed, activeChatId, stopAutoScroll, syncPinSpacer]);
 
   const scrollToBottomSmooth = useCallback(() => {
     const el = feedRef.current;

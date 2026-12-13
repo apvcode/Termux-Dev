@@ -22,6 +22,8 @@ import {
   IconWorld,
 } from '@tabler/icons-react';
 import { getActiveCoreClient } from '../../api/coreClient';
+import { claimFreshImageReveal, useChatStore } from '../../stores/chatStore';
+import { HalftoneCardStatus, HalftoneImageCard } from '../HalftoneImageCard';
 import { formatFileSize } from '../../features/chat/attachments';
 import { tr, useAppLang } from '../../i18n';
 import { FileTypeIcon } from '../FileTypeIcon';
@@ -698,38 +700,292 @@ export function DevxShopBlock({ data }: { data: any }) {
   );
 }
 
-export function DevxImageBlock({ data }: { data: any }) {
+const artifactDataUrlCache = new Map<string, { dataUrl: string; name?: string }>();
+const artifactPreloadInflight = new Set<string>();
+
+export function preloadArtifactImage(artifactId: string, blobHash?: string, mime?: string): void {
+  if (!artifactId || !blobHash || artifactDataUrlCache.has(artifactId) || artifactPreloadInflight.has(artifactId)) {
+    return;
+  }
+  const client = getActiveCoreClient();
+  if (!client) return;
+  artifactPreloadInflight.add(artifactId);
+  void client
+    .call<{ dataUrl?: string }>('blob.get', {
+      hash: blobHash,
+      mime: mime || 'image/png',
+    })
+    .then((blob) => {
+      if (blob?.dataUrl) {
+        artifactDataUrlCache.set(artifactId, { dataUrl: blob.dataUrl });
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      artifactPreloadInflight.delete(artifactId);
+    });
+}
+
+export interface RawImageItem {
+  src?: string;
+  status?: string;
+  jobId?: string;
+  caption?: string;
+  model?: string;
+  width?: number;
+  height?: number;
+  aspectRatio?: string;
+  error?: string;
+}
+
+export function DevxImageTile({
+  item,
+  onZoom,
+  forceLiveGenerating,
+  forcePlayReveal,
+  onRevealSettled,
+}: {
+  item?: RawImageItem | null;
+  onZoom?: (src: string) => void;
+  forceLiveGenerating?: boolean;
+  forcePlayReveal?: boolean;
+  onRevealSettled?: () => void;
+}) {
+  const safeItem: RawImageItem = item ?? {};
   const lang = useAppLang();
-  const images: Array<{ src: string; caption?: string }> = Array.isArray(data?.images)
+  const jobId = typeof safeItem.jobId === 'string' ? safeItem.jobId : '';
+  const liveJob = useChatStore((s) => (jobId ? s.imageGenJobs[jobId] : undefined));
+  const attachmentsById = useChatStore((s) => s.attachmentsById);
+
+  const effectiveArtifactId = useMemo(() => {
+    if (liveJob?.status === 'done' && liveJob.artifactId) return liveJob.artifactId;
+    const raw = typeof safeItem.src === 'string' ? safeItem.src.trim() : '';
+    if (raw.startsWith('artifact:')) return raw.slice('artifact:'.length).trim();
+    return '';
+  }, [liveJob?.status, liveJob?.artifactId, safeItem.src]);
+
+  const rawSrc = typeof safeItem.src === 'string' ? safeItem.src.trim() : '';
+  const directValidSrc =
+    rawSrc.startsWith('https://') ||
+    rawSrc.startsWith('http://') ||
+    rawSrc.startsWith('data:') ||
+    rawSrc.startsWith('blob:');
+
+  const initialCacheKey = effectiveArtifactId || rawSrc;
+  const [resolved, setResolved] = useState<{ dataUrl: string; name?: string } | null>(() =>
+    effectiveArtifactId
+      ? artifactDataUrlCache.get(effectiveArtifactId) ?? null
+      : directValidSrc
+        ? { dataUrl: rawSrc }
+        : null,
+  );
+  const [resolveFailed, setResolveFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+
+  const [claimedReveal] = useState<boolean>(() =>
+    Boolean(forcePlayReveal) ||
+    claimFreshImageReveal([
+      effectiveArtifactId ? `artifact:${effectiveArtifactId}` : null,
+      rawSrc.startsWith('artifact:') ? rawSrc : null,
+      jobId ? `job:${jobId}` : null,
+    ]),
+  );
+  const shouldPlayReveal = Boolean(forcePlayReveal) || claimedReveal;
+
+  // Also allow late-arriving done events to trigger reveal if this tile transitioned from pending/generating
+  const [lateReveal, setLateReveal] = useState(false);
+  useEffect(() => {
+    if (liveJob?.status === 'done' && liveJob.artifactId) {
+      if (claimFreshImageReveal([`artifact:${liveJob.artifactId}`, `job:${liveJob.jobId}`])) {
+        setLateReveal(true);
+      }
+    }
+  }, [liveJob?.status, liveJob?.artifactId, liveJob?.jobId]);
+
+  useEffect(() => {
+    if (directValidSrc && !effectiveArtifactId) {
+      setResolved({ dataUrl: rawSrc });
+      setResolveFailed(false);
+      return;
+    }
+
+    if (effectiveArtifactId) {
+      const cached = artifactDataUrlCache.get(effectiveArtifactId);
+      if (cached) {
+        setResolved(cached);
+        setResolveFailed(false);
+        return;
+      }
+      const client = getActiveCoreClient();
+      if (!client) {
+        setResolveFailed(true);
+        return;
+      }
+      let cancelled = false;
+      setResolveFailed(false);
+      void client
+        .call<{ file?: ArtifactRecord | null }>('library.get', { id: effectiveArtifactId })
+        .then(async (res) => {
+          if (cancelled) return;
+          const file = res?.file;
+          if (!file?.blobHash) {
+            setResolveFailed(true);
+            return;
+          }
+          artifactRecordCache.set(effectiveArtifactId, file);
+          const blob = await client.call<{ dataUrl?: string }>('blob.get', {
+            hash: file.blobHash,
+            mime: file.mime || 'image/png',
+          });
+          if (cancelled) return;
+          if (blob?.dataUrl) {
+            const val = { dataUrl: blob.dataUrl, name: file.name };
+            artifactDataUrlCache.set(effectiveArtifactId, val);
+            setResolved(val);
+          } else {
+            setResolveFailed(true);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setResolveFailed(true);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (rawSrc.startsWith('attachment:')) {
+      const key = rawSrc.slice('attachment:'.length).trim();
+      const att =
+        attachmentsById[key] ||
+        Object.values(attachmentsById).find((a) => a.name === key || a.id === key);
+      const client = getActiveCoreClient();
+      if (!att?.blobHash || !client) {
+        setResolveFailed(true);
+        return;
+      }
+      let cancelled = false;
+      void client
+        .call<{ dataUrl?: string }>('blob.get', {
+          hash: att.blobHash,
+          mime: att.mime || 'image/png',
+        })
+        .then((blob) => {
+          if (cancelled) return;
+          if (blob?.dataUrl) setResolved({ dataUrl: blob.dataUrl, name: att.name });
+          else setResolveFailed(true);
+        })
+        .catch(() => {
+          if (!cancelled) setResolveFailed(true);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [initialCacheKey, effectiveArtifactId, rawSrc, directValidSrc, attachmentsById]);
+
+  const effectiveStatus: HalftoneCardStatus = (() => {
+    if (forceLiveGenerating && !resolved && safeItem.status !== 'pending_download' && safeItem.status !== 'error') {
+      return 'generating';
+    }
+    if (liveJob?.status === 'pending_download') return 'pending_download';
+    if (liveJob?.status === 'error' && !resolved) return 'error';
+    if (liveJob?.status === 'generating' && !resolved) return 'generating';
+    if (safeItem.status === 'pending_download' && liveJob?.status !== 'done' && !resolved) {
+      return 'pending_download';
+    }
+    if (resolved) return shouldPlayReveal || lateReveal ? 'revealing' : 'done';
+    if (resolveFailed) return 'error';
+    return 'loading';
+  })();
+
+  const handleRetry = jobId
+    ? async () => {
+        const client = getActiveCoreClient();
+        if (!client || retrying) return;
+        setRetrying(true);
+        setResolveFailed(false);
+        try {
+          const res = await client.call<{ job?: any }>('imageGen.retryJob', { jobId });
+          if (res?.job) {
+            useChatStore.getState().applyImageGenEvent({
+              e: 'image.gen',
+              jobId: res.job.id,
+              chatId: res.job.chatId,
+              messageId: res.job.messageId,
+              status: res.job.status,
+              artifactId: res.job.artifactId,
+              width: res.job.width,
+              height: res.job.height,
+              model: res.job.model,
+              error: res.job.error,
+            });
+          }
+        } catch {
+          // error state comes from job event or stays pending_download
+        } finally {
+          setRetrying(false);
+        }
+      }
+    : undefined;
+
+  if (!forceLiveGenerating && !shouldPlayReveal && !lateReveal && effectiveStatus === 'loading' && !jobId) {
+    return (
+      <div className="devx-halftone-wrap">
+        <div
+          className="devx-halftone-stage devx-halftone-skeleton"
+          style={{ width: 'min(100%, 410px)', aspectRatio: '1' }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <HalftoneImageCard
+      src={resolved?.dataUrl || null}
+      status={effectiveStatus}
+      width={liveJob?.width ?? safeItem.width}
+      height={liveJob?.height ?? safeItem.height}
+      aspectRatioHint={safeItem.aspectRatio}
+      caption={safeItem.caption}
+      model={liveJob?.model ?? safeItem.model}
+      error={liveJob?.error ?? safeItem.error ?? (resolveFailed ? tr(lang, 'Изображение недоступно') : undefined)}
+      playReveal={shouldPlayReveal || lateReveal}
+      retrying={retrying}
+      onRetry={handleRetry}
+      onZoom={onZoom}
+      onRevealSettled={onRevealSettled}
+      fileName={resolved?.name}
+    />
+  );
+}
+
+export function DevxImageBlock({ data }: { data: any }) {
+  const images: RawImageItem[] = Array.isArray(data?.images)
     ? data.images
-    : data?.src
-      ? [{ src: data.src, caption: data.caption }]
+    : data?.src || data?.jobId || data?.status
+      ? [
+          {
+            src: data.src,
+            status: data.status,
+            jobId: data.jobId,
+            caption: data.caption,
+            model: data.model,
+            width: data.width,
+            height: data.height,
+            aspectRatio: data.aspectRatio,
+            error: data.error,
+          },
+        ]
       : [];
   const [zoomSrc, setZoomSrc] = useState<string | null>(null);
   if (images.length === 0) return null;
   return (
     <>
-      <div className="devx-image-gallery">
-        {images.map((im, i) => {
-          const validHttp = /^https?:\/\//i.test(im.src) || im.src.startsWith('data:');
-          return (
-            <div key={i} className="devx-rich-card devx-image-tile">
-              {validHttp ? (
-                <img
-                  src={im.src}
-                  alt={im.caption || ''}
-                  className="devx-image-img"
-                  onClick={() => setZoomSrc(im.src)}
-                />
-              ) : (
-                <div className="devx-session-meta" style={{ padding: '12px 4px' }}>
-                  {tr(lang, 'Изображение:')} <code>{im.src}</code>
-                </div>
-              )}
-              {im.caption && <div className="devx-session-meta">{im.caption}</div>}
-            </div>
-          );
-        })}
+      <div className={`devx-image-gallery ${images.length === 1 ? 'is-single' : ''}`}>
+        {images.map((im, i) => (
+          <DevxImageTile key={im.jobId || im.src || i} item={im} onZoom={setZoomSrc} />
+        ))}
       </div>
       {zoomSrc && (
         <div className="devx-img-lightbox" onClick={() => setZoomSrc(null)}>

@@ -1,6 +1,11 @@
+mod asr;
 mod sidecar;
 mod tray;
 
+use asr::{
+    asr_cancel_download, asr_cancel_listening, asr_delete_model, asr_download_model,
+    asr_list_input_devices, asr_model_status, asr_start_listening, asr_stop_listening, AsrState,
+};
 use sidecar::{ensure_core_running, CoreConnectionInfo, CoreState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, WindowEvent};
@@ -153,6 +158,7 @@ pub fn run() {
     #[cfg_attr(debug_assertions, allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .manage(CoreState::new())
+        .manage(AsrState::new())
         .manage(TrayActive(AtomicBool::new(false)))
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
@@ -226,7 +232,18 @@ pub fn run() {
             },
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![bootstrap_core, read_dropped_file])
+        .invoke_handler(tauri::generate_handler![
+            bootstrap_core,
+            read_dropped_file,
+            asr_model_status,
+            asr_download_model,
+            asr_cancel_download,
+            asr_delete_model,
+            asr_start_listening,
+            asr_stop_listening,
+            asr_cancel_listening,
+            asr_list_input_devices
+        ])
         .run(tauri::generate_context!())
         .expect("error while running DevX Desktop");
 }

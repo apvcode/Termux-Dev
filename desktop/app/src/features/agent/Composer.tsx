@@ -22,6 +22,11 @@ import { tr, useAppLang } from '../../i18n';
 import { ComposerAttachmentBar } from '../../components/ComposerAttachmentBar';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import {
+  ComposerActionCluster,
+  useVoiceDictation,
+  VoiceComposerOverlay,
+} from '../../components/VoiceInputButton';
+import {
   AgentModeDropdown,
   CommandPlusPopover,
   CommandPopoverSection,
@@ -31,6 +36,7 @@ import {
   saveRememberedAgentExecMode,
 } from '../../components/ComposerControls';
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
+import { QueuedMessagesPanel } from './QueuedMessagesPanel';
 import {
   type DraftAttachment,
   extractClipboardFiles,
@@ -121,6 +127,11 @@ export function Composer({
   const setModels = useAgentStore((s) => s.setModels);
 
   const [text, setText] = useState('');
+  const voice = useVoiceDictation({
+    value: text,
+    onChange: setText,
+    onNotify,
+  });
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [fileSuggestions, setFileSuggestions] = useState<string[]>([]);
   const [fileSelectedIdx, setFileSelectedIdx] = useState(0);
@@ -424,9 +435,20 @@ export function Composer({
           <IconArrowDown size={18} stroke={2.1} className="devx-scroll-bottom-icon" />
         </button>
 
+        <QueuedMessagesPanel
+          client={client}
+          onEditRestore={(restoredText, restoredImages) => {
+            setText((prev) => (prev.trim() ? `${prev.trim()}\n${restoredText}` : restoredText));
+            if (restoredImages.length > 0) {
+              setDraftFiles((prev) => [...prev, ...restoredImages]);
+            }
+            window.requestAnimationFrame(() => textareaRef.current?.focus());
+          }}
+        />
+
         <div
           ref={pillRef}
-          className={`devx-pill-composer compact ${running ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}
+          className={`devx-pill-composer compact ${running ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}${voice.listening || voice.finishing || voice.settling ? ' voice-stage-open' : ''}`}
         >
           {feedRef && (
             <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
@@ -435,6 +457,7 @@ export function Composer({
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}
           />
+          <VoiceComposerOverlay voice={voice} />
 
           <div className="devx-composer-input-wrap">
             <span className={`devx-composer-placeholder${text ? ' hidden' : ''}`}>
@@ -594,26 +617,16 @@ export function Composer({
                 }}
               />
 
-              {running ? (
-                <button
-                  type="button"
-                  className={`devx-circle-send stop${sendPulse ? ' launching' : ''}`}
-                  onClick={onStop}
-                  title={tr(lang, 'Остановить')}
-                >
-                  <IconPlayerStop size={16} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={`devx-circle-send${sendPulse ? ' launching' : ''}`}
-                  disabled={disabled || (!text.trim() && draftFiles.length === 0)}
-                  onClick={submit}
-                  title={tr(lang, 'Отправить')}
-                >
-                  <IconArrowUp size={18} stroke={2.2} />
-                </button>
-              )}
+              <ComposerActionCluster
+                voice={voice}
+                hasContent={Boolean(text.trim() || draftFiles.length > 0)}
+                running={running}
+                disabled={disabled}
+                sendPulse={sendPulse}
+                onSend={submit}
+                onStop={onStop}
+                stopTitle={tr(lang, 'Остановить')}
+              />
             </div>
           </div>
         </div>

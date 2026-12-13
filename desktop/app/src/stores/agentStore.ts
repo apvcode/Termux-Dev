@@ -37,10 +37,17 @@ export interface BackgroundTaskItem {
   code?: number | null;
 }
 
+export interface QueuedMessageItem {
+  id: string;
+  text: string;
+  files: string[];
+  images: Array<{ name: string; mime: string; dataUrl: string }>;
+}
+
 const BG_NOTE_MARK = '[devx · background tasks]';
 
 export type FeedItem =
-  | { k: 'user'; text: string; files?: string[]; images?: number; at?: number; optimistic?: boolean }
+  | { k: 'user'; text: string; files?: string[]; images?: number; imageUrls?: string[]; at?: number; optimistic?: boolean }
   | { k: 'thought'; text: string; sec?: string }
   | { k: 'assistant'; text: string }
   | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null }
@@ -148,12 +155,14 @@ interface AgentStoreState {
   pendingAsk: AskEvent | null;
   pendingPlan: PlanEvent | null;
   bgTasks: BackgroundTaskItem[];
+  queuedMessages: QueuedMessageItem[];
   commands: SlashCommand[];
   providers: ProviderInfo[];
   models: ModelInfo[];
   modelsByProvider: Record<string, ModelInfo[]>;
   seq: number;
   turnStartedAt: number | null;
+  workStartedAt: number | null;
   loadingSession: boolean;
   errorBanner: string | null;
 
@@ -162,12 +171,13 @@ interface AgentStoreState {
   setErrorBanner: (msg: string | null) => void;
   setCommands: (commands: SlashCommand[]) => void;
   setBgTasks: (bgTasks: BackgroundTaskItem[]) => void;
+  setQueuedMessages: (queuedMessages: QueuedMessageItem[]) => void;
   setProviders: (providers: ProviderInfo[]) => void;
   setModels: (models: ModelInfo[]) => void;
   setModelsByProvider: (map: Record<string, ModelInfo[]>) => void;
   setProviderModels: (providerId: string, models: ModelInfo[]) => void;
   appendSystemNotice: (text: string) => void;
-  enqueueOptimisticUser: (text: string, files?: string[], images?: number) => void;
+  enqueueOptimisticUser: (text: string, files?: string[], images?: number, imageUrls?: string[]) => void;
   rollbackOptimisticUser: () => void;
   loadSnapshot: (sessionId: string, snap: any, seq: number) => void;
   applyEvent: (sessionId: string, n: number, ev: any) => void;
@@ -187,12 +197,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   pendingAsk: null,
   pendingPlan: null,
   bgTasks: [],
+  queuedMessages: [],
   commands: [],
   providers: [],
   models: [],
   modelsByProvider: readModelsCache(),
   seq: 0,
   turnStartedAt: null,
+  workStartedAt: null,
   loadingSession: false,
   errorBanner: null,
 
@@ -201,6 +213,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   setErrorBanner: (errorBanner) => set({ errorBanner }),
   setCommands: (commands) => set({ commands }),
   setBgTasks: (bgTasks) => set({ bgTasks }),
+  setQueuedMessages: (queuedMessages) => set({ queuedMessages }),
   setProviders: (providers) => set({ providers }),
   setModels: (models) => set({ models }),
   setModelsByProvider: (map) => {
@@ -218,15 +231,16 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       items: [...state.items, { k: 'note', text }],
     })),
 
-  enqueueOptimisticUser: (text, files = [], images = 0) =>
+  enqueueOptimisticUser: (text, files = [], images = 0, imageUrls = []) =>
     set((state) => ({
       items: [
         ...state.items,
-        { k: 'user', text, files, images, at: Date.now(), optimistic: true },
+        { k: 'user', text, files, images, ...(imageUrls.length > 0 ? { imageUrls } : {}), at: Date.now(), optimistic: true },
       ],
       liveText: '',
       liveReasoning: '',
       turnStartedAt: Date.now(),
+      workStartedAt: null,
       errorBanner: null,
       sessionState: state.sessionState ? { ...state.sessionState, running: true } : null,
     })),
@@ -241,6 +255,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       return {
         items: nextItems,
         turnStartedAt: null,
+        workStartedAt: null,
         sessionState: state.sessionState ? { ...state.sessionState, running: false } : null,
       };
     }),
@@ -258,9 +273,11 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk: null,
       pendingPlan: null,
       bgTasks: [],
+  queuedMessages: [],
       commands: [],
       seq: 0,
       turnStartedAt: null,
+      workStartedAt: null,
       loadingSession: false,
       errorBanner: null,
     }),
@@ -288,8 +305,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk: live?.ask ?? null,
       pendingPlan: live?.plan ?? null,
       bgTasks: Array.isArray(snap?.tasks) ? snap.tasks : [],
+      queuedMessages: Array.isArray(snap?.queue) ? snap.queue : [],
       seq: Number(seq ?? snap?.seq ?? 0),
       turnStartedAt: snap?.state?.running ? Number(live?.startedAt) || Date.now() : null,
+      workStartedAt:
+        snap?.state?.running &&
+        (Boolean(live?.reasoning) || Boolean(live?.text) || liveTools.length > 0)
+          ? Number(live?.startedAt) || Date.now()
+          : null,
       loadingSession: false,
       errorBanner: null,
     });
@@ -310,10 +333,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     let pendingAsk = state.pendingAsk;
     let pendingPlan = state.pendingPlan;
     let bgTasks = state.bgTasks;
+    let queuedMessages = state.queuedMessages;
     let activeSessionId = state.activeSessionId;
     let errorBanner = state.errorBanner;
     let nextSeq = n > state.seq ? n : state.seq;
     let turnStartedAt = state.turnStartedAt;
+    let workStartedAt = state.workStartedAt;
 
     const flushTextAndReasoning = (sec?: string) => {
       if (liveReasoning.trim()) {
@@ -333,6 +358,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         liveTools = [];
         errorBanner = null;
         turnStartedAt = state.turnStartedAt ?? Date.now();
+        workStartedAt = null;
         if (sessionState) sessionState = { ...sessionState, running: true };
         break;
       case 'user': {
@@ -346,6 +372,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           text: rawText,
           files: Array.isArray(ev.files) ? ev.files : [],
           images: Number(ev.images ?? 0),
+          ...(Array.isArray(ev.imageUrls) && ev.imageUrls.length > 0 ? { imageUrls: ev.imageUrls } : {}),
           at: ev.at,
         };
         const last = items[items.length - 1];
@@ -357,7 +384,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       }
       case 'queued':
-        items.push({ k: 'note', text: trStatic('В очереди (#{0}): {1}', ev.n ?? 1, String(ev.text ?? '')) });
+        // Shown in the dedicated Queued Messages card above the composer instead of the feed.
+        break;
+      case 'queue':
+        queuedMessages = Array.isArray(ev.items) ? ev.items : [];
         break;
       case 'queued_taken': {
         const rawText = String(ev.text ?? '');
@@ -369,12 +399,15 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       }
       case 'reasoning':
+        if (workStartedAt === null) workStartedAt = Date.now();
         liveReasoning += String(ev.d ?? '');
         break;
       case 'text':
+        if (workStartedAt === null) workStartedAt = Date.now();
         liveText += String(ev.d ?? '');
         break;
       case 'tool_start': {
+        if (workStartedAt === null) workStartedAt = Date.now();
         flushTextAndReasoning();
         const toolEntry = {
           id: String(ev.id ?? ''),
@@ -481,8 +514,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         pendingAsk = null;
         pendingPlan = null;
         bgTasks = [];
+        queuedMessages = [];
         nextSeq = 0;
         turnStartedAt = null;
+        workStartedAt = null;
         if (ev.id) activeSessionId = String(ev.id);
         break;
       case 'tasks':
@@ -504,19 +539,22 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         items.push({ k: 'error', text: String(ev.text ?? trStatic('Ошибка')), fatal: !!ev.fatal });
         break;
       case 'turn_end': {
+        const refStart = workStartedAt ?? turnStartedAt;
         const elapsedSec =
-          turnStartedAt !== null
-            ? String(Math.max(1, Math.round((Date.now() - turnStartedAt) / 1000)))
+          refStart !== null
+            ? String(Math.max(1, Math.round((Date.now() - refStart) / 1000)))
             : undefined;
         flushTextAndReasoning(elapsedSec);
         liveTools = [];
         turnStartedAt = null;
+        workStartedAt = null;
         if (sessionState) sessionState = { ...sessionState, running: false };
         break;
       }
       case 'gone':
         if (sessionState) sessionState = { ...sessionState, running: false };
         turnStartedAt = null;
+        workStartedAt = null;
         errorBanner = trStatic('Сессия была закрыта на сервере.');
         break;
       default:
@@ -534,8 +572,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk,
       pendingPlan,
       bgTasks,
+      queuedMessages,
       seq: nextSeq,
       turnStartedAt,
+      workStartedAt,
       errorBanner,
     });
   },

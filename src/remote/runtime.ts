@@ -107,7 +107,17 @@ export class SessionRuntime {
   private checkpoints: Checkpoint[] = [];
   private abort: AbortController | null = null;
   private running = false;
-  private pending: Message[] = [];
+  private pending: Array<{
+    id: string;
+    message: Message;
+    meta: {
+      id: string;
+      text: string;
+      files: string[];
+      images: Array<{ name: string; mime: string; dataUrl: string }>;
+    };
+  }> = [];
+  private urgentNext: Message | null = null;
   private titleAttempts = 0;
   private pendingReasoning: { text: string; sec: string; stats: string } | null = null;
   private lastCtxUsed = 0;
@@ -414,6 +424,14 @@ export class SessionRuntime {
     this.emit(this.state());
   }
 
+  private queuePreview() {
+    return this.pending.map((p) => p.meta);
+  }
+
+  private emitQueue(): void {
+    this.emit({ e: 'queue', items: this.queuePreview() });
+  }
+
   /** The conversation so far, shaped for the phone, with what is going on right now. */
   snapshot(limit = 120): RtEvent {
     const items = snapshotItems(this.history.getMessages(), this.opts.cwd, (ref) => this.media.set(ref.id, ref));
@@ -426,6 +444,7 @@ export class SessionRuntime {
       items: effectiveLimit === ordered.length ? ordered : ordered.slice(-effectiveLimit),
       more,
       tasks: this.tasks(),
+      queue: this.queuePreview(),
       // A plan that waits for the person is live too: the turn is over (the model is idle), but the card must not vanish
       // from a chat that is opened again, or its buttons are gone for good.
       live: this.running || this.live.plan ? {
@@ -446,13 +465,65 @@ export class SessionRuntime {
   async send(text: string, attachments: Attachment[] = []): Promise<{ queued: boolean }> {
     const message = await this.toMessage(text, attachments);
     if (this.running) {
-      this.pending.push(message);
+      const images: Array<{ name: string; mime: string; dataUrl: string }> = [];
+      const files: string[] = [];
+      let imgIdx = 0;
+      for (const a of attachments) {
+        if (a.mime.startsWith('image/')) {
+          const msgImg = message.images?.[imgIdx++];
+          let dataUrl = msgImg?.dataUrl ?? '';
+          if (!dataUrl) {
+            try {
+              const buf = await fs.readFile(a.path);
+              if (buf.length <= MAX_IMAGE_BYTES) {
+                dataUrl = `data:${a.mime};base64,${buf.toString('base64')}`;
+              }
+            } catch {
+              // ignore unreadable preview
+            }
+          }
+          images.push({ name: a.name, mime: a.mime, dataUrl });
+        } else {
+          files.push(a.name);
+        }
+      }
+      const id = `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      this.pending.push({
+        id,
+        message,
+        meta: { id, text, files, images },
+      });
       this.emit({ e: 'queued', n: this.pending.length, text: text.slice(0, 200) });
+      this.emitQueue();
       this.emitState();
       return { queued: true };
     }
     void this.turn(message);
     return { queued: false };
+  }
+
+  removeQueued(id: string) {
+    const idx = this.pending.findIndex((p) => p.id === id);
+    if (idx < 0) return { ok: false };
+    const [removed] = this.pending.splice(idx, 1);
+    this.emitQueue();
+    this.emitState();
+    return { ok: true, item: removed.meta };
+  }
+
+  sendQueuedNow(id: string): boolean {
+    const idx = this.pending.findIndex((p) => p.id === id);
+    if (idx < 0) return false;
+    const [entry] = this.pending.splice(idx, 1);
+    this.emitQueue();
+    this.emitState();
+    if (this.running) {
+      this.urgentNext = entry.message;
+      this.stop();
+    } else {
+      void this.turn(entry.message);
+    }
+    return true;
   }
 
   private async toMessage(text: string, attachments: Attachment[]): Promise<Message> {
@@ -546,7 +617,14 @@ export class SessionRuntime {
     if (isBgNote) {
       this.emit({ e: 'note', kind: 'bg', text: rawFirst.slice(BG_NOTE_MARK.length).trim() });
     } else {
-      this.emit({ e: 'user', text: rawFirst, files: attachedNames(first.content), images: first.images?.length ?? 0 });
+      const imageUrls = (first.images ?? []).map((img) => img.dataUrl).filter(Boolean);
+      this.emit({
+        e: 'user',
+        text: rawFirst,
+        files: attachedNames(first.content),
+        images: first.images?.length ?? 0,
+        ...(imageUrls.length > 0 ? { imageUrls } : {}),
+      });
     }
     this.emitState();
 
@@ -589,7 +667,14 @@ export class SessionRuntime {
       let reasoningStart = 0;
 
       for await (const event of agent.run(abort.signal, {
-        takePending: () => this.pending.splice(0),
+        takePending: () => {
+          const taken = this.pending.splice(0).map((p) => p.message);
+          if (taken.length > 0) {
+            this.emitQueue();
+            this.emitState();
+          }
+          return taken;
+        },
         hasPending: () => this.pending.length > 0,
         takeNotes: () => bg.takeNotes(),
         hasNotes: () => bg.hasNotes(),
@@ -683,10 +768,18 @@ export class SessionRuntime {
     }
 
     void this.nameChat();
+    if (this.urgentNext && !this.closed) {
+      const next = this.urgentNext;
+      this.urgentNext = null;
+      void this.turn(next);
+      return;
+    }
     // A message typed while the model was finishing (or after an abort) is answered next.
     if (!abort.signal.aborted && this.pending.length > 0 && !this.closed) {
       const next = this.pending.shift()!;
-      void this.turn(next);
+      this.emitQueue();
+      this.emitState();
+      void this.turn(next.message);
       return;
     }
     if (!abort.signal.aborted && this.planMode) await this.planCheck();
@@ -813,6 +906,8 @@ export class SessionRuntime {
   stop(): void {
     this.abort?.abort();
     this.pending.length = 0;
+    this.urgentNext = null;
+    this.emitQueue();
     this.resolveOpen();
   }
 
@@ -1391,7 +1486,15 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
       const text = m.content.split('\n\n--- Attached Files ---')[0];
       if (text.startsWith(COMPACT_MARK)) { items.push({ k: 'compact', text: text.slice(COMPACT_MARK.length).trim() }); continue; }
       if (text.startsWith(BG_NOTE_MARK)) { items.push({ k: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); continue; }
-      items.push({ k: 'user', text, files: attachedNames(m.content), images: m.images?.length ?? 0, at: m.at });
+      const imageUrls = (m.images ?? []).map((img) => img.dataUrl).filter(Boolean);
+      items.push({
+        k: 'user',
+        text,
+        files: attachedNames(m.content),
+        images: m.images?.length ?? 0,
+        ...(imageUrls.length > 0 ? { imageUrls } : {}),
+        at: m.at,
+      });
     } else if (m.role === 'assistant') {
       if (m.reasoning?.text) items.push({ k: 'thought', text: clip(m.reasoning.text, 20000), sec: m.reasoning.sec });
       // On screen the words come before the tools the model called after them.

@@ -32,7 +32,13 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
+import { preloadArtifactImage } from './components/blocks/RichAnswerBlocks';
 import { ComposerAttachmentBar, DropZoneOverlay } from './components/ComposerAttachmentBar';
+import {
+  ComposerActionCluster,
+  useVoiceDictation,
+  VoiceComposerOverlay,
+} from './components/VoiceInputButton';
 import {
   AGENT_EXEC_MODE_EVENT,
   AgentExecMode,
@@ -185,6 +191,10 @@ const HomeComposer = memo(function HomeComposer({
   const notebooks = useNotebookStore((s) => s.notebooks);
 
   const [homePrompt, setHomePrompt] = useState('');
+  const voice = useVoiceDictation({
+    value: homePrompt,
+    onChange: setHomePrompt,
+  });
   const [homeCaretPos, setHomeCaretPos] = useState(0);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [homeAttachments, setHomeAttachments] = useState<DraftAttachment[]>([]);
@@ -423,11 +433,12 @@ const HomeComposer = memo(function HomeComposer({
         />
       )}
 
-      <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}`}>
+      <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}${voice.listening || voice.finishing || voice.settling ? ' voice-stage-open' : ''}`}>
         <ComposerAttachmentBar
           items={homeAttachments}
           onRemove={(id) => setHomeAttachments((prev) => prev.filter((x) => x.id !== id))}
         />
+        <VoiceComposerOverlay voice={voice} />
 
         <div className="devx-composer-input-wrap">
           <span className={`devx-composer-placeholder${homePrompt ? ' hidden' : ''}`}>
@@ -532,21 +543,15 @@ const HomeComposer = memo(function HomeComposer({
               onSelectModel={onSelectDefaultModel}
             />
 
-            {sendingHome ? (
-              <button type="button" className={`devx-circle-send stop${sendPulse ? ' launching' : ''}`} disabled>
-                <IconPlayerStop size={16} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={`devx-circle-send${sendPulse ? ' launching' : ''}`}
-                disabled={(!homePrompt.trim() && homeAttachments.length === 0) || !connected}
-                onClick={handleSubmit}
-                title={tr(lang, 'Отправить')}
-              >
-                <IconArrowUp size={18} stroke={2.2} />
-              </button>
-            )}
+            <ComposerActionCluster
+              voice={voice}
+              hasContent={Boolean(homePrompt.trim() || homeAttachments.length > 0)}
+              running={sendingHome}
+              disabled={!connected}
+              sendPulse={sendPulse}
+              onSend={handleSubmit}
+              stopDisabled
+            />
           </div>
         </div>
       </div>
@@ -1293,6 +1298,18 @@ export function App() {
             flushPendingDeltas();
           }
           applyChatEvent(e);
+        }
+      }
+      if (e?.e === 'image.gen') {
+        useChatStore.getState().applyImageGenEvent(e);
+        if (
+          e.status === 'done' &&
+          typeof e.artifactId === 'string' &&
+          e.artifactId &&
+          typeof e.blobHash === 'string' &&
+          e.blobHash
+        ) {
+          preloadArtifactImage(e.artifactId, e.blobHash, typeof e.mime === 'string' ? e.mime : undefined);
         }
       }
       if (e?.e === 'chat.updated' && e.chatId && useChatStore.getState().activeChatId === e.chatId) {

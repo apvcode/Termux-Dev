@@ -22,6 +22,7 @@ import {
   IconMinimize,
   IconMoodSmile,
   IconNotebook,
+  IconPhoto,
   IconRefresh,
   IconSearch,
   IconSparkles,
@@ -76,8 +77,12 @@ export function classifyToolStep(
   if (kind === 'mcp') return { label: 'Использую MCP-сервер', icon: IconBrain };
   if (kind === 'file') return { label: 'Смотрю файл', icon: IconFileText };
   if (kind === 'terminal') return { label: 'Терминал и Python', icon: IconTerminal2 };
+  if (kind === 'image_gen') return { label: 'Создаю изображение', icon: IconPhoto };
 
   const s = rawLabel.toLowerCase();
+  if (s.includes('generate_image') || s.includes('создание изображ') || s.includes('создаю изображ')) {
+    return { label: 'Создаю изображение', icon: IconPhoto };
+  }
   if (s.includes('web_search') || s.includes('поиск в интернете') || s.includes('search')) {
     return { label: 'Поиск в интернете', icon: IconWorldSearch };
   }
@@ -557,7 +562,9 @@ export function LiveAssistantStatus({
   const hasAnyThinking = hasReasoning || hasSteps;
   const tappable = Boolean(heldStep || hasAnyThinking);
   const activeInfo = heldStep ? classifyToolStep(heldStep.label, heldStep.kind) : null;
-  const StepIcon = activeInfo?.icon;
+  const isImageGenStep =
+    heldStep?.kind === 'image_gen' || heldStep?.name === 'generate_image';
+  const StepIcon = activeInfo && !isImageGenStep ? activeInfo.icon : undefined;
   const statusText = activeInfo
     ? `${tr(lang, activeInfo.label)}${heldStep?.detail ? ` · ${heldStep.detail}` : ''}`
     : (headline ?? '');
@@ -578,7 +585,7 @@ export function LiveAssistantStatus({
     lastLabelRef.current = {
       key: activeInfo ? `step:${statusText}` : `thought:${statusText}`,
       text: statusText,
-      iconKey: activeInfo ? `step-${heldStep?.kind || heldStep?.name}` : 'sparkle',
+      iconKey: StepIcon ? `step-${heldStep?.kind || heldStep?.name}` : 'sparkle',
       IconComp: StepIcon,
     };
   }
@@ -589,7 +596,7 @@ export function LiveAssistantStatus({
       : `thought:${statusText}`
     : lastLabelRef.current.key;
   const effectiveIconKey = streaming
-    ? activeInfo
+    ? StepIcon
       ? `step-${heldStep?.kind || heldStep?.name}`
       : 'sparkle'
     : lastLabelRef.current.iconKey;
@@ -1009,6 +1016,8 @@ function stepDoneTitle(
       return tr(lang, 'Использовал MCP-сервер');
     case 'file':
       return tr(lang, 'Изучил файл');
+    case 'image_gen':
+      return tr(lang, 'Создал изображение');
     default:
       return tr(lang, info.label);
   }

@@ -35,11 +35,113 @@ interface SessionInfoPayload {
   usage?: UsageData;
 }
 
+function useAnimatedNumber(target: number, active: boolean, durationMs = 560): number {
+  const [val, setVal] = useState(0);
+  const currentRef = useRef(0);
+  const wasActiveRef = useRef(false);
+
+  useEffect(() => {
+    if (!active) {
+      wasActiveRef.current = false;
+      currentRef.current = 0;
+      setVal(0);
+      return;
+    }
+
+    const from = wasActiveRef.current ? currentRef.current : 0;
+    wasActiveRef.current = true;
+
+    if (from === target) {
+      setVal(target);
+      return;
+    }
+
+    let raf = 0;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const next = from + (target - from) * eased;
+      currentRef.current = next;
+      setVal(next);
+      if (t < 1) {
+        raf = window.requestAnimationFrame(step);
+      } else {
+        currentRef.current = target;
+        setVal(target);
+      }
+    };
+    raf = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(raf);
+  }, [target, active, durationMs]);
+
+  return val;
+}
+
+function RollingText({ value, className }: { value: string; className?: string }) {
+  const chars = Array.from(value);
+  let digitOrder = 0;
+  const totalDigits = chars.filter((c) => c >= '0' && c <= '9').length;
+
+  return (
+    <span className={`devx-odometer${className ? ` ${className}` : ''}`} aria-label={value}>
+      {chars.map((ch, idx) => {
+        const key = `p${chars.length - 1 - idx}`;
+        if (ch >= '0' && ch <= '9') {
+          const fromRight = totalDigits - 1 - digitOrder;
+          digitOrder += 1;
+          const delayMs = Math.min(fromRight, 5) * 26;
+          return (
+            <span key={key} className="devx-odometer-slot" aria-hidden="true">
+              <span
+                className="devx-odometer-reel"
+                style={{
+                  transform: `translateY(${-Number(ch) * 1.25}em)`,
+                  transitionDelay: `${delayMs}ms`,
+                }}
+              >
+                <span>0</span>
+                <span>1</span>
+                <span>2</span>
+                <span>3</span>
+                <span>4</span>
+                <span>5</span>
+                <span>6</span>
+                <span>7</span>
+                <span>8</span>
+                <span>9</span>
+              </span>
+            </span>
+          );
+        }
+        return (
+          <span key={key} className="devx-odometer-static" aria-hidden="true">
+            {ch}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function AnimatedStat({
+  value,
+  active,
+  format,
+}: {
+  value: number;
+  active: boolean;
+  format: (n: number) => string;
+}) {
+  const animated = useAnimatedNumber(value, active);
+  return <>{format(animated)}</>;
+}
+
 function fmtTok(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
-  return n.toLocaleString();
+  return Math.round(n).toLocaleString();
 }
 
 export function ContextUsagePopover({
@@ -165,6 +267,10 @@ export function ContextUsagePopover({
   }, [segments, limit, circumference]);
 
   const freeTokens = ctx?.free ?? Math.max(0, limit - totalUsed);
+  const costValue = Number(usage?.totalCost ?? sessionState.cost ?? 0);
+  const costEstimated = Boolean(usage?.estimated ?? sessionState.costEstimated);
+  const animCacheRead = useAnimatedNumber(usage?.cacheRead ?? 0, open);
+  const animCacheWrite = useAnimatedNumber(usage?.cacheWrite ?? 0, open);
 
   return (
     <div
@@ -181,9 +287,9 @@ export function ContextUsagePopover({
         <IconFolder size={13} />
         <span className="devx-agent-topbar-folder">{folderName}</span>
         <span className="devx-agent-topbar-sep" aria-hidden="true">·</span>
-        <span className="devx-agent-topbar-metric">{displayPct}%</span>
+        <RollingText value={`${displayPct}%`} className="devx-agent-topbar-metric" />
         <span className="devx-agent-topbar-sep" aria-hidden="true">·</span>
-        <span className="devx-agent-topbar-metric">{costLabel}</span>
+        <RollingText value={costLabel} className="devx-agent-topbar-metric" />
       </div>
 
       <div
@@ -194,7 +300,7 @@ export function ContextUsagePopover({
         <div className="devx-ctx-pop-head">
           <span className="devx-ctx-pop-title">{tr(lang, 'Контекстное окно')}</span>
           <span className="devx-ctx-pop-sub">
-            {fmtTok(totalUsed)} / {fmtTok(limit)}
+            <AnimatedStat value={totalUsed} active={open} format={fmtTok} /> / {fmtTok(limit)}
           </span>
         </div>
 
@@ -228,20 +334,26 @@ export function ContextUsagePopover({
               </g>
             </svg>
             <div className="devx-ctx-donut-center">
-              <span className="devx-ctx-donut-pct">{displayPct}%</span>
+              <span className="devx-ctx-donut-pct">
+                <AnimatedStat value={displayPct} active={open} format={(n) => `${Math.round(n)}%`} />
+              </span>
               <span className="devx-ctx-donut-lbl">{tr(lang, 'занято')}</span>
             </div>
           </div>
 
           <div className="devx-ctx-legend">
             {segments.map((seg) => {
-              const pct = limit > 0 ? ((seg.value / limit) * 100).toFixed(1) : '0.0';
+              const pctNum = limit > 0 ? (seg.value / limit) * 100 : 0;
               return (
                 <div key={seg.key} className={`devx-ctx-legend-row${seg.value === 0 ? ' muted' : ''}`}>
                   <span className="devx-ctx-dot" style={{ background: seg.color }} />
                   <span className="devx-ctx-leg-name">{seg.label}</span>
-                  <span className="devx-ctx-leg-val">{fmtTok(seg.value)}</span>
-                  <span className="devx-ctx-leg-pct">{pct}%</span>
+                  <span className="devx-ctx-leg-val">
+                    <AnimatedStat value={seg.value} active={open} format={fmtTok} />
+                  </span>
+                  <span className="devx-ctx-leg-pct">
+                    <AnimatedStat value={pctNum} active={open} format={(n) => `${n.toFixed(1)}%`} />
+                  </span>
                 </div>
               );
             })}
@@ -251,9 +363,15 @@ export function ContextUsagePopover({
                 style={{ background: 'color-mix(in srgb, var(--devx-outline) 80%, transparent)' }}
               />
               <span className="devx-ctx-leg-name">{tr(lang, 'Свободно')}</span>
-              <span className="devx-ctx-leg-val">{fmtTok(freeTokens)}</span>
+              <span className="devx-ctx-leg-val">
+                <AnimatedStat value={freeTokens} active={open} format={fmtTok} />
+              </span>
               <span className="devx-ctx-leg-pct">
-                {limit > 0 ? ((freeTokens / limit) * 100).toFixed(1) : '0.0'}%
+                <AnimatedStat
+                  value={limit > 0 ? (freeTokens / limit) * 100 : 0}
+                  active={open}
+                  format={(n) => `${n.toFixed(1)}%`}
+                />
               </span>
             </div>
           </div>
@@ -264,25 +382,37 @@ export function ContextUsagePopover({
         <div className="devx-ctx-usage-grid">
           <div className="devx-ctx-stat">
             <span className="devx-ctx-stat-k">{tr(lang, 'Запросов')}</span>
-            <span className="devx-ctx-stat-v">{usage ? usage.requests : '—'}</span>
+            <span className="devx-ctx-stat-v">
+              {usage ? <AnimatedStat value={usage.requests} active={open} format={(n) => String(Math.round(n))} /> : '—'}
+            </span>
           </div>
           <div className="devx-ctx-stat">
             <span className="devx-ctx-stat-k">{tr(lang, 'Отправлено')}</span>
-            <span className="devx-ctx-stat-v">{usage ? fmtTok(usage.promptTokens) : '—'}</span>
+            <span className="devx-ctx-stat-v">
+              {usage ? <AnimatedStat value={usage.promptTokens} active={open} format={fmtTok} /> : '—'}
+            </span>
           </div>
           <div className="devx-ctx-stat">
             <span className="devx-ctx-stat-k">{tr(lang, 'Получено')}</span>
-            <span className="devx-ctx-stat-v">{usage ? fmtTok(usage.completionTokens) : '—'}</span>
+            <span className="devx-ctx-stat-v">
+              {usage ? <AnimatedStat value={usage.completionTokens} active={open} format={fmtTok} /> : '—'}
+            </span>
           </div>
           <div className="devx-ctx-stat">
             <span className="devx-ctx-stat-k">{tr(lang, 'Стоимость')}</span>
-            <span className="devx-ctx-stat-v">{costLabel}</span>
+            <span className="devx-ctx-stat-v">
+              <AnimatedStat
+                value={costValue}
+                active={open}
+                format={(n) => `${costEstimated ? '~' : ''}$${n.toFixed(4)}`}
+              />
+            </span>
           </div>
         </div>
 
         {(usage && ((usage.cacheRead ?? 0) > 0 || (usage.cacheWrite ?? 0) > 0)) && (
           <div className="devx-ctx-cache-row">
-            {tr(lang, 'Кэш: чтение {0} · запись {1}', fmtTok(usage.cacheRead ?? 0), fmtTok(usage.cacheWrite ?? 0))}
+            {tr(lang, 'Кэш: чтение {0} · запись {1}', fmtTok(animCacheRead), fmtTok(animCacheWrite))}
           </div>
         )}
 

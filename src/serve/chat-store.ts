@@ -39,7 +39,7 @@ export interface ChatRecord {
 export interface ChatStep {
   id: string;
   name: string;
-  kind?: 'search' | 'read' | 'file' | 'memory' | 'skill' | 'history' | 'mcp' | 'terminal';
+  kind?: 'search' | 'read' | 'file' | 'memory' | 'skill' | 'history' | 'mcp' | 'terminal' | 'image_gen';
   label: string;
   status: 'running' | 'done' | 'error';
   detail?: string;

@@ -1117,8 +1117,15 @@ export class SyncEngine {
         });
       }
 
+      const ig = globalCfg.imageGen && typeof globalCfg.imageGen === 'object' ? globalCfg.imageGen : null;
       const hasConfiguredSettings = Boolean(
-        globalCfg.provider || globalCfg.model || globalCfg.theme || globalCfg.language,
+        globalCfg.provider ||
+          globalCfg.model ||
+          globalCfg.theme ||
+          globalCfg.language ||
+          ig?.enabled ||
+          ig?.provider ||
+          ig?.model,
       );
       if (hasConfiguredSettings) {
         out.set('Settings:global', {
@@ -1131,6 +1138,11 @@ export class SyncEngine {
             model: typeof globalCfg.model === 'string' ? globalCfg.model : '',
             maxContextTokens: Number(globalCfg.maxContextTokens) || 0,
             maxIterations: Number(globalCfg.maxIterations) || 50,
+            imageGenEnabled: Boolean(ig?.enabled),
+            imageGenProvider: typeof ig?.provider === 'string' ? ig.provider : '',
+            imageGenModel: typeof ig?.model === 'string' ? ig.model : '',
+            imageGenUrl: typeof ig?.url === 'string' ? ig.url : '',
+            imageGenLocalBackend: typeof ig?.localBackend === 'string' ? ig.localBackend : 'auto',
           },
         });
       }
@@ -1375,6 +1387,26 @@ export class SyncEngine {
           if (typeof clean.model === 'string') cfg.model = clean.model;
           if (typeof clean.maxContextTokens === 'number') cfg.maxContextTokens = clean.maxContextTokens;
           if (typeof clean.maxIterations === 'number') cfg.maxIterations = clean.maxIterations;
+          if (
+            clean.imageGenEnabled !== undefined ||
+            typeof clean.imageGenProvider === 'string' ||
+            typeof clean.imageGenModel === 'string' ||
+            typeof clean.imageGenUrl === 'string'
+          ) {
+            const curIg = cfg.imageGen && typeof cfg.imageGen === 'object' ? cfg.imageGen : {};
+            cfg.imageGen = {
+              enabled:
+                typeof clean.imageGenEnabled === 'boolean' ? clean.imageGenEnabled : Boolean(curIg.enabled),
+              provider:
+                typeof clean.imageGenProvider === 'string' ? clean.imageGenProvider : curIg.provider || '',
+              model: typeof clean.imageGenModel === 'string' ? clean.imageGenModel : curIg.model || '',
+              url: typeof clean.imageGenUrl === 'string' ? clean.imageGenUrl : curIg.url || '',
+              localBackend:
+                typeof clean.imageGenLocalBackend === 'string'
+                  ? clean.imageGenLocalBackend
+                  : curIg.localBackend || 'auto',
+            };
+          }
         });
         break;
       }

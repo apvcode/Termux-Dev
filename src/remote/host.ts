@@ -658,6 +658,8 @@ export class RemoteHost {
       case 'session.info': return s.worker.call('info');
       case 'session.tasks': return s.worker.call('tasks');
       case 'session.stopTask': return s.worker.call('stopTask', { id: p.id });
+      case 'session.queueRemove': return s.worker.call('queueRemove', { id: p.id });
+      case 'session.queueSendNow': return s.worker.call('queueSendNow', { id: p.id });
       case 'session.trust': {
         // Nothing to ask about in a chat that lives in a terminal: the folder is trusted there or not (fail before the card).
         if (s.terminal) throw new Error(TERMINAL_ONLY);

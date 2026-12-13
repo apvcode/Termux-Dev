@@ -66,7 +66,7 @@ export interface ChatRecord {
 export interface ChatStep {
   id: string;
   name: string;
-  kind?: 'search' | 'read' | 'file' | 'memory' | 'skill' | 'history' | 'mcp' | 'terminal';
+  kind?: 'search' | 'read' | 'file' | 'memory' | 'skill' | 'history' | 'mcp' | 'terminal' | 'image_gen';
   label: string;
   status: 'running' | 'done' | 'error';
   detail?: string;
@@ -129,6 +129,41 @@ export interface PendingChatQuestion {
   }>;
 }
 
+export interface LiveImageJobState {
+  jobId: string;
+  chatId: string;
+  messageId: string;
+  status: 'generating' | 'done' | 'pending_download' | 'error';
+  artifactId?: string;
+  width?: number;
+  height?: number;
+  model?: string;
+  error?: string;
+  updatedAt: number;
+}
+
+const revealedImageKeys = new Set<string>();
+const FRESH_IMAGE_TTL_MS = 45_000;
+
+export function claimFreshImageReveal(keys: Array<string | undefined | null>): boolean {
+  const freshMap = useChatStore.getState().freshImageKeys;
+  const now = Date.now();
+  let matched = false;
+  for (const k of keys) {
+    if (!k) continue;
+    if (revealedImageKeys.has(k)) return false;
+    const at = freshMap[k];
+    if (typeof at === 'number' && now - at <= FRESH_IMAGE_TTL_MS) {
+      matched = true;
+    }
+  }
+  if (!matched) return false;
+  for (const k of keys) {
+    if (k) revealedImageKeys.add(k);
+  }
+  return true;
+}
+
 export interface StreamingState {
   chatId: string;
   messageId: string;
@@ -172,6 +207,8 @@ interface ChatStoreState {
   streaming: StreamingState | null;
   loadingChat: boolean;
   errorBanner: string | null;
+  imageGenJobs: Record<string, LiveImageJobState>;
+  freshImageKeys: Record<string, number>;
 
   setChats: (chats: ChatListItem[]) => void;
   setProjects: (projects: ProjectRecord[]) => void;
@@ -197,6 +234,7 @@ interface ChatStoreState {
   clearActiveChat: () => void;
   clearPendingQuestion: () => void;
   applyChatEvent: (ev: any) => void;
+  applyImageGenEvent: (ev: any) => void;
 }
 
 export const useChatStore = create<ChatStoreState>((set) => ({
@@ -219,6 +257,8 @@ export const useChatStore = create<ChatStoreState>((set) => ({
   streaming: null,
   loadingChat: false,
   errorBanner: null,
+  imageGenJobs: {},
+  freshImageKeys: {},
 
   setChats: (chats) => set({ chats }),
   setProjects: (projects) => set({ projects }),
@@ -577,5 +617,46 @@ export const useChatStore = create<ChatStoreState>((set) => ({
         default:
           return state;
       }
+    }),
+
+  applyImageGenEvent: (ev) =>
+    set((state) => {
+      if (!ev || ev.e !== 'image.gen') return state;
+      const jobId = String(ev.jobId || '').trim();
+      const status = String(ev.status || '').trim() as LiveImageJobState['status'];
+      if (!status) return state;
+      const now = Date.now();
+      const nextJobs = jobId
+        ? {
+            ...state.imageGenJobs,
+            [jobId]: {
+              jobId,
+              chatId: String(ev.chatId || ''),
+              messageId: String(ev.messageId || ''),
+              status,
+              artifactId: typeof ev.artifactId === 'string' ? ev.artifactId : state.imageGenJobs[jobId]?.artifactId,
+              width: typeof ev.width === 'number' ? ev.width : state.imageGenJobs[jobId]?.width,
+              height: typeof ev.height === 'number' ? ev.height : state.imageGenJobs[jobId]?.height,
+              model: typeof ev.model === 'string' ? ev.model : state.imageGenJobs[jobId]?.model,
+              error: typeof ev.error === 'string' ? ev.error : undefined,
+              updatedAt: now,
+            },
+          }
+        : state.imageGenJobs;
+
+      if (status === 'done') {
+        const nextFresh = { ...state.freshImageKeys };
+        for (const [k, at] of Object.entries(nextFresh)) {
+          if (now - at > FRESH_IMAGE_TTL_MS) delete nextFresh[k];
+        }
+        if (typeof ev.artifactId === 'string' && ev.artifactId) {
+          nextFresh[`artifact:${ev.artifactId}`] = now;
+        }
+        if (jobId) {
+          nextFresh[`job:${jobId}`] = now;
+        }
+        return { imageGenJobs: nextJobs, freshImageKeys: nextFresh };
+      }
+      return { imageGenJobs: nextJobs };
     }),
 }));

@@ -13,6 +13,13 @@ import { ChatStore } from './chat-store.js';
 import { NotebookAI } from './notebook-ai.js';
 import { NotebookStore } from './notebook-store.js';
 import { PersonalStore } from './personal-store.js';
+import {
+  ImageJobStore,
+  listImageGenerationModels,
+  normalizeImageGenSettings,
+  readImageGenSettingsFromCfg,
+  resumePendingImageJob,
+} from './image-gen.js';
 import { SyncEngine } from '../sync/engine.js';
 import { plainLine } from '../core/plain-text.js';
 import { effectiveReasoning } from '../core/reasoning.js';
@@ -120,6 +127,7 @@ export class CoreServer {
   readonly notebookStore: NotebookStore;
   readonly notebookAI: NotebookAI;
   readonly personalStore: PersonalStore;
+  readonly imageJobStore: ImageJobStore;
   readonly syncEngine: SyncEngine;
   readonly chatEngine: ChatEngine;
 
@@ -202,6 +210,7 @@ export class CoreServer {
       providerFactory: opts.chatProviderFactory,
     });
     this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
+    this.imageJobStore = new ImageJobStore(this.devxDir);
     this.syncEngine = new SyncEngine({
       devxDir: this.devxDir,
       configPath: opts.configPath,
@@ -280,6 +289,15 @@ export class CoreServer {
       const info = this.info();
       writeServeInfo(info, this.devxDir);
       this.startExternalWatchers();
+      for (const pj of this.imageJobStore.listPending()) {
+        void resumePendingImageJob({
+          jobId: pj.id,
+          jobStore: this.imageJobStore,
+          chatStore: this.chatStore,
+          personalStore: this.personalStore,
+          broadcast: (ev) => this.host.broadcastLocal(ev),
+        }).catch(() => {});
+      }
       this.log(`devx serve started (${this.managedBy}) on 127.0.0.1:${this.actualPort}`);
       return info;
     } catch (err) {
@@ -719,6 +737,34 @@ export class CoreServer {
             const nextBase = c.baseUrls?.[pid] || custom?.baseUrl || listed?.baseUrl;
             if (nextBase) c.baseUrl = nextBase;
             if (c.apiKeys?.[pid] !== undefined) c.apiKey = c.apiKeys[pid];
+          }
+          if (patch.imageGen && typeof patch.imageGen === 'object') {
+            const cur = normalizeImageGenSettings(c.imageGen);
+            c.imageGen = {
+              enabled:
+                typeof patch.imageGen.enabled === 'boolean' ? patch.imageGen.enabled : cur.enabled,
+              provider:
+                typeof patch.imageGen.provider === 'string' ? patch.imageGen.provider.trim() : cur.provider,
+              model:
+                typeof patch.imageGen.model === 'string' ? patch.imageGen.model.trim() : cur.model,
+              url:
+                typeof patch.imageGen.url === 'string'
+                  ? patch.imageGen.url.trim().replace(/\/+$/, '')
+                  : cur.url,
+              localBackend:
+                patch.imageGen.localBackend === 'openai' ||
+                patch.imageGen.localBackend === 'sdwebui' ||
+                patch.imageGen.localBackend === 'comfyui' ||
+                patch.imageGen.localBackend === 'auto'
+                  ? patch.imageGen.localBackend
+                  : cur.localBackend,
+            };
+          }
+          if (typeof patch.imageGenKey === 'string') {
+            c.apiKeys = c.apiKeys || {};
+            const k = patch.imageGenKey.trim();
+            if (k) c.apiKeys['local-image'] = k;
+            else delete c.apiKeys['local-image'];
           }
         });
         if (patch.remote && typeof patch.remote === 'object') {
@@ -2130,6 +2176,34 @@ export class CoreServer {
         const preview = await fetchLinkPreview(rawUrl);
         return { handled: true, result: { preview } };
       }
+      case 'imageGen.models': {
+        const provider = String(params?.provider ?? '').trim();
+        const url = typeof params?.url === 'string' ? params.url : undefined;
+        const apiKey = typeof params?.apiKey === 'string' ? params.apiKey : undefined;
+        const localBackend =
+          params?.localBackend === 'openai' ||
+          params?.localBackend === 'sdwebui' ||
+          params?.localBackend === 'comfyui'
+            ? params.localBackend
+            : 'auto';
+        const res = await listImageGenerationModels({ provider, url, apiKey, localBackend });
+        return { handled: true, result: res };
+      }
+      case 'imageGen.retryJob': {
+        const jobId = String(params?.jobId ?? '').trim();
+        if (!jobId) throw new Error('jobId is required');
+        const job = await resumePendingImageJob({
+          jobId,
+          jobStore: this.imageJobStore,
+          chatStore: this.chatStore,
+          personalStore: this.personalStore,
+          broadcast: (ev) => this.host.broadcastLocal(ev),
+        });
+        return { handled: true, result: { job } };
+      }
+      case 'imageGen.jobs.list': {
+        return { handled: true, result: { jobs: this.imageJobStore.listPending() } };
+      }
       default:
         return { handled: false };
     }
@@ -2593,6 +2667,7 @@ export class CoreServer {
       model: typeof cfg.model === 'string' ? cfg.model : '',
       maxIterations: Number(cfg.maxIterations) || 50,
       maxContextTokens: Number(cfg.maxContextTokens) || 0,
+      imageGen: readImageGenSettingsFromCfg(cfg),
       remote: {
         enabled: this.host.isRemoteActive(),
         name: this.store.settings.name,

@@ -27,8 +27,10 @@ import {
   DevxTimelineBlock,
   DevxTimerBlock,
   DevxWeatherBlock,
+  RawImageItem,
   safeParseBlockJson,
 } from './blocks/RichAnswerBlocks';
+import { HalftoneImageCard } from './HalftoneImageCard';
 import {
   DevxCardBlock,
   DevxChartBlock,
@@ -538,6 +540,14 @@ function CodeBlock({
     return <DevxFileBlock artifactId={trimmed} />;
   }
 
+  if (lang === 'devx-image') {
+    const data = safeParseBlockJson(raw);
+    if (data === null) {
+      return <HalftoneImageCard status="generating" playReveal />;
+    }
+    return <DevxImageBlock data={data} />;
+  }
+
   if (RICH_JSON_LANGS.has(lang)) {
     const data = safeParseBlockJson(raw);
     if (data === null) {
@@ -707,6 +717,76 @@ function splitCompletedMarkdownBlocks(text: string): { settled: string[]; tail: 
 }
 
 /**
+ * If [text] begins with a fenced `devx-image` block (after optional leading whitespace),
+ * parses its first item so live messages can keep a single persistent shader stage alive
+ * without unmounting when generation finishes.
+ */
+export function extractLeadingDevxImage(text: string): {
+  item: RawImageItem | null;
+  unclosed: boolean;
+  restText: string;
+} {
+  if (!text) return { item: null, unclosed: false, restText: text };
+  const leading = text.match(/^\s*```devx-image\b/);
+  if (!leading) return { item: null, unclosed: false, restText: text };
+  const closed = text.match(/^\s*```devx-image[^\n]*\n([\s\S]*?)\n```(?:[ \t]*\r?\n)?/);
+  if (!closed) {
+    return { item: null, unclosed: true, restText: '' };
+  }
+  const data = safeParseBlockJson(closed[1]);
+  if (!data) {
+    return { item: null, unclosed: true, restText: text.slice(closed[0].length) };
+  }
+  const firstRaw = Array.isArray(data.images) ? data.images[0] : data;
+  if (!firstRaw || typeof firstRaw !== 'object') {
+    return { item: null, unclosed: false, restText: text };
+  }
+  const restText = text.slice(closed[0].length).replace(/^\n+/, '');
+  return {
+    item: {
+      src: firstRaw.src,
+      status: firstRaw.status,
+      jobId: firstRaw.jobId,
+      caption: firstRaw.caption,
+      model: firstRaw.model,
+      width: firstRaw.width,
+      height: firstRaw.height,
+      aspectRatio: firstRaw.aspectRatio,
+      error: firstRaw.error,
+    },
+    unclosed: false,
+    restText,
+  };
+}
+
+/**
+ * Prevents StreamingMarkdownView from stopping inside a closed `devx-image` or `devx-file` fence,
+ * eliminating partial JSON placeholder flashes while streaming.
+ */
+function snapPastAtomicFence(text: string, idx: number): number {
+  if (idx <= 0 || idx >= text.length) return idx;
+  const openRe = /(?:^|\n)```(?:devx-image|devx-file)\b[^\n]*\n/g;
+  openRe.lastIndex = Math.max(0, idx - 600);
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(text)) !== null) {
+    const start = m.index;
+    if (start >= idx) break;
+    const bodyStart = start + m[0].length;
+    const closeIdx = text.indexOf('\n```', bodyStart);
+    if (closeIdx < 0) break;
+    let fenceEnd = closeIdx + 4;
+    while (fenceEnd < text.length && (text[fenceEnd] === '\r' || text[fenceEnd] === '\n')) {
+      fenceEnd += 1;
+    }
+    if (idx > start && idx < fenceEnd) {
+      return fenceEnd;
+    }
+    openRe.lastIndex = fenceEnd;
+  }
+  return idx;
+}
+
+/**
  * Snaps character cursor cleanly after UTF-16 surrogate pairs so emoji/multibyte never slice mid-point.
  */
 export function snapCodePoint(text: string, idx: number): number {
@@ -821,7 +901,8 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
         const wanted = Math.min(maxCps, Math.max(90, behind / lagSec));
         speedRef.current += (wanted - speedRef.current) * (1 - Math.exp(-dt / 0.22));
 
-        const next = Math.min(targetLen, Math.ceil(cur + speedRef.current * dt));
+        let next = Math.min(targetLen, Math.ceil(cur + speedRef.current * dt));
+        next = snapPastAtomicFence(targetRef.current, next);
         if (next !== cur) {
           shownLenRef.current = next;
           setShownLen(next);

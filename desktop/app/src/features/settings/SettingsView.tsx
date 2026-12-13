@@ -10,6 +10,7 @@ import {
   IconCloud,
   IconDevices,
   IconInfoCircle,
+  IconMicrophone,
   IconMoodSmile,
   IconPalette,
   IconShieldLock,
@@ -28,6 +29,7 @@ import { MemorySection, PersonaSection, presetTitleFor, SkillsSection } from './
 import { AvailableProvider, ProvidersSection } from './ProvidersSection';
 import { AndroidSwitch, DevxField, PillButton, SettingsToast } from './SettingsPrimitives';
 import { SyncSection } from './SyncSection';
+import { VoiceSettingsSection } from './VoiceSettingsSection';
 
 export type SettingsSectionId =
   | 'profile'
@@ -36,6 +38,7 @@ export type SettingsSectionId =
   | 'skills'
   | 'providers'
   | 'mcp'
+  | 'voice'
   | 'limits'
   | 'appearance'
   | 'language'
@@ -338,6 +341,7 @@ export function SettingsView({
       items: [
         { id: 'providers', title: s.tabProviders, icon: <IconCloud size={18} stroke={1.65} /> },
         { id: 'mcp', title: tr(lang, 'Возможности и MCP'), icon: <IconBrain size={18} stroke={1.65} /> },
+        { id: 'voice', title: tr(lang, 'Голосовой ввод'), icon: <IconMicrophone size={18} stroke={1.65} /> },
         { id: 'limits', title: tr(lang, 'Лимиты агента'), icon: <IconAdjustments size={18} stroke={1.65} /> },
       ],
     },
@@ -515,6 +519,7 @@ export function SettingsView({
                   window.dispatchEvent(new Event('devx:prefs-changed'));
                 }}
                 mcpServers={mcpServers}
+                configuredProviders={configured}
                 onMcpReload={loadAll}
                 onError={showError}
                 onNotice={showNotice}
@@ -718,6 +723,10 @@ export function SettingsView({
                 onError={showError}
                 onNotice={showNotice}
               />
+            )}
+
+            {section === 'voice' && (
+              <VoiceSettingsSection onNotice={showNotice} onError={showError} />
             )}
 
             {section === 'remote' && (

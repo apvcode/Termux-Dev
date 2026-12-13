@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { IconChevronRight, IconPlus, IconServer, IconTrash } from '@tabler/icons-react';
+import { useEffect, useState } from 'react';
+import { IconChevronRight, IconPlus, IconRefresh, IconServer, IconTrash } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import type { ProviderInfo } from '../../stores/agentStore';
 import { tr, useAppLang } from '../../i18n';
 import {
   AndroidModal,
@@ -38,6 +39,24 @@ const SEARCH_SERVICES: Array<{
   { id: 'custom', label: 'Свой сервис', short: 'Свой сервис', needsKey: false, needsUrl: true },
 ];
 
+type ImageLocalBackend = 'auto' | 'sdwebui' | 'comfyui' | 'openai';
+
+interface ImageModelCandidate {
+  id: string;
+  label?: string;
+  backend?: string;
+  supportsEdit?: boolean;
+}
+
+function getImageLocalBackends(lang: ReturnType<typeof useAppLang>): Array<{ id: ImageLocalBackend; label: string }> {
+  return [
+    { id: 'auto', label: tr(lang, 'Автоопределение') },
+    { id: 'sdwebui', label: 'Stable Diffusion WebUI / Forge' },
+    { id: 'comfyui', label: 'ComfyUI' },
+    { id: 'openai', label: tr(lang, 'OpenAI-совместимый API') },
+  ];
+}
+
 function readPrefBool(key: string, def: boolean): boolean {
   try {
     const raw = localStorage.getItem(key);
@@ -70,6 +89,7 @@ export function CapabilitiesSection({
   thinkingGlow,
   onThinkingGlowChange,
   mcpServers,
+  configuredProviders = [],
   onMcpReload,
   onError,
   onNotice,
@@ -81,6 +101,7 @@ export function CapabilitiesSection({
   thinkingGlow: boolean;
   onThinkingGlowChange: (next: boolean) => void;
   mcpServers: McpServerItem[];
+  configuredProviders?: ProviderInfo[];
   onMcpReload: () => Promise<void>;
   onError: (msg: string | null) => void;
   onNotice: (msg: string | null) => void;
@@ -106,6 +127,135 @@ export function CapabilitiesSection({
     const n = Number(readPrefStr('devx.cap.photosLimit', '10'));
     return Number.isFinite(n) && n >= 1 && n <= 50 ? n : 10;
   });
+
+  // Image Generation settings (persisted in Core settings & synced)
+  const [imgEnabled, setImgEnabled] = useState(false);
+  const [imgProvider, setImgProvider] = useState('');
+  const [imgModel, setImgModel] = useState('');
+  const [imgUrl, setImgUrl] = useState('');
+  const [imgLocalBackend, setImgLocalBackend] = useState<ImageLocalBackend>('auto');
+  const [imgHasKey, setImgHasKey] = useState(false);
+
+  const [imgProviderChoiceOpen, setImgProviderChoiceOpen] = useState(false);
+  const [imgBackendChoiceOpen, setImgBackendChoiceOpen] = useState(false);
+  const [imgUrlModalOpen, setImgUrlModalOpen] = useState(false);
+  const [imgUrlDraft, setImgUrlDraft] = useState('');
+  const [imgKeyModalOpen, setImgKeyModalOpen] = useState(false);
+  const [imgKeyDraft, setImgKeyDraft] = useState('');
+  const [imgModelsModalOpen, setImgModelsModalOpen] = useState(false);
+  const [imgModelsLoading, setImgModelsLoading] = useState(false);
+  const [imgModels, setImgModels] = useState<ImageModelCandidate[]>([]);
+  const [imgDetectedBackend, setImgDetectedBackend] = useState('');
+  const [imgModelDraft, setImgModelDraft] = useState('');
+  const [imgModelsError, setImgModelsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!client || !connected) return;
+    let cancelled = false;
+    void client
+      .call<{
+        settings?: {
+          imageGen?: {
+            enabled?: boolean;
+            provider?: string;
+            model?: string;
+            url?: string;
+            localBackend?: string;
+            hasKey?: boolean;
+          };
+        };
+      }>('settings.get')
+      .then((res) => {
+        if (cancelled || !res?.settings?.imageGen) return;
+        const ig = res.settings.imageGen;
+        setImgEnabled(Boolean(ig.enabled));
+        setImgProvider(ig.provider || '');
+        setImgModel(ig.model || '');
+        setImgUrl(ig.url || '');
+        const lb = (ig.localBackend || 'auto') as ImageLocalBackend;
+        setImgLocalBackend(
+          lb === 'sdwebui' || lb === 'comfyui' || lb === 'openai' ? lb : 'auto',
+        );
+        setImgHasKey(Boolean(ig.hasKey));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [client, connected]);
+
+  const patchImageGen = async (patch: {
+    enabled?: boolean;
+    provider?: string;
+    model?: string;
+    url?: string;
+    localBackend?: ImageLocalBackend;
+    imageGenKey?: string;
+  }) => {
+    if (!client || !connected) return;
+    try {
+      const body: Record<string, any> = {};
+      const nested: Record<string, any> = {};
+      if (patch.enabled !== undefined) nested.enabled = patch.enabled;
+      if (patch.provider !== undefined) nested.provider = patch.provider;
+      if (patch.model !== undefined) nested.model = patch.model;
+      if (patch.url !== undefined) nested.url = patch.url;
+      if (patch.localBackend !== undefined) nested.localBackend = patch.localBackend;
+      if (Object.keys(nested).length > 0) body.imageGen = nested;
+      if (patch.imageGenKey !== undefined) body.imageGenKey = patch.imageGenKey;
+
+      const res = await client.call<{
+        settings?: {
+          imageGen?: {
+            enabled?: boolean;
+            provider?: string;
+            model?: string;
+            url?: string;
+            localBackend?: string;
+            hasKey?: boolean;
+          };
+        };
+      }>('settings.patch', { patch: body });
+      const ig = res?.settings?.imageGen;
+      if (ig) {
+        setImgEnabled(Boolean(ig.enabled));
+        setImgProvider(ig.provider || '');
+        setImgModel(ig.model || '');
+        setImgUrl(ig.url || '');
+        setImgHasKey(Boolean(ig.hasKey));
+      }
+    } catch (e: any) {
+      onError(e?.message || tr(lang, 'Не удалось сохранить настройки генерации изображений.'));
+    }
+  };
+
+  const fetchImageModels = async (overrideProvider?: string, overrideUrl?: string) => {
+    if (!client || !connected) return;
+    const prov = overrideProvider ?? imgProvider;
+    const urlVal = overrideUrl ?? imgUrl;
+    if (!prov) {
+      onError(tr(lang, 'Сначала выберите провайдера генерации изображений.'));
+      return;
+    }
+    setImgModelsLoading(true);
+    setImgModelsError(null);
+    try {
+      const res = await client.call<{
+        models?: ImageModelCandidate[];
+        detectedBackend?: string;
+      }>('imageGen.models', {
+        provider: prov,
+        url: urlVal || undefined,
+        localBackend: imgLocalBackend,
+      });
+      setImgModels(Array.isArray(res?.models) ? res.models : []);
+      setImgDetectedBackend(res?.detectedBackend || '');
+    } catch (e: any) {
+      setImgModelsError(e?.message || tr(lang, 'Не удалось получить список моделей.'));
+    } finally {
+      setImgModelsLoading(false);
+    }
+  };
 
   // Dialogs
   const [twoGisModalOpen, setTwoGisModalOpen] = useState(false);
@@ -451,6 +601,155 @@ export function CapabilitiesSection({
         </div>
       </div>
 
+      {/* Image Generation */}
+      <div className="devx-android-sec-label">{tr(lang, 'Генерация изображений')}</div>
+      <div className="devx-android-group">
+        <div
+          className="devx-android-row"
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            const next = !imgEnabled;
+            setImgEnabled(next);
+            void patchImageGen({ enabled: next });
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="devx-android-row-title">{tr(lang, 'Генерация и редактирование фото')}</div>
+            <div className="devx-session-meta">
+              {tr(
+                lang,
+                'Встроенный навык и инструмент создания изображений по API или на локальном сервере. Работает в чатах и блокнотах, сохраняет оригиналы без сжатия для редактирования.',
+              )}
+            </div>
+          </div>
+          <AndroidSwitch
+            checked={imgEnabled}
+            onChange={(next) => {
+              setImgEnabled(next);
+              void patchImageGen({ enabled: next });
+            }}
+            label={tr(lang, 'Генерация изображений')}
+          />
+        </div>
+
+        <div className="devx-android-divider" />
+
+        <button
+          type="button"
+          className="devx-android-row"
+          disabled={!connected}
+          onClick={() => setImgProviderChoiceOpen(true)}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="devx-android-row-title">{tr(lang, 'Провайдер изображений')}</div>
+            <div className="devx-session-meta">
+              {tr(lang, 'Подключённый API-провайдер или локальный сервер (SD WebUI, ComfyUI).')}
+            </div>
+          </div>
+          <span className="devx-android-row-right">
+            <span className="devx-android-row-val">
+              {imgProvider === 'local'
+                ? tr(lang, 'Локальный / Свой сервер')
+                : configuredProviders.find((p) => p.id === imgProvider)?.name ||
+                  imgProvider ||
+                  tr(lang, 'Не выбран')}
+            </span>
+            <IconChevronRight size={19} stroke={1.8} />
+          </span>
+        </button>
+
+        {imgProvider === 'local' && (
+          <>
+            <div className="devx-android-divider" />
+            <button
+              type="button"
+              className="devx-android-row"
+              disabled={!connected}
+              onClick={() => setImgBackendChoiceOpen(true)}
+            >
+              <span className="devx-android-row-title">{tr(lang, 'Локальный движок')}</span>
+              <span className="devx-android-row-right">
+                <span className="devx-android-row-val">
+                  {getImageLocalBackends(lang).find((b) => b.id === imgLocalBackend)?.label ||
+                    tr(lang, 'Автоопределение')}
+                </span>
+                <IconChevronRight size={19} stroke={1.8} />
+              </span>
+            </button>
+
+            <div className="devx-android-divider" />
+            <button
+              type="button"
+              className="devx-android-row"
+              disabled={!connected}
+              onClick={() => {
+                setImgUrlDraft(imgUrl);
+                setImgUrlModalOpen(true);
+              }}
+            >
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="devx-android-row-title">{tr(lang, 'Адрес сервера генерации')}</div>
+                <div className="devx-session-meta">
+                  {imgUrl || tr(lang, 'По умолчанию http://127.0.0.1:7860 (WebUI) или :8188 (ComfyUI)')}
+                </div>
+              </div>
+              <span className="devx-android-row-right">
+                <span className="devx-android-row-val">{imgUrl ? tr(lang, 'Задан') : tr(lang, 'Авто')}</span>
+                <IconChevronRight size={19} stroke={1.8} />
+              </span>
+            </button>
+          </>
+        )}
+
+        <div className="devx-android-divider" />
+        <button
+          type="button"
+          className="devx-android-row"
+          disabled={!connected}
+          onClick={() => {
+            setImgKeyDraft('');
+            setImgKeyModalOpen(true);
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="devx-android-row-title">{tr(lang, 'Отдельный API-ключ (необязательно)')}</div>
+            <div className="devx-session-meta">
+              {tr(lang, 'Если пусто — используется ключ выбранного провайдера.')}
+            </div>
+          </div>
+          <span className="devx-android-row-right">
+            <span className="devx-android-row-val">
+              {imgHasKey ? tr(lang, 'Задан') : tr(lang, 'Общий')}
+            </span>
+            <IconChevronRight size={19} stroke={1.8} />
+          </span>
+        </button>
+
+        <div className="devx-android-divider" />
+        <button
+          type="button"
+          className="devx-android-row"
+          disabled={!connected}
+          onClick={() => {
+            setImgModelDraft(imgModel);
+            setImgModelsModalOpen(true);
+            void fetchImageModels();
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="devx-android-row-title">{tr(lang, 'Модель изображений')}</div>
+            <div className="devx-session-meta">
+              {tr(lang, 'Поддерживает text-to-image и редактирование фото по списку API.')}
+            </div>
+          </div>
+          <span className="devx-android-row-right">
+            <span className="devx-android-row-val">{imgModel || tr(lang, 'Не выбрана')}</span>
+            <IconChevronRight size={19} stroke={1.8} />
+          </span>
+        </button>
+      </div>
+
       {/* MCP Servers */}
       <div className="devx-android-sec-label">{tr(lang, 'MCP-серверы')}</div>
       {mcpServers.length === 0 ? (
@@ -682,6 +981,242 @@ export function CapabilitiesSection({
               {tr(lang, 'Удалить')} </PillButton>
           )}
         </div>
+      </AndroidModal>
+
+      {/* Image Gen Provider Choice */}
+      <ChoiceModal<string>
+        open={imgProviderChoiceOpen}
+        title={tr(lang, 'Провайдер генерации изображений')}
+        options={[
+          ...configuredProviders.map((p) => ({
+            id: p.id,
+            label: `${p.name || p.id} (${p.id})`,
+          })),
+          {
+            id: 'local',
+            label: tr(lang, 'Локальный / Свой сервер'),
+          },
+        ]}
+        selected={imgProvider}
+        onSelect={(val) => {
+          setImgProvider(val);
+          void patchImageGen({ provider: val });
+          onNotice(tr(lang, 'Провайдер изображений обновлён.'));
+        }}
+        onClose={() => setImgProviderChoiceOpen(false)}
+      />
+
+      {/* Image Gen Local Backend Choice */}
+      <ChoiceModal<ImageLocalBackend>
+        open={imgBackendChoiceOpen}
+        title={tr(lang, 'Локальный движок')}
+        options={getImageLocalBackends(lang).map((b) => ({
+          id: b.id,
+          label: b.label,
+        }))}
+        selected={imgLocalBackend}
+        onSelect={(val) => {
+          setImgLocalBackend(val);
+          void patchImageGen({ localBackend: val });
+        }}
+        onClose={() => setImgBackendChoiceOpen(false)}
+      />
+
+      {/* Image Gen Custom URL Modal */}
+      <AndroidModal
+        open={imgUrlModalOpen}
+        title={tr(lang, 'Адрес сервера генерации')}
+        onClose={() => setImgUrlModalOpen(false)}
+        width={440}
+      >
+        <div className="devx-hint-caption" style={{ padding: 0 }}>
+          {tr(lang, 'Укажите URL локального движка (SD WebUI :7860, ComfyUI :8188) или OpenAI-совместимого API.')}
+        </div>
+        <DevxField
+          label={tr(lang, 'URL сервера')}
+          placeholder="http://127.0.0.1:7860"
+          autoFocus
+          value={imgUrlDraft}
+          onChange={setImgUrlDraft}
+        />
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {['http://127.0.0.1:7860', 'http://127.0.0.1:8188', 'https://api.openai.com/v1'].map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className="devx-pill-btn outline sm"
+              onClick={() => setImgUrlDraft(preset)}
+            >
+              {preset.replace(/^https?:\/\//, '')}
+            </button>
+          ))}
+        </div>
+        <PillButton
+          variant="primary"
+          fullWidth
+          onClick={() => {
+            const v = imgUrlDraft.trim();
+            setImgUrl(v);
+            void patchImageGen({ url: v });
+            setImgUrlModalOpen(false);
+            onNotice(tr(lang, 'Адрес сохранён.'));
+          }}
+        >
+          {tr(lang, 'Сохранить')}
+        </PillButton>
+      </AndroidModal>
+
+      {/* Image Gen Optional API Key Modal */}
+      <AndroidModal
+        open={imgKeyModalOpen}
+        title={tr(lang, 'API-ключ генерации изображений')}
+        onClose={() => setImgKeyModalOpen(false)}
+        width={420}
+      >
+        <div className="devx-hint-caption" style={{ padding: 0 }}>
+          {tr(lang, 'Необязательно: укажите отдельный ключ для генерации картинок или оставьте общим для провайдера.')}
+        </div>
+        <DevxField
+          label={tr(lang, 'API-ключ')}
+          type="password"
+          placeholder="sk-… / AIza…"
+          autoFocus
+          value={imgKeyDraft}
+          onChange={setImgKeyDraft}
+        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <PillButton
+            variant="primary"
+            fullWidth
+            disabled={!imgKeyDraft.trim()}
+            onClick={() => {
+              void patchImageGen({ imageGenKey: imgKeyDraft.trim() });
+              setImgKeyModalOpen(false);
+              onNotice(tr(lang, 'API-ключ сохранён.'));
+            }}
+          >
+            {tr(lang, 'Сохранить')}
+          </PillButton>
+          {imgHasKey && (
+            <PillButton
+              variant="outline"
+              fullWidth
+              onClick={() => {
+                void patchImageGen({ imageGenKey: '' });
+                setImgKeyModalOpen(false);
+                onNotice(tr(lang, 'Отдельный ключ удалён.'));
+              }}
+            >
+              {tr(lang, 'Использовать ключ провайдера')}
+            </PillButton>
+          )}
+        </div>
+      </AndroidModal>
+
+      {/* Image Gen Models Modal */}
+      <AndroidModal
+        open={imgModelsModalOpen}
+        title={tr(lang, 'Выбор модели изображений')}
+        onClose={() => setImgModelsModalOpen(false)}
+        width={480}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span className="devx-session-meta">
+            {imgDetectedBackend
+              ? tr(lang, 'Бэкенд: {0}', imgDetectedBackend)
+              : tr(lang, 'Список моделей с API или ручной ввод')}
+          </span>
+          <button
+            type="button"
+            className="devx-pill-btn outline sm"
+            onClick={() => void fetchImageModels()}
+            disabled={imgModelsLoading || !imgProvider}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
+            <IconRefresh size={14} stroke={1.8} className={imgModelsLoading ? 'devx-spin' : ''} />
+            <span>{tr(lang, 'Обновить')}</span>
+          </button>
+        </div>
+
+        <DevxField
+          label={tr(lang, 'ID модели')}
+          placeholder="gpt-image-1 / gemini-2.5-flash-image / …"
+          value={imgModelDraft}
+          onChange={setImgModelDraft}
+        />
+
+        {imgModelsError && (
+          <div className="devx-hint-caption" style={{ color: 'var(--devx-danger)', padding: 0 }}>
+            {imgModelsError}
+          </div>
+        )}
+
+        <div
+          className="devx-android-group"
+          style={{
+            maxHeight: 240,
+            overflowY: 'auto',
+          }}
+        >
+          {imgModelsLoading && (
+            <div className="devx-android-static-row">
+              <span className="devx-session-meta">{tr(lang, 'Загрузка моделей…')}</span>
+            </div>
+          )}
+          {!imgModelsLoading && imgModels.length === 0 && !imgModelsError && (
+            <div className="devx-android-static-row">
+              <span className="devx-session-meta">
+                {tr(lang, 'Модели не найдены автоматически — введите ID вручную выше.')}
+              </span>
+            </div>
+          )}
+          {imgModels.map((m, idx) => {
+            const active = (imgModelDraft || imgModel) === m.id;
+            return (
+              <div key={m.id}>
+                {idx > 0 && <div className="devx-android-divider" />}
+                <button
+                  type="button"
+                  className="devx-android-row"
+                  style={active ? { background: 'rgba(255,255,255,0.06)' } : undefined}
+                  onClick={() => {
+                    setImgModel(m.id);
+                    setImgModelDraft(m.id);
+                    void patchImageGen({ model: m.id });
+                    setImgModelsModalOpen(false);
+                    onNotice(tr(lang, 'Модель изображений выбрана.'));
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+                    <div className="devx-android-row-title">{m.label || m.id}</div>
+                    <div className="devx-session-meta">{m.id}</div>
+                  </div>
+                  <span className="devx-android-row-right">
+                    {m.supportsEdit && (
+                      <span className="devx-android-row-val">T2I · I2I</span>
+                    )}
+                    {active && <span className="devx-android-row-val">✓</span>}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <PillButton
+          variant="primary"
+          fullWidth
+          disabled={!imgModelDraft.trim()}
+          onClick={() => {
+            const v = imgModelDraft.trim();
+            setImgModel(v);
+            void patchImageGen({ model: v });
+            setImgModelsModalOpen(false);
+            onNotice(tr(lang, 'Модель изображений выбрана.'));
+          }}
+        >
+          {tr(lang, 'Выбрать введённую модель')}
+        </PillButton>
       </AndroidModal>
     </div>
   );

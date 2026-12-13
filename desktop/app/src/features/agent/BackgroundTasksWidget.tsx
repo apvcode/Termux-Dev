@@ -11,7 +11,36 @@ import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { type BackgroundTaskItem, useAgentStore } from '../../stores/agentStore';
 
-const FAILED_AUTO_CLEAR_MS = 90_000;
+const DONE_AUTO_CLEAR_MS = 12_000;
+const FAILED_AUTO_CLEAR_MS = 35_000;
+
+function OrbitalSpinner({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      className="devx-bg-orbital"
+      aria-hidden="true"
+    >
+      <circle
+        cx="8"
+        cy="8"
+        r="5.5"
+        stroke="currentColor"
+        strokeOpacity="0.2"
+        strokeWidth="1.8"
+      />
+      <path
+        d="M8 2.5A5.5 5.5 0 0 1 13.5 8"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
 
 function formatElapsed(startedAt?: number, endedAt?: number, now = Date.now()): string {
   if (!startedAt || startedAt <= 0) return '0s';
@@ -39,29 +68,17 @@ export function BackgroundTasksWidget({
   const setBgTasks = useAgentStore((s) => s.setBgTasks);
 
   const [open, setOpen] = useState(false);
-  const [pinnedOpen, setPinnedOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [stoppingIds, setStoppingIds] = useState<Record<string, boolean>>({});
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
-  const closeTimerRef = useRef<number | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const failedSeenAtRef = useRef<Record<string, number>>({});
-
-  const cancelClose = () => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  };
-
-  useEffect(() => () => cancelClose(), []);
+  const finishedSeenAtRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     setDismissedIds({});
     setStoppingIds({});
-    failedSeenAtRef.current = {};
+    finishedSeenAtRef.current = {};
     setOpen(false);
-    setPinnedOpen(false);
     let cancelled = false;
     void client
       .call<BackgroundTaskItem[]>('session.tasks', { s: sessionId })
@@ -78,23 +95,19 @@ export function BackgroundTasksWidget({
 
   useEffect(() => {
     if (openSignal > 0) {
-      cancelClose();
       setOpen(true);
-      setPinnedOpen(true);
     }
   }, [openSignal]);
 
   useEffect(() => {
-    if (!pinnedOpen) return;
+    if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setPinnedOpen(false);
         setOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPinnedOpen(false);
         setOpen(false);
       }
     };
@@ -104,7 +117,7 @@ export function BackgroundTasksWidget({
       document.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [pinnedOpen]);
+  }, [open]);
 
   useEffect(() => {
     const currentNow = Date.now();
@@ -112,16 +125,17 @@ export function BackgroundTasksWidget({
     let nextExpiryDelay = Infinity;
 
     for (const t of bgTasks) {
-      if (t.status !== 'failed' || dismissedIds[t.id]) continue;
-      const failedAt =
+      if (t.status === 'running' || dismissedIds[t.id]) continue;
+      const clearAfter = t.status === 'failed' ? FAILED_AUTO_CLEAR_MS : DONE_AUTO_CLEAR_MS;
+      const finishedAt =
         t.endedAt && t.endedAt > 0
           ? t.endedAt
-          : (failedSeenAtRef.current[t.id] ??= currentNow);
-      const elapsed = currentNow - failedAt;
-      if (elapsed >= FAILED_AUTO_CLEAR_MS) {
-        expiredIds.push(t.id);
+          : (finishedSeenAtRef.current[t.id] ??= currentNow);
+      const elapsed = currentNow - finishedAt;
+      if (elapsed >= clearAfter) {
+        if (!open) expiredIds.push(t.id);
       } else {
-        nextExpiryDelay = Math.min(nextExpiryDelay, FAILED_AUTO_CLEAR_MS - elapsed);
+        nextExpiryDelay = Math.min(nextExpiryDelay, clearAfter - elapsed);
       }
     }
 
@@ -133,30 +147,31 @@ export function BackgroundTasksWidget({
       });
     }
 
-    if (Number.isFinite(nextExpiryDelay)) {
+    if (!open && Number.isFinite(nextExpiryDelay)) {
       const timer = window.setTimeout(() => {
         setNow(Date.now());
       }, Math.max(50, nextExpiryDelay));
       return () => window.clearTimeout(timer);
     }
     return undefined;
-  }, [bgTasks, dismissedIds, now]);
+  }, [bgTasks, dismissedIds, now, open]);
 
   const visibleTasks = useMemo(
     () =>
       bgTasks.filter((t) => {
         if (t.status === 'running') return true;
         if (dismissedIds[t.id]) return false;
-        if (t.status === 'failed') {
-          const failedAt =
+        if (!open) {
+          const clearAfter = t.status === 'failed' ? FAILED_AUTO_CLEAR_MS : DONE_AUTO_CLEAR_MS;
+          const finishedAt =
             t.endedAt && t.endedAt > 0
               ? t.endedAt
-              : failedSeenAtRef.current[t.id];
-          if (failedAt && now - failedAt >= FAILED_AUTO_CLEAR_MS) return false;
+              : finishedSeenAtRef.current[t.id];
+          if (finishedAt && now - finishedAt >= clearAfter) return false;
         }
         return true;
       }),
-    [bgTasks, dismissedIds, now],
+    [bgTasks, dismissedIds, now, open],
   );
 
   const runningTasks = useMemo(
@@ -198,19 +213,6 @@ export function BackgroundTasksWidget({
       ? tr(lang, 'Ошибка задачи')
       : tr(lang, 'Завершено: {0}', visibleTasks.length);
 
-  const handleMouseEnter = () => {
-    cancelClose();
-    setOpen(true);
-  };
-
-  const handleMouseLeave = () => {
-    if (pinnedOpen) return;
-    cancelClose();
-    closeTimerRef.current = window.setTimeout(() => {
-      setOpen(false);
-    }, 170);
-  };
-
   const handleStop = async (taskId: string) => {
     setStoppingIds((prev) => ({ ...prev, [taskId]: true }));
     try {
@@ -237,31 +239,17 @@ export function BackgroundTasksWidget({
   };
 
   return (
-    <div
-      ref={wrapRef}
-      className="devx-bg-tasks-wrap"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
+    <div ref={wrapRef} className="devx-bg-tasks-wrap">
       <button
         type="button"
         className={`devx-topbar-space-pill devx-bg-tasks-pill ${pillStateClass}${open ? ' open' : ''}`}
         aria-expanded={open}
         aria-label={tr(lang, 'Фоновые задачи')}
-        onClick={() => {
-          cancelClose();
-          if (pinnedOpen) {
-            setPinnedOpen(false);
-            setOpen(false);
-          } else {
-            setPinnedOpen(true);
-            setOpen(true);
-          }
-        }}
+        onClick={() => setOpen((v) => !v)}
       >
         <span className={`devx-bg-pill-indicator ${pillStateClass}`} aria-hidden="true">
           {hasRunning ? (
-            <span className="devx-bg-radar-core" />
+            <OrbitalSpinner size={13} />
           ) : hasFailed ? (
             <IconAlertTriangle size={13} stroke={2.1} />
           ) : (
@@ -336,13 +324,13 @@ export function BackgroundTasksWidget({
               >
                 <span className={`devx-bg-status-badge ${task.status}`} aria-hidden="true">
                   {isRunning ? (
-                    <span className="devx-bg-radar-core" />
+                    <OrbitalSpinner size={15} />
                   ) : isFailed ? (
-                    <IconAlertTriangle size={13} stroke={2.1} />
+                    <IconAlertTriangle size={14} stroke={2.1} />
                   ) : isStopped ? (
-                    <IconPlayerStop size={12} stroke={2.1} />
+                    <IconPlayerStop size={13} stroke={2.1} />
                   ) : (
-                    <IconCheck size={13} stroke={2.4} />
+                    <IconCheck size={14} stroke={2.4} />
                   )}
                 </span>
 

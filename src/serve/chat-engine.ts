@@ -27,6 +27,7 @@ import type {
   NotebookStore,
   SourceRecord,
 } from './notebook-store.js';
+import path from 'path';
 import type { PersonalStore } from './personal-store.js';
 import {
   BLOCKS_GUIDE,
@@ -36,12 +37,15 @@ import {
   CARDS_GUIDE,
   CORE_PROMPT,
   GUIDE_INDEX,
+  IMAGE_GEN_DISABLED_DESKTOP_PROMPT,
+  IMAGE_GEN_ENABLED_PROMPT,
   MentionedSpaceContext,
   MEMORY_RULES,
   PICTURES_GUIDE,
   SPACES_PROMPT,
   STUDY_GUIDE,
 } from './system-prompt.js';
+import { ImageJobStore, isImageGenConfigured, readImageGenSettingsFromCfg } from './image-gen.js';
 
 export function loadServeRuntimeConfig(overrideProvider?: string, overrideModel?: string, reasoningEffort?: string | null): any {
   let raw: any = {};
@@ -183,6 +187,7 @@ function parseWebSearchSources(raw: string): ChatSource[] {
 }
 
 function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
+  if (name === 'generate_image') return 'image_gen';
   if (name === 'web_search') return 'search';
   if (name === 'fetch_url' || name === 'source_add_sites') return 'read';
   if (name.startsWith('memory_')) return 'memory';
@@ -194,6 +199,7 @@ function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
 }
 
 function stepDetail(name: string, args: any): string | undefined {
+  if (name === 'generate_image') return args?.prompt ? String(args.prompt).trim().slice(0, 80) : undefined;
   if (name === 'web_search') return args?.query ? String(args.query).trim().slice(0, 80) : undefined;
   if (name === 'fetch_url') return args?.url ? extractUrlHost(String(args.url).trim()) : undefined;
   if (name === 'search_chats' || name === 'library_search' || name === 'sources_search' || name === 'memory_list') {
@@ -249,6 +255,9 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 function toolLabel(name: string, args: any): string {
+  if (name === 'generate_image') {
+    return 'Создание изображения';
+  }
   if (name === 'web_search') {
     return args?.query ? `Поиск в интернете · ${String(args.query).slice(0, 60)}` : 'Поиск в интернете';
   }
@@ -324,6 +333,7 @@ export class ChatEngine {
     modelName?: string;
     guidesAsTool: boolean;
     allowSpaces: boolean;
+    imageGenEnabled?: boolean;
     project?: {
       name: string;
       description: string;
@@ -439,6 +449,8 @@ export class ChatEngine {
     if (opts.memoryPrompt && opts.memoryPrompt.trim()) {
       sections.push(`${MEMORY_RULES}\n\n${opts.memoryPrompt.trim()}`);
     }
+
+    sections.push(opts.imageGenEnabled ? IMAGE_GEN_ENABLED_PROMPT : IMAGE_GEN_DISABLED_DESKTOP_PROMPT);
 
     sections.push(this.buildTimeSection(opts.messageChain ?? []));
 
@@ -601,7 +613,11 @@ export class ChatEngine {
         role: msg.role === 'assistant' ? 'assistant' : 'user',
         content,
       };
-      if (images.length > 0) llmMsg.images = images;
+      if (images.length > 0) {
+        const namesNote = `[Attached image file(s) available for image editing tools: ${images.map((im) => im.path).join(', ')}]`;
+        llmMsg.content = content ? `${content}\n\n${namesNote}` : namesNote;
+        llmMsg.images = images;
+      }
       out.push(llmMsg);
     }
     return out;
@@ -1057,11 +1073,16 @@ export class ChatEngine {
     const summaryUpTo = data.chat.summaryUpTo || null;
     const summaryCutIdx = summaryText && summaryUpTo ? fullChain.findIndex((m) => m.id === summaryUpTo) : -1;
     const messageChain = summaryCutIdx >= 0 ? fullChain.slice(summaryCutIdx + 1) : fullChain;
+    const imageGenSettings = readImageGenSettingsFromCfg();
+    const imageGenEnabled = isImageGenConfigured(imageGenSettings);
+    const imageJobStore = new ImageJobStore(path.dirname(this.store.blobsDir));
+
     const systemPrompt = this.buildSystemPrompt({
       userName: opts.userName,
       modelName: selectedModel,
       guidesAsTool: enableRichTools,
       allowSpaces: !project && !notebook && !data.chat.temporary,
+      imageGenEnabled,
       project: project
         ? {
             ...project,
@@ -1085,23 +1106,6 @@ export class ChatEngine {
       messageChain,
     }) + (opts.modifier ? `\n\n## Regenerate Instruction\n${opts.modifier}` : '');
     const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
-    const toolCtx = {
-      chatId,
-      spaceId: data.chat.spaceId ?? null,
-      spaceKind: data.chat.spaceKind ?? null,
-      terminalEnabled: opts.terminal !== false,
-      chatStore: this.store,
-      notebookStore: this.notebookStore,
-      personalStore: this.personalStore,
-      broadcast: this.broadcast,
-    };
-    const tools: ToolDefinition[] = [
-      ...(enableRichTools ? buildChatTools(toolCtx) : []),
-    ];
-    if (opts.webSearch) {
-      tools.push(webSearchTool.definition, fetchUrlTool.definition);
-    }
-
     let content = '';
     let reasoning = '';
     const steps: ChatStep[] = [];
@@ -1120,6 +1124,47 @@ export class ChatEngine {
         startedAt,
       });
     };
+
+    const toolCtx = {
+      chatId,
+      messageId: assistantMessageId,
+      spaceId: data.chat.spaceId ?? null,
+      spaceKind: data.chat.spaceKind ?? null,
+      terminalEnabled: opts.terminal !== false,
+      chatStore: this.store,
+      notebookStore: this.notebookStore,
+      personalStore: this.personalStore,
+      imageJobStore,
+      imageGenSettings,
+      signal: ctrl.signal,
+      onGeneratedImageBlock: (blockMarkdown: string) => {
+        const prefix = content.length > 0 && !content.endsWith('\n\n') ? (content.endsWith('\n') ? '\n' : '\n\n') : '';
+        const chunk = `${prefix}${blockMarkdown}\n\n`;
+        content += chunk;
+        // Persist immediately onto the assistant message on disk so network drops never lose the generated image
+        this.store.updateMessage(chatId, assistantMessageId, (m) => ({
+          ...m,
+          content,
+          steps: steps.length > 0 ? steps : undefined,
+        }));
+        syncLive();
+        this.broadcast({
+          e: 'chat.stream',
+          chatId,
+          messageId: assistantMessageId,
+          kind: 'delta',
+          delta: chunk,
+        });
+      },
+      broadcast: this.broadcast,
+    };
+    const tools: ToolDefinition[] = [
+      ...(enableRichTools ? buildChatTools(toolCtx) : []),
+    ];
+    if (opts.webSearch) {
+      tools.push(webSearchTool.definition, fetchUrlTool.definition);
+    }
+
     syncLive();
     this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'start', startedAt });
 

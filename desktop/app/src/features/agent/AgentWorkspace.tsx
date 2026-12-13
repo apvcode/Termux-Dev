@@ -247,6 +247,61 @@ function getLiveStatusInfo(
   return { icon: 'sparkle', label: tr(lang, 'Работаю…') };
 }
 
+function useSmoothedLiveStatus(
+  raw: { icon: 'sparkle' | 'tool'; label: string },
+  running: boolean,
+): { icon: 'sparkle' | 'tool'; label: string } {
+  const [shown, setShown] = useState(raw);
+  const lastChangedRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!running) {
+      setShown(raw);
+      lastChangedRef.current = 0;
+      return;
+    }
+    if (shown.label === raw.label && shown.icon === raw.icon) return;
+
+    const now = Date.now();
+    const minHoldMs = 520;
+    const elapsed = now - lastChangedRef.current;
+
+    if (lastChangedRef.current === 0 || elapsed >= minHoldMs) {
+      lastChangedRef.current = now;
+      setShown(raw);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      lastChangedRef.current = Date.now();
+      setShown(raw);
+    }, minHoldMs - elapsed);
+
+    return () => window.clearTimeout(timer);
+  }, [raw.label, raw.icon, running, shown.label, shown.icon]);
+
+  return shown;
+}
+
+function SmoothRevealNote({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setOpen(true));
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, []);
+  return (
+    <div className={`devx-ag-note-reveal${open ? ' open' : ''}`}>
+      <div className="devx-ag-note-reveal-inner">{children}</div>
+    </div>
+  );
+}
+
 function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGroup[] {
   const rawTurns: Array<{
     key: string;
@@ -764,6 +819,17 @@ function CollapsibleTurnWork({
   );
 }
 
+function formatDurationHms(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  if (safe < 60) return `${safe}s`;
+  const totalMin = Math.floor(safe / 60);
+  const sec = safe % 60;
+  if (totalMin < 60) return `${totalMin}m ${String(sec).padStart(2, '0')}s`;
+  const hr = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  return `${hr}h ${String(min).padStart(2, '0')}m ${String(sec).padStart(2, '0')}s`;
+}
+
 function LiveTurnWork({
   turn,
   liveStatus,
@@ -775,7 +841,7 @@ function LiveTurnWork({
 }: {
   turn: AgentTurnGroup;
   liveStatus: { label: string; icon: 'sparkle' | 'tool' };
-  elapsedSec: number;
+  elapsedSec: number | null;
   liveReasoning: string;
   hasTurnThinking: boolean;
   visibleLiveToolsCount: number;
@@ -818,9 +884,11 @@ function LiveTurnWork({
   return (
     <div className="devx-ag-turn-work">
       {notesBeforePlan.map((entry) => (
-        <div key={`live-asst-${entry.idx}`} className="devx-msg-assistant-wrap">
-          <MarkdownView text={entry.item.text} serif />
-        </div>
+        <SmoothRevealNote key={`live-asst-${entry.idx}`}>
+          <div className="devx-msg-assistant-wrap">
+            <MarkdownView text={entry.item.text} serif />
+          </div>
+        </SmoothRevealNote>
       ))}
 
       {totalSteps > 0 && (
@@ -854,9 +922,11 @@ function LiveTurnWork({
       )}
 
       {notesAfterPlan.map((entry) => (
-        <div key={`live-asst-${entry.idx}`} className="devx-msg-assistant-wrap">
-          <MarkdownView text={entry.item.text} serif />
-        </div>
+        <SmoothRevealNote key={`live-asst-${entry.idx}`}>
+          <div className="devx-msg-assistant-wrap">
+            <MarkdownView text={entry.item.text} serif />
+          </div>
+        </SmoothRevealNote>
       ))}
 
       <div className="devx-ag-live-block">
@@ -867,15 +937,19 @@ function LiveTurnWork({
           aria-expanded={activityOpen}
           title={tr(lang, 'Открыть ход работы и размышлений')}
         >
-          <span className="devx-ag-live-icon">
+          <span key={liveStatus.icon} className="devx-ag-live-icon devx-ag-status-swap">
             {liveStatus.icon === 'tool' ? (
               <IconTerminal2 size={15} stroke={1.85} />
             ) : (
               <ThinkingSparkle size={18} />
             )}
           </span>
-          <span className="devx-ag-live-label">{liveStatus.label}</span>
-          <span className="devx-ag-live-sec">{elapsedSec}s</span>
+          <span key={liveStatus.label} className="devx-ag-live-label devx-ag-status-swap">
+            {liveStatus.label}
+          </span>
+          {elapsedSec !== null && (
+            <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+          )}
           <IconChevronRight
             size={14}
             stroke={1.85}
@@ -1117,7 +1191,7 @@ export function AgentWorkspace({
   const pendingAsk = useAgentStore((s) => s.pendingAsk);
   const pendingPlan = useAgentStore((s) => s.pendingPlan);
   const commands = useAgentStore((s) => s.commands);
-  const turnStartedAt = useAgentStore((s) => s.turnStartedAt);
+  const workStartedAt = useAgentStore((s) => s.workStartedAt);
   const loadingSession = useAgentStore((s) => s.loadingSession);
   const errorBanner = useAgentStore((s) => s.errorBanner);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
@@ -1134,7 +1208,7 @@ export function AgentWorkspace({
   >(null);
   const [selectModalText, setSelectModalText] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState<number | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [editingTurnKey, setEditingTurnKey] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -1144,6 +1218,7 @@ export function AgentWorkspace({
   const [rewindModal, setRewindModal] = useState<Array<{ turnIndex: number; msgIndex: number; label: string; timeAgo: string; hasCheckpoint: boolean }> | null>(null);
   const [rewindRestoreFiles, setRewindRestoreFiles] = useState(true);
   const [bgTasksOpenSignal, setBgTasksOpenSignal] = useState(0);
+  const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const feedInnerRef = useRef<HTMLDivElement | null>(null);
@@ -1154,6 +1229,7 @@ export function AgentWorkspace({
   const pinTurnRef = useRef(false);
   const pendingInstantScrollRef = useRef(false);
   const prevSessionIdRef = useRef<string | null>(null);
+  const prevLastUserIdxRef = useRef(-1);
   const lastScrollTopRef = useRef(0);
   const programmaticScrollRef = useRef(false);
   const userInteractingRef = useRef(false);
@@ -1217,37 +1293,42 @@ export function AgentWorkspace({
     const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
     const spacerChanged = desired === 0 ? curSpacer > 0 : Math.abs(desired - curSpacer) > 1;
     if (spacerChanged) {
+      programmaticScrollRef.current = true;
       spacer.style.height = `${desired}px`;
+      programmaticScrollRef.current = false;
     }
 
-    if (stickBottomRef.current && (instant || (spacerChanged && desired > 0))) {
+    if (stickBottomRef.current && (desired > 0 || instant)) {
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
       const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
-      programmaticScrollRef.current = true;
-      feed.scrollTop = target;
-      lastScrollTopRef.current = feed.scrollTop;
-      programmaticScrollRef.current = false;
+      if (Math.abs(feed.scrollTop - target) > 0.5) {
+        programmaticScrollRef.current = true;
+        feed.scrollTop = target;
+        lastScrollTopRef.current = feed.scrollTop;
+        programmaticScrollRef.current = false;
+      }
       showScrollBottomRef.current = false;
       setShowScrollBottom(false);
     }
   }, []);
 
   useEffect(() => {
-    if (!sessionState?.running || !turnStartedAt) {
-      setElapsedSec(0);
+    if (!sessionState?.running || !workStartedAt) {
+      setElapsedSec(null);
       return;
     }
     const update = () => {
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - turnStartedAt) / 1000)));
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - workStartedAt) / 1000)));
     };
     update();
     const id = window.setInterval(update, 1000);
     return () => window.clearInterval(id);
-  }, [sessionState?.running, turnStartedAt]);
+  }, [sessionState?.running, workStartedAt]);
 
   useLayoutEffect(() => {
     if (activeSessionId === prevSessionIdRef.current) return;
     prevSessionIdRef.current = activeSessionId;
+    prevLastUserIdxRef.current = -1;
     stopAutoScroll();
     setThinkingModalState(null);
     setSelectModalText(null);
@@ -1595,6 +1676,18 @@ export function AgentWorkspace({
     return -1;
   }, [items]);
 
+  useLayoutEffect(() => {
+    if (lastUserIdx > prevLastUserIdxRef.current) {
+      prevLastUserIdxRef.current = lastUserIdx;
+      if (stickBottomRef.current && !pendingInstantScrollRef.current) {
+        pinTurnRef.current = true;
+        syncPinnedSpacerAndScroll(false);
+      }
+    } else if (lastUserIdx < prevLastUserIdxRef.current) {
+      prevLastUserIdxRef.current = lastUserIdx;
+    }
+  }, [lastUserIdx, syncPinnedSpacerAndScroll]);
+
   const liveTurnThinking = useMemo(() => {
     const lastTurn = turns[turns.length - 1];
     const base = buildTurnThinkingData(lastTurn?.workItems ?? [], liveReasoning);
@@ -1615,10 +1708,11 @@ export function AgentWorkspace({
     return base;
   }, [turns, liveReasoning, liveTools]);
 
-  const liveStatus = useMemo(
+  const rawLiveStatus = useMemo(
     () => getLiveStatusInfo(lang, liveTools, liveReasoning),
     [lang, liveTools, liveReasoning],
   );
+  const liveStatus = useSmoothedLiveStatus(rawLiveStatus, Boolean(sessionState?.running));
 
   if (!activeSessionId || !sessionState) return null;
 
@@ -1886,13 +1980,17 @@ export function AgentWorkspace({
       }
 
       const fileNames = attachments.filter((a) => !a.isImage).map((a) => a.name);
-      const imageCount = attachments.filter((a) => a.isImage).length;
+      const imageAtts = attachments.filter((a) => a.isImage);
+      const imageCount = imageAtts.length;
+      const imageUrls = imageAtts
+        .map((a) => a.previewUrl || (a.dataBase64 ? `data:${a.mime};base64,${a.dataBase64}` : ''))
+        .filter(Boolean);
       const shouldOptimistic = !sessionState.running;
 
-      pinTurnRef.current = true;
-      stickBottomRef.current = true;
       if (shouldOptimistic) {
-        enqueueOptimisticUser(toSend, fileNames, imageCount);
+        pinTurnRef.current = true;
+        stickBottomRef.current = true;
+        enqueueOptimisticUser(toSend, fileNames, imageCount, imageUrls);
       }
 
       try {
@@ -2020,24 +2118,69 @@ export function AgentWorkspace({
                       const { item, idx } = turn.userItem;
                       const isLatest = idx === lastUserIdx;
                       const editingThis = editingTurnKey === turn.key;
-                      const hasFiles = Boolean((item.files && item.files.length > 0) || (item.images ?? 0) > 0);
+                      const imageUrls = item.imageUrls ?? [];
+                      const hasFiles = Boolean(
+                        (item.files && item.files.length > 0) ||
+                          imageUrls.length > 0 ||
+                          (item.images ?? 0) > 0,
+                      );
                       return (
                         <div
                           ref={isLatest ? lastUserRef : undefined}
                           className="devx-msg-user-wrap"
                         >
                           {!editingThis && hasFiles && (
-                            <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
-                              {item.files?.map((f, i) => (
-                                <span key={i} className="devx-file-chip">
-                                  <FileTypeIcon name={f} size={13} strokeWidth={1.9} className="devx-ag-file-ico" />
-                                  <span>{f}</span>
-                                </span>
-                              ))}
-                              {(item.images ?? 0) > 0 && (
-                                <span className="devx-file-chip">
-                                  {tr(lang, 'Изображений: {0}', item.images ?? 0)}
-                                </span>
+                            <div className="devx-msg-attachments-col" style={{ alignItems: 'flex-end' }}>
+                              {imageUrls.length > 0 ? (
+                                <div
+                                  className={
+                                    imageUrls.length === 1
+                                      ? 'devx-msg-media-group single'
+                                      : 'devx-msg-media-group grid'
+                                  }
+                                >
+                                  {imageUrls.map((url, imgIdx) => (
+                                    <button
+                                      key={imgIdx}
+                                      type="button"
+                                      className={
+                                        imageUrls.length === 1
+                                          ? 'devx-msg-media-single'
+                                          : 'devx-msg-media-tile'
+                                      }
+                                      onClick={() =>
+                                        setLightboxImg({
+                                          url,
+                                          name: tr(lang, 'Изображение {0}', imgIdx + 1),
+                                        })
+                                      }
+                                      title={tr(lang, 'Открыть изображение')}
+                                    >
+                                      <img
+                                        src={url}
+                                        alt={tr(lang, 'Изображение {0}', imgIdx + 1)}
+                                        loading="lazy"
+                                        decoding="async"
+                                      />
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : (item.images ?? 0) > 0 ? (
+                                <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
+                                  <span className="devx-file-chip">
+                                    {tr(lang, 'Изображений: {0}', item.images ?? 0)}
+                                  </span>
+                                </div>
+                              ) : null}
+                              {item.files && item.files.length > 0 && (
+                                <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
+                                  {item.files.map((f, i) => (
+                                    <span key={i} className="devx-file-chip">
+                                      <FileTypeIcon name={f} size={13} strokeWidth={1.9} className="devx-ag-file-ico" />
+                                      <span>{f}</span>
+                                    </span>
+                                  ))}
+                                </div>
                               )}
                             </div>
                           )}
@@ -2196,15 +2339,19 @@ export function AgentWorkspace({
                   onClick={() => setThinkingModalState({ kind: 'live' })}
                   title={tr(lang, 'Открыть ход работы и размышлений')}
                 >
-                  <span className="devx-ag-live-icon">
+                  <span key={liveStatus.icon} className="devx-ag-live-icon devx-ag-status-swap">
                     {liveStatus.icon === 'tool' ? (
                       <IconTerminal2 size={15} stroke={1.85} />
                     ) : (
                       <ThinkingSparkle size={18} />
                     )}
                   </span>
-                  <span className="devx-ag-live-label">{liveStatus.label}</span>
-                  <span className="devx-ag-live-sec">{elapsedSec}s</span>
+                  <span key={liveStatus.label} className="devx-ag-live-label devx-ag-status-swap">
+                    {liveStatus.label}
+                  </span>
+                  {elapsedSec !== null && (
+            <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+          )}
                   <IconChevronRight size={14} stroke={1.85} className="devx-ag-live-chev" />
                 </button>
               </div>
@@ -2443,6 +2590,29 @@ export function AgentWorkspace({
               <button type="button" className="devx-btn" onClick={() => setRewindModal(null)}>
                 {tr(lang, 'Отмена')}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lightboxImg && (
+        <div className="devx-lightbox-overlay" onClick={() => setLightboxImg(null)}>
+          <div className="devx-lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div className="devx-lightbox-bar">
+              <span className="devx-lightbox-title">{lightboxImg.name}</span>
+              <div className="devx-lightbox-actions">
+                <button
+                  type="button"
+                  className="devx-icon-btn"
+                  onClick={() => setLightboxImg(null)}
+                  title={tr(lang, 'Закрыть')}
+                >
+                  <IconX size={16} />
+                </button>
+              </div>
+            </div>
+            <div className="devx-lightbox-body">
+              <img src={lightboxImg.url} alt={lightboxImg.name} />
             </div>
           </div>
         </div>
