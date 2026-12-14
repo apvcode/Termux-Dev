@@ -132,6 +132,9 @@ export class BtwChat {
     let error: string | undefined;
     for await (const event of agent.run(signal)) {
       switch (event.type) {
+        case 'reasoning_delta':
+          hooks.onThinkingDelta?.(event.delta);
+          break;
         case 'text_delta':
           streamed = true;
           text += event.delta;

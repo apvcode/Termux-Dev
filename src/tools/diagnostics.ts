@@ -14,8 +14,8 @@ const SAFE_PATH = /^[\w\-./@+ ]+$/;
  * Validates the user/model supplied file and returns a cwd-relative POSIX path.
  * Throws if it is unsafe to place on a command line or escapes the project.
  */
-export function resolveDiagnoseFile(file: string): string {
-  const cwd = process.cwd();
+export function resolveDiagnoseFile(file: string, baseCwd: string = process.cwd()): string {
+  const cwd = baseCwd;
   const absolute = path.resolve(cwd, file);
   const rel = path.relative(cwd, absolute);
   if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
@@ -34,11 +34,11 @@ export function resolveDiagnoseFile(file: string): string {
   return posix;
 }
 
-function pickCommand(file?: string): string | null {
+function pickCommand(file?: string, cwd: string = process.cwd()): string | null {
   if (file) {
     const quoted = `"${file}"`;
     if (file.endsWith('.ts') || file.endsWith('.tsx')) {
-      if (fsSync.existsSync('tsconfig.json')) return 'npx --no-install tsc --noEmit';
+      if (fsSync.existsSync(path.join(cwd, 'tsconfig.json'))) return 'npx --no-install tsc --noEmit';
       return 'echo "node --check does not work for TypeScript. Please use tsc or tsx."';
     }
     if (file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs')) return `node --check ${quoted}`;
@@ -46,9 +46,9 @@ function pickCommand(file?: string): string | null {
     if (file.endsWith('.rs')) return 'cargo check';
   }
 
-  if (fsSync.existsSync('tsconfig.json')) return 'npx --no-install tsc --noEmit';
-  if (fsSync.existsSync('Cargo.toml')) return 'cargo check';
-  if (fsSync.existsSync('package.json')) return 'npm test -- --passWithNoTests';
+  if (fsSync.existsSync(path.join(cwd, 'tsconfig.json'))) return 'npx --no-install tsc --noEmit';
+  if (fsSync.existsSync(path.join(cwd, 'Cargo.toml'))) return 'cargo check';
+  if (fsSync.existsSync(path.join(cwd, 'package.json'))) return 'npm test -- --passWithNoTests';
   return null;
 }
 
@@ -71,8 +71,9 @@ export const diagnoseCodeTool: Tool = {
     }
   },
   async execute(args: { file?: string }, _config, context) {
-    const file = args?.file ? resolveDiagnoseFile(args.file) : undefined;
-    const cmd = pickCommand(file);
+    const baseCwd = context?.cwd || process.cwd();
+    const file = args?.file ? resolveDiagnoseFile(args.file, baseCwd) : undefined;
+    const cmd = pickCommand(file, baseCwd);
     if (!cmd) {
       return 'No automated checker found for this workspace. Manual review looks good.';
     }
@@ -80,6 +81,7 @@ export const diagnoseCodeTool: Tool = {
     const { output, code, stopReason } = await runShell(cmd, {
       signal: context?.signal,
       timeoutSeconds: DIAGNOSE_TIMEOUT_SECONDS,
+      cwd: context?.cwd,
     });
 
     if (stopReason) {

@@ -214,6 +214,8 @@ export class TurnComposer {
   private original: ComposerOut['write'] | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
+  /** Live subagent rows shown right below the prompt frame while the turn runs. */
+  subagents?: () => string[];
   /** Called on ctrl+p (thinking) and ctrl+o (tool output). */
   onToggle?: (kind: 'thinking' | 'output') => void;
   /** Enter on an empty line while a message waits: the agent stops where it is and the waiting message goes now. */
@@ -483,11 +485,15 @@ export class TurnComposer {
     this.write(this.eraseSeq() + this.drawSeq());
   }
 
-  /** Redraws the working line only (the frame does not change between ticks). */
+  /** Redraws the working line and live subagents dock. */
   private tick(): void {
     if (!this.active || this.suspended || this.lines.length < 3) return;
-    this.lines[1] = this.oneRow(this.live?.() ?? '');
-    this.lines[2] = this.oneRow(this.status?.() ?? '');
+    if (this.subagents) {
+      this.lines = this.render();
+    } else {
+      this.lines[1] = this.oneRow(this.live?.() ?? '');
+      this.lines[2] = this.oneRow(this.status?.() ?? '');
+    }
     this.redraw();
   }
 
@@ -501,8 +507,9 @@ export class TurnComposer {
       ? renderDropdown(items.map((i) => ({ label: i.cmd, desc: i.desc })), Math.min(this.menuIndex, items.length - 1), this.cols(), Math.max(12, (this.out.rows ?? 24) - 8))
       : undefined;
     const frame = renderComposer({ state: this.state, queued: this.queue, cols: this.cols(), base: this.frameBase(), menu });
+    const subRows = (this.subagents?.() ?? []).map((l) => this.oneRow(l));
     // the live reasoning, then the working line right above the frame (always in the same place), and a blank row
-    return this.status ? ['', this.oneRow(this.live?.() ?? ''), this.oneRow(this.status()), '', ...frame] : ['', ...frame];
+    return this.status ? ['', this.oneRow(this.live?.() ?? ''), this.oneRow(this.status()), '', ...frame, ...subRows] : ['', ...frame, ...subRows];
   }
 
   /** The drawing code moves down one row per line: a line with a line break inside would shift the whole frame. */

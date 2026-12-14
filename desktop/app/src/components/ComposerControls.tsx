@@ -1,6 +1,8 @@
-import { memo, ReactNode, RefObject, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type ReactNode, RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  IconAdjustmentsHorizontal,
   IconArrowLeft,
+  IconArrowRight,
   IconBolt,
   IconBook2,
   IconCheck,
@@ -8,6 +10,8 @@ import {
   IconChevronRight,
   IconFlame,
   IconFolder,
+  IconGitBranch,
+  IconHierarchy3,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -18,6 +22,8 @@ import {
 import type { DesktopCoreClient } from '../api/coreClient';
 import { tr, useAppLang } from '../i18n';
 import { useAgentStore, type ModelInfo, type ProviderInfo, type SessionState } from '../stores/agentStore';
+import { EffortSlider } from './EffortSlider';
+import { ModelBrandIcon } from './ModelBrandIcon';
 import { hexToTint, SpaceGlyph } from './SpaceLook';
 
 export type AgentExecMode = 'agent' | 'yolo' | 'extra';
@@ -68,6 +74,52 @@ export function saveRememberedAgentExecMode(mode: AgentExecMode): void {
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent(AGENT_EXEC_MODE_EVENT, { detail: mode }));
     }
+  } catch {}
+}
+
+export interface OrchestraPrefs {
+  enabled: boolean;
+  workerProvider: string | null;
+  workerModel: string | null;
+  workerEffort?: string | null;
+  maxConcurrent: number;
+  isolation: 'shared' | 'worktree';
+  autoApproveWorkers: boolean;
+}
+
+const ORCHESTRA_STORAGE_KEY = 'devx.orchestraPrefs.v1';
+const CONCURRENCY_OPTIONS = [3, 6, 10, 15, 20] as const;
+
+export function readRememberedOrchestraPrefs(): OrchestraPrefs {
+  try {
+    const raw = globalThis.localStorage?.getItem(ORCHESTRA_STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        enabled: !!p.enabled,
+        workerProvider: typeof p.workerProvider === 'string' ? p.workerProvider : null,
+        workerModel: typeof p.workerModel === 'string' ? p.workerModel : null,
+        workerEffort: typeof p.workerEffort === 'string' ? p.workerEffort : null,
+        maxConcurrent: typeof p.maxConcurrent === 'number' && p.maxConcurrent >= 1 ? Math.min(20, p.maxConcurrent) : 6,
+        isolation: p.isolation === 'worktree' ? 'worktree' : 'shared',
+        autoApproveWorkers: !!p.autoApproveWorkers,
+      };
+    }
+  } catch {}
+  return {
+    enabled: false,
+    workerProvider: null,
+    workerModel: null,
+    workerEffort: null,
+    maxConcurrent: 6,
+    isolation: 'shared',
+    autoApproveWorkers: false,
+  };
+}
+
+export function saveRememberedOrchestraPrefs(prefs: OrchestraPrefs): void {
+  try {
+    globalThis.localStorage?.setItem(ORCHESTRA_STORAGE_KEY, JSON.stringify(prefs));
   } catch {}
 }
 
@@ -240,26 +292,14 @@ function getEffortLabel(lang: ReturnType<typeof useAppLang>, lvl: string): strin
   }
 }
 
-function getEffortMeaning(lang: ReturnType<typeof useAppLang>, lvl: string): string {
-  switch (lvl) {
-    case 'off':
-      return tr(lang, 'без рассуждений');
-    case 'low':
-      return tr(lang, 'лёгкие рассуждения');
-    case 'normal':
-      return tr(lang, 'сбалансированно');
-    case 'high':
-      return tr(lang, 'глубокие рассуждения');
-    case 'xhigh':
-      return tr(lang, 'очень глубокие рассуждения');
-    case 'max':
-      return tr(lang, 'максимальные рассуждения');
-    default:
-      return lvl;
-  }
+export interface ModelPickerOrchestraProps {
+  prefs: OrchestraPrefs;
+  activeCount?: number;
+  disabled?: boolean;
+  onChange: (patch: Partial<OrchestraPrefs>) => void | Promise<void>;
 }
 
-/** Right-aligned upward popover for selecting model (grouped by provider) and reasoning effort, styled like DevX Android. */
+/** Compact upward popover for selecting model, effort, and cascading Orchestra settings. */
 export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   client,
   currentModel,
@@ -273,6 +313,8 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   open: controlledOpen,
   onOpenChange,
   disabled,
+  orchestra,
+  triggerClassName,
 }: {
   client: DesktopCoreClient | null;
   currentModel: string;
@@ -286,6 +328,8 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   disabled?: boolean;
+  orchestra?: ModelPickerOrchestraProps;
+  triggerClassName?: string;
 }) {
   const lang = useAppLang();
   const [internalOpen, setInternalOpen] = useState(false);
@@ -298,8 +342,13 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   const [rendered, setRendered] = useState(open);
   const [closing, setClosing] = useState(false);
   const [query, setQuery] = useState('');
+  const [workerQuery, setWorkerQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [activeCascade, setActiveCascade] = useState<'none' | 'orchestra'>('none');
+  const [cascadeSide, setCascadeSide] = useState<'right' | 'left'>('left');
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   useDismissiblePopover(open, () => setOpen(false), rootRef);
 
   const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
@@ -313,13 +362,54 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
     }
     if (!rendered) return;
     setClosing(true);
+    setActiveCascade('none');
     const t = window.setTimeout(() => {
       setRendered(false);
       setClosing(false);
       setQuery('');
+      setWorkerQuery('');
     }, 170);
     return () => window.clearTimeout(t);
   }, [open, rendered]);
+
+  const computeCascadeSide = () => {
+    const el = menuRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const spaceRight = window.innerWidth - rect.right;
+    const spaceLeft = rect.left;
+    setCascadeSide(spaceRight >= 280 || spaceRight >= spaceLeft ? 'right' : 'left');
+  };
+
+  const openCascade = (kind: 'orchestra') => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    computeCascadeSide();
+    setActiveCascade(kind);
+  };
+
+  const scheduleCloseCascade = () => {
+    if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setActiveCascade('none');
+    }, 180);
+  };
+
+  const keepCascadeOpen = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
 
   const fetchAllModels = async (force = false) => {
     if (!client) return;
@@ -344,7 +434,6 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
         return;
       }
     } catch {
-      // Fallback to single-provider list if models.listAll is unavailable on an older host.
       try {
         const res = await client.call<{ models: ModelInfo[] }>(
           'models.list',
@@ -372,19 +461,19 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
     }
   }, [open]);
 
-  const providerGroups = useMemo(() => {
+  const buildGroups = (searchQ: string, selectedModel: string, selectedProvider?: string) => {
     const groups: Array<{ providerId: string; providerName: string; models: ModelInfo[] }> = [];
     const seenProviders = new Set<string>();
-    const q = query.trim().toLowerCase();
+    const q = searchQ.trim().toLowerCase();
 
     const pushGroup = (providerId: string, providerName: string, list: ModelInfo[]) => {
       if (seenProviders.has(providerId)) return;
       seenProviders.add(providerId);
       const withCurrent =
-        currentModel &&
-        (providerId === currentProvider || (!currentProvider && groups.length === 0)) &&
-        !list.some((m) => m.id === currentModel)
-          ? [{ id: currentModel, name: currentModel, context: null }, ...list]
+        selectedModel &&
+        (providerId === selectedProvider || (!selectedProvider && groups.length === 0)) &&
+        !list.some((m) => m.id === selectedModel)
+          ? [{ id: selectedModel, name: selectedModel, context: null }, ...list]
           : list;
       const filtered = !q
         ? withCurrent
@@ -401,26 +490,48 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 
     for (const p of providers) {
       const cached = modelsByProvider[p.id];
-      const fallback = p.id === currentProvider ? models : [];
+      const fallback = p.id === selectedProvider ? models : [];
       const list = cached && cached.length > 0 ? cached : fallback;
-      if (list.length > 0 || p.id === currentProvider) {
+      if (list.length > 0 || p.id === selectedProvider) {
         pushGroup(p.id, p.name, list);
       }
     }
 
-    if (groups.length === 0 && (models.length > 0 || currentModel)) {
-      pushGroup(currentProvider || '', currentProvider || tr(lang, 'Модели'), models);
+    if (groups.length === 0 && (models.length > 0 || selectedModel)) {
+      pushGroup(selectedProvider || '', selectedProvider || tr(lang, 'Модели'), models);
     }
 
     return groups;
-  }, [providers, modelsByProvider, models, currentProvider, currentModel, query, lang]);
+  };
 
-  const activeChoice = useMemo(() => {
-    const provList = currentProvider ? modelsByProvider[currentProvider] : undefined;
-    const fromProv = provList?.find((m) => m.id === currentModel);
+  const providerGroups = useMemo(
+    () => buildGroups(query, currentModel, currentProvider),
+    [providers, modelsByProvider, models, currentProvider, currentModel, query, lang],
+  );
+
+  const workerProviderGroups = useMemo(
+    () =>
+      orchestra
+        ? buildGroups(
+            workerQuery,
+            orchestra.prefs.workerModel || currentModel,
+            orchestra.prefs.workerProvider || currentProvider,
+          )
+        : [],
+    [orchestra, providers, modelsByProvider, models, currentProvider, currentModel, workerQuery, lang],
+  );
+
+  const findModelInfo = (mId: string, pId?: string): ModelInfo | undefined => {
+    const provList = pId ? modelsByProvider[pId] : undefined;
+    const fromProv = provList?.find((m) => m.id === mId);
     if (fromProv) return fromProv;
-    return models.find((m) => m.id === currentModel);
-  }, [modelsByProvider, models, currentProvider, currentModel]);
+    return models.find((m) => m.id === mId);
+  };
+
+  const activeChoice = useMemo(
+    () => findModelInfo(currentModel, currentProvider),
+    [modelsByProvider, models, currentProvider, currentModel],
+  );
 
   const triggerLabel = activeChoice?.name || currentModel || tr(lang, 'Выбрать модель');
   const effortLevelKey = effort?.supported ? effort.level || 'auto' : null;
@@ -438,27 +549,70 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
     prevEffortRef.current = effortLevelKey;
   }, [effortLevelKey]);
 
+  const orchEnabled = Boolean(orchestra?.prefs.enabled);
+  const effectiveWorkerModel = orchestra?.prefs.workerModel || currentModel;
+  const effectiveWorkerProvider = orchestra?.prefs.workerProvider || currentProvider;
+  const workerModelInfo = useMemo(
+    () => (orchestra ? findModelInfo(effectiveWorkerModel, effectiveWorkerProvider) : undefined),
+    [orchestra, modelsByProvider, models, effectiveWorkerModel, effectiveWorkerProvider],
+  );
+  const workerDisplayName = orchestra?.prefs.workerModel
+    ? (workerModelInfo?.name || orchestra.prefs.workerModel)
+    : tr(lang, 'Как основная');
+
+  const workerEffortState = useMemo(() => {
+    if (!orchestra) return null;
+    const caps = workerModelInfo?.effort;
+    if (!caps) return null;
+    const cur = orchestra.prefs.workerEffort ?? null;
+    return {
+      supported: caps.supported,
+      levels: caps.levels,
+      level: cur && caps.levels.includes(cur) ? cur : null,
+      alwaysOn: caps.alwaysOn,
+    };
+  }, [orchestra, workerModelInfo]);
+
+  const workerEffortTag =
+    workerEffortState?.supported && workerEffortState.level && workerEffortState.level !== 'off'
+      ? getEffortLabel(lang, workerEffortState.level)
+      : null;
+
+  const hasEffortMenu = Boolean(effort && (effort.supported || effort.alwaysOn) && onSelectEffort);
+
   return (
     <div className="devx-popover-anchor" ref={rootRef}>
       <button
         type="button"
-        className="devx-model-trigger"
+        className={`devx-model-trigger${orchEnabled ? ' orchestra-on' : ''}${triggerClassName ? ` ${triggerClassName}` : ''}`}
         disabled={disabled}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        title={currentModel || tr(lang, 'Выбрать модель')}
+        title={
+          orchEnabled && orchestra
+            ? `${triggerLabel}${effortTag ? ` · ${effortTag}` : ''} → ${workerDisplayName}`
+            : currentModel || tr(lang, 'Выбрать модель')
+        }
       >
-        <span className="devx-model-trigger-name">{triggerLabel}</span>
-        {effortTag && (
-          <span className="devx-model-trigger-sep" aria-hidden="true" />
+        <ModelBrandIcon model={currentModel} provider={currentProvider} size={15} />
+        {!orchEnabled && (
+          <>
+            <span className="devx-model-trigger-name">{triggerLabel}</span>
+            {effortTag && (
+              <span
+                key={effortAnimSeq}
+                className={`devx-model-trigger-effort level-${effortLevelKey ?? 'auto'}${effortAnimSeq > 0 ? ' animating' : ''}`}
+              >
+                {effortTag}
+              </span>
+            )}
+          </>
         )}
-        {effortTag && (
-          <span
-            key={effortAnimSeq}
-            className={`devx-model-trigger-effort level-${effortLevelKey ?? 'auto'}${effortAnimSeq > 0 ? ' animating' : ''}`}
-          >
-            {effortTag}
+        {orchEnabled && orchestra && (
+          <span className="devx-model-trigger-orch">
+            <IconArrowRight size={11} stroke={2.1} className="devx-model-trigger-arrow" />
+            <ModelBrandIcon model={effectiveWorkerModel} provider={effectiveWorkerProvider} size={15} />
           </span>
         )}
         <IconChevronDown size={13} className={`devx-caret ${open ? 'rot' : ''}`} />
@@ -466,57 +620,28 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 
       {rendered && (
         <div
-          className={`devx-popover-menu devx-model-popover ${closing ? 'closing' : 'opening'}`}
+          ref={menuRef}
+          className={`devx-popover-menu devx-model-popover compact ${closing ? 'closing' : 'opening'}`}
           role="dialog"
           aria-label={tr(lang, 'Выбор модели')}
         >
-          {effort && (effort.supported || effort.alwaysOn) && onSelectEffort && (
-            <div className="devx-effort-section devx-effort-footer">
-              {!effort.supported ? (
-                <div className="devx-effort-always-on">
-                  <IconSparkles size={13} />
-                  <span>{tr(lang, 'Эта модель всегда рассуждает, настройки у неё нет.')}</span>
-                </div>
-              ) : (
-                <>
-                  <div className="devx-effort-header">
-                    <span className="devx-effort-label">{tr(lang, 'Уровень рассуждений')}</span>
-                  </div>
-                  <div className="devx-effort-pills">
-                    <button
-                      type="button"
-                      className={`devx-effort-pill ${!effort.level ? 'active' : ''}`}
-                      onClick={() => void onSelectEffort(null)}
-                    >
-                      {tr(lang, 'Авто')}
-                    </button>
-                    {effort.levels.map((lvl) => (
-                      <button
-                        key={lvl}
-                        type="button"
-                        className={`devx-effort-pill ${effort.level === lvl ? 'active' : ''}`}
-                        onClick={() => void onSelectEffort(lvl)}
-                      >
-                        {getEffortLabel(lang, lvl)}
-                      </button>
-                    ))}
-                  </div>
-                  <div className={`devx-effort-meaning-wrap ${effort.level ? 'shown' : ''}`}>
-                    <div className="devx-effort-meaning-inner">
-                      {effort.level && (
-                        <span key={effort.level} className="devx-effort-meaning">
-                          {getEffortMeaning(lang, effort.level)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          <div className="devx-model-head">
+            <span className="devx-model-head-title">{tr(lang, 'Модель')}</span>
+            {client && (
+              <button
+                type="button"
+                className={`devx-model-search-btn ${refreshing ? 'spinning' : ''}`}
+                onClick={() => void fetchAllModels(true)}
+                disabled={refreshing}
+                title={tr(lang, 'Обновить список моделей')}
+              >
+                <IconRefresh size={13} />
+              </button>
+            )}
+          </div>
 
-          <div className="devx-model-search">
-            <IconSearch size={14} className="devx-model-search-icon" />
+          <div className="devx-model-search compact">
+            <IconSearch size={13} className="devx-model-search-icon" />
             <input
               type="text"
               autoFocus
@@ -531,23 +656,60 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
                 onClick={() => setQuery('')}
                 title={tr(lang, 'Очистить')}
               >
-                <IconX size={13} />
-              </button>
-            )}
-            {client && (
-              <button
-                type="button"
-                className={`devx-model-search-btn ${refreshing ? 'spinning' : ''}`}
-                onClick={() => void fetchAllModels(true)}
-                disabled={refreshing}
-                title={tr(lang, 'Обновить список моделей')}
-              >
-                <IconRefresh size={13} />
+                <IconX size={12} />
               </button>
             )}
           </div>
 
-          <div className="devx-model-list">
+          {orchestra && !query.trim() && (
+            <div
+              className={`devx-model-orch-row${orchEnabled ? ' active' : ''}${activeCascade === 'orchestra' ? ' hovered' : ''}`}
+              onMouseEnter={() => openCascade('orchestra')}
+              onMouseLeave={scheduleCloseCascade}
+            >
+              <button
+                type="button"
+                className="devx-model-orch-main"
+                disabled={orchestra.disabled}
+                onClick={() => {
+                  const next = !orchEnabled;
+                  void orchestra.onChange({ enabled: next });
+                  openCascade('orchestra');
+                }}
+              >
+                <span className="devx-model-orch-ico">
+                  <IconHierarchy3 size={15} stroke={1.9} />
+                </span>
+                <span className="devx-model-orch-label">{tr(lang, 'Оркестр')}</span>
+                <span className="devx-model-orch-preview">
+                  {orchEnabled ? (
+                    <>
+                      <ModelBrandIcon model={effectiveWorkerModel} provider={effectiveWorkerProvider} size={13} />
+                      <span>
+                        {workerDisplayName}
+                        {workerEffortTag ? ` · ${workerEffortTag}` : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <span>{tr(lang, 'Выкл.')}</span>
+                  )}
+                </span>
+                <span className={`devx-model-orch-pill${orchEnabled ? ' on' : ''}`}>
+                  {orchEnabled ? tr(lang, 'вкл') : tr(lang, 'выкл')}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="devx-model-orch-chevron"
+                onClick={() => openCascade('orchestra')}
+                title={tr(lang, 'Настроить оркестр')}
+              >
+                <IconChevronRight size={14} />
+              </button>
+            </div>
+          )}
+
+          <div className="devx-model-list compact">
             {refreshing && providerGroups.length === 0 ? (
               <div className="devx-model-empty">{tr(lang, 'Загрузка моделей…')}</div>
             ) : providerGroups.length === 0 ? (
@@ -555,7 +717,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
             ) : (
               providerGroups.map((group) => (
                 <div key={group.providerId || '__default'} className="devx-model-group">
-                  {group.providerName && (
+                  {providerGroups.length > 1 && group.providerName && (
                     <div className="devx-model-group-title">{group.providerName}</div>
                   )}
                   {group.models.map((m) => {
@@ -564,35 +726,218 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
                       (!currentProvider || !group.providerId || group.providerId === currentProvider);
                     const ctxStr = formatContextSize(m.context);
                     return (
-                      <button
+                      <div
                         key={`${group.providerId}:${m.id}`}
-                        type="button"
-                        className={`devx-popover-item compact devx-model-row ${active ? 'active' : ''}`}
-                        onClick={() => {
-                          setOpen(false);
-                          void onSelectModel(m.id, group.providerId || currentProvider);
-                        }}
+                        className={`devx-model-item-wrap${active ? ' active' : ''}`}
                       >
-                        <span className="devx-popover-item-body">
-                          <span className="devx-popover-item-title">{m.name || m.id}</span>
-                          {m.name && m.name !== m.id && (
-                            <span className="devx-popover-item-desc">{m.id}</span>
+                        <button
+                          type="button"
+                          className={`devx-popover-item compact devx-model-row ${active ? 'active' : ''}`}
+                          title={m.id}
+                          onClick={() => {
+                            void onSelectModel(m.id, group.providerId || currentProvider);
+                            setOpen(false);
+                          }}
+                        >
+                          <ModelBrandIcon model={m.id} provider={group.providerId} size={14} />
+                          <span className="devx-model-row-title">{m.name || m.id}</span>
+                          {active && effortTag && (
+                            <span className="devx-model-row-meta effort">{effortTag}</span>
                           )}
-                        </span>
-                        {m.viaAnthropic && (
-                          <span className="devx-model-badge">Anthropic</span>
-                        )}
-                        {ctxStr && <span className="devx-model-ctx">{ctxStr}</span>}
-                        <span className="devx-popover-item-check">
-                          {active && <IconCheck size={14} />}
-                        </span>
-                      </button>
+                          {ctxStr && <span className="devx-model-row-meta">{ctxStr}</span>}
+                          <span className="devx-popover-item-check">
+                            {active && <IconCheck size={13} />}
+                          </span>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
               ))
             )}
           </div>
+
+          {hasEffortMenu && effort && onSelectEffort && (
+            <div className="devx-effort-section devx-effort-footer compact">
+              {!effort.supported ? (
+                <div className="devx-effort-always-on">
+                  <span>{tr(lang, 'Эта модель всегда рассуждает, настройки у неё нет.')}</span>
+                </div>
+              ) : (
+                <EffortSlider
+                  levels={effort.levels}
+                  value={effort.level ?? null}
+                  onChange={onSelectEffort}
+                />
+              )}
+            </div>
+          )}
+
+          {activeCascade === 'orchestra' && orchestra && (
+            <div
+              className={`devx-cascade-submenu side-${cascadeSide} devx-cascade-orchestra`}
+              onMouseEnter={keepCascadeOpen}
+              onMouseLeave={scheduleCloseCascade}
+            >
+              <div className="devx-cascade-orch-header">
+                <span className="devx-cascade-orch-title">
+                  <IconHierarchy3 size={14} stroke={1.9} />
+                  <span>{tr(lang, 'Оркестр')}</span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={orchEnabled}
+                  disabled={orchestra.disabled}
+                  className={`devx-orch-switch${orchEnabled ? ' on' : ''}`}
+                  onClick={() => void orchestra.onChange({ enabled: !orchEnabled })}
+                >
+                  <span className="devx-orch-switch-thumb" />
+                </button>
+              </div>
+
+              <div className="devx-model-search compact">
+                <IconSearch size={12} className="devx-model-search-icon" />
+                <input
+                  type="text"
+                  placeholder={tr(lang, 'Модель субагентов…')}
+                  value={workerQuery}
+                  onChange={(e) => setWorkerQuery(e.target.value)}
+                />
+                {workerQuery && (
+                  <button
+                    type="button"
+                    className="devx-model-search-btn"
+                    onClick={() => setWorkerQuery('')}
+                  >
+                    <IconX size={12} />
+                  </button>
+                )}
+              </div>
+
+              <div className="devx-model-list compact devx-cascade-models">
+                {!workerQuery.trim() && (
+                  <button
+                    type="button"
+                    className={`devx-popover-item compact devx-model-row ${!orchestra.prefs.workerModel ? 'active' : ''}`}
+                    onClick={() =>
+                      void orchestra.onChange({
+                        enabled: true,
+                        workerModel: null,
+                        workerProvider: null,
+                        workerEffort: null,
+                      })
+                    }
+                  >
+                    <ModelBrandIcon model={currentModel} provider={currentProvider} size={14} />
+                    <span className="devx-model-row-title">{tr(lang, 'Как основная (inherit)')}</span>
+                    <span className="devx-popover-item-check">
+                      {!orchestra.prefs.workerModel && <IconCheck size={13} />}
+                    </span>
+                  </button>
+                )}
+
+                {workerProviderGroups.map((group) => (
+                  <div key={`w-${group.providerId || '__default'}`} className="devx-model-group">
+                    {workerProviderGroups.length > 1 && group.providerName && (
+                      <div className="devx-model-group-title">{group.providerName}</div>
+                    )}
+                    {group.models.map((m) => {
+                      const active =
+                        Boolean(orchestra.prefs.workerModel) &&
+                        m.id === orchestra.prefs.workerModel &&
+                        (!orchestra.prefs.workerProvider || !group.providerId || group.providerId === orchestra.prefs.workerProvider);
+                      const ctxStr = formatContextSize(m.context);
+                      return (
+                        <button
+                          key={`w-${group.providerId}:${m.id}`}
+                          type="button"
+                          className={`devx-popover-item compact devx-model-row ${active ? 'active' : ''}`}
+                          title={m.id}
+                          onClick={() =>
+                            void orchestra.onChange({
+                              enabled: true,
+                              workerModel: m.id,
+                              workerProvider: group.providerId || currentProvider || null,
+                              workerEffort: null,
+                            })
+                          }
+                        >
+                          <ModelBrandIcon model={m.id} provider={group.providerId} size={14} />
+                          <span className="devx-model-row-title">{m.name || m.id}</span>
+                          {ctxStr && <span className="devx-model-row-meta">{ctxStr}</span>}
+                          <span className="devx-popover-item-check">
+                            {active && <IconCheck size={13} />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+
+              <div className="devx-cascade-section devx-cascade-orch-footer">
+                <div className="devx-cascade-label">
+                  <IconAdjustmentsHorizontal size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                  {tr(lang, 'Параллельность')} · {tr(lang, 'До {0} в очереди', 100)}
+                </div>
+                <div className="devx-effort-pills compact">
+                  {CONCURRENCY_OPTIONS.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`devx-effort-pill ${orchestra.prefs.maxConcurrent === n ? 'active' : ''}`}
+                      onClick={() => void orchestra.onChange({ maxConcurrent: n })}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+                <div className="devx-orchestra-toggles">
+                  <button
+                    type="button"
+                    className={`devx-orchestra-chip${orchestra.prefs.isolation === 'worktree' ? ' active' : ''}`}
+                    onClick={() =>
+                      void orchestra.onChange({
+                        isolation: orchestra.prefs.isolation === 'worktree' ? 'shared' : 'worktree',
+                      })
+                    }
+                  >
+                    <IconGitBranch size={12} />
+                    <span>{tr(lang, 'git worktree')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`devx-orchestra-chip${orchestra.prefs.autoApproveWorkers ? ' active' : ''}`}
+                    onClick={() =>
+                      void orchestra.onChange({ autoApproveWorkers: !orchestra.prefs.autoApproveWorkers })
+                    }
+                  >
+                    <IconShieldCheck size={12} />
+                    <span>{tr(lang, 'Авто-разрешение')}</span>
+                  </button>
+                </div>
+              </div>
+
+              {workerEffortState && (workerEffortState.supported || workerEffortState.alwaysOn) && (
+                <div className="devx-effort-section devx-effort-footer compact devx-orch-effort-footer">
+                  {!workerEffortState.supported ? (
+                    <div className="devx-effort-always-on">
+                      <IconSparkles size={12} />
+                      <span>{tr(lang, 'Эта модель всегда рассуждает, настройки у неё нет.')}</span>
+                    </div>
+                  ) : (
+                    <EffortSlider
+                      levels={workerEffortState.levels}
+                      value={workerEffortState.level ?? null}
+                      caption={tr(lang, 'Уровень рассуждений')}
+                      onChange={(lvl) => orchestra.onChange({ workerEffort: lvl })}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

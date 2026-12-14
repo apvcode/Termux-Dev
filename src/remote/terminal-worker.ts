@@ -64,6 +64,11 @@ export class TerminalWorker implements Worker {
       case 'mode': return this.control('mode', { plan: p?.plan, yolo: p?.yolo, extra: p?.extra });
       case 'model': return this.control('model', { provider: p?.provider, model: p?.model });
       case 'effort': return this.control('effort', { level: p?.level ?? null });
+      case 'orchestra': return this.control('orchestra', p ?? {});
+      case 'subagents': return this.ask('subagents');
+      case 'subagentInspect': return this.ask('subagentInspect', { id: String(p?.id ?? '') });
+      case 'subagentSend': return this.control('subagentSend', { id: String(p?.id ?? ''), message: String(p?.message ?? '') });
+      case 'subagentStop': return this.control('subagentStop', { id: String(p?.id ?? '') });
       case 'plan': this.send({ t: 'plan', id: String(p?.id ?? ''), choice: String(p?.choice ?? '') }); return { ok: true };
       // The files of this chat: the terminal keeps them and hands out the pieces (the same way a session of its own does).
       // `file`, not `id`: the id of the question is its own, and two `id`s would overwrite each other.

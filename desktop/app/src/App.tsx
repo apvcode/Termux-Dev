@@ -51,8 +51,11 @@ import {
   filterMentionItems,
   type MentionKind,
   ModelPickerDropdown,
+  type OrchestraPrefs,
   readRememberedAgentExecMode,
+  readRememberedOrchestraPrefs,
   saveRememberedAgentExecMode,
+  saveRememberedOrchestraPrefs,
   SpaceMentionCandidate,
   SpaceMentionPopover,
   WorkspaceFolderDropdown,
@@ -109,12 +112,14 @@ interface HomeComposerProps {
   sendingHome: boolean;
   agentExecMode: AgentExecMode;
   agentPlanMode: boolean;
+  orchestraPrefs: OrchestraPrefs;
   homeCwd: string | null;
   recentDirs: string[];
   defaultProvider: string;
   defaultModel: string;
   defaultEffort: string | null;
   onSetAgentExecMode: (mode: AgentExecMode) => void;
+  onUpdateOrchestraPrefs: (patch: Partial<OrchestraPrefs>) => void;
   onToggleAgentPlanMode: () => void;
   onSelectHomeCwd: (cwd: string) => void;
   onOpenFolderPicker: () => void;
@@ -132,12 +137,14 @@ const HomeComposer = memo(function HomeComposer({
   sendingHome,
   agentExecMode,
   agentPlanMode,
+  orchestraPrefs,
   homeCwd,
   recentDirs,
   defaultProvider,
   defaultModel,
   defaultEffort,
   onSetAgentExecMode,
+  onUpdateOrchestraPrefs,
   onToggleAgentPlanMode,
   onSelectHomeCwd,
   onOpenFolderPicker,
@@ -431,7 +438,7 @@ const HomeComposer = memo(function HomeComposer({
   ]);
 
   return (
-    <div className="devx-composer-shell home">
+    <div className={`devx-composer-shell home${mode === 'agent' ? ' has-topbar' : ''}`}>
       <div className={`devx-composer-topbar-slot${mode === 'agent' ? ' active' : ''}`} aria-hidden={mode !== 'agent'}>
         <div className="devx-composer-topbar">
           <WorkspaceFolderDropdown
@@ -572,7 +579,7 @@ const HomeComposer = memo(function HomeComposer({
             </button>
 
             {mode === 'agent' && (
-              <div key={mode} className="devx-mode-control-in">
+              <div key={mode} className="devx-mode-control-in" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <AgentModeDropdown
                   value={agentExecMode}
                   disabled={!connected}
@@ -595,6 +602,15 @@ const HomeComposer = memo(function HomeComposer({
               open={modelPickerOpen}
               onOpenChange={setModelPickerOpen}
               disabled={!connected}
+              orchestra={
+                mode === 'agent'
+                  ? {
+                      prefs: orchestraPrefs,
+                      disabled: !connected || agentPlanMode,
+                      onChange: onUpdateOrchestraPrefs,
+                    }
+                  : undefined
+              }
               onSelectModel={onSelectDefaultModel}
             />
 
@@ -752,6 +768,14 @@ export function App() {
     return () => window.removeEventListener(AGENT_EXEC_MODE_EVENT, onModeChanged);
   }, []);
   const [agentPlanMode, setAgentPlanMode] = useState(false);
+  const [orchestraPrefs, setOrchestraPrefs] = useState<OrchestraPrefs>(() => readRememberedOrchestraPrefs());
+  const handleUpdateOrchestraPrefs = useCallback((patch: Partial<OrchestraPrefs>) => {
+    setOrchestraPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveRememberedOrchestraPrefs(next);
+      return next;
+    });
+  }, []);
   const [defaultProvider, setDefaultProvider] = useState<string>('');
   const [defaultModel, setDefaultModel] = useState<string>('');
   const [agentDefaultProvider, setAgentDefaultProvider] = useState<string>(() => {
@@ -1151,7 +1175,7 @@ export function App() {
             id: opts.id,
             cwd: opts.cwd,
             ...(usePlan !== undefined ? { plan: usePlan } : {}),
-            ...(isNew ? { yolo: execFlags.yolo, extra: execFlags.extra } : {}),
+            ...(isNew ? { yolo: execFlags.yolo, extra: execFlags.extra, orchestra: orchestraPrefs } : {}),
           },
           120_000,
         );
@@ -2437,12 +2461,14 @@ export function App() {
                 sendingHome={sendingHome}
                 agentExecMode={agentExecMode}
                 agentPlanMode={agentPlanMode}
+                orchestraPrefs={orchestraPrefs}
                 homeCwd={homeCwd}
                 recentDirs={recentDirs}
                 defaultProvider={mode === 'agent' ? agentDefaultProvider || defaultProvider : defaultProvider}
                 defaultModel={mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel}
                 defaultEffort={defaultEffort}
                 onSetAgentExecMode={handleSetAgentExecMode}
+                onUpdateOrchestraPrefs={handleUpdateOrchestraPrefs}
                 onToggleAgentPlanMode={() => setAgentPlanMode((v) => !v)}
                 onSelectHomeCwd={setHomeCwd}
                 onOpenFolderPicker={() => setFolderPickerOpen(true)}

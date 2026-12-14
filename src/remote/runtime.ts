@@ -10,10 +10,11 @@ import crypto from 'crypto';
 import { Agent, getActionDescription } from '../core/loop.js';
 import { History } from '../core/history.js';
 import { SessionManager, ChatSession, SessionExecMode } from '../core/session.js';
-import { AgentConfig, DEVX_VERSION, LLMProvider, Message, TokenUsage, Tool, ToolSource } from '../core/types.js';
+import { AgentConfig, DEVX_VERSION, LLMProvider, Message, OrchestraConfig, PermissionGuard, TokenUsage, Tool, ToolSource } from '../core/types.js';
+import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
-import { getToolSource, lastPlanReady, resetPlanReady, getTools } from '../tools/index.js';
+import { getToolSource, lastPlanReady, resetPlanReady, getTools, getSubagentWorkerTools } from '../tools/index.js';
 import { CLIConsoleGuard, buildPermissionRequest, isCredentialStore, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { PERMISSION_TIMEOUT_MS } from '../permissions/timeout.js';
 import { CostLedger } from '../core/cost.js';
@@ -71,6 +72,7 @@ export interface RuntimeOptions {
   planMode?: boolean;
   yolo?: boolean;
   extra?: boolean;
+  orchestra?: OrchestraConfig;
   clientType?: 'phone' | 'cli' | 'desktop';
   emit: (event: RtEvent) => void;
   /** Asks the host something (the phone's memory). */
@@ -124,10 +126,14 @@ export class SessionRuntime {
   private turnStartedAt = 0;
   private btwFeed = new ActivityFeed();
   private btwChat: BtwChat | null = null;
+  private btwCtrl: AbortController | null = null;
+  private btwSeq = 0;
   private profile: { name?: string; memory?: boolean; phone?: boolean; clientType?: 'phone' | 'cli' | 'desktop' } = {};
   private seen = new Set<string>();
   private closed = false;
   private bgChangeListener: (() => void) | null = null;
+  private subagents!: SubagentManager;
+  private activeGuard: PermissionGuard | null = null;
 
   /** What is happening right now, for a phone that joins in the middle of a turn. */
   private live = {
@@ -213,10 +219,15 @@ export class SessionRuntime {
         this.config.autoApprove = this.opts.yolo;
         if (!this.opts.yolo) this.config.autoApproveAll = false;
       }
+      if (this.opts.orchestra) {
+        this.config.orchestra = { ...(this.config.orchestra || {}), ...this.opts.orchestra };
+      }
       this.sessions.setExecMode(this.currentExecMode());
+      this.sessions.setOrchestra(this.config.orchestra);
       this.history = new History();
       this.history.addMessage({ role: 'system', content: await this.systemPrompt() });
     }
+    this.initSubagentManager();
     this.installInteraction();
     const bg = getBackgroundManager();
     this.bgChangeListener = () => {
@@ -255,15 +266,28 @@ export class SessionRuntime {
     } else if (saved.execMode === 'agent') {
       this.config = { ...this.config, autoApprove: false, autoApproveAll: false };
     }
+    if (saved.orchestra) {
+      this.config = { ...this.config, orchestra: { ...(this.config.orchestra || {}), ...saved.orchestra } };
+    }
     this.cost.restore(saved.totalCost || 0, saved.costEstimated === true);
-    UsageTracker.getInstance().restoreCost(saved.totalCost || 0, saved.costEstimated === true);
+    UsageTracker.getInstance().restoreCost(saved.totalCost || 0, saved.costEstimated === true, saved.usage);
+    if (saved.usage?.lastPromptTokens && !this.lastCtxUsed) {
+      this.lastCtxUsed = saved.usage.lastPromptTokens;
+    }
     if (saved.title && saved.title !== 'New Session') this.titleAttempts = 2;
     // The system prompt of a saved chat is from then: it is written again for today's folder and mode.
     void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p));
   }
 
   private async systemPrompt(): Promise<string> {
-    let prompt = await buildSystemPrompt(this.planMode, this.config);
+    const orch = this.config.orchestra;
+    let prompt = await buildSystemPrompt(this.planMode, this.config, 'main', {
+      enabled: !!orch?.enabled,
+      isSwarmTurn: this.subagents?.isSwarmTurn(),
+      workerModel: orch?.workerModel,
+      maxConcurrent: orch?.maxConcurrent,
+      isolation: orch?.isolation,
+    });
     const isPhone = this.isPhoneClient();
     if (isPhone) {
       prompt += `\n\nPHONE CHAT\nThis chat is open on the person's phone. When they ask you to attach, send or show them a file, a photo, a screenshot, a document or an archive, call send_file with its path: it shows on their phone as a card they can open, zoom and save. Pictures you look at with read_file also show on their phone. In your answers you can also put, as fenced blocks holding one JSON object: a devx-map (a map with places and a route: {\"markers\":[{\"lat\":..,\"lon\":..,\"label\":\"A\"}],\"route\":{\"from\":{..},\"to\":{..},\"mode\":\"driving\"}}), a devx-image (a picture of this computer shown in the chat: {\"src\":\"pc:/path/to/image.png\",\"caption\":\"..\"}, or {\"images\":[...]}), a devx-chart ({\"kind\":\"bar|line|pie\",\"labels\":[..],\"series\":[{\"name\":\"..\",\"values\":[..]}]}), an svg block (a diagram or drawing), and devx-reply (a JSON array of 2 to 4 short answers the person can tap, put at the end when you ask a question with clear choices). Also: devx-weather ({\"place\":\"..\",\"lat\":..,\"lon\":..}), devx-timer ({\"title\":\"..\",\"minutes\":5}), devx-checklist ({\"title\":\"..\",\"items\":[..]}), devx-table ({\"columns\":[..],\"rows\":[[..]],\"highlight\":[0],\"best\":[{\"column\":1,\"mode\":\"max\"}]}), devx-contact ({\"name\":\"..\",\"phone\":\"..\",\"address\":\"..\"}), devx-link ({\"url\":\"https://..\"}) and a mermaid block (diagram code). Use them where they say it better than words.`;
@@ -278,7 +302,31 @@ export class SessionRuntime {
         prompt += `\n\nTHE PERSON\nYou are talking with ${this.profile.name}${this.profile.clientType === 'desktop' ? ' in DevX Desktop on their computer' : ''}. Address them by name only when it is natural.`;
       }
     }
+    if (!this.planMode) {
+      const activePlan = this.activeTodoList();
+      if (activePlan.length > 0) {
+        const lines = activePlan.map((t, i) => `${i + 1}. [${t.status}] ${t.content}`).join('\n');
+        prompt += `\n\nACTIVE PLAN\nYou already created this checklist earlier in this session:\n${lines}\nWhen continuing, reviewing, or resuming this task, inspect these steps and call 'todo_list' right away with updated statuses so the user sees the active plan and progress.`;
+      }
+    }
     return prompt;
+  }
+
+  /** Latest incomplete todo_list saved in this session's history, if any. */
+  private activeTodoList(): Array<{ content: string; status: string }> {
+    const msgs = this.history.getMessages();
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role !== 'tool' || typeof m.content !== 'string' || !m.content.includes('"todo_list"')) continue;
+      try {
+        const parsed = JSON.parse(m.content);
+        if (parsed?.type === 'todo_list' && Array.isArray(parsed.tasks) && parsed.tasks.length > 0) {
+          const hasOpen = parsed.tasks.some((t: any) => t?.status && t.status !== 'completed');
+          return hasOpen ? parsed.tasks : [];
+        }
+      } catch {}
+    }
+    return [];
   }
 
   private installInteraction(): void {
@@ -352,6 +400,87 @@ export class SessionRuntime {
     await Promise.all([refreshCapabilities(this.config), refreshFormats(this.config)]).catch(() => null);
   }
 
+  private initSubagentManager(): void {
+    this.subagents = new SubagentManager({
+      sessionId: this.sessions.getSession().id,
+      getCwd: () => this.opts.cwd,
+      getConfig: () => this.config,
+      getGuard: () => this.activeGuard ?? new CLIConsoleGuard(this.config.autoApprove, [...(this.config.bashAllowlist || [])], {
+        extra: !!this.config.autoApproveAll,
+        remote: true,
+        memory: this.permissionMemory,
+      }),
+      getWorkerTools: getSubagentWorkerTools,
+      onUsage: (u) => this.onUsage(u),
+      providerFactory: this.opts.providerFactory ? (cfg) => this.opts.providerFactory!(cfg, false) : undefined,
+    });
+    this.subagents.on('event', (ev) => {
+      if (ev.type === 'subagent_cleared') {
+        this.emit({ e: 'subagent_cleared' });
+      } else {
+        this.emit({ e: ev.type, subagent: ev.subagent });
+      }
+      if (ev.type === 'subagent_spawned' || ev.type === 'subagent_done') {
+        this.emitState();
+      }
+    });
+    this.subagents.on('note', () => {
+      if (!this.running && !this.closed && this.subagents.hasNotes()) {
+        void this.turn({ role: 'user', content: this.subagents.takeNotes(), at: Date.now() });
+      }
+    });
+  }
+
+  async setOrchestra(opts: Partial<OrchestraConfig> & { persist?: boolean }): Promise<RtEvent['orchestra']> {
+    const prev = (this.config.orchestra || {}) as OrchestraConfig;
+    const next: OrchestraConfig = {
+      ...prev,
+      ...(opts.enabled !== undefined ? { enabled: !!opts.enabled } : {}),
+      ...(opts.workerProvider !== undefined ? { workerProvider: opts.workerProvider || undefined } : {}),
+      ...(opts.workerModel !== undefined ? { workerModel: opts.workerModel || undefined } : {}),
+      ...(opts.workerEffort !== undefined ? { workerEffort: opts.workerEffort } : {}),
+      ...(opts.maxConcurrent !== undefined ? { maxConcurrent: Math.max(1, Math.min(20, Math.floor(Number(opts.maxConcurrent) || 6))) } : {}),
+      ...(opts.maxTotalPerRun !== undefined ? { maxTotalPerRun: Math.max(1, Math.min(100, Math.floor(Number(opts.maxTotalPerRun) || 100))) } : {}),
+      ...(opts.isolation === 'worktree' || opts.isolation === 'shared' ? { isolation: opts.isolation } : {}),
+      ...(opts.autoApproveWorkers !== undefined ? { autoApproveWorkers: !!opts.autoApproveWorkers } : {}),
+    };
+    this.config = { ...this.config, orchestra: next };
+    this.sessions.setOrchestra(next);
+    // Emit immediately and return without blocking on AST repomap / disk persistence so Desktop & CLI controls respond instantaneously.
+    this.emitState();
+    void this.systemPrompt()
+      .then((prompt) => {
+        if (this.config.orchestra === next) {
+          this.history.updateSystemPrompt(prompt);
+        }
+      })
+      .catch(() => null);
+    if (opts.persist !== false && !this.opts.providerFactory) {
+      void patchGlobalConfig((c) => { c.orchestra = next; }).catch(() => null);
+    }
+    if (this.history.getMessages().some((m) => m.role !== 'system')) {
+      if (this.running) this.capture();
+      else void this.save().catch(() => null);
+    }
+    return this.state().orchestra;
+  }
+
+  listSubagents() {
+    return this.subagents?.list() ?? [];
+  }
+
+  inspectSubagent(id: string) {
+    return this.subagents?.inspect(id) ?? null;
+  }
+
+  async sendToSubagent(id: string, message: string) {
+    return this.subagents.send(id, message);
+  }
+
+  stopSubagent(idOrAll: string) {
+    return this.subagents.stop(idOrAll);
+  }
+
   /** Another model (and perhaps another provider) for this chat. */
   async setModel(providerId: string | undefined, model: string): Promise<void> {
     const provider = providerId || this.config.provider;
@@ -417,6 +546,16 @@ export class SessionRuntime {
       trusted: this.trusted,
       mcpPending: this.mcpPending,
       queued: this.pending.length,
+      orchestra: {
+        enabled: !!this.config.orchestra?.enabled,
+        workerProvider: this.config.orchestra?.workerProvider ?? null,
+        workerModel: this.config.orchestra?.workerModel ?? null,
+        workerEffort: this.config.orchestra?.workerEffort ?? null,
+        maxConcurrent: this.config.orchestra?.maxConcurrent ?? 6,
+        isolation: this.config.orchestra?.isolation ?? 'shared',
+        autoApproveWorkers: !!this.config.orchestra?.autoApproveWorkers,
+      },
+      subagentCounts: this.subagents?.counts() ?? { total: 0, running: 0, queued: 0, completed: 0, failed: 0 },
     };
   }
 
@@ -444,6 +583,7 @@ export class SessionRuntime {
       items: effectiveLimit === ordered.length ? ordered : ordered.slice(-effectiveLimit),
       more,
       tasks: this.tasks(),
+      subagents: this.subagents?.list() ?? [],
       queue: this.queuePreview(),
       // A plan that waits for the person is live too: the turn is over (the model is idle), but the card must not vanish
       // from a chat that is opened again, or its buttons are gone for good.
@@ -570,7 +710,13 @@ export class SessionRuntime {
   }
 
   private tools(): ToolSource {
-    const base = this.opts.providerFactory ? { current: () => getTools(this.planMode) as Tool[] } : getToolSource(this.planMode);
+    const toolOpts = {
+      subagentManager: this.subagents,
+      isOrchestraActive: () => !!this.config.orchestra?.enabled || !!this.subagents?.isSwarmTurn(),
+    };
+    const base = this.opts.providerFactory
+      ? { current: () => getTools(this.planMode, toolOpts) as Tool[] }
+      : getToolSource(this.planMode, toolOpts);
     const memoryTool: Tool = {
       name: 'phone_memory',
       definition: {
@@ -614,10 +760,23 @@ export class SessionRuntime {
 
     const rawFirst = first.content.split('\n\n--- Attached Files ---')[0];
     const isBgNote = rawFirst.startsWith(BG_NOTE_MARK);
+    const isSubagentNote = rawFirst.startsWith(SUBAGENT_NOTE_MARK);
+    const swarmMatch = !isBgNote && !isSubagentNote ? rawFirst.match(/^\/swarm(?:\s+([\s\S]*))?$/i) : null;
+    const isSwarmCommand = !!swarmMatch;
+    if (isSwarmCommand) {
+      const taskBody = (swarmMatch?.[1] || '').trim() || 'Analyze the task context and coordinate subagents to execute it.';
+      const attachedSuffix = first.content.includes('\n\n--- Attached Files ---')
+        ? first.content.slice(first.content.indexOf('\n\n--- Attached Files ---'))
+        : '';
+      first = { ...first, content: `${taskBody}${attachedSuffix}` };
+      this.subagents.setSwarmTurn(true);
+    }
 
     this.emit({ e: 'turn_start', at: this.turnStartedAt });
     if (isBgNote) {
       this.emit({ e: 'note', kind: 'bg', text: rawFirst.slice(BG_NOTE_MARK.length).trim() });
+    } else if (isSubagentNote) {
+      this.emit({ e: 'note', kind: 'subagent', text: rawFirst.slice(SUBAGENT_NOTE_MARK.length).trim() });
     } else {
       const imageUrls = (first.images ?? []).map((img) => img.dataUrl).filter(Boolean);
       this.emit({
@@ -668,13 +827,20 @@ export class SessionRuntime {
         },
         decide: (request, offer, danger) => this.askPermission(request, offer, danger, abort.signal),
       });
+      this.activeGuard = guard;
       const agentConfig: AgentConfig = {
         maxContextTokens: this.config.maxContextTokens || 100000,
         maxIterations: this.config.maxIterations || 100,
         autoApprove: this.config.autoApprove,
         bashAllowlist: this.config.bashAllowlist,
         hooks: this.config.hooks,
+        orchestra: this.config.orchestra,
       };
+      const activePlan = !this.planMode ? this.activeTodoList() : [];
+      const currentSys = this.history.getMessages()[0]?.content ?? '';
+      if (isSwarmCommand || activePlan.length > 0 || currentSys.includes('\n\nACTIVE PLAN\n')) {
+        this.history.updateSystemPrompt(await this.systemPrompt());
+      }
       const bg = getBackgroundManager();
       const agent = new Agent(agentConfig, this.makeProvider(), this.tools(), this.history, guard);
       let reasoningStart = 0;
@@ -689,8 +855,8 @@ export class SessionRuntime {
           return taken;
         },
         hasPending: () => this.pending.length > 0,
-        takeNotes: () => bg.takeNotes(),
-        hasNotes: () => bg.hasNotes(),
+        takeNotes: () => [bg.takeNotes(), this.subagents.takeNotes()].filter(Boolean).join('\n\n'),
+        hasNotes: () => bg.hasNotes() || this.subagents.hasNotes(),
       })) {
         switch (event.type) {
           case 'reasoning_delta':
@@ -739,7 +905,11 @@ export class SessionRuntime {
             this.emit({ e: 'queued_taken', text: event.content.split('\n\n--- Attached Files ---')[0].slice(0, 400) });
             break;
           case 'background_note':
-            this.emit({ e: 'note', kind: 'bg', text: event.content.replace(/^\[devx · background tasks\]\s*/i, '').trim() });
+            if (event.content.startsWith(SUBAGENT_NOTE_MARK)) {
+              this.emit({ e: 'note', kind: 'subagent', text: event.content.slice(SUBAGENT_NOTE_MARK.length).trim() });
+            } else {
+              this.emit({ e: 'note', kind: 'bg', text: event.content.replace(/^\[devx · background tasks\]\s*/i, '').trim() });
+            }
             break;
           case 'reconnecting':
             this.emit({ e: 'reconnecting', attempt: event.attempt, max: event.maxAttempts, reason: event.reason });
@@ -770,6 +940,11 @@ export class SessionRuntime {
       this.endSegment(0);
       const aborted = abort.signal.aborted;
       this.abort = null;
+      this.activeGuard = null;
+      if (isSwarmCommand) {
+        this.subagents.setSwarmTurn(false);
+        void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p)).catch(() => null);
+      }
       this.running = false;
       globalSnapshotManager.finishTurn();
       // Nobody is left to answer: the open questions end here.
@@ -819,9 +994,22 @@ export class SessionRuntime {
     this.live.text = '';
   }
 
+  private syncSessionUsage(): void {
+    const u = UsageTracker.getInstance().getSummary();
+    this.sessions.setUsage({
+      requests: u.requestsCount,
+      promptTokens: u.promptTokens,
+      completionTokens: u.completionTokens,
+      cacheReadTokens: u.cacheReadTokens,
+      cacheWriteTokens: u.cacheWriteTokens,
+      lastPromptTokens: u.lastPromptTokens,
+    });
+  }
+
   private onUsage(usage: TokenUsage): void {
     this.cost.add(usage);
     this.lastCtxUsed = usage.promptTokens || this.lastCtxUsed;
+    this.syncSessionUsage();
     this.emit({ e: 'usage', prompt: usage.promptTokens, completion: usage.completionTokens, cost: usage.cost ?? null, total: this.cost.total, estimated: this.cost.estimated });
     this.emitState();
   }
@@ -928,6 +1116,7 @@ export class SessionRuntime {
 
   private async save(): Promise<void> {
     try {
+      this.syncSessionUsage();
       await this.sessions.save(this.history.getMessages(), this.cost.total, this.config.model, this.planMode, this.cost.estimated, this.currentExecMode());
     } catch (err: any) {
       this.emit({ e: 'system', text: `Could not save the chat: ${err?.message ?? err}` });
@@ -939,6 +1128,7 @@ export class SessionRuntime {
    * while the phone is driving it, exactly like a terminal (see core/session-journal.ts).
    */
   private capture(): void {
+    this.syncSessionUsage();
     void this.sessions
       .capture(this.history.getMessages(), this.cost.total, this.config.model, this.planMode, this.cost.estimated, this.currentExecMode())
       .catch(() => undefined);
@@ -948,7 +1138,7 @@ export class SessionRuntime {
     if (this.sessions.hasGeneratedTitle || this.titleAttempts >= 2 || this.opts.providerFactory) return;
     this.titleAttempts++;
     const msgs = this.history.getMessages();
-    const firstUser = msgs.find((m) => m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK))?.content ?? '';
+    const firstUser = msgs.find((m) => m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK) && !m.content.startsWith(SUBAGENT_NOTE_MARK))?.content ?? '';
     const reply = [...msgs].reverse().find((m) => m.role === 'assistant' && m.content?.trim())?.content ?? '';
     if (!firstUser.trim() || !reply.trim()) return;
     const forSession = this.sessions.getSession().id;
@@ -985,8 +1175,10 @@ export class SessionRuntime {
     await bg.stopAll().catch(() => 0);
     bg.clearFinished();
     bg.takeNotes();
+    await this.subagents?.clear();
     this.sessions.startNewSession(this.config.model, this.planMode).cwd = this.opts.cwd;
     this.sessions.setExecMode(this.currentExecMode());
+    this.sessions.setOrchestra(this.config.orchestra);
     this.checkpoints.length = 0;
     this.btwChat?.reset();
     this.titleAttempts = 0;
@@ -996,6 +1188,7 @@ export class SessionRuntime {
     this.cost.reset();
     this.lastCtxUsed = 0;
     UsageTracker.getInstance().reset();
+    this.sessions.setUsage(undefined);
     globalSnapshotManager.reset();
     this.live = { text: '', reasoning: '', tools: new Map(), perm: null, ask: null, plan: null };
     this.emit({ e: 'reset', id: this.sessions.getSession().id });
@@ -1012,7 +1205,7 @@ export class SessionRuntime {
     const out: number[] = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
-      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK)) {
+      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK) && !m.content.startsWith(SUBAGENT_NOTE_MARK)) {
         out.push(i);
       }
     }
@@ -1234,10 +1427,50 @@ export class SessionRuntime {
         onUsage: (u) => this.onUsage(u),
       });
     }
+    const turnId = `btw-${++this.btwSeq}-${Date.now().toString(36)}`;
     const ctrl = new AbortController();
-    const reply = await this.btwChat.ask(q, {}, ctrl.signal);
-    if (reply.error) return { ok: false, error: reply.error };
-    return { ok: true, answer: reply.text };
+    this.btwCtrl = ctrl;
+    this.emit({ e: 'btw_start', id: turnId, question: q });
+    try {
+      const reply = await this.btwChat.ask(q, {
+        onThinkingDelta: (delta) => {
+          if (delta) this.emit({ e: 'btw_reasoning', id: turnId, d: delta });
+        },
+        onDelta: (delta) => {
+          if (delta) this.emit({ e: 'btw_text', id: turnId, d: delta });
+        },
+        onToolStart: (id, name, label) => {
+          this.emit({ e: 'btw_tool_start', turnId, id, name, label });
+        },
+        onToolEnd: (id, name, result) => {
+          this.emit({ e: 'btw_tool_end', turnId, id, name, result: clip(result, 1200) });
+        },
+        onNotice: (text) => {
+          if (text) this.emit({ e: 'btw_notice', id: turnId, text });
+        },
+      }, ctrl.signal);
+      this.emit({ e: 'btw_end', id: turnId, error: reply.error, stopped: ctrl.signal.aborted });
+      if (reply.error) return { ok: false, error: reply.error, stopped: ctrl.signal.aborted };
+      return { ok: true, answer: reply.text, stopped: ctrl.signal.aborted };
+    } catch (err: any) {
+      const msg = err?.message || 'btw failed';
+      this.emit({ e: 'btw_end', id: turnId, error: msg, stopped: ctrl.signal.aborted });
+      return { ok: false, error: msg, stopped: ctrl.signal.aborted };
+    } finally {
+      if (this.btwCtrl === ctrl) this.btwCtrl = null;
+    }
+  }
+
+  stopBtw(): { ok: boolean } {
+    this.btwCtrl?.abort();
+    return { ok: true };
+  }
+
+  resetBtw(): { ok: boolean } {
+    this.btwCtrl?.abort();
+    this.btwChat?.reset();
+    this.emit({ e: 'btw_reset' });
+    return { ok: true };
   }
 
   private async runGit(args: string[]): Promise<{ ok: boolean; stdout: string; error?: string }> {
@@ -1477,6 +1710,7 @@ export class SessionRuntime {
       this.bgChangeListener = null;
     }
     await getBackgroundManager().stopAll().catch(() => 0);
+    await this.subagents?.clear().catch(() => undefined);
     MCPManager.getInstance().stopAll();
   }
 }
@@ -1499,6 +1733,7 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
       const text = m.content.split('\n\n--- Attached Files ---')[0];
       if (text.startsWith(COMPACT_MARK)) { items.push({ k: 'compact', text: text.slice(COMPACT_MARK.length).trim() }); continue; }
       if (text.startsWith(BG_NOTE_MARK)) { items.push({ k: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); continue; }
+      if (text.startsWith(SUBAGENT_NOTE_MARK)) { items.push({ k: 'note', kind: 'subagent', text: text.slice(SUBAGENT_NOTE_MARK.length).trim() }); continue; }
       const imageUrls = (m.images ?? []).map((img) => img.dataUrl).filter(Boolean);
       items.push({
         k: 'user',

@@ -33,7 +33,9 @@ import {
   execModeFromSession,
   execModeToSessionFlags,
   ModelPickerDropdown,
+  type OrchestraPrefs,
   saveRememberedAgentExecMode,
+  saveRememberedOrchestraPrefs,
 } from '../../components/ComposerControls';
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel';
@@ -56,6 +58,9 @@ const BUILTIN_COMMANDS: SlashCommand[] = [
   { cmd: '/copy', desc: 'Скопировать последний ответ агента в буфер' },
   { cmd: '/plan', desc: 'Режим планирования: /plan <задача>' },
   { cmd: '/agent', desc: 'Переключить в режим Agent' },
+  { cmd: '/orchestra', desc: 'Включить или выключить режим Оркестр' },
+  { cmd: '/swarm', desc: 'Запустить рой субагентов на текущей модели: /swarm <задача>' },
+  { cmd: '/subagents', desc: 'Показать активных и завершённых субагентов' },
   { cmd: '/yolo', desc: 'Включить автоподтверждение (YOLO)' },
   { cmd: '/extra', desc: 'Полный доступ без подтверждений (YOLO Extra)' },
   { cmd: '/compact', desc: 'Сжать историю диалога' },
@@ -82,6 +87,8 @@ const IMMEDIATE_SLASH_COMMANDS = new Set([
   '/undo',
   '/clear',
   '/agent',
+  '/orchestra',
+  '/subagents',
   '/yolo',
   '/extra',
   '/info',
@@ -125,6 +132,7 @@ export function Composer({
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
   const setModels = useAgentStore((s) => s.setModels);
+  const subagents = useAgentStore((s) => s.subagents);
 
   const [text, setText] = useState('');
   const voice = useVoiceDictation({
@@ -364,9 +372,71 @@ export function Composer({
     return sections;
   }, [sessionState, commands, running, lang]);
 
+  const orchPrefs: OrchestraPrefs = useMemo(
+    () => ({
+      enabled: Boolean(sessionState?.orchestra?.enabled),
+      workerProvider: sessionState?.orchestra?.workerProvider ?? null,
+      workerModel: sessionState?.orchestra?.workerModel ?? null,
+      workerEffort: sessionState?.orchestra?.workerEffort ?? null,
+      maxConcurrent: sessionState?.orchestra?.maxConcurrent ?? 6,
+      isolation: sessionState?.orchestra?.isolation === 'worktree' ? 'worktree' : 'shared',
+      autoApproveWorkers: Boolean(sessionState?.orchestra?.autoApproveWorkers),
+    }),
+    [
+      sessionState?.orchestra?.enabled,
+      sessionState?.orchestra?.workerProvider,
+      sessionState?.orchestra?.workerModel,
+      sessionState?.orchestra?.workerEffort,
+      sessionState?.orchestra?.maxConcurrent,
+      sessionState?.orchestra?.isolation,
+      sessionState?.orchestra?.autoApproveWorkers,
+    ],
+  );
+
+  const orchSeqRef = useRef(0);
+
+  const updateOrchestra = useCallback(
+    (patch: Partial<OrchestraPrefs>) => {
+      const curState = useAgentStore.getState().sessionState;
+      if (!curState) return;
+      const reqSeq = ++orchSeqRef.current;
+      const prevOrch = curState.orchestra;
+      const basePrefs: OrchestraPrefs = {
+        enabled: Boolean(prevOrch?.enabled),
+        workerProvider: prevOrch?.workerProvider ?? null,
+        workerModel: prevOrch?.workerModel ?? null,
+        workerEffort: prevOrch?.workerEffort ?? null,
+        maxConcurrent: prevOrch?.maxConcurrent ?? 6,
+        isolation: prevOrch?.isolation === 'worktree' ? 'worktree' : 'shared',
+        autoApproveWorkers: Boolean(prevOrch?.autoApproveWorkers),
+      };
+      const next: OrchestraPrefs = { ...basePrefs, ...patch };
+      saveRememberedOrchestraPrefs(next);
+      useAgentStore.getState().setSessionOrchestra(patch);
+      void client
+        .call<{ orchestra?: Partial<OrchestraPrefs> }>('session.orchestra', {
+          s: curState.id,
+          ...patch,
+        })
+        .then((res) => {
+          if (reqSeq !== orchSeqRef.current) return;
+          if (res?.orchestra) {
+            useAgentStore.getState().setSessionOrchestra(res.orchestra);
+          }
+        })
+        .catch((err: any) => {
+          if (reqSeq !== orchSeqRef.current) return;
+          if (prevOrch) useAgentStore.getState().setSessionOrchestra(prevOrch);
+          onNotify(err?.message ?? tr(lang, 'Не удалось обновить настройки оркестра'));
+        });
+    },
+    [client, lang, onNotify],
+  );
+
   if (!sessionState) return null;
 
   const execMode = execModeFromSession(sessionState);
+  const activeSubagentCount = subagents.filter((s) => s.status === 'running' || s.status === 'queued').length;
 
   return (
     <div className={`devx-composer-dock${glideIn ? ' devx-composer-glide-in' : ''}`}>
@@ -592,6 +662,12 @@ export function Composer({
                 onModelsLoaded={setModels}
                 open={modelPickerOpen}
                 onOpenChange={setModelPickerOpen}
+                orchestra={{
+                  prefs: orchPrefs,
+                  activeCount: activeSubagentCount,
+                  disabled: disabled || sessionState.plan,
+                  onChange: updateOrchestra,
+                }}
                 onSelectModel={async (model, provider) => {
                   try {
                     await client.call('session.model', {

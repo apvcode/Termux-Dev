@@ -12,7 +12,20 @@ import { MCPManager } from '../mcp/manager.js';
  * @param mode `side` is the /btw aside: it reads the project and answers, it does not work, and it
  *   has no tools of its own to change anything (see core/btw.ts and cli/btw-agent.ts).
  */
-export async function buildSystemPrompt(planMode: boolean, config?: unknown, mode: 'main' | 'side' = 'main'): Promise<string> {
+export interface OrchestraPromptOptions {
+  enabled: boolean;
+  isSwarmTurn?: boolean;
+  workerModel?: string;
+  maxConcurrent?: number;
+  isolation?: 'shared' | 'worktree';
+}
+
+export async function buildSystemPrompt(
+  planMode: boolean,
+  config?: unknown,
+  mode: 'main' | 'side' = 'main',
+  orchestra?: OrchestraPromptOptions
+): Promise<string> {
   const side = mode === 'side';
   const isTermux = process.env.PREFIX?.includes('com.termux') || false;
   const isWindows = process.platform === 'win32';
@@ -61,7 +74,7 @@ export async function buildSystemPrompt(planMode: boolean, config?: unknown, mod
     prompt += `- Do the whole task step by step. For any multi-step task (3+ steps) or when executing an approved plan, immediately call 'todo_list' at the start with the ordered list of steps (first step "in_progress", remaining "pending").\n`;
     prompt += `- Each time a step finishes, call 'todo_list' again marking completed steps "completed" and the next active step "in_progress", and tell the user in one brief sentence what was done and what comes next.\n`;
     prompt += `- When the final step finishes, call 'todo_list' once more with every step "completed" before writing the final answer.\n`;
-    prompt += `- If the user asks to continue an interrupted task/plan from an earlier turn, immediately call 'todo_list' at the start of the new turn to resume the remaining steps and keep updating it until every step is "completed".\n`;
+    prompt += `- If the user asks to continue an interrupted task/plan from an earlier turn, or if an ACTIVE PLAN appears in the system prompt, inspect those steps and immediately call 'todo_list' at the start of the new turn to display and resume/update the remaining steps until every step is "completed".\n`;
     prompt += `- Read a file before you edit it. Change only what the task needs, with 'edit_file' for small changes. Do not rewrite a whole file or touch unrelated code.\n`;
     prompt += isWindows
       ? `- 'bash' is PowerShell: ';' not '&&', no 2>/dev/null or heredocs. It stops after 120 s and cuts long output: give a long job a timeout, print less.\n`
@@ -71,6 +84,17 @@ export async function buildSystemPrompt(planMode: boolean, config?: unknown, mod
     prompt += `- After you create or change a web page or frontend app, start the local preview with 'serve_preview' (action 'start').\n`;
     if (MemoryManager.enabled) prompt += `- Save lasting decisions and user preferences with 'save_memory'.\n`;
     prompt += `- At the end say what was done and what the user should know or check, in a few lines.\n`;
+
+    if (orchestra?.enabled || orchestra?.isSwarmTurn) {
+      const workerDesc = orchestra.isSwarmTurn
+        ? 'the same active model (inherit)'
+        : (orchestra.workerModel ? `the configured worker model (${orchestra.workerModel})` : 'the configured worker model');
+      prompt += `\nORCHESTRA / SWARM MODE ACTIVE\n`;
+      prompt += `- You are the Lead Orchestrator directing subagent workers (${workerDesc}). Aside from greetings or trivial one-line lookups, actively delegate exploration, analysis, code edits, reviews, and test execution to subagents via 'spawn_subagent' or 'spawn_swarm' (up to 100 queued tasks; concurrency pool=${orchestra.maxConcurrent ?? 6}).\n`;
+      prompt += `- Give each subagent a short descriptive role and a self-contained prompt with target paths and clear done criteria. Pass model="inherit" only when a specific subtask truly requires your own model.\n`;
+      prompt += `- Use mode="read_only" for research/audits/reviews and mode="full" for edits and tests; keep parallel full-mode file scopes disjoint${orchestra.isolation === 'worktree' ? ' (git worktree isolation is enabled by default)' : ' or pass isolation="worktree" when edits could overlap'}.\n`;
+      prompt += `- Wait for subagents with 'wait_subagents', inspect and verify what they changed or found against the user's goal (steering via 'send_to_subagent' or fixing edge cases directly if needed), and then present the verified final summary.\n`;
+    }
   }
 
   // The aside has no MCP tools at all: instructions for tools it cannot call would only invite it to try.

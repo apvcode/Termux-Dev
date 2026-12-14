@@ -78,6 +78,8 @@ export interface ToolExecutionContext {
   signal?: AbortSignal;
   /** Shows a picture to the model together with the result of this tool call. */
   attachImage?: (image: { path: string; dataUrl: string }) => void;
+  /** Optional working directory override for isolated subagent worktrees. */
+  cwd?: string;
 }
 
 export interface Tool {
@@ -147,7 +149,74 @@ export interface UIConfig {
 
 export type BannerMode = 'clean' | 'full' | 'minimal' | 'off';
 
+export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'stopped';
+export type SubagentMode = 'read_only' | 'full';
+export type SubagentIsolation = 'shared' | 'worktree';
+
+export interface OrchestraConfig {
+  enabled?: boolean;
+  workerProvider?: string;
+  workerModel?: string;
+  workerEffort?: string | null;
+  maxConcurrent?: number;
+  maxTotalPerRun?: number;
+  isolation?: SubagentIsolation;
+  autoApproveWorkers?: boolean;
+}
+
+export interface SubagentStepPreview {
+  kind: 'tool_start' | 'tool_end' | 'thought' | 'assistant' | 'error';
+  text: string;
+  toolName?: string;
+  ts: number;
+}
+
+export interface SubagentSummary {
+  id: string;
+  role: string;
+  mode: SubagentMode;
+  modelSource: 'worker' | 'inherit';
+  provider?: string;
+  model: string;
+  status: SubagentStatus;
+  isolation: SubagentIsolation;
+  currentAction: string;
+  liveSnippet: string;
+  promptPreview?: string;
+  liveReasoning?: string;
+  recentSteps?: SubagentStepPreview[];
+  createdAt: number;
+  startedAt?: number;
+  endedAt?: number;
+  toolsCount: number;
+  tokensIn: number;
+  tokensOut: number;
+  cost: number;
+  filesTouched: string[];
+  summary?: string;
+  error?: string;
+}
+
+export interface SubagentLogEntry {
+  at: number;
+  kind: 'user' | 'thought' | 'assistant' | 'tool_start' | 'tool_end' | 'system' | 'error';
+  text: string;
+  toolName?: string;
+  args?: string;
+  result?: string;
+}
+
+export interface SubagentDetail extends SubagentSummary {
+  prompt: string;
+  worktreePath?: string;
+  logs: SubagentLogEntry[];
+}
+
 export interface AgentConfig {
+  /** Optional working directory override (used e.g. for isolated subagent worktrees). */
+  cwd?: string;
+  /** Orchestra mode configuration (lead + worker subagent pool). */
+  orchestra?: OrchestraConfig;
   /** Interface language id (see core/i18n.ts); English when missing. */
   language?: string;
   maxContextTokens: number;

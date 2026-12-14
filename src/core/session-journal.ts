@@ -29,6 +29,15 @@ export const journalPathFor = (sessionsDir: string, sessionId: string): string =
   path.join(sessionsDir, `${sessionId}.jsonl`);
 
 /** What a chat is besides its messages. Kept in the journal so a chat can be rebuilt from it alone. */
+export interface JournalUsage {
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  lastPromptTokens?: number;
+}
+
 export interface JournalMeta {
   title?: string;
   model?: string;
@@ -36,6 +45,7 @@ export interface JournalMeta {
   execMode?: 'agent' | 'yolo' | 'extra';
   totalCost?: number;
   costEstimated?: boolean;
+  usage?: JournalUsage;
   updatedAt?: number;
   createdAt?: number;
   cwd?: string;

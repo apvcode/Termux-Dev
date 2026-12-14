@@ -256,10 +256,23 @@ export function backgroundBadge(bg?: { running: number; failed?: number }, short
   return failed ? palette.err(text) : palette.accent(text);
 }
 
+export function subagentBadge(sub?: { running: number; queued?: number; total?: number }, short = false): string {
+  if (!sub || (sub.total ?? 0) <= 0) return '';
+  const active = sub.running + (sub.queued ?? 0);
+  const text = short
+    ? `◆${active > 0 ? active : sub.total}`
+    : active > 0
+      ? `◆ ${sub.running}${sub.queued ? `+${sub.queued}` : ''} sub`
+      : `◆ ${sub.total} sub`;
+  return active > 0 ? palette.yolo(text) : palette.faint(text);
+}
+
 export interface FrameInput {
   cols: number;
   mode: UiMode;
   model?: string;
+  orchestra?: { enabled: boolean; workerModel?: string };
+  subagents?: { running: number; queued?: number; total?: number };
   cwd?: string;
   branch?: string;
   dirty?: boolean;
@@ -537,12 +550,18 @@ export function buildPromptFrame(input: FrameInput): Frame {
   const side = displayWidth(border.v) * 2 + markerW + 3;
 
   // ── top border: ╭─ ● agent ───────── model ─╮
-  const pill = ` ${style.color(palette.bold(`${style.glyph} ${style.label}`))} `;
+  const orchTag = f.orchestra?.enabled && f.mode !== 'plan'
+    ? ` ${palette.faint('·')} ${palette.yolo('◈ orchestra')}`
+    : '';
+  const pill = ` ${style.color(palette.bold(`${style.glyph} ${style.label}`))}${orchTag} `;
   const pillW = displayWidth(pill);
   const topFree = W - 4 - pillW;
   let topRight = '';
-  if (f.model && topFree >= 18) {
-    topRight = ' ' + palette.muted(fitModelLabel(f.model, Math.min(48, topFree - 4))) + ' ';
+  const modelText = f.orchestra?.enabled && f.orchestra.workerModel && f.model
+    ? `${f.model} → ${f.orchestra.workerModel}`
+    : f.model;
+  if (modelText && topFree >= 18) {
+    topRight = ' ' + palette.muted(fitModelLabel(modelText, Math.min(54, topFree - 4))) + ' ';
   }
   const top = rule(border.tl + border.h) + pill + rule(ruleCells(border.h, Math.max(0, topFree - displayWidth(topRight)))) + topRight + rule(border.h + border.tr);
 
@@ -571,11 +590,13 @@ export function buildPromptFrame(input: FrameInput): Frame {
       : bottomFree >= displayWidth(stat) + 4
         ? ' ' + palette.muted(stat) + ' '
         : '';
-  // ◈ 2 bg: tasks that keep running while the conversation goes on (/tasks lists them)
+  // ── bottom border: ╰─ ~/project git:main* ──── ━━━━──── 12% · $0.0123 ─╯
   const bgBadge = backgroundBadge(f.background);
-  const bgWidth = bgBadge ? displayWidth(stripAnsi(bgBadge)) + 2 : 0;
+  const subBadge = subagentBadge(f.subagents);
+  const badges = [bgBadge, subBadge].filter(Boolean).join(' ');
+  const bgWidth = badges ? displayWidth(stripAnsi(badges)) + 2 : 0;
   // The folder is shortened to leave room for the task badge (a long path used to push it out of the frame).
-  const leftRoom = bottomFree - displayWidth(bottomRight) - 2 - bgWidth - (bgBadge ? 2 : 0);
+  const leftRoom = bottomFree - displayWidth(bottomRight) - 2 - bgWidth - (badges ? 2 : 0);
   let bottomLeft = '';
   if (f.cwd && leftRoom >= 10) {
     const branch = f.branch ? `${palette.faint('git:')}${palette.muted(f.branch)}${f.dirty ? palette.warn('*') : ''}` : '';
@@ -584,8 +605,8 @@ export function buildPromptFrame(input: FrameInput): Frame {
     const pathRoom = leftRoom - (showBranch ? branchW : 0);
     bottomLeft = ' ' + palette.muted(shortenPath(f.cwd, pathRoom)) + (showBranch ? ' ' + branch : '') + ' ';
   }
-  if (bgBadge && bottomFree - displayWidth(bottomLeft) - displayWidth(bottomRight) - 2 >= bgWidth) {
-    bottomLeft += (bottomLeft ? '' : ' ') + bgBadge + ' ';
+  if (badges && bottomFree - displayWidth(bottomLeft) - displayWidth(bottomRight) - 2 >= bgWidth) {
+    bottomLeft += (bottomLeft ? '' : ' ') + badges + ' ';
   }
   const bottom =
     rule(border.bl + border.h) +

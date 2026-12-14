@@ -10,6 +10,10 @@ import { modelAcceptsImages } from '../core/vision.js';
 export const MAX_READ_CHARS = 60000;
 const MAX_READ_FILE_BYTES = 10 * 1024 * 1024;
 
+function resolveToolPath(target: string, context?: ToolExecutionContext): string {
+  return context?.cwd ? path.resolve(context.cwd, target) : target;
+}
+
 function toLineNumber(value: unknown, name: string): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const n = typeof value === 'string' ? Number(value) : (value as number);
@@ -73,14 +77,15 @@ export const readFileTool: Tool = {
   },
   async execute(args: any, config?: any, context?: ToolExecutionContext) {
     try {
-      const stat = await fs.stat(args.path);
+      const targetPath = resolveToolPath(args.path, context);
+      const stat = await fs.stat(targetPath);
       if (stat.isDirectory()) {
         throw new Error('Path is a directory, use list_dir instead');
       }
 
       // A picture is not text: it is shown to the model together with this result.
-      if (imageMimeForPath(args.path)) {
-        return await readImage(args.path, stat.size, config?.model, context);
+      if (imageMimeForPath(targetPath)) {
+        return await readImage(targetPath, stat.size, config?.model, context);
       }
       if (stat.size > MAX_READ_FILE_BYTES) {
         throw new Error(
@@ -88,7 +93,7 @@ export const readFileTool: Tool = {
         );
       }
 
-      const buffer = await fs.readFile(args.path);
+      const buffer = await fs.readFile(targetPath);
       if (buffer.subarray(0, 8000).includes(0)) {
         return `[Binary file ${args.path} (${stat.size} bytes) - contents not shown]`;
       }
@@ -159,11 +164,12 @@ export const writeFileTool: Tool = {
     if (!args.path || typeof args.path !== 'string') throw new Error('path is required');
     if (typeof args.content !== 'string') throw new Error('content is required');
   },
-  async execute(args: any) {
+  async execute(args: any, _config?: any, context?: ToolExecutionContext) {
     try {
-      await globalSnapshotManager.recordFileBeforeChange(args.path);
+      const targetPath = resolveToolPath(args.path, context);
+      await globalSnapshotManager.recordFileBeforeChange(targetPath);
 
-      const parentDir = path.dirname(args.path);
+      const parentDir = path.dirname(targetPath);
       if (parentDir && parentDir !== '.' && parentDir !== '/') {
         await fs.mkdir(parentDir, { recursive: true });
       }
@@ -171,12 +177,12 @@ export const writeFileTool: Tool = {
       let oldLines = 0;
       let existed = false;
       try {
-        const oldContent = await fs.readFile(args.path, 'utf8');
+        const oldContent = await fs.readFile(targetPath, 'utf8');
         oldLines = oldContent.split('\n').length;
         existed = true;
       } catch {}
 
-      await fs.writeFile(args.path, args.content, 'utf8');
+      await fs.writeFile(targetPath, args.content, 'utf8');
       const contentLines = args.content.split('\n');
       const newLines = contentLines.length;
 
@@ -236,14 +242,15 @@ export const editFileTool: Tool = {
     }
     if (typeof args.replacement !== 'string') throw new Error('replacement is required');
   },
-  async execute(args: any) {
+  async execute(args: any, _config?: any, context?: ToolExecutionContext) {
     if (typeof args.target !== 'string' || args.target === '') {
       throw new Error('Failed to edit file: target must not be empty');
     }
     try {
-      await globalSnapshotManager.recordFileBeforeChange(args.path);
+      const targetPath = resolveToolPath(args.path, context);
+      await globalSnapshotManager.recordFileBeforeChange(targetPath);
 
-      const oldContent = await fs.readFile(args.path, 'utf8');
+      const oldContent = await fs.readFile(targetPath, 'utf8');
       let target = args.target;
       let content = oldContent;
 
@@ -289,7 +296,7 @@ export const editFileTool: Tool = {
         } else {
           newContent = newContent.replace(/\r\n/g, '\n');
         }
-        await fs.writeFile(args.path, newContent, 'utf8');
+        await fs.writeFile(targetPath, newContent, 'utf8');
 
         return JSON.stringify({
           status: 'success',
@@ -326,7 +333,7 @@ export const editFileTool: Tool = {
         newContent = newContent.replace(/\r\n/g, '\n');
       }
       
-      await fs.writeFile(args.path, newContent, 'utf8');
+      await fs.writeFile(targetPath, newContent, 'utf8');
 
       return JSON.stringify({
         status: 'success',
@@ -360,9 +367,10 @@ export const listDirTool: Tool = {
   validateArgs(args: any) {
     if (!args.path || typeof args.path !== 'string') throw new Error('path is required');
   },
-    async execute(args: any) {
+  async execute(args: any, _config?: any, context?: ToolExecutionContext) {
     try {
-      const files = await fs.readdir(args.path, { withFileTypes: true });
+      const targetPath = resolveToolPath(args.path, context);
+      const files = await fs.readdir(targetPath, { withFileTypes: true });
       const ignores = ['node_modules', '.git', '.next', '.cache', 'dist'];
       const filtered = files.filter(f => !ignores.includes(f.name));
       return filtered.map(f => `${f.isDirectory() ? '[DIR]' : '[FILE]'} ${f.name}`).join('\n');
@@ -388,9 +396,10 @@ export const mkdirTool: Tool = {
   validateArgs(args: any) {
     if (!args.path || typeof args.path !== 'string') throw new Error('path is required');
   },
-  async execute(args: any) {
+  async execute(args: any, _config?: any, context?: ToolExecutionContext) {
     try {
-      await fs.mkdir(args.path, { recursive: true });
+      const targetPath = resolveToolPath(args.path, context);
+      await fs.mkdir(targetPath, { recursive: true });
       return `Created directory ${args.path}`;
     } catch (err: any) {
       throw new Error(`Failed to create directory: ${err.message}`);

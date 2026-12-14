@@ -747,7 +747,7 @@ export function VoiceWaveStage({
                     ref={(el) => {
                       wordRefs.current[tok.idx] = el;
                     }}
-                    className={`devx-voice-word${!visible ? ' hidden' : ''}${justArrived ? ' crystallize' : ''}`}
+                    className={`devx-voice-word${!visible ? ' pending' : ''}${justArrived ? ' crystallize' : ''}`}
                   >
                     {tok.text}
                   </span>

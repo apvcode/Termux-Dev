@@ -55,6 +55,7 @@ export interface ShellResult {
 export interface ShellOptions {
   signal?: AbortSignal;
   timeoutSeconds?: number;
+  cwd?: string;
 }
 
 export interface ShellInvocation {
@@ -146,6 +147,7 @@ export function runShell(command: string, options: ShellOptions = {}): Promise<S
     const inv = shellInvocation(command);
     const proc = spawn(inv.file, inv.args, {
       shell: inv.shell,
+      cwd: options.cwd,
       detached: !isWin,
       windowsHide: inv.windowsHide ?? true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -272,6 +274,7 @@ export const bashTool: Tool = {
     const { output, code, stopReason } = await runShell(args.command, {
       signal,
       timeoutSeconds: args.timeout_seconds,
+      cwd: context?.cwd,
     });
     return `${output}\n${stopReason || `[Exit code: ${code}]`}`;
   }

@@ -62,7 +62,7 @@ describe.skipIf(!canRunE2E)('commands while the agent works', () => {
       ...finish,
     ], { exitWait: 6 });
     expect(r.plain).toContain('/new');
-    expect(r.plain).toMatch(/\d+ \/ 3\d · ↑↓/);   // the position in the list: not everything fits, the rest is reached with the arrows
+    expect(r.plain).toMatch(/\d+ \/ [34]\d · ↑↓/);   // the position in the list: not everything fits, the rest is reached with the arrows
     expect(r.plain).toContain('/usage');         // a command that was far down the list
   }, 120000);
 

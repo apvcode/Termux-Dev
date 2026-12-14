@@ -89,13 +89,33 @@ export class UsageTracker {
   }
 
   /**
-   * A saved chat was resumed: what it cost so far is the starting point of the total, so that
-   * /usage and the prompt frame show the same number. Counting starts from zero before this.
+   * A saved chat was resumed: restores the saved cost and, when present, the accumulated
+   * request/token counters so /usage and the Desktop context popover persist across restarts.
    */
-  restoreCost(total: number, estimated = false) {
+  restoreCost(
+    total: number,
+    estimated = false,
+    usage?: {
+      requests?: number;
+      promptTokens?: number;
+      completionTokens?: number;
+      cacheReadTokens?: number;
+      cacheWriteTokens?: number;
+      lastPromptTokens?: number;
+    },
+  ) {
     this.reset();
     this.ledger.restore(total, estimated);
     this.restored = Number.isFinite(total) && total > 0 ? total : 0;
+    if (usage) {
+      this.requestsCount = Math.max(0, Math.floor(Number(usage.requests) || 0));
+      this.promptTokens = Math.max(0, Math.floor(Number(usage.promptTokens) || 0));
+      this.completionTokens = Math.max(0, Math.floor(Number(usage.completionTokens) || 0));
+      this.cacheReadTokens = Math.max(0, Math.floor(Number(usage.cacheReadTokens) || 0));
+      this.cacheWriteTokens = Math.max(0, Math.floor(Number(usage.cacheWriteTokens) || 0));
+      this.lastPromptTokens = Math.max(0, Math.floor(Number(usage.lastPromptTokens) || 0));
+      this.uncachedTokens = Math.max(0, this.promptTokens - this.cacheReadTokens - this.cacheWriteTokens);
+    }
   }
 
   recordRequest(payloadBytes: number) {

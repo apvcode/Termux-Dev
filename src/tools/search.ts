@@ -1,6 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
-import { Tool } from '../core/types.js';
+import { Tool, ToolExecutionContext } from '../core/types.js';
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -22,7 +22,8 @@ async function searchFiles(
   results: string[],
   maxResults = 50,
   visitedDirs: Set<string> = new Set(),
-  depth = 0
+  depth = 0,
+  baseCwd = process.cwd()
 ): Promise<void> {
   if (results.length >= maxResults || depth > 15) return;
 
@@ -46,11 +47,11 @@ async function searchFiles(
     if (results.length >= maxResults) break;
 
     const fullPath = path.join(dir, entry.name);
-    const relPath = path.relative(process.cwd(), fullPath) || fullPath;
+    const relPath = path.relative(baseCwd, fullPath) || fullPath;
 
     if (entry.isDirectory()) {
       if (!IGNORED_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-        await searchFiles(fullPath, query, results, maxResults, visitedDirs, depth + 1);
+        await searchFiles(fullPath, query, results, maxResults, visitedDirs, depth + 1, baseCwd);
       }
     } else if (entry.isFile()) {
       // Skip large binary extensions
@@ -103,12 +104,13 @@ export const searchTool: Tool = {
   validateArgs(args: any) {
     if (!args.query || typeof args.query !== 'string') throw new Error('query is required');
   },
-  async execute(args: any) {
-    const targetDir = args.dir || args.path || '.';
+  async execute(args: any, _config?: any, context?: ToolExecutionContext) {
+    const baseCwd = context?.cwd || process.cwd();
+    const targetDir = path.resolve(baseCwd, args.dir || args.path || '.');
     const results: string[] = [];
 
     try {
-      await searchFiles(targetDir, args.query, results, 50);
+      await searchFiles(targetDir, args.query, results, 50, new Set(), 0, baseCwd);
 
       if (results.length === 0) {
         return `No matches found for "${args.query}" in ${targetDir}.`;

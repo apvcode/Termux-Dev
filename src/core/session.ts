@@ -2,11 +2,12 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 import os from 'os';
-import { Message } from './types.js';
+import { Message, OrchestraConfig } from './types.js';
 import { ensureSecureDir } from './secure-file.js';
 import { backupPathFor, writeFileAtomic } from './atomic-file.js';
 import {
   JournalMeta,
+  JournalUsage,
   appendJournalMessage,
   appendJournalMeta,
   deleteJournal,
@@ -20,6 +21,7 @@ import {
 import { MediaIndex, externalizeImages, imagesDirFor, internalizeImages, pruneImages } from './session-media.js';
 
 export type SessionExecMode = 'agent' | 'yolo' | 'extra';
+export type SessionUsage = JournalUsage;
 
 export interface ChatSession {
   id: string;
@@ -29,12 +31,15 @@ export interface ChatSession {
   model: string;
   planMode: boolean;
   execMode?: SessionExecMode;
+  orchestra?: OrchestraConfig;
   messages: Message[];
   /** The folder devx was started in (chats saved before this was recorded have none). */
   cwd?: string;
   totalCost: number;
   /** Part of totalCost is a catalogue estimate. */
   costEstimated?: boolean;
+  /** Accumulated request/token counters for this session. */
+  usage?: SessionUsage;
   /** The title was made by the model (not just the start of the first message). */
   titleGenerated?: boolean;
   /** Whether the session is pinned to the top of the list. */
@@ -110,6 +115,16 @@ export class SessionManager {
     this.currentSession.execMode = mode;
   }
 
+  public setOrchestra(orchestra: OrchestraConfig | undefined): void {
+    if (orchestra) this.currentSession.orchestra = { ...orchestra };
+    else delete this.currentSession.orchestra;
+  }
+
+  public setUsage(usage: SessionUsage | undefined): void {
+    if (usage) this.currentSession.usage = { ...usage };
+    else delete this.currentSession.usage;
+  }
+
   public get hasGeneratedTitle(): boolean {
     return this.currentSession.titleGenerated === true;
   }
@@ -143,6 +158,7 @@ export class SessionManager {
       execMode: s.execMode,
       totalCost: s.totalCost,
       costEstimated: s.costEstimated,
+      ...(s.usage ? { usage: { ...s.usage } } : {}),
       updatedAt: s.updatedAt,
       createdAt: s.createdAt,
       cwd: s.cwd,
@@ -248,7 +264,7 @@ export class SessionManager {
   /** What makes a line about the fields around the messages worth writing. */
   private metaKey(): string {
     const m = this.journalMeta();
-    return JSON.stringify([m.title, m.model, m.planMode, m.execMode, m.totalCost, m.costEstimated]);
+    return JSON.stringify([m.title, m.model, m.planMode, m.execMode, m.totalCost, m.costEstimated, m.usage]);
   }
 
   /**
@@ -528,6 +544,7 @@ function applyJournalMeta(session: ChatSession, meta: JournalMeta): void {
   if (meta.execMode !== undefined) session.execMode = meta.execMode;
   if (meta.totalCost !== undefined) session.totalCost = meta.totalCost;
   if (meta.costEstimated !== undefined) session.costEstimated = meta.costEstimated;
+  if (meta.usage) session.usage = { ...meta.usage };
   if (meta.updatedAt) session.updatedAt = Math.max(session.updatedAt ?? 0, meta.updatedAt);
   if (!session.createdAt && meta.createdAt) session.createdAt = meta.createdAt;
   if (!session.cwd && meta.cwd) session.cwd = meta.cwd;
@@ -550,6 +567,7 @@ function sessionFromJournal(sessionId: string, journal: { exists: boolean; gen: 
     cwd: meta.cwd,
     totalCost: meta.totalCost || 0,
     costEstimated: meta.costEstimated,
+    ...(meta.usage ? { usage: { ...meta.usage } } : {}),
     journalGen: journal.gen,
   };
 }

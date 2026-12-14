@@ -40,6 +40,9 @@ import { Composer } from './Composer';
 import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import { AskCard, PermCard, PlanCard } from './InteractiveCards';
+import { SubagentsFloatingPill } from './SubagentSwarmCard';
+import { SubagentInspectorDrawer } from './SubagentInspectorDrawer';
+import { BtwSideDrawer } from './BtwSideDrawer';
 import { uploadFilesToCore } from './uploadAgentFiles';
 
 interface TaskStep {
@@ -227,6 +230,18 @@ function getLiveStatusInfo(
   const activeTool = visibleTools[visibleTools.length - 1];
   if (activeTool) {
     const n = activeTool.name.toLowerCase();
+    if (n === 'spawn_subagent') {
+      return { icon: 'sparkle', label: tr(lang, 'Запускаю субагента…') };
+    }
+    if (n === 'spawn_swarm') {
+      return { icon: 'sparkle', label: tr(lang, 'Запускаю субагентов…') };
+    }
+    if (n === 'wait_subagents') {
+      return { icon: 'sparkle', label: tr(lang, 'Ожидаю субагентов…') };
+    }
+    if (n === 'send_to_subagent') {
+      return { icon: 'sparkle', label: tr(lang, 'Отправляю задачу субагенту…') };
+    }
     if (n.includes('bash') || n.includes('exec') || n.includes('run') || n.includes('shell')) {
       return { icon: 'tool', label: tr(lang, 'Выполняю команду') };
     }
@@ -408,13 +423,6 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
 
     if (latestTasks.length > 0) {
       tasks.push(...latestTasks);
-    } else if (
-      isLastTurn &&
-      running &&
-      prevTurnTasks.length > 0 &&
-      prevTurnTasks.some((t) => t.status !== 'completed')
-    ) {
-      tasks.push(...prevTurnTasks);
     }
     prevTurnTasks = tasks;
 
@@ -1155,6 +1163,9 @@ function renderSpecialFeedItem(
       if (item.kind === 'bg') {
         return <BackgroundNoteCard key={`bg-note-${idx}`} text={item.text} />;
       }
+      if (item.kind === 'subagent') {
+        return null;
+      }
     case 'system':
       return (
         <div key={`note-${idx}`} className="devx-feed-notice">
@@ -1200,6 +1211,10 @@ export function AgentWorkspace({
   const appendSystemNotice = useAgentStore((s) => s.appendSystemNotice);
   const enqueueOptimisticUser = useAgentStore((s) => s.enqueueOptimisticUser);
   const rollbackOptimisticUser = useAgentStore((s) => s.rollbackOptimisticUser);
+  const subagents = useAgentStore((s) => s.subagents);
+  const inspectedSubagentId = useAgentStore((s) => s.inspectedSubagentId);
+  const setInspectedSubagentId = useAgentStore((s) => s.setInspectedSubagentId);
+  const setBtwOpen = useAgentStore((s) => s.setBtwOpen);
 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [thinkingModalState, setThinkingModalState] = useState<
@@ -1721,6 +1736,19 @@ export function AgentWorkspace({
   );
   const liveStatus = useSmoothedLiveStatus(rawLiveStatus, Boolean(sessionState?.running));
 
+  const openSubagentInspector = useCallback(
+    (id: string) => {
+      setThinkingModalState(null);
+      setBtwOpen(false);
+      setInspectedSubagentId(id);
+    },
+    [setBtwOpen, setInspectedSubagentId],
+  );
+
+  useEffect(() => {
+    if (thinkingModalState !== null) setBtwOpen(false);
+  }, [setBtwOpen, thinkingModalState]);
+
   if (!activeSessionId || !sessionState) return null;
 
   const ctxPct =
@@ -1760,6 +1788,35 @@ export function AgentWorkspace({
         }
         if (trimmed === '/plan') {
           await client.call('session.mode', { s: activeSessionId, plan: !sessionState.plan });
+          return;
+        }
+        if (trimmed === '/orchestra' || trimmed === '/orchestra on' || trimmed === '/orchestra off') {
+          const nextEnabled = trimmed === '/orchestra on'
+            ? true
+            : trimmed === '/orchestra off'
+              ? false
+              : !sessionState.orchestra?.enabled;
+          useAgentStore.getState().setSessionOrchestra({ enabled: nextEnabled });
+          const res = await client.call<{ orchestra?: Partial<import('../../stores/agentStore').OrchestraState> }>(
+            'session.orchestra',
+            { s: activeSessionId, enabled: nextEnabled },
+          );
+          if (res?.orchestra) {
+            useAgentStore.getState().setSessionOrchestra(res.orchestra);
+          }
+          appendSystemNotice(
+            nextEnabled ? tr(lang, 'Режим оркестра включён') : tr(lang, 'Режим оркестра выключен'),
+          );
+          return;
+        }
+        if (trimmed === '/subagents') {
+          if (subagents.length === 0) {
+            appendSystemNotice(tr(lang, 'Нет логов'));
+          } else {
+            setThinkingModalState(null);
+            setBtwOpen(false);
+            setInspectedSubagentId(subagents[0].id);
+          }
           return;
         }
         if (trimmed === '/agent') {
@@ -1818,22 +1875,25 @@ export function AgentWorkspace({
         }
         if (trimmed === '/btw' || trimmed.startsWith('/btw ')) {
           const question = trimmed.slice(4).trim();
-          if (!question) {
-            appendSystemNotice(tr(lang, 'Использование: /btw <вопрос по проекту или текущему чату>'));
-            return;
+          setThinkingModalState(null);
+          setInspectedSubagentId(null);
+          setBtwOpen(true);
+          if (question) {
+            void client
+              .call<{ ok?: boolean; answer?: string; error?: string; stopped?: boolean }>(
+                'session.btw',
+                { s: activeSessionId, question },
+                300_000,
+              )
+              .then((res) => {
+                if (res && res.ok === false && res.error) {
+                  setErrorBanner(res.error);
+                }
+              })
+              .catch((err: any) => {
+                setErrorBanner(err?.message || tr(lang, 'Не удалось выполнить /btw.'));
+              });
           }
-          appendSystemNotice(tr(lang, 'Side-вопрос (/btw): {0}', question));
-          const res = await client.call<{ ok?: boolean; answer?: string; error?: string; stopped?: boolean }>(
-            'session.btw',
-            { s: activeSessionId, question },
-            180_000,
-          );
-          if (res?.ok && res.answer) {
-            appendSystemNotice(res.answer);
-          } else {
-            setErrorBanner(res?.error || tr(lang, 'Не удалось выполнить /btw.'));
-          }
-          stickBottomRef.current = true;
           return;
         }
         if (trimmed === '/diff') {
@@ -2016,7 +2076,7 @@ export function AgentWorkspace({
     }
   };
 
-  const panelOpen = thinkingModalState !== null;
+  const panelOpen = thinkingModalState !== null && inspectedSubagentId === null;
   const panelReasoning =
     thinkingModalState?.kind === 'live'
       ? liveTurnThinking.reasoning
@@ -2042,11 +2102,18 @@ export function AgentWorkspace({
       <div className="devx-workspace devx-chat-workspace" {...dropProps}>
         <DropZoneOverlay active={dragActive} />
 
-        <BackgroundTasksWidget
-          client={client}
-          sessionId={activeSessionId}
-          openSignal={bgTasksOpenSignal}
-        />
+        <div className="devx-ag-top-left-widgets">
+          <BackgroundTasksWidget
+            client={client}
+            sessionId={activeSessionId}
+            openSignal={bgTasksOpenSignal}
+          />
+          <SubagentsFloatingPill
+            client={client}
+            sessionId={activeSessionId}
+            onInspect={openSubagentInspector}
+          />
+        </div>
 
         <ContextUsagePopover
           client={client}
@@ -2427,6 +2494,21 @@ export function AgentWorkspace({
         sources={[]}
         durationSec={panelDurationSec}
         streaming={panelStreaming}
+      />
+
+      <SubagentInspectorDrawer
+        client={client}
+        sessionId={activeSessionId}
+        subagentId={inspectedSubagentId}
+        onClose={() => setInspectedSubagentId(null)}
+        onNotify={setErrorBanner}
+      />
+
+      <BtwSideDrawer
+        client={client}
+        sessionId={activeSessionId}
+        onClose={() => setBtwOpen(false)}
+        onNotify={setErrorBanner}
       />
 
       <SelectTextModal

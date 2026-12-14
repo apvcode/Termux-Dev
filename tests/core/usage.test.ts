@@ -133,4 +133,27 @@ describe('UsageTracker after a chat was resumed', () => {
     expect(tracker.getSummary().restoredCost).toBeUndefined();
     tracker.reset();
   });
+
+  it('restores saved request and token counters across restarts when provided', () => {
+    const tracker = UsageTracker.getInstance();
+    tracker.restoreCost(11.8257, true, {
+      requests: 42,
+      promptTokens: 120_000,
+      completionTokens: 8_500,
+      cacheReadTokens: 80_000,
+      cacheWriteTokens: 10_000,
+      lastPromptTokens: 93_200,
+    });
+    const s = tracker.getSummary();
+    expect(s.totalCost).toBeCloseTo(11.8257, 6);
+    expect(s.costState.estimated).toBe(true);
+    expect(s.requestsCount).toBe(42);
+    expect(s.promptTokens).toBe(120_000);
+    expect(s.completionTokens).toBe(8_500);
+    expect(s.cacheReadTokens).toBe(80_000);
+    expect(s.cacheWriteTokens).toBe(10_000);
+    expect(s.uncachedTokens).toBe(30_000);
+    expect(s.lastPromptTokens).toBe(93_200);
+    tracker.reset();
+  });
 });

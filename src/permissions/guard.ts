@@ -15,8 +15,8 @@ function isInside(base: string, target: string): boolean {
 }
 
 /** Resolves a path against cwd, following symlinks of the nearest existing ancestor. */
-function realResolve(target: string): string {
-  const abs = path.resolve(process.cwd(), target);
+function realResolve(target: string, baseCwd: string = process.cwd()): string {
+  const abs = path.resolve(baseCwd, target);
   let existing = abs;
   const rest: string[] = [];
   while (!fsSync.existsSync(existing)) {
@@ -32,11 +32,11 @@ function realResolve(target: string): string {
   }
 }
 
-function realCwd(): string {
+function realCwd(baseCwd: string = process.cwd()): string {
   try {
-    return fsSync.realpathSync(process.cwd());
+    return fsSync.realpathSync(baseCwd);
   } catch {
-    return process.cwd();
+    return baseCwd;
   }
 }
 
@@ -44,10 +44,10 @@ function realCwd(): string {
  * Returns true if the path resolves outside the current working directory
  * (symlinks are followed, so a link inside the project cannot be used to escape it).
  */
-export function isPathOutsideCwd(targetPath?: string): boolean {
+export function isPathOutsideCwd(targetPath?: string, baseCwd: string = process.cwd()): boolean {
   if (!targetPath || typeof targetPath !== 'string') return false;
   try {
-    return !isInside(realCwd(), realResolve(targetPath));
+    return !isInside(realCwd(baseCwd), realResolve(targetPath, baseCwd));
   } catch {
     return true;
   }
@@ -338,6 +338,8 @@ export interface GuardOptions {
   memory?: PermissionMemory;
   /** Called when the user answered "Always": store the key for the next sessions. */
   onAlways?: (remember: RememberKey) => void;
+  /** Optional workspace root override (used by isolated worktree subagents). */
+  cwd?: string;
   /** Somebody else answers for the terminal (the phone, see remote/): no terminal is needed and nobody at it is notified. */
   remote?: boolean;
   /** Stands in for the approval card (the phone, or a test). */
@@ -393,7 +395,7 @@ export class CLIConsoleGuard implements PermissionGuard {
     if (t === 'serve_preview' && args?.action !== 'stop' && args?.action !== 'status') return true;
 
     // Anything that touches files outside the project needs approval (reads included).
-    if ((WRITE_TOOLS.has(t) || READ_TOOLS.has(t)) && isPathOutsideCwd(target)) return true;
+    if ((WRITE_TOOLS.has(t) || READ_TOOLS.has(t)) && isPathOutsideCwd(target, this.options.cwd)) return true;
 
     if (t.startsWith('mcp__')) return !this.memory.tools.has(toolName);
 

@@ -14,11 +14,18 @@ import { mcpManageTool } from './mcp.js';
 import { createMcpSearchTool } from './mcp-search.js';
 import { searchChatsTool } from './chats.js';
 import { sendFileTool, isPhoneAttached } from './send-file.js';
-import { Tool, ToolSource } from '../core/types.js';
+import { Tool, ToolSource, SubagentMode } from '../core/types.js';
+import type { SubagentManager } from '../core/orchestrator.js';
+import { createSubagentTools } from './subagent.js';
 
 import { MCPManager } from '../mcp/manager.js';
 
-export function getTools(planMode: boolean): Tool[] {
+export interface ToolSourceOptions {
+  subagentManager?: SubagentManager;
+  isOrchestraActive?: () => boolean;
+}
+
+export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
   const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, ...(isPhoneAttached() ? [sendFileTool] : [])];
   const manager = MCPManager.getInstance();
   // The tools of the big servers are not sent until the agent loads them; `mcp_search` is how it does.
@@ -28,7 +35,37 @@ export function getTools(planMode: boolean): Tool[] {
     return [...baseTools, ...mcpTools];
   }
 
-  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...mcpTools];
+  const orchestraTools = opts?.subagentManager && opts?.isOrchestraActive?.()
+    ? createSubagentTools(opts.subagentManager)
+    : [];
+
+  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...orchestraTools, ...mcpTools];
+}
+
+/**
+ * Tools available to a spawned subagent (never includes subagent-spawning tools to prevent recursion).
+ */
+export function getSubagentWorkerTools(mode: SubagentMode): Tool[] {
+  if (mode === 'read_only') {
+    return [readFileTool, listDirTool, searchTool, webSearchTool, fetchUrlTool, searchChatsTool];
+  }
+  const manager = MCPManager.getInstance();
+  const mcpTools = [...(manager.hasLazy() ? [createMcpSearchTool(manager)] : []), ...manager.getTools()];
+  return [
+    readFileTool,
+    listDirTool,
+    searchTool,
+    webSearchTool,
+    fetchUrlTool,
+    searchChatsTool,
+    writeFileTool,
+    editFileTool,
+    mkdirTool,
+    bashTool,
+    diagnoseCodeTool,
+    installPackageTool,
+    ...mcpTools,
+  ];
 }
 
 /**
@@ -40,9 +77,9 @@ export function getBtwTools(): Tool[] {
 }
 
 /** The tools for an agent run: asked again before every request, so what the agent loads is there at its next step. */
-export function getToolSource(planMode: boolean): ToolSource {
+export function getToolSource(planMode: boolean, opts?: ToolSourceOptions): ToolSource {
   return {
-    current: () => getTools(planMode),
+    current: () => getTools(planMode, opts),
     explainMissing: (name) => MCPManager.getInstance().loadOnMiss(name),
   };
 }

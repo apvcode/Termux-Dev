@@ -73,6 +73,22 @@ export function getActionDescription(toolName: string, args: any): string {
   if (t === 'plan_ready') {
     return `→ Finalize Plan`;
   }
+  if (t === 'spawn_subagent') {
+    return `→ Spawn subagent: ${args?.role || 'worker'}`;
+  }
+  if (t === 'spawn_swarm') {
+    const count = Array.isArray(args?.tasks) ? args.tasks.length : 0;
+    return `→ Spawn swarm (${count} subagents)`;
+  }
+  if (t === 'wait_subagents') {
+    return `→ Wait for subagents${Array.isArray(args?.ids) && args.ids.length ? ` (${args.ids.length})` : ''}`;
+  }
+  if (t === 'send_to_subagent') {
+    return `→ Message subagent ${args?.id || ''}`;
+  }
+  if (t === 'manage_subagents') {
+    return `→ Subagents: ${args?.action || 'list'}${args?.id ? ` ${args.id}` : ''}`;
+  }
   return `→ Executing ${toolName}...`;
 }
 
@@ -393,7 +409,7 @@ export class Agent {
                 if (allowed) {
                   // A tool that never answers must not hold the step (see runToolUntilAbort).
                   const run = await runToolUntilAbort(
-                    () => tool!.execute(call.arguments, this.config, { signal, attachImage: (image) => pictures.push(image) }),
+                    () => tool!.execute(call.arguments, this.config, { signal, cwd: this.config.cwd, attachImage: (image) => pictures.push(image) }),
                     signal
                   );
                   if (!run.finished) {

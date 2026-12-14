@@ -88,6 +88,22 @@ function formatToolAction(
     raw = raw.replace(/^(Search|Grep|Find)\s+/i, '').trim();
     return { verb: tr(lang, 'Нашёл'), target: raw };
   }
+  if (lower === 'spawn_subagent') {
+    const role = raw.replace(/^Spawn subagent:\s*/i, '').trim();
+    return { verb: tr(lang, 'Запуск субагента'), target: role };
+  }
+  if (lower === 'spawn_swarm') {
+    const info = raw.replace(/^Spawn swarm\s*/i, '').trim();
+    return { verb: tr(lang, 'Субагенты'), target: info };
+  }
+  if (lower === 'wait_subagents') {
+    const info = raw.replace(/^Wait for subagents\s*/i, '').trim();
+    return { verb: tr(lang, 'Ожидаю субагентов…'), target: info };
+  }
+  if (lower === 'send_to_subagent') {
+    const info = raw.replace(/^Message subagent\s*/i, '').trim();
+    return { verb: tr(lang, 'Написать субагенту…'), target: info };
+  }
   return { verb: name, target: targetFile || raw };
 }
 

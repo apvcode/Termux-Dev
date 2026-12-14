@@ -2,6 +2,107 @@ import { create } from 'zustand';
 import { trStatic } from '../i18n';
 import type { SessionListItem } from '../api/coreClient';
 
+export interface OrchestraState {
+  enabled: boolean;
+  workerProvider: string | null;
+  workerModel: string | null;
+  workerEffort: string | null;
+  maxConcurrent: number;
+  isolation: 'shared' | 'worktree';
+  autoApproveWorkers: boolean;
+}
+
+export interface SubagentCounts {
+  total: number;
+  running: number;
+  queued: number;
+  completed: number;
+  failed: number;
+}
+
+export interface SubagentStepPreview {
+  kind: 'tool_start' | 'tool_end' | 'thought' | 'assistant' | 'error';
+  text: string;
+  toolName?: string;
+  ts: number;
+}
+
+export interface SubagentItem {
+  id: string;
+  role: string;
+  mode: 'read_only' | 'full';
+  modelSource: 'worker' | 'inherit';
+  provider?: string;
+  model: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'stopped';
+  isolation: 'shared' | 'worktree';
+  currentAction: string;
+  liveSnippet: string;
+  promptPreview?: string;
+  liveReasoning?: string;
+  recentSteps?: SubagentStepPreview[];
+  createdAt: number;
+  startedAt?: number;
+  endedAt?: number;
+  toolsCount: number;
+  tokensIn: number;
+  tokensOut: number;
+  cost: number;
+  filesTouched: string[];
+  summary?: string;
+  error?: string;
+}
+
+export interface SubagentLogEntry {
+  at: number;
+  kind: 'user' | 'thought' | 'assistant' | 'tool_start' | 'tool_end' | 'system' | 'error';
+  text: string;
+  toolName?: string;
+  args?: string;
+  result?: string;
+}
+
+export interface BtwToolCall {
+  id: string;
+  name: string;
+  label: string;
+  result?: string;
+  done: boolean;
+}
+
+export interface BtwMessage {
+  id: string;
+  turnId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  reasoning?: string;
+  reasoningSec?: number;
+  tools?: BtwToolCall[];
+  error?: string;
+  stopped?: boolean;
+  streaming?: boolean;
+}
+
+export interface BtwState {
+  open: boolean;
+  running: boolean;
+  messages: BtwMessage[];
+  startedAt: number | null;
+}
+
+const EMPTY_BTW_STATE: BtwState = {
+  open: false,
+  running: false,
+  messages: [],
+  startedAt: null,
+};
+
+export interface SubagentDetail extends SubagentItem {
+  prompt: string;
+  worktreePath?: string;
+  logs: SubagentLogEntry[];
+}
+
 export interface SessionState {
   id: string;
   title: string;
@@ -25,6 +126,8 @@ export interface SessionState {
   mcpPending: number;
   queued: number;
   terminal?: boolean;
+  orchestra?: OrchestraState;
+  subagentCounts?: SubagentCounts;
 }
 
 export interface BackgroundTaskItem {
@@ -45,6 +148,7 @@ export interface QueuedMessageItem {
 }
 
 const BG_NOTE_MARK = '[devx · background tasks]';
+const SUBAGENT_NOTE_MARK = '[devx · subagents]';
 
 export type FeedItem =
   | { k: 'user'; text: string; files?: string[]; images?: number; imageUrls?: string[]; at?: number; optimistic?: boolean }
@@ -54,13 +158,18 @@ export type FeedItem =
   | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit' }
   | { k: 'compact'; text: string }
   | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string }
-  | { k: 'note'; text: string; kind?: 'bg' }
+  | { k: 'note'; text: string; kind?: 'bg' | 'subagent' }
   | { k: 'system'; text: string }
   | { k: 'error'; text: string; fatal?: boolean };
 
 function normalizeFeedItem(item: FeedItem): FeedItem {
-  if ((item.k === 'user' || item.k === 'note') && typeof item.text === 'string' && item.text.startsWith(BG_NOTE_MARK)) {
-    return { k: 'note', kind: 'bg', text: item.text.slice(BG_NOTE_MARK.length).trim() };
+  if ((item.k === 'user' || item.k === 'note') && typeof item.text === 'string') {
+    if (item.text.startsWith(BG_NOTE_MARK)) {
+      return { k: 'note', kind: 'bg', text: item.text.slice(BG_NOTE_MARK.length).trim() };
+    }
+    if (item.text.startsWith(SUBAGENT_NOTE_MARK)) {
+      return { k: 'note', kind: 'subagent', text: item.text.slice(SUBAGENT_NOTE_MARK.length).trim() };
+    }
   }
   return item;
 }
@@ -155,6 +264,10 @@ interface AgentStoreState {
   pendingAsk: AskEvent | null;
   pendingPlan: PlanEvent | null;
   bgTasks: BackgroundTaskItem[];
+  subagents: SubagentItem[];
+  inspectedSubagentId: string | null;
+  subagentDetails: Record<string, SubagentDetail>;
+  btw: BtwState;
   queuedMessages: QueuedMessageItem[];
   commands: SlashCommand[];
   providers: ProviderInfo[];
@@ -171,11 +284,17 @@ interface AgentStoreState {
   setErrorBanner: (msg: string | null) => void;
   setCommands: (commands: SlashCommand[]) => void;
   setBgTasks: (bgTasks: BackgroundTaskItem[]) => void;
+  setSubagents: (subagents: SubagentItem[]) => void;
+  setInspectedSubagentId: (id: string | null) => void;
+  setSubagentDetail: (detail: SubagentDetail) => void;
+  setBtwOpen: (open: boolean) => void;
+  resetBtwLocal: () => void;
   setQueuedMessages: (queuedMessages: QueuedMessageItem[]) => void;
   setProviders: (providers: ProviderInfo[]) => void;
   setModels: (models: ModelInfo[]) => void;
   setModelsByProvider: (map: Record<string, ModelInfo[]>) => void;
   setProviderModels: (providerId: string, models: ModelInfo[]) => void;
+  setSessionOrchestra: (patch: Partial<OrchestraState>) => void;
   appendSystemNotice: (text: string) => void;
   enqueueOptimisticUser: (text: string, files?: string[], images?: number, imageUrls?: string[]) => void;
   rollbackOptimisticUser: () => void;
@@ -197,6 +316,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   pendingAsk: null,
   pendingPlan: null,
   bgTasks: [],
+  subagents: [],
+  inspectedSubagentId: null,
+  subagentDetails: {},
+  btw: EMPTY_BTW_STATE,
   queuedMessages: [],
   commands: [],
   providers: [],
@@ -213,6 +336,20 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   setErrorBanner: (errorBanner) => set({ errorBanner }),
   setCommands: (commands) => set({ commands }),
   setBgTasks: (bgTasks) => set({ bgTasks }),
+  setSubagents: (subagents) => set({ subagents }),
+  setInspectedSubagentId: (inspectedSubagentId) => set({ inspectedSubagentId }),
+  setSubagentDetail: (detail) =>
+    set((state) => ({
+      subagentDetails: { ...state.subagentDetails, [detail.id]: detail },
+    })),
+  setBtwOpen: (open) =>
+    set((state) => ({
+      btw: { ...state.btw, open },
+    })),
+  resetBtwLocal: () =>
+    set((state) => ({
+      btw: { ...EMPTY_BTW_STATE, open: state.btw.open },
+    })),
   setQueuedMessages: (queuedMessages) => set({ queuedMessages }),
   setProviders: (providers) => set({ providers }),
   setModels: (models) => set({ models }),
@@ -225,6 +362,25 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       const next = { ...state.modelsByProvider, [providerId]: models };
       writeModelsCache(next);
       return { modelsByProvider: next, models };
+    }),
+  setSessionOrchestra: (patch) =>
+    set((state) => {
+      if (!state.sessionState) return state;
+      const cur: OrchestraState = state.sessionState.orchestra ?? {
+        enabled: false,
+        workerProvider: null,
+        workerModel: null,
+        workerEffort: null,
+        maxConcurrent: 6,
+        isolation: 'shared',
+        autoApproveWorkers: false,
+      };
+      return {
+        sessionState: {
+          ...state.sessionState,
+          orchestra: { ...cur, ...patch },
+        },
+      };
     }),
   appendSystemNotice: (text) =>
     set((state) => ({
@@ -273,6 +429,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk: null,
       pendingPlan: null,
       bgTasks: [],
+      subagents: [],
+      inspectedSubagentId: null,
+      subagentDetails: {},
+      btw: EMPTY_BTW_STATE,
   queuedMessages: [],
       commands: [],
       seq: 0,
@@ -305,6 +465,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk: live?.ask ?? null,
       pendingPlan: live?.plan ?? null,
       bgTasks: Array.isArray(snap?.tasks) ? snap.tasks : [],
+      subagents: Array.isArray(snap?.subagents) ? snap.subagents : [],
+      inspectedSubagentId: null,
+      subagentDetails: {},
+      btw: EMPTY_BTW_STATE,
       queuedMessages: Array.isArray(snap?.queue) ? snap.queue : [],
       seq: Number(seq ?? snap?.seq ?? 0),
       turnStartedAt: snap?.state?.running ? Number(live?.startedAt) || Date.now() : null,
@@ -333,6 +497,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     let pendingAsk = state.pendingAsk;
     let pendingPlan = state.pendingPlan;
     let bgTasks = state.bgTasks;
+    let subagents = state.subagents;
+    let inspectedSubagentId = state.inspectedSubagentId;
+    let subagentDetails = state.subagentDetails;
+    let btw = state.btw;
     let queuedMessages = state.queuedMessages;
     let activeSessionId = state.activeSessionId;
     let errorBanner = state.errorBanner;
@@ -514,6 +682,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         pendingAsk = null;
         pendingPlan = null;
         bgTasks = [];
+        subagents = [];
+        inspectedSubagentId = null;
+        subagentDetails = {};
+        btw = EMPTY_BTW_STATE;
         queuedMessages = [];
         nextSeq = 0;
         turnStartedAt = null;
@@ -523,13 +695,148 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       case 'tasks':
         bgTasks = Array.isArray(ev.tasks) ? ev.tasks : [];
         break;
+      case 'subagent_spawned':
+      case 'subagent_update':
+      case 'subagent_done': {
+        const item = ev.subagent as SubagentItem | undefined;
+        if (item && item.id) {
+          const idx = subagents.findIndex((s) => s.id === item.id);
+          if (idx >= 0) {
+            subagents = [...subagents];
+            subagents[idx] = item;
+          } else {
+            subagents = [...subagents, item];
+          }
+          if (subagentDetails[item.id]) {
+            subagentDetails = {
+              ...subagentDetails,
+              [item.id]: { ...subagentDetails[item.id], ...item },
+            };
+          }
+        }
+        break;
+      }
+      case 'subagent_cleared':
+        subagents = [];
+        inspectedSubagentId = null;
+        subagentDetails = {};
+        break;
+      case 'btw_start': {
+        const turnId = String(ev.id ?? `btw-${Date.now()}`);
+        const question = String(ev.question ?? '');
+        btw = {
+          open: true,
+          running: true,
+          startedAt: Date.now(),
+          messages: [
+            ...btw.messages,
+            { id: `${turnId}:u`, turnId, role: 'user', text: question },
+            { id: `${turnId}:a`, turnId, role: 'assistant', text: '', reasoning: '', tools: [], streaming: true },
+          ],
+        };
+        break;
+      }
+      case 'btw_reasoning': {
+        const turnId = String(ev.id ?? '');
+        const delta = String(ev.d ?? '');
+        if (delta) {
+          const msgs = [...btw.messages];
+          const idx = turnId
+            ? msgs.findIndex((m) => m.turnId === turnId && m.role === 'assistant')
+            : msgs.length - 1;
+          if (idx >= 0 && msgs[idx].role === 'assistant') {
+            msgs[idx] = { ...msgs[idx], reasoning: (msgs[idx].reasoning ?? '') + delta };
+            btw = { ...btw, messages: msgs };
+          }
+        }
+        break;
+      }
+      case 'btw_text': {
+        const turnId = String(ev.id ?? '');
+        const delta = String(ev.d ?? '');
+        if (delta) {
+          const msgs = [...btw.messages];
+          const idx = turnId
+            ? msgs.findIndex((m) => m.turnId === turnId && m.role === 'assistant')
+            : msgs.length - 1;
+          if (idx >= 0 && msgs[idx].role === 'assistant') {
+            msgs[idx] = { ...msgs[idx], text: msgs[idx].text + delta };
+            btw = { ...btw, messages: msgs };
+          }
+        }
+        break;
+      }
+      case 'btw_tool_start': {
+        const turnId = String(ev.turnId ?? '');
+        const toolId = String(ev.id ?? '');
+        const name = String(ev.name ?? 'tool');
+        const label = String(ev.label ?? name);
+        const msgs = [...btw.messages];
+        const idx = turnId
+          ? msgs.findIndex((m) => m.turnId === turnId && m.role === 'assistant')
+          : msgs.length - 1;
+        if (idx >= 0 && msgs[idx].role === 'assistant') {
+          const prevTools = msgs[idx].tools ?? [];
+          msgs[idx] = {
+            ...msgs[idx],
+            tools: [...prevTools, { id: toolId, name, label, done: false }],
+          };
+          btw = { ...btw, messages: msgs };
+        }
+        break;
+      }
+      case 'btw_tool_end': {
+        const turnId = String(ev.turnId ?? '');
+        const toolId = String(ev.id ?? '');
+        const result = String(ev.result ?? '');
+        const msgs = [...btw.messages];
+        const idx = turnId
+          ? msgs.findIndex((m) => m.turnId === turnId && m.role === 'assistant')
+          : msgs.length - 1;
+        if (idx >= 0 && msgs[idx].role === 'assistant') {
+          const prevTools = msgs[idx].tools ?? [];
+          msgs[idx] = {
+            ...msgs[idx],
+            tools: prevTools.map((t) => (t.id === toolId ? { ...t, done: true, result } : t)),
+          };
+          btw = { ...btw, messages: msgs };
+        }
+        break;
+      }
+      case 'btw_end': {
+        const turnId = String(ev.id ?? '');
+        const err = typeof ev.error === 'string' && ev.error ? ev.error : undefined;
+        const stopped = Boolean(ev.stopped);
+        const msgs = [...btw.messages];
+        const idx = turnId
+          ? msgs.findIndex((m) => m.turnId === turnId && m.role === 'assistant')
+          : msgs.length - 1;
+        if (idx >= 0 && msgs[idx].role === 'assistant') {
+          const sec = btw.startedAt ? Math.max(1, Math.round((Date.now() - btw.startedAt) / 1000)) : undefined;
+          msgs[idx] = {
+            ...msgs[idx],
+            streaming: false,
+            error: err,
+            stopped,
+            ...(msgs[idx].reasoning?.trim() ? { reasoningSec: sec } : {}),
+          };
+        }
+        btw = { ...btw, running: false, startedAt: null, messages: msgs };
+        break;
+      }
+      case 'btw_reset':
+        btw = { ...EMPTY_BTW_STATE, open: btw.open };
+        break;
       case 'note': {
         const rawText = String(ev.text ?? '');
         const isBg = ev.kind === 'bg' || rawText.startsWith(BG_NOTE_MARK);
+        const isSub = ev.kind === 'subagent' || rawText.startsWith(SUBAGENT_NOTE_MARK);
         const text = rawText.startsWith(BG_NOTE_MARK)
           ? rawText.slice(BG_NOTE_MARK.length).trim()
-          : rawText;
-        items.push({ k: 'note', ...(isBg ? { kind: 'bg' as const } : {}), text });
+          : rawText.startsWith(SUBAGENT_NOTE_MARK)
+            ? rawText.slice(SUBAGENT_NOTE_MARK.length).trim()
+            : rawText;
+        items.push({ k: 'note', ...(isSub ? { kind: 'subagent' as const } : isBg ? { kind: 'bg' as const } : {}), text });
         break;
       }
       case 'system':
@@ -572,6 +879,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       pendingAsk,
       pendingPlan,
       bgTasks,
+      subagents,
+      inspectedSubagentId,
+      subagentDetails,
+      btw,
       queuedMessages,
       seq: nextSeq,
       turnStartedAt,

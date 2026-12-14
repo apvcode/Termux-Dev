@@ -12,7 +12,7 @@ export function createWorkerApi(io: {
   async function call(m: string, p: any): Promise<any> {
     if (m === 'init') {
       runtime = new SessionRuntime({
-        cwd: p.cwd, sessionId: p.sessionId, planMode: p.planMode, yolo: p.yolo, extra: p.extra, clientType: p.clientType, emit: io.emit, rpc: io.rpc, providerFactory: io.providerFactory,
+        cwd: p.cwd, sessionId: p.sessionId, planMode: p.planMode, yolo: p.yolo, extra: p.extra, orchestra: p.orchestra, clientType: p.clientType, emit: io.emit, rpc: io.rpc, providerFactory: io.providerFactory,
         // A person trying the countdown on a phone should not have to wait a whole minute for every card:
         // DEVX_PERM_TIMEOUT_MS=8000 makes the computer give up after eight seconds. Unset, the usual minute.
         permissionTimeoutMs: permissionTimeoutFromEnv(),
@@ -42,6 +42,11 @@ export function createWorkerApi(io: {
       case 'mode': await rt.setMode(p); return {};
       case 'model': await rt.setModel(p.provider, p.model); return {};
       case 'effort': return rt.setEffort(p.level);
+      case 'orchestra': return { orchestra: await rt.setOrchestra(p ?? {}) };
+      case 'subagents': return rt.listSubagents();
+      case 'subagentInspect': return rt.inspectSubagent(String(p?.id ?? ''));
+      case 'subagentSend': return rt.sendToSubagent(String(p?.id ?? ''), String(p?.message ?? ''));
+      case 'subagentStop': return rt.stopSubagent(String(p?.id ?? ''));
       case 'trust': await rt.trustFolder(); return {};
       case 'rename': await rt.rename(p.title); return {};
       case 'pin': await rt.setPinned(Boolean(p.pinned)); return {};
@@ -59,6 +64,8 @@ export function createWorkerApi(io: {
       case 'commands': return rt.commandList();
       case 'expand': return { text: await rt.expandCustom(p.line) };
       case 'btw': return rt.btw(String(p?.question ?? ''));
+      case 'btwStop': return rt.stopBtw();
+      case 'btwReset': return rt.resetBtw();
       case 'diff': return rt.gitDiff();
       case 'commitPreview': return rt.gitCommitPreview(p?.message ? String(p.message) : undefined);
       case 'commit': return rt.gitCommit(String(p?.message ?? ''));

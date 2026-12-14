@@ -649,6 +649,11 @@ export class RemoteHost {
       }
       case 'session.model': return s.worker.call('model', { provider: p.provider, model: String(p.model) });
       case 'session.effort': return s.worker.call('effort', { level: p.level ?? null });
+      case 'session.orchestra': return s.worker.call('orchestra', p ?? {});
+      case 'session.subagents': return s.worker.call('subagents');
+      case 'session.subagentInspect': return s.worker.call('subagentInspect', { id: String(p.id ?? '') });
+      case 'session.subagentSend': return s.worker.call('subagentSend', { id: String(p.id ?? ''), message: String(p.message ?? '') });
+      case 'session.subagentStop': return s.worker.call('subagentStop', { id: String(p.id ?? '') });
       // A title is shown on this computer too (the chat list of `devx remote status`): words, not escape sequences.
       case 'session.rename': { await s.worker.call('rename', { title: plainLine(p.title, 200) }); clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); return {}; }
       case 'session.compact': return s.worker.call('compact', {}, 180_000);
@@ -703,7 +708,9 @@ export class RemoteHost {
       }
       case 'commands.list': return s.worker.call('commands');
       case 'session.expand': return s.worker.call('expand', { line: String(p.line ?? '') });
-      case 'session.btw': return s.worker.call('btw', { question: String(p.question ?? '') }, 180_000);
+      case 'session.btw': return s.worker.call('btw', { question: String(p.question ?? '') }, 300_000);
+      case 'session.btw.stop': return s.worker.call('btwStop');
+      case 'session.btw.reset': return s.worker.call('btwReset');
       case 'session.diff': return s.worker.call('diff');
       case 'session.commitPreview': return s.worker.call('commitPreview', { message: p.message ? String(p.message) : undefined }, 120_000);
       case 'session.commit': return s.worker.call('commit', { message: String(p.message ?? '') }, 120_000);
@@ -780,7 +787,7 @@ export class RemoteHost {
     return { sessions: rows };
   }
 
-  private async openSession(ctx: PeerCtx, p: { id?: string; cwd?: string; plan?: boolean; yolo?: boolean; extra?: boolean }) {
+  private async openSession(ctx: PeerCtx, p: { id?: string; cwd?: string; plan?: boolean; yolo?: boolean; extra?: boolean; orchestra?: any }) {
     let s = p.id ? this.byId(p.id) : undefined;
     if (!s) {
       let cwd = p.cwd;
@@ -806,6 +813,7 @@ export class RemoteHost {
         ctx.clientType,
         !p.id && typeof p.yolo === 'boolean' ? p.yolo : undefined,
         !p.id && typeof p.extra === 'boolean' ? p.extra : undefined,
+        !p.id && p.orchestra && typeof p.orchestra === 'object' ? p.orchestra : undefined,
       );
     }
     s.peers.add(ctx);
@@ -848,7 +856,7 @@ export class RemoteHost {
     if (s) worker.onExit();
   }
 
-  private async spawn(cwd: string, sessionId?: string, plan?: boolean, clientType?: PeerClientType, yolo?: boolean, extra?: boolean): Promise<OpenSession> {
+  private async spawn(cwd: string, sessionId?: string, plan?: boolean, clientType?: PeerClientType, yolo?: boolean, extra?: boolean, orchestra?: any): Promise<OpenSession> {
     const worker = await this.workerFactory(cwd);
     const s: OpenSession = { worker, id: '', cwd, seq: 0, history: [], peers: new Set(), lastActive: Date.now(), used: !!sessionId, pending: new Set(), batch: null, flush: null, state: null };
     worker.onEvent = (e) => this.onSessionEvent(s, e);
@@ -859,7 +867,7 @@ export class RemoteHost {
       this.onChange();
     };
     try {
-      const r = await worker.call('init', { cwd, sessionId, planMode: plan, yolo, extra, clientType }, 120_000);
+      const r = await worker.call('init', { cwd, sessionId, planMode: plan, yolo, extra, orchestra, clientType }, 120_000);
       s.id = r.id;
     } catch (err) {
       worker.kill();

@@ -24,6 +24,7 @@ export interface BtwEvent {
 
 /** What the panel hears while a side answer is being written. */
 export interface BtwReplyHooks {
+  onThinkingDelta?(delta: string): void;
   onDelta?(delta: string): void;
   onToolStart?(id: string, name: string, label: string): void;
   onToolEnd?(id: string, name: string, result: string): void;

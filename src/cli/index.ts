@@ -11,7 +11,9 @@ import { ActivityFeed } from '../core/btw.js';
 import { Agent } from '../core/loop.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
-import { getTools, getToolSource, lastPlanReady, resetPlanReady } from '../tools/index.js';
+import { getTools, getToolSource, getSubagentWorkerTools, lastPlanReady, resetPlanReady } from '../tools/index.js';
+import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
+import { renderLiveSubagentsDock, runOrchestraMenu, runSubagentsPanel } from './subagents-ui.js';
 import { CLIConsoleGuard, isCredentialStore, isPathOutsideCwd, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { globalSnapshotManager } from '../core/snapshot.js';
 import { MemoryManager, memoryForPrompt } from '../core/memory.js';
@@ -1282,6 +1284,26 @@ export async function main() {
   // Commands the agent keeps running in the background (servers, watchers): shown in the prompt frame, listed by /tasks.
   const bg = getBackgroundManager();
   const bgSummary = () => backgroundSummary(bg);
+  let activeTurnGuard: CLIConsoleGuard | null = null;
+  const subagents = new SubagentManager({
+    sessionId: sessionManager.getSession().id,
+    getCwd: () => process.cwd(),
+    getConfig: () => config,
+    getGuard: () => activeTurnGuard ?? new CLIConsoleGuard(config.autoApprove, [...(config.bashAllowlist || [])], {
+      extra: !!config.autoApproveAll,
+      memory: permissionMemory,
+    }),
+    getWorkerTools: getSubagentWorkerTools,
+    onUsage: (u) => sessionCost.add(u),
+  });
+  const buildMainPrompt = (planFlag = planMode) =>
+    buildSystemPrompt(planFlag, config, 'main', {
+      enabled: !!config.orchestra?.enabled,
+      isSwarmTurn: subagents.isSwarmTurn(),
+      workerModel: config.orchestra?.workerModel,
+      maxConcurrent: config.orchestra?.maxConcurrent,
+      isolation: config.orchestra?.isolation,
+    });
   // The most a session may cost (USD, 0 = no limit); "continue" at the limit raises it for this session only.
   let costLimitRaised: number | null = null;
   let costWarned = false;
@@ -1312,6 +1334,7 @@ export async function main() {
     await bg.stopAll().catch(() => 0);
     bg.clearFinished();
     bg.takeNotes();
+    await subagents.clear().catch(() => undefined);
     transcript.length = 0;
     checkpoints.length = 0;
     windowTitle = '';
@@ -1428,6 +1451,28 @@ export async function main() {
           await saveConfig(config);
           announce(say.text);
           reply(true);
+        } else if (what === 'orchestra') {
+          const prev = (config.orchestra || {}) as Record<string, any>;
+          config.orchestra = {
+            ...prev,
+            ...(value.enabled !== undefined ? { enabled: !!value.enabled } : {}),
+            ...(value.workerProvider !== undefined ? { workerProvider: value.workerProvider || undefined } : {}),
+            ...(value.workerModel !== undefined ? { workerModel: value.workerModel || undefined } : {}),
+            ...(value.workerEffort !== undefined ? { workerEffort: value.workerEffort } : {}),
+            ...(value.maxConcurrent !== undefined ? { maxConcurrent: Math.max(1, Math.min(20, Math.floor(Number(value.maxConcurrent) || 6))) } : {}),
+            ...(value.isolation === 'worktree' || value.isolation === 'shared' ? { isolation: value.isolation } : {}),
+            ...(value.autoApproveWorkers !== undefined ? { autoApproveWorkers: !!value.autoApproveWorkers } : {}),
+          };
+          await saveConfig(config);
+          history.updateSystemPrompt(await buildMainPrompt());
+          announce(`orchestra ${config.orchestra?.enabled ? `on (${config.orchestra.workerModel || config.model})` : 'off'}`);
+          reply(true);
+        } else if (what === 'subagentSend') {
+          await subagents.send(String(value.id ?? ''), String(value.message ?? ''));
+          reply(true);
+        } else if (what === 'subagentStop') {
+          subagents.stop(String(value.id ?? ''));
+          reply(true);
         } else {
           reply(false, 'The terminal does not know that setting.');
         }
@@ -1505,7 +1550,7 @@ export async function main() {
       return true;
     }
     if (cmd === '/help') {
-      note('/phones - Phones paired with devx Remote (remove one)\n/settings - Configure permissions (Auto-Approve / Ask every time)\n/btw - Ask a side question about this chat (read-only, the main agent waits)\n/resume - Resume previous chat session\n/session del - Select and delete saved sessions\n/new - Start a new chat session (or /new <prompt>)\n/model - Switch model for current provider\n/effort - Set the reasoning effort (only levels the model supports)\n/provider - Switch AI provider (with saved keys)\n/config - View configuration\n/plan - Switch to plan mode\n/agent - Switch to agent mode\n/clear - Clear context and start a new session\n/exit - Exit', 'Commands');
+      note('/orchestra - Toggle & configure Orchestra mode (Lead + Worker models)\n/worker - Pick worker model for Orchestra subagents\n/swarm <task> - Run task as swarm with current model\n/subagents - Open subagents inspector (or press ctrl+o)\n/phones - Phones paired with devx Remote (remove one)\n/settings - Configure permissions (Auto-Approve / Ask every time)\n/btw - Ask a side question about this chat (read-only, the main agent waits)\n/resume - Resume previous chat session\n/session del - Select and delete saved sessions\n/new - Start a new chat session (or /new <prompt>)\n/model - Switch model for current provider\n/effort - Set the reasoning effort (only levels the model supports)\n/provider - Switch AI provider (with saved keys)\n/config - View configuration\n/plan - Switch to plan mode\n/agent - Switch to agent mode\n/clear - Clear context and start a new session\n/exit - Exit', 'Commands');
       return true;
     }
     if (cmd === '/theme' || cmd === '/themes') {
@@ -1661,6 +1706,108 @@ export async function main() {
       note(JSON.stringify(masked, null, 2), 'Configuration (Secrets Masked)');
       return true;
     }
+    if (cmd === '/subagents') {
+      await runSubagentsPanel(subagents);
+      return true;
+    }
+    if (cmd === '/worker') {
+      const workerProvider = config.orchestra?.workerProvider || config.provider || '';
+      const workerBase = (workerProvider && config.baseUrls?.[workerProvider]) || config.baseUrl;
+      const workerKey = (workerProvider && config.apiKeys?.[workerProvider]) ?? config.apiKey;
+      const res = await selectModel(workerBase, workerKey, config.orchestra?.workerModel || config.model, workerProvider, true, 'Worker Model');
+      if (res) {
+        config.orchestra = { ...(config.orchestra || {}), enabled: true, workerProvider, workerModel: res.model };
+        await saveConfig(config);
+        history.updateSystemPrompt(await buildMainPrompt());
+        announce(`orchestra worker · ${res.model}`);
+      } else {
+        log.info('Worker model selection cancelled.');
+      }
+      return true;
+    }
+    if (cmd === '/orchestra') {
+      const arg = (parts[1] || '').toLowerCase();
+      if (arg === 'on' || arg === 'off') {
+        config.orchestra = { ...(config.orchestra || {}), enabled: arg === 'on' };
+        await saveConfig(config);
+        history.updateSystemPrompt(await buildMainPrompt());
+        announce(`orchestra ${arg}${arg === 'on' ? ` (${config.model} → ${config.orchestra.workerModel || config.model})` : ''}`);
+        return true;
+      }
+      while (true) {
+        const orch = config.orchestra || {};
+        const choice = await runOrchestraMenu({
+          enabled: !!orch.enabled,
+          leadLabel: modelLabel(config),
+          workerLabel: orch.workerModel || `${config.model} (inherit)`,
+          maxConcurrent: orch.maxConcurrent ?? 6,
+          isolation: orch.isolation === 'worktree' ? 'worktree' : 'shared',
+          autoApproveWorkers: !!orch.autoApproveWorkers,
+        });
+        if (!choice) break;
+        if (choice === 'toggle') {
+          config.orchestra = { ...orch, enabled: !orch.enabled };
+          await saveConfig(config);
+          history.updateSystemPrompt(await buildMainPrompt());
+          announce(`orchestra ${config.orchestra.enabled ? 'on' : 'off'}`);
+          break;
+        } else if (choice === 'worker_model') {
+          const wp = orch.workerProvider || config.provider || '';
+          const wb = (wp && config.baseUrls?.[wp]) || config.baseUrl;
+          const wk = (wp && config.apiKeys?.[wp]) ?? config.apiKey;
+          const res = await selectModel(wb, wk, orch.workerModel || config.model, wp, true, 'Worker Model');
+          if (res) {
+            config.orchestra = { ...orch, enabled: true, workerProvider: wp, workerModel: res.model };
+            await saveConfig(config);
+            history.updateSystemPrompt(await buildMainPrompt());
+          }
+        } else if (choice === 'worker_provider') {
+          const wp = orch.workerProvider || config.provider || '';
+          const probeCfg = {
+            ...config,
+            provider: wp,
+            baseUrl: (wp && config.baseUrls?.[wp]) || config.baseUrl,
+            apiKey: (wp && config.apiKeys?.[wp]) ?? config.apiKey,
+            model: orch.workerModel || config.model,
+          };
+          const picked = await selectProvider(probeCfg, true);
+          if (picked) {
+            config.apiKeys = { ...(config.apiKeys || {}), ...(picked.apiKeys || {}), ...(picked.provider && picked.apiKey ? { [picked.provider]: picked.apiKey } : {}) };
+            config.baseUrls = { ...(config.baseUrls || {}), ...(picked.baseUrls || {}), ...(picked.provider && picked.baseUrl ? { [picked.provider]: picked.baseUrl } : {}) };
+            config.orchestra = { ...orch, enabled: true, workerProvider: picked.provider, workerModel: picked.model };
+            await saveConfig(config);
+            history.updateSystemPrompt(await buildMainPrompt());
+          }
+        } else if (choice === 'concurrency') {
+          const val = await runPicker({
+            title: 'Max Parallel Subagents',
+            current: orch.maxConcurrent ?? 6,
+            items: [
+              { value: 3, label: '3', detail: 'Conservative (low rate-limit risk)' },
+              { value: 6, label: '6', detail: 'Balanced default' },
+              { value: 10, label: '10', detail: 'Fast parallel batching' },
+              { value: 15, label: '15', detail: 'High throughput' },
+              { value: 20, label: '20', detail: 'Maximum concurrency (up to 100 queued)' },
+            ],
+          });
+          if (val) {
+            config.orchestra = { ...orch, maxConcurrent: val };
+            await saveConfig(config);
+          }
+        } else if (choice === 'isolation') {
+          const nextIso = orch.isolation === 'worktree' ? 'shared' : 'worktree';
+          config.orchestra = { ...orch, isolation: nextIso };
+          await saveConfig(config);
+          history.updateSystemPrompt(await buildMainPrompt());
+        } else if (choice === 'auto_approve') {
+          config.orchestra = { ...orch, autoApproveWorkers: !orch.autoApproveWorkers };
+          await saveConfig(config);
+        } else if (choice === 'inspect') {
+          await runSubagentsPanel(subagents);
+        }
+      }
+      return true;
+    }
     if (cmd === '/model') {
       const res = await selectModel(config.baseUrl, config.apiKey, config.model, config.provider || '', true);
       if (res) {
@@ -1779,12 +1926,16 @@ export async function main() {
         cost: sessionCost.total,
         costState: sessionCost.state(),
         background: bgSummary,
+        orchestra: { enabled: !!config.orchestra?.enabled, workerModel: config.orchestra?.workerModel },
+        subagents: () => subagents.counts(),
         subscribe: (signal) => {
           const onChange = () => signal('redraw');
           // A task ended or printed what the agent asked to hear about: the agent takes it up by itself.
           const onNote = () => signal(config.backgroundAutoWake === false ? 'redraw' : 'wake');
           bg.on('change', onChange);
           bg.on('note', onNote);
+          subagents.on('change', onChange);
+          subagents.on('note', onNote);
           // The phone wrote: the prompt closes (what is typed stays) and the message is answered.
           link.onWake = () => signal('wake');
           // A phone asked for something dangerous (an MCP server, an API key): the question is answered here.
@@ -1795,16 +1946,24 @@ export async function main() {
           return () => {
             bg.off('change', onChange);
             bg.off('note', onNote);
+            subagents.off('change', onChange);
+            subagents.off('note', onNote);
             link.onWake = null;
             link.onConfirm = null;
           };
         },
       });
 
+      if (inputStr.startsWith('__INSPECT_SUBAGENTS__:')) {
+        currentDraft = inputStr.slice('__INSPECT_SUBAGENTS__:'.length);
+        await runSubagentsPanel(subagents);
+        continue;
+      }
+
       if (inputStr.startsWith('__TOGGLE_MODE__:')) {
         currentDraft = inputStr.slice('__TOGGLE_MODE__:'.length);
         planMode = !planMode;
-        const newSys = await buildSystemPrompt(planMode, config);
+        const newSys = await buildMainPrompt(planMode);
         history.updateSystemPrompt(newSys);
         // The prompt frame changes colour and label, no extra line needed.
         continue;
@@ -1813,7 +1972,7 @@ export async function main() {
       if (inputStr.startsWith('__WAKE__:')) {
         // The prompt was closed by news from a background task: the agent answers it. What was typed stays.
         currentDraft = inputStr.slice('__WAKE__:'.length);
-        wakeNotes = bg.takeNotes();
+        wakeNotes = [bg.takeNotes(), subagents.takeNotes()].filter(Boolean).join('\n\n');
         if (!wakeNotes) continue; // (a phone message waits at the top of the loop)
         console.log(noteRows(wakeNotes).map((r) => renderNotice('info', r)).join('\n'));
         console.log();
@@ -2398,6 +2557,20 @@ export async function main() {
       }
     }
 
+    let isSwarmTurn = false;
+    const swarmMatch = !wakeNotes && !fromPhone ? answer.trimStart().match(/^\/swarm(?:\s+([\s\S]*))?$/i) : null;
+    if (swarmMatch) {
+      isSwarmTurn = true;
+      subagents.setSwarmTurn(true);
+      const taskText = (swarmMatch[1] || '').trim() || 'Analyze the task context and coordinate subagents to execute it.';
+      answer = taskText;
+      if (planMode) {
+        planMode = false;
+      }
+      history.updateSystemPrompt(await buildMainPrompt(false));
+      announce(`swarm · coordinating with ${config.model}`);
+    }
+
     // Resolve @file and @image mentions
     // News from a background task is output of a program, not a message of the user: no @file in it is read.
     const { text: cleanAnswer, attachments, images, warnings: attachWarnings } = wakeNotes
@@ -2466,7 +2639,10 @@ export async function main() {
     // The MCP servers may still be starting (see mcpReady): the request goes out with their tools.
     await mcpReady;
     const provider = createProvider(config);
-    const tools = getToolSource(planMode);
+    const tools = getToolSource(planMode, {
+      subagentManager: subagents,
+      isOrchestraActive: () => !!config.orchestra?.enabled || subagents.isSwarmTurn(),
+    });
     const guard = new CLIConsoleGuard(config.autoApprove, [...(config.bashAllowlist || [])], {
       extra: !!config.autoApproveAll,
       memory: permissionMemory,
@@ -2477,12 +2653,15 @@ export async function main() {
         void saveConfig(config).catch(() => null);
       },
     });
+    activeTurnGuard = guard;
+    const subagentsCountBeforeTurn = subagents.list().length;
     const agentConfig: AgentConfig = {
       maxContextTokens: config.maxContextTokens || 100000,
       maxIterations: config.maxIterations || 100,
       autoApprove: config.autoApprove,
       bashAllowlist: config.bashAllowlist,
       hooks: config.hooks,
+      orchestra: config.orchestra,
     };
 
     const agent = new Agent(agentConfig, provider, tools, history, guard);
@@ -2718,7 +2897,11 @@ export async function main() {
       }
       const remaining = bg.running().filter((task) => runningBeforeTurn.has(task.id)).map((task) => task.id);
       if (remaining.length > 0) console.log(renderNotice('info', t('stop.bgRemain', { list: remaining.join(', ') })));
-      if (started.length > 0 || remaining.length > 0) console.log();
+      const subStop = subagents.stop('all');
+      if (subStop.stopped.length > 0) {
+        console.log(renderNotice('info', `Stopped ${subStop.stopped.length} subagent(s).`));
+      }
+      if (started.length > 0 || remaining.length > 0 || subStop.stopped.length > 0) console.log();
     };
 
     const onSigInt = () => {
@@ -2736,13 +2919,18 @@ export async function main() {
     let lastActivityAt = Date.now();
     // Only silence while the model owes an answer: a long command that prints nothing is not a freeze.
     const silentNow = () => Date.now() - lastActivityAt > 60_000 && statusLabel === t('status.waiting');
-    const statusLine = () => renderStatusLine({
-      label: silentNow() ? t('status.silent') : statusLabel,
-      elapsedMs: Date.now() - statusStartedAt,
-      meta: liveTokens(),
-      frame: statusFrame++,
-      columns: columnsOf(process.stdout.columns),
-    });
+    const statusLine = () => {
+      const sc = subagents.counts();
+      const subMeta = sc.running + sc.queued > 0 ? `${sc.running + sc.queued} subagent(s)` : '';
+      const meta = [liveTokens(), subMeta].filter(Boolean).join(' · ');
+      return renderStatusLine({
+        label: silentNow() ? t('status.silent') : statusLabel,
+        elapsedMs: Date.now() - statusStartedAt,
+        meta,
+        frame: statusFrame++,
+        columns: columnsOf(process.stdout.columns),
+      });
+    };
     const composer = new TurnComposer(process.stdout, () => {
       const ctx = currentContext();
       const used = ctx.inUse;
@@ -2750,6 +2938,8 @@ export async function main() {
       return {
         mode: resolveMode(planMode, !!config.autoApprove, !!config.autoApproveAll),
         model: modelLabel(config),
+        orchestra: { enabled: !!config.orchestra?.enabled || isSwarmTurn, workerModel: isSwarmTurn && !config.orchestra?.enabled ? config.model : config.orchestra?.workerModel },
+        subagents: subagents.counts(),
         cwd: process.cwd(),
         branch: git?.branch,
         dirty: git?.isDirty,
@@ -2759,9 +2949,11 @@ export async function main() {
         background: bgSummary(),
       };
     }, undefined, statusLine);
+    composer.subagents = () => renderLiveSubagentsDock(subagents.list(), columnsOf(process.stdout.columns), statusFrame);
     // A task started or ended during the turn: the frame shows the new count.
     const onBgChange = () => composer.refresh();
     bg.on('change', onBgChange);
+    subagents.on('change', onBgChange);
     composer.live = liveThought;
     // The commands of the project (.devx/commands) are offered too; they are read in the background.
     let customCommandItems: Array<{ cmd: string; desc: string }> = [];
@@ -2919,8 +3111,8 @@ export async function main() {
           ...link.takeAll().map((text) => queuedToMessage(text, true)),
         ]),
         hasPending: () => composer.hasQueued() || link.hasPending(),
-        takeNotes: () => bg.takeNotes(),
-        hasNotes: () => bg.hasNotes(),
+        takeNotes: () => [bg.takeNotes(), subagents.takeNotes()].filter(Boolean).join('\n\n'),
+        hasNotes: () => bg.hasNotes() || subagents.hasNotes(),
       })) {
         // A panel the user opened (a command typed meanwhile) keeps the screen until it is closed.
         while (liveCommand) await liveCommand.catch(() => undefined);
@@ -3151,7 +3343,10 @@ export async function main() {
           finishThinking();
           streamer.finish();
           endText();
-          const rows = noteRows(event.content);
+          const cleanNote = event.content.startsWith(SUBAGENT_NOTE_MARK)
+            ? event.content.slice(SUBAGENT_NOTE_MARK.length).trim()
+            : event.content;
+          const rows = noteRows(cleanNote);
           transcript.push({ kind: 'raw', rows: rows.map((r) => renderNotice('info', r)) });
           for (const row of rows) console.log(renderNotice('info', row));
           s.start(t('status.waiting'));
@@ -3169,6 +3364,16 @@ export async function main() {
       // Hand the bottom of the screen back. Whatever was typed but not sent waits in the next prompt;
       // a message that arrived too late for the agent starts the next turn by itself.
       bg.off('change', onBgChange);
+      subagents.off('change', onBgChange);
+      activeTurnGuard = null;
+      if (isSwarmTurn) {
+        subagents.setSwarmTurn(false);
+        void buildMainPrompt(planMode).then((p) => history.updateSystemPrompt(p)).catch(() => null);
+      }
+      const turnSubagents = subagents.list().slice(subagentsCountBeforeTurn);
+      if (turnSubagents.length > 0) {
+        transcript.push({ kind: 'swarm', subagents: turnSubagents });
+      }
       const leftover = composer.stop();
       if (leftover.queued.length > 0) {
         if (aborted && sendQueuedNow) {

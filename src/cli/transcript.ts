@@ -1,7 +1,8 @@
-import { Message } from '../core/types.js';
+import { Message, SubagentSummary } from '../core/types.js';
 import { getActionDescription } from '../core/loop.js';
 import { formatDiffBox } from './diff.js';
 import { renderMarkdown } from './markdown.js';
+import { renderSwarmSummaryRows } from './subagents-ui.js';
 import { GutterWriter, palette, renderPlanCard, renderResultLine, renderTaskCard, renderToolLine, renderUserEcho, summarizeToolResult } from './ui.js';
 import { displayWidth, truncateWidth, wrapText } from './width.js';
 import { t } from '../core/i18n.js';
@@ -18,6 +19,7 @@ export type TranscriptItem =
   | { kind: 'assistant'; text: string }
   | { kind: 'tool'; name: string; desc: string; result?: string }
   | { kind: 'compact'; summary: string }
+  | { kind: 'swarm'; subagents: SubagentSummary[] }
   | { kind: 'raw'; rows: string[] };
 
 export interface ViewOptions {
@@ -114,6 +116,8 @@ export function renderItem(item: TranscriptItem, opts: ViewOptions): string[] {
     }
     case 'compact':
       return compactRows(item.summary, opts);
+    case 'swarm':
+      return renderSwarmSummaryRows(item.subagents, opts.cols, opts.outputExpanded);
     default:
       return item.rows;
   }

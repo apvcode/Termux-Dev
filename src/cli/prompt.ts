@@ -41,6 +41,10 @@ export const SLASH_COMMANDS = [
   { cmd: '/provider', desc: 'Switch AI provider (OpenRouter, Google, etc.)' },
   { cmd: '/plan', desc: 'Switch to PLAN mode (architect & planner)' },
   { cmd: '/agent', desc: 'Switch to AGENT mode (coder & executor)' },
+  { cmd: '/orchestra', desc: 'Configure Orchestra mode (Lead + Worker models)' },
+  { cmd: '/worker', desc: 'Choose worker model for Orchestra subagents' },
+  { cmd: '/swarm', desc: 'Run task as swarm using current model (/swarm <task>)' },
+  { cmd: '/subagents', desc: 'Inspect, message, or stop running subagents' },
   { cmd: '/image', desc: 'Paste the image from the clipboard (same as Ctrl+V or Alt+V)' },
   { cmd: '/phones', desc: 'Phones paired with devx Remote: remove one so it cannot connect' },
   { cmd: '/serve', desc: 'Start local web server for web/game preview' },
@@ -81,6 +85,10 @@ export interface AskPromptOptions {
   costState?: CostState;
   /** Background tasks shown in the frame (asked again at every redraw). */
   background?: () => { running: number; failed?: number };
+  /** Orchestra status shown in the frame header. */
+  orchestra?: { enabled: boolean; workerModel?: string };
+  /** Subagent counts shown in the bottom border. */
+  subagents?: () => { running: number; queued?: number; total?: number };
   /**
    * Lets the owner talk to the open prompt: `redraw` draws the frame again (a task started or
    * ended), `wake` closes the prompt with `__WAKE__:<draft>` (a task has news for the model),
@@ -190,6 +198,8 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
         cost: opts.cost ?? 0,
         costState: opts.costState,
         background: opts.background?.(),
+        orchestra: opts.orchestra,
+        subagents: opts.subagents?.(),
         input,
         cursorPos,
         placeholder,
@@ -688,6 +698,14 @@ export function askPrompt(opts: AskPromptOptions = {}): Promise<string> {
           }
         }
         clearBoxAndExit(input);
+        return;
+      }
+
+      // Ctrl+O: inspect subagents when idle if available
+      if (str === '\x0f' && opts.subagents && (opts.subagents().total ?? 0) > 0) {
+        eraseFrame();
+        cleanup();
+        resolve(`__INSPECT_SUBAGENTS__:${input}`);
         return;
       }
 
