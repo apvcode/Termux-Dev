@@ -52,6 +52,7 @@ export function createWorkerApi(io: {
       case 'pin': await rt.setPinned(Boolean(p.pinned)); return {};
       case 'reset': await rt.reset(); return { id: rt.sessionId() };
       case 'compact': return rt.compact();
+      case 'compactCancel': return rt.cancelCompact();
       case 'regenerate': return rt.regenerate(typeof p?.turnIndex === 'number' ? p.turnIndex : undefined);
       case 'edit': return rt.editMessage(Number(p?.turnIndex ?? -1), String(p?.text ?? ''));
       case 'undo': return rt.undo();

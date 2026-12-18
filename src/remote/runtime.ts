@@ -134,6 +134,8 @@ export class SessionRuntime {
   private bgChangeListener: (() => void) | null = null;
   private subagents!: SubagentManager;
   private activeGuard: PermissionGuard | null = null;
+  private compactAbort: AbortController | null = null;
+  private liveCompact: { text: string; startedAt: number; count: number; tokens: number } | null = null;
 
   /** What is happening right now, for a phone that joins in the middle of a turn. */
   private live = {
@@ -527,6 +529,16 @@ export class SessionRuntime {
 
   state(): RtEvent {
     const { caps, level } = effectiveReasoning(this.config);
+    const workerModel = this.config.orchestra?.workerModel || this.config.model;
+    const workerProvider = this.config.orchestra?.workerProvider || this.config.provider;
+    const workerBaseUrl =
+      (workerProvider && this.config.baseUrls?.[workerProvider]) || this.config.baseUrl;
+    const { caps: workerCaps } = effectiveReasoning({
+      ...this.config,
+      model: workerModel,
+      provider: workerProvider,
+      baseUrl: workerBaseUrl,
+    });
     const session = this.sessions.getSession();
     return {
       e: 'state',
@@ -551,6 +563,11 @@ export class SessionRuntime {
         workerProvider: this.config.orchestra?.workerProvider ?? null,
         workerModel: this.config.orchestra?.workerModel ?? null,
         workerEffort: this.config.orchestra?.workerEffort ?? null,
+        workerEffortCaps: {
+          supported: workerCaps.supported,
+          levels: [...workerCaps.levels],
+          alwaysOn: !!workerCaps.alwaysOn,
+        },
         maxConcurrent: this.config.orchestra?.maxConcurrent ?? 6,
         isolation: this.config.orchestra?.isolation ?? 'shared',
         autoApproveWorkers: !!this.config.orchestra?.autoApproveWorkers,
@@ -571,9 +588,41 @@ export class SessionRuntime {
     this.emit({ e: 'queue', items: this.queuePreview() });
   }
 
+  private buildFeedItems(onMedia?: (ref: MediaRef) => void): any[] {
+    const archive = this.sessions.getCompactedArchive();
+    const items: any[] = [];
+    if (archive.length > 0) {
+      for (const seg of archive) {
+        const segItems = snapshotItems(seg.messages, this.opts.cwd, onMedia).map((it) => ({
+          ...it,
+          archived: true,
+        }));
+        items.push(...segItems);
+        items.push({
+          k: 'compact',
+          text: seg.summary,
+          before: seg.before,
+          after: seg.after,
+          count: seg.count,
+          seconds: seg.seconds,
+          originals: extractCompactOriginals(seg.messages),
+        });
+      }
+      const tailItems = snapshotItems(this.history.getMessages(), this.opts.cwd, onMedia);
+      // The latest archived segment already emitted its full metadata compact card.
+      if (tailItems.length > 0 && tailItems[0]?.k === 'compact') {
+        items.push(...tailItems.slice(1));
+      } else {
+        items.push(...tailItems);
+      }
+      return items;
+    }
+    return snapshotItems(this.history.getMessages(), this.opts.cwd, onMedia);
+  }
+
   /** The conversation so far, shaped for the phone, with what is going on right now. */
   snapshot(limit = 120): RtEvent {
-    const items = snapshotItems(this.history.getMessages(), this.opts.cwd, (ref) => this.media.set(ref.id, ref));
+    const items = this.buildFeedItems((ref) => this.media.set(ref.id, ref));
     const ordered = items;
     const effectiveLimit = limit > 0 ? limit : ordered.length;
     const more = Math.max(0, ordered.length - effectiveLimit);
@@ -585,6 +634,7 @@ export class SessionRuntime {
       tasks: this.tasks(),
       subagents: this.subagents?.list() ?? [],
       queue: this.queuePreview(),
+      liveCompact: this.liveCompact,
       // A plan that waits for the person is live too: the turn is over (the model is idle), but the card must not vanish
       // from a chat that is opened again, or its buttons are gone for good.
       live: this.running || this.live.plan ? {
@@ -1224,7 +1274,7 @@ export class SessionRuntime {
     this.history.rewindBefore(msgIdx);
     this.btwChat?.reset();
     await this.save();
-    this.emit({ e: 'replace', items: snapshotItems(this.history.getMessages(), this.opts.cwd) });
+    this.emit({ e: 'replace', items: this.buildFeedItems() });
     void this.turn({ ...targetMsg, at: Date.now() });
     return { ok: true };
   }
@@ -1243,38 +1293,125 @@ export class SessionRuntime {
     this.history.rewindBefore(msgIdx);
     this.btwChat?.reset();
     await this.save();
-    this.emit({ e: 'replace', items: snapshotItems(this.history.getMessages(), this.opts.cwd) });
+    this.emit({ e: 'replace', items: this.buildFeedItems() });
     void this.turn({ ...targetMsg, content: nextContent, at: Date.now() });
     return { ok: true };
   }
 
+  cancelCompact(): { ok: boolean } {
+    if (!this.compactAbort) return { ok: false };
+    this.compactAbort.abort();
+    return { ok: true };
+  }
+
   /** The summary replaces the messages. [keep] is text that stays whole next to it (the approved plan). */
-  private async compactHistory(keep?: string): Promise<{ ok: boolean; text: string }> {
+  private async compactHistory(keep?: string): Promise<{ ok: boolean; cancelled?: boolean; text: string }> {
+    if (this.liveCompact) return { ok: false, text: 'Compaction already in progress.' };
     const msgs = this.history.getMessages();
     if (msgs.length <= 2) return { ok: false, text: 'The conversation is already short.' };
+
+    const defs = this.tools().current().map((t) => t.definition);
+    const maxCtx = this.config.maxContextTokens || 100000;
+    const before = contextBreakdown(msgs, defs, maxCtx).inUse;
+
+    const archivedMsgs: Message[] = msgs
+      .filter((m) => m.role !== 'system' && !(m.role === 'user' && m.content.startsWith(COMPACT_MARK)))
+      .map((m) => ({ ...m, images: undefined }));
+    const originals = extractCompactOriginals(archivedMsgs);
+    const count = originals.length || archivedMsgs.filter((m) => m.role === 'user' || m.role === 'assistant').length;
+    const startedAt = Date.now();
+    const ctrl = new AbortController();
+    this.compactAbort = ctrl;
+    this.liveCompact = { text: '', startedAt, count, tokens: before };
+    this.emit({ e: 'compact_start', startedAt, count, tokens: before });
+
     try {
       await this.refreshEndpoint();
       const provider = this.sideProvider();
       const forSummary = new History();
       for (const m of msgs) forSummary.addMessage({ ...m, images: undefined });
-      forSummary.pruneToLimit(Math.floor((this.config.maxContextTokens || 100000) * 0.7));
-      const res = await provider.chat({
-        messages: [
-          ...forSummary.getMessages(),
-          { role: 'user', content: 'Write a short, structured summary of our conversation so far: what the user wants, decisions made, files created or changed, and what is left to do. Plain text, no filler.' },
-        ],
-      });
-      if (!res.content?.trim()) throw new Error('the model returned an empty summary');
+      forSummary.pruneToLimit(Math.floor(maxCtx * 0.7));
+      const compactMessages: Message[] = [
+        ...forSummary.getMessages(),
+        {
+          role: 'user',
+          content:
+            'Write a short, structured summary of our conversation so far: what the user wants, decisions made, files created or changed, and what is left to do. Plain text, no filler.',
+        },
+      ];
+
+      let summaryText = '';
+      if (typeof provider.chatStream === 'function') {
+        for await (const chunk of provider.chatStream({ messages: compactMessages, signal: ctrl.signal })) {
+          if (ctrl.signal.aborted) break;
+          if (chunk.type === 'content_delta' && chunk.delta) {
+            summaryText += chunk.delta;
+            if (this.liveCompact) this.liveCompact.text = summaryText;
+            this.emit({ e: 'compact_delta', delta: chunk.delta });
+          } else if (chunk.type === 'done' && !summaryText && chunk.response?.content) {
+            summaryText = chunk.response.content;
+            if (this.liveCompact) this.liveCompact.text = summaryText;
+            this.emit({ e: 'compact_delta', delta: summaryText });
+          }
+        }
+      } else {
+        const res = await provider.chat({ messages: compactMessages, signal: ctrl.signal });
+        summaryText = res.content ?? '';
+        if (summaryText && !ctrl.signal.aborted) {
+          if (this.liveCompact) this.liveCompact.text = summaryText;
+          this.emit({ e: 'compact_delta', delta: summaryText });
+        }
+      }
+
+      if (ctrl.signal.aborted) {
+        this.emit({ e: 'compact_cancelled' });
+        return { ok: false, cancelled: true, text: 'Compaction cancelled.' };
+      }
+
+      summaryText = summaryText.trim();
+      if (!summaryText) throw new Error('the model returned an empty summary');
+
+      const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       this.history.clear();
       this.history.addMessage({ role: 'system', content: await this.systemPrompt() });
-      this.history.addMessage({ role: 'user', content: `${COMPACT_MARK} Summary of our conversation so far:\n${res.content}` + (keep ? `\n\n${keep}` : '') });
+      this.history.addMessage({
+        role: 'user',
+        content:
+          `${COMPACT_MARK} Summary of our conversation so far:\n${summaryText}\n\n[Earlier messages from this chat are archived and searchable with search_session_history (including user messages, your replies, and tool actions across all compactions).]` +
+          (keep ? `\n\n${keep}` : ''),
+      });
+      const after = contextBreakdown(this.history.getMessages(), defs, maxCtx).inUse;
+      this.sessions.appendCompactedSegment({
+        at: Date.now(),
+        summary: summaryText,
+        before,
+        after,
+        count,
+        seconds,
+        messages: archivedMsgs,
+      });
       this.lastCtxUsed = 0;
       await this.save();
-      this.emit({ e: 'compact', summary: res.content });
+      this.emit({
+        e: 'compact',
+        summary: summaryText,
+        before,
+        after,
+        count,
+        seconds,
+        originals,
+      });
       this.emitState();
       return { ok: true, text: 'Context compacted.' };
     } catch (err: any) {
+      if (ctrl.signal.aborted || err?.name === 'AbortError') {
+        this.emit({ e: 'compact_cancelled' });
+        return { ok: false, cancelled: true, text: 'Compaction cancelled.' };
+      }
       return { ok: false, text: `Compaction failed: ${err.message}` };
+    } finally {
+      if (this.compactAbort === ctrl) this.compactAbort = null;
+      this.liveCompact = null;
     }
   }
 
@@ -1579,7 +1716,7 @@ export class SessionRuntime {
     this.history.rewindBefore(msgIdx);
     this.btwChat?.reset();
     await this.save();
-    this.emit({ e: 'replace', items: snapshotItems(this.history.getMessages(), this.opts.cwd) });
+    this.emit({ e: 'replace', items: this.buildFeedItems() });
     this.emitState();
     return {
       ok: true,
@@ -1716,6 +1853,22 @@ export class SessionRuntime {
 }
 
 // ───────────────────────── helpers ─────────────────────────
+
+function extractCompactOriginals(msgs: Message[]): Array<{ role: string; content: string }> {
+  const out: Array<{ role: string; content: string }> = [];
+  for (const m of msgs) {
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    const raw = (m.content || '').split('\n\n--- Attached Files ---')[0].trim();
+    if (raw) {
+      if (m.role === 'user' && raw.startsWith(COMPACT_MARK)) continue;
+      out.push({ role: m.role, content: raw });
+    } else if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
+      const names = m.tool_calls.map((c) => c.name).join(', ');
+      out.push({ role: m.role, content: `[${names}]` });
+    }
+  }
+  return out;
+}
 
 function isTextual(mime: string, name: string): boolean {
   if (mime.startsWith('text/')) return true;

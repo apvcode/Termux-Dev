@@ -294,6 +294,7 @@ function getEffortLabel(lang: ReturnType<typeof useAppLang>, lvl: string): strin
 
 export interface ModelPickerOrchestraProps {
   prefs: OrchestraPrefs;
+  workerEffortCaps?: { supported: boolean; levels: string[]; alwaysOn: boolean } | null;
   activeCount?: number;
   disabled?: boolean;
   onChange: (patch: Partial<OrchestraPrefs>) => void | Promise<void>;
@@ -454,9 +455,12 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 
   useEffect(() => {
     if (!open || !client) return;
-    const hasAnyCached =
-      Object.values(modelsByProvider).some((arr) => arr.length > 0) || models.length > 0;
-    if (!hasAnyCached) {
+    const allCached = Object.values(modelsByProvider).flat();
+    const hasAnyCached = allCached.length > 0 || models.length > 0;
+    const missingEffortMeta =
+      allCached.some((m) => m.effort === undefined) ||
+      models.some((m) => m.effort === undefined);
+    if (!hasAnyCached || missingEffortMeta) {
       void fetchAllModels(false);
     }
   }, [open]);
@@ -525,7 +529,13 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
     const provList = pId ? modelsByProvider[pId] : undefined;
     const fromProv = provList?.find((m) => m.id === mId);
     if (fromProv) return fromProv;
-    return models.find((m) => m.id === mId);
+    const fromCurrent = models.find((m) => m.id === mId);
+    if (fromCurrent) return fromCurrent;
+    for (const arr of Object.values(modelsByProvider)) {
+      const hit = arr.find((m) => m.id === mId);
+      if (hit) return hit;
+    }
+    return undefined;
   };
 
   const activeChoice = useMemo(
@@ -562,7 +572,19 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 
   const workerEffortState = useMemo(() => {
     if (!orchestra) return null;
-    const caps = workerModelInfo?.effort;
+    const strippedId = effectiveWorkerModel.replace(/[-_]\d{4,8}$/, '');
+    const familyModelInfo =
+      !workerModelInfo && strippedId && strippedId !== effectiveWorkerModel
+        ? findModelInfo(strippedId, effectiveWorkerProvider)
+        : undefined;
+    const caps =
+      workerModelInfo?.effort ??
+      familyModelInfo?.effort ??
+      orchestra.workerEffortCaps ??
+      (!orchestra.prefs.workerModel && effort ? effort : null) ??
+      (!workerModelInfo
+        ? { supported: true, levels: ['off', 'low', 'medium', 'high', 'max'], alwaysOn: false }
+        : null);
     if (!caps) return null;
     const cur = orchestra.prefs.workerEffort ?? null;
     return {
@@ -571,7 +593,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
       level: cur && caps.levels.includes(cur) ? cur : null,
       alwaysOn: caps.alwaysOn,
     };
-  }, [orchestra, workerModelInfo]);
+  }, [orchestra, workerModelInfo, effectiveWorkerModel, effectiveWorkerProvider, effort, modelsByProvider, models]);
 
   const workerEffortTag =
     workerEffortState?.supported && workerEffortState.level && workerEffortState.level !== 'off'
@@ -693,9 +715,6 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
                   ) : (
                     <span>{tr(lang, 'Выкл.')}</span>
                   )}
-                </span>
-                <span className={`devx-model-orch-pill${orchEnabled ? ' on' : ''}`}>
-                  {orchEnabled ? tr(lang, 'вкл') : tr(lang, 'выкл')}
                 </span>
               </button>
               <button

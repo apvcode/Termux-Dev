@@ -1651,5 +1651,15 @@ const messages: Record<string, string> = {
   "Ожидаю субагентов…": "Warte auf Subagents…",
   "Отправляю задачу субагенту…": "Sende an Subagent…",
   "Завершил задачу": "Aufgabe erledigt",
+  "Сжимаю контекст…": "Kontext wird komprimiert…",
+  "Читаю сообщений: {0} · около {1} токенов": "Lese {0} Nachrichten · etwa {1} Tokens",
+  "Читаю сообщений: {0}": "Lese {0} Nachrichten",
+  "Записано: {0} символов": "Bisherige Notizen: {0} Zeichen",
+  "Отменить": "Abbrechen",
+  "Сообщений: {0}": "{0} Nachrichten",
+  "Что получилось": "Was herauskam",
+  "Что сжато · сообщений: {0}": "Was komprimiert wurde · {0} Nachrichten",
+  "Вы": "Du",
+  "Не удалось сжать контекст": "Kontext konnte nicht komprimiert werden",
 };
 export default messages;

@@ -288,6 +288,7 @@ export class ChatEngine {
   private providerFactory: (config: any, opts?: { light?: boolean }) => LLMProvider;
   private log: (line: string) => void;
   private activeRuns = new Map<string, AbortController>();
+  private compactAborts = new Map<string, AbortController>();
   private liveStates = new Map<
     string,
     {
@@ -533,7 +534,7 @@ export class ChatEngine {
       out.push(
         {
           role: 'user',
-          content: `The earlier part of this conversation was shortened to save room. This is what it said:\n\n${summaryText}`,
+          content: `The earlier part of this conversation was shortened to save room. This is what it said:\n\n${summaryText}\n\n[If you need exact quotes, details, or earlier actions from messages before this summary, you can use search_chat_history.]`,
         },
         {
           role: 'assistant',
@@ -1629,6 +1630,186 @@ export class ChatEngine {
       }
       if (this.activeRuns.get(chatId) === ctrl) {
         this.activeRuns.delete(chatId);
+      }
+    }
+  }
+
+  cancelCompaction(chatId: string): boolean {
+    const ctrl = this.compactAborts.get(chatId);
+    if (!ctrl) return false;
+    ctrl.abort();
+    return true;
+  }
+
+  async compactChat(opts: {
+    chatId: string;
+    provider?: string;
+    model?: string;
+  }): Promise<{ ok: boolean; cancelled?: boolean; error?: string }> {
+    const { chatId } = opts;
+    if (this.activeRuns.has(chatId)) {
+      return { ok: false, error: 'Wait until the response finishes before compacting.' };
+    }
+    if (this.compactAborts.has(chatId)) {
+      return { ok: false, error: 'Compaction already in progress.' };
+    }
+    const data = this.store.getChatData(chatId);
+    if (!data) {
+      return { ok: false, error: 'Chat not found.' };
+    }
+    const path = this.store.resolveActivePath(data.chat, data.messages);
+    const upTo = data.chat.summaryUpTo || null;
+    const upIdx = upTo ? path.findIndex((m) => m.id === upTo) : -1;
+    const from = upIdx >= 0 ? upIdx + 1 : 0;
+    const told = path.slice(from).filter((m) => m.content.trim().length > 0);
+    if (told.length < 2) {
+      return { ok: false, error: 'Not enough messages to compact.' };
+    }
+
+    const lastUsageMsg = [...path]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.usage && ((m.usage.promptTokens || 0) + (m.usage.completionTokens || 0) > 0));
+    const estActiveChars =
+      told.reduce((sum, m) => sum + m.content.length, 0) +
+      (from > 0 && data.chat.summary ? data.chat.summary.length : 0);
+    const before = lastUsageMsg?.usage
+      ? (lastUsageMsg.usage.promptTokens || 0) + (lastUsageMsg.usage.completionTokens || 0)
+      : Math.max(1, Math.ceil(estActiveChars / 3.5));
+
+    const ctrl = new AbortController();
+    this.compactAborts.set(chatId, ctrl);
+    const startedAt = Date.now();
+    const afterMessageId = path[path.length - 1].id;
+
+    this.broadcast({
+      e: 'chat.compact',
+      kind: 'start',
+      chatId,
+      afterMessageId,
+      count: told.length,
+      tokens: before,
+      startedAt,
+    });
+
+    try {
+      const selectedProvider = opts.provider ?? data.chat.model?.provider;
+      const selectedModel = opts.model ?? data.chat.model?.model;
+      const cfg = this.loadRuntimeConfig(selectedProvider, selectedModel);
+      const provider = this.providerFactory(cfg);
+
+      const per = Math.min(6_000, Math.max(600, Math.floor(200_000 / Math.max(1, told.length))));
+      const transcript = told
+        .map((m) => {
+          const who = m.role === 'user' ? 'User' : 'Assistant';
+          const raw = m.content.trim();
+          const text =
+            raw.length > per
+              ? `${raw.slice(0, Math.floor((per * 2) / 3))}\n[...]\n${raw.slice(-Math.floor(per / 3))}`
+              : raw;
+          return `${who}: ${text}`;
+        })
+        .join('\n\n');
+
+      const promptParts = [
+        'Shorten the conversation below into notes that let it continue without the original messages. ',
+        'Keep: what the person wants, decisions made, facts and names, file names, commands and code that matter, open questions, and the person\'s preferences. ',
+        'The end of the conversation matters most: say exactly what was being discussed last, what was decided, and what the person is waiting for or about to do. ',
+        'Drop pleasantries and repetition. Write in the language of the conversation, as plain text with short paragraphs or a list, no preamble.\n\n',
+      ];
+      if (from > 0 && data.chat.summary?.trim()) {
+        promptParts.push('Notes so far:\n', data.chat.summary.trim(), '\n\n');
+      }
+      promptParts.push('Conversation:\n', transcript);
+      const compactPrompt = promptParts.join('');
+
+      let summaryText = '';
+      if (typeof provider.chatStream === 'function') {
+        for await (const chunk of provider.chatStream({
+          messages: [{ role: 'user', content: compactPrompt }],
+          signal: ctrl.signal,
+        })) {
+          if (ctrl.signal.aborted) break;
+          if (chunk.type === 'content_delta' && chunk.delta) {
+            summaryText += chunk.delta;
+            this.broadcast({
+              e: 'chat.compact',
+              kind: 'delta',
+              chatId,
+              delta: chunk.delta,
+            });
+          } else if (chunk.type === 'done' && !summaryText && chunk.response?.content) {
+            summaryText = chunk.response.content;
+            this.broadcast({
+              e: 'chat.compact',
+              kind: 'delta',
+              chatId,
+              delta: summaryText,
+            });
+          }
+        }
+      } else {
+        const res = await provider.chat({
+          messages: [{ role: 'user', content: compactPrompt }],
+          signal: ctrl.signal,
+        });
+        summaryText = res.content ?? '';
+        if (summaryText && !ctrl.signal.aborted) {
+          this.broadcast({
+            e: 'chat.compact',
+            kind: 'delta',
+            chatId,
+            delta: summaryText,
+          });
+        }
+      }
+
+      if (ctrl.signal.aborted) {
+        this.broadcast({ e: 'chat.compact', kind: 'cancelled', chatId });
+        return { ok: false, cancelled: true };
+      }
+
+      const summary = summaryText.trim();
+      if (!summary) {
+        throw new Error('The model returned an empty summary.');
+      }
+
+      const after = Math.max(1, Math.ceil(summary.length / 3.5) + 40);
+      const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const updatedChat = this.store.recordCompaction(chatId, {
+        upToMessageId: afterMessageId,
+        summary,
+        before,
+        after,
+        count: told.length,
+        seconds,
+        createdAt: Date.now(),
+      });
+
+      this.broadcast({
+        e: 'chat.compact',
+        kind: 'done',
+        chatId,
+        summary,
+        upToMessageId: afterMessageId,
+        before,
+        after,
+        count: told.length,
+        seconds,
+        chat: updatedChat,
+      });
+      this.broadcast({ e: 'chat.updated', chatId });
+      return { ok: true };
+    } catch (err: any) {
+      if (ctrl.signal.aborted || err?.name === 'AbortError') {
+        this.broadcast({ e: 'chat.compact', kind: 'cancelled', chatId });
+        return { ok: false, cancelled: true };
+      }
+      const errMsg = String(err?.message || 'Compaction failed');
+      this.broadcast({ e: 'chat.compact', kind: 'error', chatId, error: errMsg });
+      return { ok: false, error: errMsg };
+    } finally {
+      if (this.compactAborts.get(chatId) === ctrl) {
+        this.compactAborts.delete(chatId);
       }
     }
   }

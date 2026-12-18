@@ -218,7 +218,9 @@ describe('session runtime', () => {
     const before = rt.sessionId();
     const res = await rt.compact();
     expect(res.ok).toBe(true);
-    expect((rt.snapshot() as any).items[0].k).toBe('compact');
+    const snapItems = (rt.snapshot() as any).items;
+    expect(snapItems.some((it: any) => it.k === 'compact')).toBe(true);
+    expect(snapItems.some((it: any) => it.k === 'user' && it.archived)).toBe(true);
     await rt.rename('My chat');
     expect((rt.state() as any).title).toBe('My chat');
     await rt.reset();

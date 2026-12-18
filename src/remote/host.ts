@@ -657,6 +657,7 @@ export class RemoteHost {
       // A title is shown on this computer too (the chat list of `devx remote status`): words, not escape sequences.
       case 'session.rename': { await s.worker.call('rename', { title: plainLine(p.title, 200) }); clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); return {}; }
       case 'session.compact': return s.worker.call('compact', {}, 180_000);
+      case 'session.compact.cancel': return s.worker.call('compactCancel');
       case 'session.regenerate': { s.used = true; return s.worker.call('regenerate', { turnIndex: p.turnIndex }); }
       case 'session.edit': { s.used = true; return s.worker.call('edit', { turnIndex: p.turnIndex, text: String(p.text ?? '') }); }
       case 'session.undo': return s.worker.call('undo');

@@ -1369,6 +1369,11 @@ export async function main() {
       return false;
     }
 
+    const startedAt = Date.now();
+    const archivedMsgs = msgs.filter((m) => m.role !== 'system');
+    const count = archivedMsgs.length;
+    const before = currentContext().inUse;
+
     const s = new UiSpinner();
     s.start('Compacting conversation context with AI...');
     try {
@@ -1391,15 +1396,29 @@ export async function main() {
       s.stop();
       if (!res.content || !res.content.trim()) throw new Error('the model returned an empty summary');
 
+      const summaryText = res.content.trim();
+      const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       const sysPrompt = await buildSystemPrompt(planMode, config);
       history.clear();
       history.addMessage({ role: 'system', content: sysPrompt });
       // A user message, not an assistant one: the Anthropic format cannot start with the assistant.
       history.addMessage({
         role: 'user',
-        content: `${COMPACT_MARK} Summary of our conversation so far:\n${res.content}` + (keep ? `\n\n${keep}` : '')
+        content:
+          `${COMPACT_MARK} Summary of our conversation so far:\n${summaryText}\n\n[Earlier messages from this chat are archived and searchable with search_session_history (including user messages, your replies, and tool actions across all compactions).]` +
+          (keep ? `\n\n${keep}` : '')
       });
-      const item: TranscriptItem = { kind: 'compact', summary: res.content };
+      const after = currentContext().inUse;
+      sessionManager.appendCompactedSegment({
+        at: Date.now(),
+        summary: summaryText,
+        before,
+        after,
+        count,
+        seconds,
+        messages: archivedMsgs,
+      });
+      const item: TranscriptItem = { kind: 'compact', summary: summaryText };
       transcript.push(item);
       // Saved at once: leaving devx (or resuming the chat) right after must not bring the long conversation back.
       await sessionManager.save(history.getMessages(), sessionCost.total, config.model, planMode, sessionCost.estimated).catch(() => undefined);

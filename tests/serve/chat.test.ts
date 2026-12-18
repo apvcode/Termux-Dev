@@ -41,12 +41,18 @@ function makeDevxDir() {
   return dir;
 }
 
+const isTitleGenRequest = (req: LLMRequest) =>
+  req.messages.length === 1 &&
+  typeof req.messages[0]?.content === 'string' &&
+  req.messages[0].content.startsWith('Write a very short title');
+
 describe('CoreServer Stage 5a Chat Engine & RPC', () => {
   it('streams reasoning + delta into project chat and passes project instructions', async () => {
     const capturedRequests: LLMRequest[] = [];
     const streamingProvider: LLMProvider = {
       id: 'mock-stream',
       async chat(req) {
+        if (isTitleGenRequest(req)) return { content: '' };
         capturedRequests.push(req);
         return { content: 'fallback' };
       },
@@ -122,6 +128,7 @@ describe('CoreServer Stage 5a Chat Engine & RPC', () => {
     const provider: LLMProvider = {
       id: 'branch-mock',
       async chat(req) {
+        if (isTitleGenRequest(req)) return { content: '' };
         counter += 1;
         const last = [...req.messages].reverse().find((m) => m.role === 'user');
         return {
@@ -202,6 +209,7 @@ describe('CoreServer Stage 5a Chat Engine & RPC', () => {
     const provider: LLMProvider = {
       id: 'tools-att-mock',
       async chat(req) {
+        if (isTitleGenRequest(req)) return { content: '' };
         seenTools.push((req.tools || []).map((t) => t.name));
         seenMessages.push(req.messages);
         return { content: 'ok' };
@@ -251,8 +259,8 @@ describe('CoreServer Stage 5a Chat Engine & RPC', () => {
     await until(() => events.filter((e) => e.e === 'chat.stream' && e.kind === 'done').length === 2);
 
     // Tool isolation checks
-    expect(seenTools[0]).toEqual(['ask_questions']);
-    expect(seenTools[1]).toEqual(['ask_questions', 'web_search', 'fetch_url']);
+    expect(seenTools[0]).toEqual([]);
+    expect(seenTools[1]).toEqual(['web_search', 'fetch_url']);
     for (const list of seenTools) {
       expect(list).not.toContain('bash');
       expect(list).not.toContain('read_file');

@@ -7,6 +7,7 @@ export interface OrchestraState {
   workerProvider: string | null;
   workerModel: string | null;
   workerEffort: string | null;
+  workerEffortCaps?: { supported: boolean; levels: string[]; alwaysOn: boolean } | null;
   maxConcurrent: number;
   isolation: 'shared' | 'worktree';
   autoApproveWorkers: boolean;
@@ -150,17 +151,30 @@ export interface QueuedMessageItem {
 const BG_NOTE_MARK = '[devx · background tasks]';
 const SUBAGENT_NOTE_MARK = '[devx · subagents]';
 
+export interface CompactOriginal {
+  id?: string;
+  role: string;
+  content: string;
+}
+
+export interface CompactingState {
+  text: string;
+  startedAt: number;
+  count: number;
+  tokens: number;
+}
+
 export type FeedItem =
-  | { k: 'user'; text: string; files?: string[]; images?: number; imageUrls?: string[]; at?: number; optimistic?: boolean }
-  | { k: 'thought'; text: string; sec?: string }
-  | { k: 'assistant'; text: string }
-  | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null }
-  | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit' }
-  | { k: 'compact'; text: string }
-  | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string }
-  | { k: 'note'; text: string; kind?: 'bg' | 'subagent' }
-  | { k: 'system'; text: string }
-  | { k: 'error'; text: string; fatal?: boolean };
+  | { k: 'user'; text: string; files?: string[]; images?: number; imageUrls?: string[]; at?: number; optimistic?: boolean; archived?: boolean }
+  | { k: 'thought'; text: string; sec?: string; archived?: boolean }
+  | { k: 'assistant'; text: string; archived?: boolean }
+  | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null; archived?: boolean }
+  | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit'; archived?: boolean }
+  | { k: 'compact'; text: string; before?: number; after?: number; count?: number; seconds?: number; originals?: CompactOriginal[]; fresh?: boolean }
+  | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string; archived?: boolean }
+  | { k: 'note'; text: string; kind?: 'bg' | 'subagent'; archived?: boolean }
+  | { k: 'system'; text: string; archived?: boolean }
+  | { k: 'error'; text: string; fatal?: boolean; archived?: boolean };
 
 function normalizeFeedItem(item: FeedItem): FeedItem {
   if ((item.k === 'user' || item.k === 'note') && typeof item.text === 'string') {
@@ -276,6 +290,7 @@ interface AgentStoreState {
   seq: number;
   turnStartedAt: number | null;
   workStartedAt: number | null;
+  compacting: CompactingState | null;
   loadingSession: boolean;
   errorBanner: string | null;
 
@@ -300,6 +315,7 @@ interface AgentStoreState {
   rollbackOptimisticUser: () => void;
   loadSnapshot: (sessionId: string, snap: any, seq: number) => void;
   applyEvent: (sessionId: string, n: number, ev: any) => void;
+  markCompactSeen: () => void;
   clearSession: () => void;
 }
 
@@ -328,6 +344,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   seq: 0,
   turnStartedAt: null,
   workStartedAt: null,
+  compacting: null,
   loadingSession: false,
   errorBanner: null,
 
@@ -416,6 +433,11 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       };
     }),
 
+  markCompactSeen: () =>
+    set((state) => ({
+      items: state.items.map((it) => (it.k === 'compact' && it.fresh ? { ...it, fresh: false } : it)),
+    })),
+
   clearSession: () =>
     set({
       activeSessionId: null,
@@ -438,6 +460,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       seq: 0,
       turnStartedAt: null,
       workStartedAt: null,
+      compacting: null,
       loadingSession: false,
       errorBanner: null,
     }),
@@ -477,6 +500,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         (Boolean(live?.reasoning) || Boolean(live?.text) || liveTools.length > 0)
           ? Number(live?.startedAt) || Date.now()
           : null,
+      compacting: snap?.liveCompact
+        ? {
+            text: String(snap.liveCompact.text ?? ''),
+            startedAt: Number(snap.liveCompact.startedAt) || Date.now(),
+            count: Number(snap.liveCompact.count) || 0,
+            tokens: Number(snap.liveCompact.tokens) || 0,
+          }
+        : null,
       loadingSession: false,
       errorBanner: null,
     });
@@ -507,6 +538,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     let nextSeq = n > state.seq ? n : state.seq;
     let turnStartedAt = state.turnStartedAt;
     let workStartedAt = state.workStartedAt;
+    let compacting = state.compacting;
 
     const flushTextAndReasoning = (sec?: string) => {
       if (liveReasoning.trim()) {
@@ -655,9 +687,41 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         }
         break;
       }
+      case 'compact_start':
+        compacting = {
+          text: '',
+          startedAt: Number(ev.startedAt) || Date.now(),
+          count: Number(ev.count) || 0,
+          tokens: Number(ev.tokens) || 0,
+        };
+        break;
+      case 'compact_delta':
+        if (compacting) {
+          compacting = { ...compacting, text: compacting.text + String(ev.delta ?? '') };
+        }
+        break;
+      case 'compact_cancelled':
+        compacting = null;
+        break;
       case 'compact':
         flushTextAndReasoning();
-        items.push({ k: 'compact', text: String(ev.summary ?? ev.text ?? trStatic('Контекст сжат')) });
+        compacting = null;
+        for (let idx = 0; idx < items.length; idx++) {
+          const cur = items[idx];
+          if (cur.k !== 'compact' && !cur.archived) {
+            items[idx] = { ...cur, archived: true };
+          }
+        }
+        items.push({
+          k: 'compact',
+          text: String(ev.summary ?? ev.text ?? trStatic('Контекст сжат')),
+          before: typeof ev.before === 'number' ? ev.before : undefined,
+          after: typeof ev.after === 'number' ? ev.after : undefined,
+          count: typeof ev.count === 'number' ? ev.count : undefined,
+          seconds: typeof ev.seconds === 'number' ? ev.seconds : undefined,
+          originals: Array.isArray(ev.originals) ? ev.originals : undefined,
+          fresh: true,
+        });
         break;
       case 'undone':
         items.push({ k: 'system', text: trStatic('Выполнен откат последнего шага (/undo).') });
@@ -887,6 +951,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       seq: nextSeq,
       turnStartedAt,
       workStartedAt,
+      compacting,
       errorBanner,
     });
   },

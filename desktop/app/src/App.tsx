@@ -1397,6 +1397,9 @@ export function App() {
           applyChatEvent(e);
         }
       }
+      if (e?.e === 'chat.compact') {
+        applyChatEvent(e);
+      }
       if (e?.e === 'image.gen') {
         useChatStore.getState().applyImageGenEvent(e);
         if (

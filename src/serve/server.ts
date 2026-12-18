@@ -183,7 +183,7 @@ export class CoreServer {
     this.store = opts.store ?? new RemoteStore(opts.devxDir ? path.join(this.devxDir, 'remote') : undefined);
     this.managedBy = opts.managedBy ?? 'daemon';
     this.requestedPort = opts.port ?? DEFAULT_PORT;
-    this.withRemote = opts.withRemote ?? false;
+    this.withRemote = opts.withRemote ?? (this.store.listDevices().length > 0);
     this.withControl = opts.withControl ?? true;
     this.devOrigin = opts.devOrigin;
     this.idleGraceMs = opts.idleGraceMs ?? DEFAULT_IDLE_GRACE_MS;
@@ -699,7 +699,7 @@ export class CoreServer {
           this.host.kick(target);
           if (!this.controlServer) {
             try {
-              const ctrl = await ControlClient.connect();
+              const ctrl = await ControlClient.connect(this.store.dir);
               if (ctrl) {
                 await ctrl.call('revoke', { device: target }).catch(() => {});
                 ctrl.close();
@@ -974,6 +974,18 @@ export class CoreServer {
       case 'chat.stop': {
         const stopped = this.chatEngine.stop(String(params?.chatId ?? ''));
         return { handled: true, result: { stopped } };
+      }
+      case 'chat.compact': {
+        const res = await this.chatEngine.compactChat({
+          chatId: String(params?.chatId ?? ''),
+          provider: typeof params?.provider === 'string' ? params.provider : undefined,
+          model: typeof params?.model === 'string' ? params.model : undefined,
+        });
+        return { handled: true, result: res };
+      }
+      case 'chat.compact.cancel': {
+        const cancelled = this.chatEngine.cancelCompaction(String(params?.chatId ?? ''));
+        return { handled: true, result: { cancelled } };
       }
       case 'reasoning.caps': {
         const cfg = loadServeRuntimeConfig(
@@ -1811,7 +1823,7 @@ export class CoreServer {
         const remoteStats = await this.host.wipeAllSessionsAndRemote();
         if (!this.controlServer) {
           try {
-            const ctrl = await ControlClient.connect();
+            const ctrl = await ControlClient.connect(this.store.dir);
             if (ctrl) {
               await ctrl.call('clear-devices').catch(() => {});
               ctrl.close();

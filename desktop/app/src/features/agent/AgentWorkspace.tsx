@@ -16,6 +16,7 @@ import {
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { ThinkingSparkle } from '../../components/Ceremony';
 import { saveRememberedAgentExecMode } from '../../components/ComposerControls';
+import { CompressedContextCard, CompressingCard } from '../../components/ContextCompactionCard';
 import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import { DiffBlock } from '../../components/DiffBlock';
 import { FeedSkeleton } from '../../components/FeedSkeleton';
@@ -353,7 +354,7 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
 
   return rawTurns.map((turn, turnIdx) => {
     const isLastTurn = turnIdx === rawTurns.length - 1;
-    const userTurnIndex = turn.userItem ? userTurnCounter++ : null;
+    const userTurnIndex = turn.userItem && !turn.userItem.item.archived ? userTurnCounter++ : null;
     const tasks: TaskStep[] = [];
     const diffs: DiffSummaryEntry[] = [];
     let latestTasks: TaskStep[] = [];
@@ -1113,50 +1114,29 @@ function BackgroundNoteCard({ text }: { text: string }) {
   );
 }
 
-function AgentCompactCard({ text }: { text: string }) {
-  const lang = useAppLang();
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className={`devx-ag-compact-card${open ? ' open' : ''}`}>
-      <button
-        type="button"
-        className="devx-ag-compact-head"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="devx-ag-compact-ico" aria-hidden="true">
-          <IconMinimize size={15} stroke={1.85} />
-        </span>
-        <span className="devx-ag-compact-title">{tr(lang, 'Контекст сжат')}</span>
-        <span className="devx-ag-compact-pill">{tr(lang, 'Сводка')}</span>
-        <IconChevronRight
-          size={14}
-          stroke={1.85}
-          className={`devx-ag-live-chev${open ? ' rot' : ''}`}
-        />
-      </button>
-      <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
-        <div className="devx-ag-collapse-inner">
-          <div className="devx-ag-compact-body">
-            <MarkdownView text={text} serif={false} />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function renderSpecialFeedItem(
   entry: IndexedItem<Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>>,
   lang: ReturnType<typeof useAppLang>,
+  onCompactSeen?: () => void,
 ) {
   const { item, idx } = entry;
   switch (item.k) {
     case 'plan':
       return <SettledPlanCard key={`plan-${item.id}-${idx}`} item={item} />;
     case 'compact':
-      return <AgentCompactCard key={`compact-${idx}`} text={item.text} />;
+      return (
+        <CompressedContextCard
+          key={`compact-${idx}`}
+          summary={item.text}
+          before={item.before}
+          after={item.after}
+          seconds={item.seconds}
+          summaryCount={item.count}
+          originals={item.originals}
+          fresh={item.fresh}
+          onSeen={onCompactSeen}
+        />
+      );
     case 'media':
       return null;
     case 'note':
@@ -1204,6 +1184,8 @@ export function AgentWorkspace({
   const pendingPlan = useAgentStore((s) => s.pendingPlan);
   const commands = useAgentStore((s) => s.commands);
   const workStartedAt = useAgentStore((s) => s.workStartedAt);
+  const compacting = useAgentStore((s) => s.compacting);
+  const markCompactSeen = useAgentStore((s) => s.markCompactSeen);
   const loadingSession = useAgentStore((s) => s.loadingSession);
   const errorBanner = useAgentStore((s) => s.errorBanner);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
@@ -1225,7 +1207,6 @@ export function AgentWorkspace({
   const [selectModalText, setSelectModalText] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [elapsedSec, setElapsedSec] = useState<number | null>(null);
-  const [compacting, setCompacting] = useState(false);
   const [editingTurnKey, setEditingTurnKey] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [draftRestore, setDraftRestore] = useState<{ key: number; text: string } | null>(null);
@@ -1766,15 +1747,11 @@ export function AgentWorkspace({
     try {
       if (attachments.length === 0) {
         if (trimmed === '/compact') {
-          setCompacting(true);
+          if (compacting) return;
           stickBottomRef.current = true;
-          try {
-            const res = await client.call<{ ok?: boolean; text?: string }>('session.compact', { s: activeSessionId }, 180_000);
-            if (res && res.ok === false && res.text) {
-              setErrorBanner(res.text);
-            }
-          } finally {
-            setCompacting(false);
+          const res = await client.call<{ ok?: boolean; cancelled?: boolean; text?: string }>('session.compact', { s: activeSessionId }, 180_000);
+          if (res && res.ok === false && !res.cancelled && res.text) {
+            setErrorBanner(res.text);
           }
           return;
         }
@@ -2344,7 +2321,7 @@ export function AgentWorkspace({
                       />
                     )}
 
-                    {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang))}
+                    {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
 
                     {!isLiveTurn && turn.diffs.length > 0 && (
                       <TurnDiffSummaryCard entries={turn.diffs} />
@@ -2395,7 +2372,7 @@ export function AgentWorkspace({
                       </div>
                     )}
 
-                    {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang))}
+                    {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
                   </div>
                 );
               })}
@@ -2439,12 +2416,13 @@ export function AgentWorkspace({
             )}
 
             {compacting && (
-              <div className="devx-ag-compact-pending" role="status" aria-live="polite">
-                <span className="devx-ag-compact-pending-ico" aria-hidden="true">
-                  <IconMinimize size={15} stroke={1.9} />
-                </span>
-                <span className="devx-ag-compact-pending-label">{tr(lang, 'Сжимаю контекст…')}</span>
-              </div>
+              <CompressingCard
+                text={compacting.text}
+                startedAt={compacting.startedAt}
+                count={compacting.count}
+                tokens={compacting.tokens}
+                onCancel={() => void client.call('session.compact.cancel', { s: activeSessionId })}
+              />
             )}
 
             {pendingPerm && (

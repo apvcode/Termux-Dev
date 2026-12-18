@@ -77,7 +77,7 @@ describe('clearAll() for chat data preserves agent sessions', () => {
     expect(nb.id).toBeTruthy();
   });
 
-  it('data.clearAll RPC wipes chats, memory, providers config, MCP, devices, and sync state while preserving agent sessions', async () => {
+  it('data.clearAll RPC wipes chats, memory, devices, and sync state while preserving CLI config, MCP, providers, and agent sessions', async () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-wipe-all-'));
     tmpDirs.push(work);
     const devxDir = path.join(work, '.devx');
@@ -90,9 +90,11 @@ describe('clearAll() for chat data preserves agent sessions', () => {
     const prevSessions = process.env.DEVX_SESSIONS_DIR;
     const prevConfig = process.env.DEVX_CONFIG_PATH;
     const prevMcp = process.env.DEVX_MCP_PATH;
+    const prevRemote = process.env.DEVX_REMOTE_DIR;
     process.env.DEVX_SESSIONS_DIR = sessionsDir;
     process.env.DEVX_CONFIG_PATH = configFile;
     process.env.DEVX_MCP_PATH = mcpFile;
+    process.env.DEVX_REMOTE_DIR = path.join(devxDir, 'remote');
     closers.push(() => {
       if (prevSessions === undefined) delete process.env.DEVX_SESSIONS_DIR;
       else process.env.DEVX_SESSIONS_DIR = prevSessions;
@@ -100,6 +102,8 @@ describe('clearAll() for chat data preserves agent sessions', () => {
       else process.env.DEVX_CONFIG_PATH = prevConfig;
       if (prevMcp === undefined) delete process.env.DEVX_MCP_PATH;
       else process.env.DEVX_MCP_PATH = prevMcp;
+      if (prevRemote === undefined) delete process.env.DEVX_REMOTE_DIR;
+      else process.env.DEVX_REMOTE_DIR = prevRemote;
     });
 
     fs.writeFileSync(
@@ -142,9 +146,9 @@ describe('clearAll() for chat data preserves agent sessions', () => {
     const res = await client.call<{ ok: boolean }>('data.clearAll', { confirm: true });
     expect(res.ok).toBe(true);
 
-    expect(fs.existsSync(configFile)).toBe(false);
-    expect(fs.existsSync(`${configFile}.bak`)).toBe(false);
-    expect(fs.existsSync(mcpFile)).toBe(false);
+    expect(fs.existsSync(configFile)).toBe(true);
+    expect(fs.existsSync(`${configFile}.bak`)).toBe(true);
+    expect(fs.existsSync(mcpFile)).toBe(true);
     expect(fs.existsSync(path.join(sessionsDir, 'sess_wipe.json'))).toBe(true);
     expect(fs.existsSync(path.join(devxDir, 'sync-config.json'))).toBe(false);
     expect(fs.existsSync(path.join(devxDir, 'sync-vault'))).toBe(false);
@@ -153,7 +157,7 @@ describe('clearAll() for chat data preserves agent sessions', () => {
     expect(server.personalStore.listMemory()).toEqual([]);
 
     const provAfter = await client.call<{ providers: any[] }>('providers.list');
-    expect(provAfter.providers).toEqual([]);
+    expect(provAfter.providers.length).toBeGreaterThan(0);
   });
 
   it('data.clearChats clears only chat files while preserving projects, notebooks, blobs, memory, skills, and persona', async () => {

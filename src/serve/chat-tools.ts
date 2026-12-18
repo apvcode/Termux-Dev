@@ -156,6 +156,21 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
         required: ['chat_id'],
       },
     },
+    {
+      name: 'search_chat_history',
+      description:
+        'Search or read earlier messages from THIS chat that were compacted out of your active context window (works across multiple compactions). ' +
+        "Use 'query' to search by keywords/phrases, 'from' to read sequentially from message #n, or neither for an overview.",
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          from: { type: 'number' },
+          count: { type: 'number' },
+          limit: { type: 'number' },
+        },
+      },
+    },
   );
 
   if (ctx.terminalEnabled !== false) {
@@ -732,6 +747,90 @@ export async function executeChatTool(
       if (out.length > 14_000) break;
     }
     return out.slice(0, 14_000);
+  }
+
+  if (name === 'search_chat_history') {
+    const full = ctx.chatStore.getChatData(ctx.chatId);
+    if (!full || !full.chat.summaryUpTo) {
+      return 'This chat has not been compacted yet; all messages are already in your current context.';
+    }
+    const pathMsgs = ctx.chatStore.resolveActivePath(full.chat, full.messages);
+    const cutIdx = pathMsgs.findIndex((m) => m.id === full.chat.summaryUpTo);
+    if (cutIdx < 0) {
+      return 'No pre-compaction messages found on the active branch.';
+    }
+    const pre = pathMsgs.slice(0, cutIdx + 1).filter((m) => m.role === 'user' || m.role === 'assistant');
+    if (pre.length === 0) {
+      return 'No pre-compaction messages found.';
+    }
+
+    if (args?.from !== undefined && Number.isFinite(Number(args.from))) {
+      const from = Math.max(0, Math.floor(Number(args.from)) || 0);
+      const count = Math.min(30, Math.max(1, Math.floor(Number(args?.count)) || 12));
+      const lines: string[] = [];
+      let total = 0;
+      let lastIdx = from - 1;
+      for (let i = from; i < pre.length && lines.length < count; i++) {
+        const m = pre[i];
+        const stepNote = m.steps?.length
+          ? ` [steps: ${m.steps.map((s) => `${s.label}${s.detail ? ` (${s.detail})` : ''}`).join('; ')}]`
+          : '';
+        const text = (m.content || '').trim();
+        const clipped = text.length > 1400 ? `${text.slice(0, 1400)}…` : text;
+        const line = `#${i} ${m.role}: ${clipped}${stepNote}`;
+        if (total + line.length > 13_000 && lines.length > 0) break;
+        lines.push(line);
+        total += line.length;
+        lastIdx = i;
+      }
+      const more = lastIdx + 1 < pre.length ? ` More: from=${lastIdx + 1}.` : ' End of pre-compaction history.';
+      return `Pre-compaction messages (${pre.length} total):\n${lines.join('\n')}\nShown #${from}-#${Math.max(lastIdx, from)}.${more}`;
+    }
+
+    const q = String(args?.query ?? '').trim();
+    if (q) {
+      const qLower = q.toLowerCase();
+      const words = qLower.split(/\s+/).filter((w) => w.length >= 2).slice(0, 8);
+      const limit = Math.min(20, Math.max(1, Math.floor(Number(args?.limit)) || 10));
+      const hits: Array<{ idx: number; score: number; role: string; snippet: string }> = [];
+      for (let i = 0; i < pre.length; i++) {
+        const m = pre[i];
+        const stepText = m.steps?.map((s) => `${s.label} ${s.detail || ''}`).join(' ') || '';
+        const combined = `${m.content || ''} ${stepText}`.trim();
+        if (!combined) continue;
+        const lower = combined.toLowerCase();
+        let score = lower.includes(qLower) ? 5 : 0;
+        for (const w of words) {
+          if (lower.includes(w)) score += 2;
+        }
+        if (score > 0) {
+          const clean = combined.replace(/\s+/g, ' ').trim();
+          const pos = lower.indexOf(qLower) >= 0 ? lower.indexOf(qLower) : words.reduce((p, w) => (p >= 0 ? p : lower.indexOf(w)), -1);
+          const start = pos > 90 ? pos - 90 : 0;
+          const end = Math.min(clean.length, start + 260);
+          const snippet = `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
+          hits.push({ idx: i, score, role: m.role, snippet });
+        }
+      }
+      if (hits.length === 0) return `No pre-compaction messages match "${q}".`;
+      hits.sort((a, b) => b.score - a.score || b.idx - a.idx);
+      const top = hits.slice(0, limit);
+      return (
+        `${top.length} match(es) for "${q}" in pre-compaction history:\n` +
+        top.map((h) => `#${h.idx} ${h.role}: ${h.snippet}\n  read around: from=${Math.max(0, h.idx - 2)}, count=10`).join('\n')
+      );
+    }
+
+    const compactions = Array.isArray(full.chat.compactions) && full.chat.compactions.length > 0
+      ? full.chat.compactions
+      : [{ upToMessageId: full.chat.summaryUpTo, summary: full.chat.summary || '', count: pre.length }];
+    return (
+      `Pre-compaction history: ${pre.length} messages (#0–#${pre.length - 1}) across ${compactions.length} compaction(s).\n` +
+      compactions
+        .map((c, idx) => `- Compaction #${idx + 1}: "${(c.summary || '').replace(/\s+/g, ' ').trim().slice(0, 140)}"`)
+        .join('\n') +
+      `\nUse 'query' to search or 'from' to read messages.`
+    );
   }
 
   if (name === 'run_terminal') {

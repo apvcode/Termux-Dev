@@ -23,6 +23,16 @@ import { MediaIndex, externalizeImages, imagesDirFor, internalizeImages, pruneIm
 export type SessionExecMode = 'agent' | 'yolo' | 'extra';
 export type SessionUsage = JournalUsage;
 
+export interface CompactedSegment {
+  at: number;
+  summary: string;
+  before: number;
+  after: number;
+  count: number;
+  seconds: number;
+  messages: Message[];
+}
+
 export interface ChatSession {
   id: string;
   title: string;
@@ -44,6 +54,8 @@ export interface ChatSession {
   titleGenerated?: boolean;
   /** Whether the session is pinned to the top of the list. */
   pinned?: boolean;
+  /** Pre-compaction message segments archived for Desktop display and AI history search. */
+  compactedArchive?: CompactedSegment[];
   /**
    * The generation of the journal (`<id>.jsonl`) that continues this snapshot. A journal of
    * another generation is ignored: a crash between writing the snapshot and cutting the journal
@@ -63,6 +75,12 @@ export function sessionsDir(): string {
 export class SessionManager {
   /** The id of the chat that is open now (it is in the context already, so a search of earlier chats leaves it out). */
   static activeId = '';
+  /** In-memory archive of pre-compaction segments for the active session, for zero-latency search. */
+  static activeArchive: CompactedSegment[] = [];
+
+  static getActiveArchive(): CompactedSegment[] {
+    return SessionManager.activeArchive;
+  }
 
   private currentSession: ChatSession;
   /** The files of the pictures already seen (see session-media.ts). */
@@ -82,6 +100,7 @@ export class SessionManager {
   constructor(model: string, planMode: boolean) {
     this.currentSession = this.createEmptySession(model, planMode);
     SessionManager.activeId = this.currentSession.id;
+    SessionManager.activeArchive = this.currentSession.compactedArchive ?? [];
   }
 
   private createEmptySession(model: string, planMode: boolean): ChatSession {
@@ -133,9 +152,22 @@ export class SessionManager {
     return this.currentSession;
   }
 
+  public getCompactedArchive(): CompactedSegment[] {
+    return this.currentSession.compactedArchive ?? [];
+  }
+
+  public appendCompactedSegment(seg: CompactedSegment): void {
+    if (!this.currentSession.compactedArchive) {
+      this.currentSession.compactedArchive = [];
+    }
+    this.currentSession.compactedArchive.push(seg);
+    SessionManager.activeArchive = this.currentSession.compactedArchive;
+  }
+
   public startNewSession(model: string, planMode: boolean): ChatSession {
     this.currentSession = this.createEmptySession(model, planMode);
     SessionManager.activeId = this.currentSession.id;
+    SessionManager.activeArchive = [];
     this.media = new Map();
     this.captured = 0;
     this.gen = 0;
@@ -517,6 +549,7 @@ export class SessionManager {
   public setLoadedSession(session: ChatSession) {
     this.currentSession = session;
     SessionManager.activeId = session.id;
+    SessionManager.activeArchive = session.compactedArchive ?? [];
     this.captured = session.messages.length;
     this.gen = session.journalGen ?? 0;
     this.lastMeta = '';

@@ -8,6 +8,7 @@ import {
   IconCpu,
   IconDownload,
   IconEdit,
+  IconMinimize,
   IconPaperclip,
   IconPlayerStop,
   IconPlus,
@@ -28,6 +29,7 @@ import {
   SpaceMentionPopover,
 } from '../../components/ComposerControls';
 import { FeedSkeleton } from '../../components/FeedSkeleton';
+import { CompressingCard } from '../../components/ContextCompactionCard';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import { CiteOpenContext } from '../../components/blocks/InlineRichText';
@@ -554,6 +556,8 @@ interface ChatComposerDockProps {
   currentSpaceId?: string | null;
   showScrollBottom?: boolean;
   onScrollToBottom?: () => void;
+  canCompact?: boolean;
+  onCompact?: () => void;
 }
 
 const ChatComposerDock = memo(function ChatComposerDock({
@@ -574,6 +578,8 @@ const ChatComposerDock = memo(function ChatComposerDock({
   currentSpaceId,
   showScrollBottom = false,
   onScrollToBottom,
+  canCompact = false,
+  onCompact,
 }: ChatComposerDockProps) {
   const lang = useAppLang();
   const providers = useAgentStore((s) => s.providers);
@@ -815,10 +821,18 @@ const ChatComposerDock = memo(function ChatComposerDock({
             icon: <IconCpu size={15} />,
             onSelect: () => setModelPickerOpen(true),
           },
+          {
+            id: 'compact',
+            label: tr(lang, 'Сжать контекст'),
+            desc: tr(lang, 'Сжать историю диалога'),
+            icon: <IconMinimize size={15} />,
+            disabled: !canCompact,
+            onSelect: () => onCompact?.(),
+          },
         ],
       },
     ],
-    [lang],
+    [lang, canCompact, onCompact, notebooks.length, projects.length, prompt],
   );
 
   return (
@@ -1013,6 +1027,9 @@ export function ChatWorkspace({
   const attachmentsById = useChatStore((s) => s.attachmentsById);
   const webSearchEnabled = useChatStore((s) => s.webSearchEnabled);
   const streaming = useChatStore((s) => s.streaming);
+  const compacting = useChatStore((s) => s.compacting);
+  const freshCompacted = useChatStore((s) => s.freshCompacted);
+  const clearFreshCompacted = useChatStore((s) => s.clearFreshCompacted);
   const loadingChat = useChatStore((s) => s.loadingChat);
   const errorBanner = useChatStore((s) => s.errorBanner);
   const setErrorBanner = useChatStore((s) => s.setErrorBanner);
@@ -1022,6 +1039,37 @@ export function ChatWorkspace({
   const rollbackOptimisticTurn = useChatStore((s) => s.rollbackOptimisticTurn);
   const loadChatPayload = useChatStore((s) => s.loadChatPayload);
   const clearPendingQuestion = useChatStore((s) => s.clearPendingQuestion);
+
+  const handleCompact = useCallback(async () => {
+    if (!activeChatId || streaming || compacting) return;
+    setErrorBanner(null);
+    stickBottomRef.current = true;
+    try {
+      const res = await client.call<{ ok?: boolean; cancelled?: boolean; error?: string }>(
+        'chat.compact',
+        {
+          chatId: activeChatId,
+          provider: activeChat?.model?.provider || defaultProvider,
+          model: activeChat?.model?.model || defaultModel,
+        },
+        180_000,
+      );
+      if (res && res.ok === false && !res.cancelled && res.error) {
+        setErrorBanner(res.error);
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || tr(lang, 'Не удалось сжать контекст'));
+    }
+  }, [activeChat?.model?.model, activeChat?.model?.provider, activeChatId, client, compacting, defaultModel, defaultProvider, lang, setErrorBanner, streaming]);
+
+  const canCompact = useMemo(() => {
+    if (!activeChatId || streaming || compacting) return false;
+    const upTo = activeChat?.summaryUpTo || null;
+    const upIdx = upTo ? activePath.findIndex((m) => m.id === upTo) : -1;
+    const from = upIdx >= 0 ? upIdx + 1 : 0;
+    const tail = activePath.slice(from).filter((m) => m.content.trim().length > 0);
+    return tail.length >= 2;
+  }, [activeChat?.summaryUpTo, activeChatId, activePath, compacting, streaming]);
 
   const [sending, setSending] = useState(false);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -1993,20 +2041,52 @@ export function ChatWorkspace({
                     onDownloadAttachment={handleDownloadAtt}
                     onOpenSettings={onOpenSettings}
                   />
-                  {activeChat?.summary?.trim() && activeChat.summaryUpTo === msg.id ? (
-                    <CompressedContextCard
-                      summary={activeChat.summary}
-                      before={activeChat.summaryBefore}
-                      after={activeChat.summaryAfter}
-                      seconds={activeChat.summarySeconds}
-                      summaryCount={activeChat.summaryCount}
-                      originals={
-                        (activeChat.summaryCount ?? 0) > 0
+                  {(() => {
+                    const comps = Array.isArray(activeChat?.compactions) && activeChat.compactions.length > 0
+                      ? activeChat.compactions.filter((c) => c.upToMessageId === msg.id)
+                      : activeChat?.summary?.trim() && activeChat.summaryUpTo === msg.id
+                        ? [
+                            {
+                              upToMessageId: msg.id,
+                              summary: activeChat.summary,
+                              before: activeChat.summaryBefore ?? 0,
+                              after: activeChat.summaryAfter ?? 0,
+                              count: activeChat.summaryCount ?? 0,
+                              seconds: activeChat.summarySeconds ?? 0,
+                              createdAt: activeChat.updatedAt,
+                            },
+                          ]
+                        : [];
+                    return comps.map((c, cIdx) => {
+                      const count = c.count || 0;
+                      const originals =
+                        count > 0
                           ? activePath
-                              .slice(Math.max(0, msgIdx + 1 - (activeChat.summaryCount ?? 0)), msgIdx + 1)
+                              .slice(Math.max(0, msgIdx + 1 - count), msgIdx + 1)
                               .filter((m) => m.content.trim().length > 0)
-                          : activePath.slice(0, msgIdx + 1).filter((m) => m.content.trim().length > 0)
-                      }
+                          : activePath.slice(0, msgIdx + 1).filter((m) => m.content.trim().length > 0);
+                      return (
+                        <CompressedContextCard
+                          key={`compact-${msg.id}-${cIdx}`}
+                          summary={c.summary}
+                          before={c.before}
+                          after={c.after}
+                          seconds={c.seconds}
+                          summaryCount={c.count}
+                          originals={originals}
+                          fresh={Boolean(activeChatId && freshCompacted[activeChatId] === msg.id)}
+                          onSeen={() => activeChatId && clearFreshCompacted(activeChatId)}
+                        />
+                      );
+                    });
+                  })()}
+                  {compacting && compacting.chatId === activeChatId && compacting.afterMessageId === msg.id ? (
+                    <CompressingCard
+                      text={compacting.text}
+                      startedAt={compacting.startedAt}
+                      count={compacting.count}
+                      tokens={compacting.tokens}
+                      onCancel={() => void client.call('chat.compact.cancel', { chatId: activeChatId })}
                     />
                   ) : null}
                 </Fragment>
@@ -2076,6 +2156,8 @@ export function ChatWorkspace({
 
       <ChatComposerDock
         client={client}
+        canCompact={canCompact}
+        onCompact={handleCompact}
         currentModel={activeChat?.model?.model || defaultModel}
         currentProvider={activeChat?.model?.provider || defaultProvider}
         currentEffort={activeChat?.reasoningEffort ?? null}

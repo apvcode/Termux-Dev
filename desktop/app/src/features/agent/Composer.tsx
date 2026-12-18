@@ -664,6 +664,7 @@ export function Composer({
                 onOpenChange={setModelPickerOpen}
                 orchestra={{
                   prefs: orchPrefs,
+                  workerEffortCaps: sessionState?.orchestra?.workerEffortCaps ?? null,
                   activeCount: activeSubagentCount,
                   disabled: disabled || sessionState.plan,
                   onChange: updateOrchestra,

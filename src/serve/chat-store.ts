@@ -7,6 +7,16 @@ export interface ModelRef {
   model: string;
 }
 
+export interface CompactionEntry {
+  upToMessageId: string;
+  summary: string;
+  before: number;
+  after: number;
+  count: number;
+  seconds: number;
+  createdAt: number;
+}
+
 export interface ChatRecord {
   schemaVersion: 1;
   type: 'Chat';
@@ -31,6 +41,7 @@ export interface ChatRecord {
   summaryAfter?: number;
   summaryCount?: number;
   summarySeconds?: number;
+  compactions?: CompactionEntry[];
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -636,6 +647,37 @@ export class ChatStore {
     return chat;
   }
 
+  recordCompaction(id: string, entry: CompactionEntry): ChatRecord | null {
+    const payload = this.readChatFile(id);
+    if (!payload) return null;
+    const prev = { ...payload.chat };
+    const existingList: CompactionEntry[] = Array.isArray(prev.compactions) ? [...prev.compactions] : [];
+    if (existingList.length === 0 && prev.summary && prev.summary.trim() && prev.summaryUpTo) {
+      existingList.push({
+        upToMessageId: prev.summaryUpTo,
+        summary: prev.summary,
+        before: Number(prev.summaryBefore) || 0,
+        after: Number(prev.summaryAfter) || 0,
+        count: Number(prev.summaryCount) || 0,
+        seconds: Number(prev.summarySeconds) || 0,
+        createdAt: prev.updatedAt || entry.createdAt,
+      });
+    }
+    existingList.push(entry);
+    const chat: ChatRecord = {
+      ...prev,
+      summary: entry.summary,
+      summaryUpTo: entry.upToMessageId,
+      summaryBefore: entry.before,
+      summaryAfter: entry.after,
+      summaryCount: entry.count,
+      summarySeconds: entry.seconds,
+      compactions: existingList,
+    };
+    this.writeChatFile({ ...payload, chat });
+    return chat;
+  }
+
   deleteChat(id: string): boolean {
     const file = this.chatFile(id);
     if (!fs.existsSync(file)) return false;
@@ -855,6 +897,9 @@ export class ChatStore {
             summaryCount: Number(chat.summaryCount) || 0,
             summarySeconds: Number(chat.summarySeconds) || 0,
           }
+        : {}),
+      ...(Array.isArray(chat.compactions) && chat.compactions.length > 0
+        ? { compactions: chat.compactions }
         : {}),
       deletedAt: null,
     };

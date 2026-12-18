@@ -133,7 +133,7 @@ export async function runForegroundServe(args: string[], opts: { forceWithRemote
     devxDir,
     port: flags.port,
     managedBy: flags.managedBy,
-    withRemote: opts.forceWithRemote ? true : flags.withRemote,
+    withRemote: opts.forceWithRemote || flags.withRemote ? true : undefined,
     withControl: allowControl,
     devOrigin: flags.devOrigin,
     log,

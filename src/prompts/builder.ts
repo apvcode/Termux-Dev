@@ -71,17 +71,13 @@ export async function buildSystemPrompt(
   } else {
     prompt += `MODE: AGENT. You can run commands, create and edit files, install packages and search.\n`;
     prompt += `- Before using tools on a task, say in one short line what you are about to do. Do not narrate every step.\n`;
-    prompt += `- Do the whole task step by step. For any multi-step task (3+ steps) or when executing an approved plan, immediately call 'todo_list' at the start with the ordered list of steps (first step "in_progress", remaining "pending").\n`;
-    prompt += `- Each time a step finishes, call 'todo_list' again marking completed steps "completed" and the next active step "in_progress", and tell the user in one brief sentence what was done and what comes next.\n`;
-    prompt += `- When the final step finishes, call 'todo_list' once more with every step "completed" before writing the final answer.\n`;
-    prompt += `- If the user asks to continue an interrupted task/plan from an earlier turn, or if an ACTIVE PLAN appears in the system prompt, inspect those steps and immediately call 'todo_list' at the start of the new turn to display and resume/update the remaining steps until every step is "completed".\n`;
+    prompt += `- For multi-step tasks (3+ steps), approved plans, or resuming an interrupted task/ACTIVE PLAN, call 'todo_list' at the start ("in_progress" for the active step, "pending" for the rest), update it as each step finishes with a one-line status, and mark all "completed" before the final answer.\n`;
     prompt += `- Read a file before you edit it. Change only what the task needs, with 'edit_file' for small changes. Do not rewrite a whole file or touch unrelated code.\n`;
     prompt += isWindows
       ? `- 'bash' is PowerShell: ';' not '&&', no 2>/dev/null or heredocs. It stops after 120 s and cuts long output: give a long job a timeout, print less.\n`
       : `- 'bash' stops after 120 s and cuts long output: give a long job a timeout, and print only what you need (head, tail, grep).\n`;
-    prompt += `- Anything that keeps running (dev server, watcher, long test run or build) goes to the 'background' tool, not to 'bash': action 'start' returns at once and the work goes on while you continue. Set notify_on to a regex ('ready|listening|error|FAIL') to be told when such a line appears; you are always told when a task ends. Then do other work or finish your answer: do not poll. To wait for a line use action 'wait' with a pattern, to read output use 'output', to end it use 'stop'. The user sees the tasks under /tasks. Never start the same server twice: check 'list' first.\n`;
-    prompt += `- After you change code, run 'diagnose_code' and fix what it reports. Install missing dependencies with 'install_package'.\n`;
-    prompt += `- After you create or change a web page or frontend app, start the local preview with 'serve_preview' (action 'start').\n`;
+    prompt += `- Long-running jobs (servers, watchers, long builds/tests) go to 'background' ('start' returns at once; set notify_on for key lines; do not poll; use 'wait', 'output', 'stop'). Check 'list' first so you never start the same server twice; users see them under /tasks.\n`;
+    prompt += `- After code changes, run 'diagnose_code' and fix issues. Install missing deps with 'install_package'. For web pages/apps, start preview with 'serve_preview' ('start').\n`;
     if (MemoryManager.enabled) prompt += `- Save lasting decisions and user preferences with 'save_memory'.\n`;
     prompt += `- At the end say what was done and what the user should know or check, in a few lines.\n`;
 

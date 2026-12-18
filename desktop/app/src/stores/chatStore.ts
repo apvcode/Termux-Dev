@@ -39,6 +39,25 @@ export interface ChatListItem {
   updatedAt: number;
 }
 
+export interface CompactionEntry {
+  upToMessageId: string;
+  summary: string;
+  before: number;
+  after: number;
+  count: number;
+  seconds: number;
+  createdAt: number;
+}
+
+export interface ChatCompactingState {
+  chatId: string;
+  afterMessageId: string;
+  text: string;
+  startedAt: number;
+  count: number;
+  tokens: number;
+}
+
 export interface ChatRecord {
   id: string;
   title: string;
@@ -59,6 +78,7 @@ export interface ChatRecord {
   summaryAfter?: number;
   summaryCount?: number;
   summarySeconds?: number;
+  compactions?: CompactionEntry[];
   createdAt: number;
   updatedAt: number;
 }
@@ -205,6 +225,8 @@ interface ChatStoreState {
   activeProjectId: string | null;
   webSearchEnabled: boolean;
   streaming: StreamingState | null;
+  compacting: ChatCompactingState | null;
+  freshCompacted: Record<string, string>;
   loadingChat: boolean;
   errorBanner: string | null;
   imageGenJobs: Record<string, LiveImageJobState>;
@@ -233,6 +255,7 @@ interface ChatStoreState {
   removeChatsByIds: (ids: string[]) => void;
   clearActiveChat: () => void;
   clearPendingQuestion: () => void;
+  clearFreshCompacted: (chatId: string) => void;
   applyChatEvent: (ev: any) => void;
   applyImageGenEvent: (ev: any) => void;
 }
@@ -255,6 +278,8 @@ export const useChatStore = create<ChatStoreState>((set) => ({
     }
   })(),
   streaming: null,
+  compacting: null,
+  freshCompacted: {},
   loadingChat: false,
   errorBanner: null,
   imageGenJobs: {},
@@ -500,9 +525,64 @@ export const useChatStore = create<ChatStoreState>((set) => ({
       state.streaming ? { streaming: { ...state.streaming, pendingQuestion: null } } : state,
     ),
 
+  clearFreshCompacted: (chatId) =>
+    set((state) => {
+      if (!state.freshCompacted[chatId]) return state;
+      const next = { ...state.freshCompacted };
+      delete next[chatId];
+      return { freshCompacted: next };
+    }),
+
   applyChatEvent: (ev) =>
     set((state) => {
-      if (!ev || ev.e !== 'chat.stream') return state;
+      if (!ev) return state;
+      if (ev.e === 'chat.compact') {
+        const chatId = String(ev.chatId || '');
+        if (!chatId) return state;
+        switch (ev.kind) {
+          case 'start':
+            return {
+              compacting: {
+                chatId,
+                afterMessageId: String(ev.afterMessageId || ''),
+                text: '',
+                startedAt: Number(ev.startedAt) || Date.now(),
+                count: Number(ev.count) || 0,
+                tokens: Number(ev.tokens) || 0,
+              },
+            };
+          case 'delta':
+            if (!state.compacting || state.compacting.chatId !== chatId) return state;
+            return {
+              compacting: {
+                ...state.compacting,
+                text: state.compacting.text + String(ev.delta ?? ''),
+              },
+            };
+          case 'cancelled':
+            if (state.compacting?.chatId === chatId) {
+              return { compacting: null };
+            }
+            return state;
+          case 'error':
+            return {
+              compacting: state.compacting?.chatId === chatId ? null : state.compacting,
+              errorBanner: typeof ev.error === 'string' && ev.error ? ev.error : state.errorBanner,
+            };
+          case 'done': {
+            const upTo = String(ev.upToMessageId || '');
+            const nextChat = ev.chat && typeof ev.chat === 'object' ? (ev.chat as ChatRecord) : null;
+            return {
+              compacting: state.compacting?.chatId === chatId ? null : state.compacting,
+              freshCompacted: upTo ? { ...state.freshCompacted, [chatId]: upTo } : state.freshCompacted,
+              ...(nextChat && state.activeChat?.id === chatId ? { activeChat: nextChat } : {}),
+            };
+          }
+          default:
+            return state;
+        }
+      }
+      if (ev.e !== 'chat.stream') return state;
       const chatId = String(ev.chatId || '');
       const messageId = String(ev.messageId || '');
       if (!chatId || (state.activeChatId && state.activeChatId !== chatId)) {
