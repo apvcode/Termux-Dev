@@ -21109,6 +21109,15 @@ button.devx-rich-cite.clickable:hover {
   transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
 }
 
+.devx-ag-top-right .devx-topbar-space-pill {
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  line-height: 1;
+  background: var(--devx-drawer);
+  border: 1px solid color-mix(in srgb, var(--devx-outline) 85%, transparent);
+}
+
 .devx-rx-trigger:hover {
   color: var(--devx-text);
   border-color: color-mix(in srgb, var(--devx-text) 24%, transparent);
