@@ -862,7 +862,7 @@ body,
   background: var(--devx-bg);
 }
 
-.devx-main > *:not(.devx-aurora-layer):not(.devx-idle-cosmos-layer) {
+.devx-main > :where(*:not(.devx-aurora-layer):not(.devx-idle-cosmos-layer)) {
   position: relative;
   z-index: 1;
 }
