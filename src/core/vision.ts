@@ -19,6 +19,8 @@ export interface VisionFile {
   no: string[];
   /** Context window in tokens by normalised model id. */
   context?: Record<string, number>;
+  /** Max output tokens by normalised model id. */
+  output?: Record<string, number>;
 }
 
 /** Reduces the models.dev API response to two lists of model ids. */
@@ -26,6 +28,7 @@ export function slimVision(api: any, now: Date = new Date()): VisionFile {
   const yes = new Set<string>();
   const no = new Set<string>();
   const windows = new Map<string, Array<{ provider: string; tokens: number }>>();
+  const outputs = new Map<string, Array<{ provider: string; tokens: number }>>();
   for (const [providerId, provider] of Object.entries<any>(api || {})) {
     for (const [id, model] of Object.entries<any>(provider?.models || {})) {
       const key = normalizeModelKey(id);
@@ -38,11 +41,24 @@ export function slimVision(api: any, now: Date = new Date()): VisionFile {
         list.push({ provider: providerId, tokens });
         windows.set(key, list);
       }
+      const outTokens = model?.limit?.output;
+      if (typeof outTokens === 'number' && outTokens >= 256) {
+        const list = outputs.get(key) ?? [];
+        list.push({ provider: providerId, tokens: outTokens });
+        outputs.set(key, list);
+      }
     }
   }
   // Providers disagree sometimes (a host that strips images): one yes is enough.
   for (const key of yes) no.delete(key);
-  return { version: 1, generated: now.toISOString().slice(0, 10), yes: [...yes].sort(), no: [...no].sort(), context: pickWindows(windows) };
+  return {
+    version: 1,
+    generated: now.toISOString().slice(0, 10),
+    yes: [...yes].sort(),
+    no: [...no].sort(),
+    context: pickWindows(windows),
+    output: pickWindows(outputs),
+  };
 }
 
 /**
@@ -72,6 +88,7 @@ export class VisionCatalog {
   private yes: Set<string>;
   private no: Set<string>;
   private windows: Record<string, number>;
+  private outputs: Record<string, number>;
   readonly size: number;
 
   constructor(file?: VisionFile | null) {
@@ -79,6 +96,7 @@ export class VisionCatalog {
     this.yes = new Set(ok ? file!.yes : []);
     this.no = new Set(ok ? file!.no : []);
     this.windows = ok ? (file!.context ?? {}) : {};
+    this.outputs = ok ? (file!.output ?? {}) : {};
     this.size = this.yes.size + this.no.size;
   }
 
@@ -86,6 +104,12 @@ export class VisionCatalog {
   contextWindow(model: string): number | undefined {
     const key = normalizeModelKey(model);
     return key ? this.windows[key] : undefined;
+  }
+
+  /** The max output tokens, or undefined when the catalogue does not know the model. */
+  outputLimit(model: string): number | undefined {
+    const key = normalizeModelKey(model);
+    return key ? this.outputs[key] : undefined;
   }
 
   /** true: reads images; false: text only; undefined: not known. */
@@ -141,4 +165,9 @@ export function modelAcceptsImages(model: string): boolean | undefined {
 /** The context window of a model according to the catalogue (a downloaded one wins over the shipped one). */
 export function catalogContextWindow(model: string): number | undefined {
   return fresher?.contextWindow(model) ?? bundledVision().contextWindow(model);
+}
+
+/** The max output tokens of a model according to the catalogue (a downloaded one wins over the shipped one). */
+export function catalogOutputLimit(model: string): number | undefined {
+  return fresher?.outputLimit(model) ?? bundledVision().outputLimit(model);
 }

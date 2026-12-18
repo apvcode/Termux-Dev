@@ -21,6 +21,7 @@
   ],
   "scripts": {
     "build": "tsc && node ./scripts/copy-assets.js",
+    "update-catalogs": "node ./scripts/update-catalogs.mjs",
     "start": "node ./bin/devx.js",
     "dev": "tsc --watch",
     "test": "vitest run",

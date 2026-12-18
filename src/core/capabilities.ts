@@ -3,7 +3,7 @@ import fsp from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { ensureSecureDir, writeSecureFile } from './secure-file.js';
-import { NATIVE_PROVIDERS, devxDir, normalizeModelKey, readJsonFile } from './catalog-util.js';
+import { NATIVE_PROVIDERS, OPENROUTER_MODELS_URL, devxDir, mergeOpenRouterModels, normalizeModelKey, readJsonFile } from './catalog-util.js';
 import { installFormats } from './formats.js';
 import { loadUserVision, slimVision, storeVision } from './vision.js';
 import { Rates, priceFromModelEntry } from './cost.js';
@@ -190,14 +190,26 @@ function lookupCatalogs(provider: string | undefined, model: string): ReasoningD
   return fresher?.lookup(provider, model) ?? bundledCatalog().lookup(provider, model);
 }
 
-/** Downloads models.dev, keeps the reasoning options and stores them for later runs. */
+/** Downloads models.dev (and OpenRouter as fallback), keeps reasoning, prices, vision and limits for later runs. */
 export async function refreshCatalog(
-  options: { fetchImpl?: typeof fetch; dir?: string; url?: string; timeoutMs?: number } = {}
+  options: { fetchImpl?: typeof fetch; dir?: string; url?: string; openRouterUrl?: string | null; timeoutMs?: number } = {}
 ): Promise<{ models: number; providers: number; bytes: number; generated: string; priced: number }> {
   const doFetch = options.fetchImpl ?? fetch;
-  const res = await doFetch(options.url ?? CATALOG_URL, { signal: AbortSignal.timeout(options.timeoutMs ?? 30_000) });
+  const timeout = options.timeoutMs ?? 30_000;
+  const shouldFetchOr = options.openRouterUrl !== null && (options.url === undefined || typeof options.openRouterUrl === 'string');
+  const orPromise = shouldFetchOr
+    ? doFetch(options.openRouterUrl ?? OPENROUTER_MODELS_URL, { signal: AbortSignal.timeout(Math.min(timeout, 12_000)) })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null)
+    : Promise.resolve(null);
+
+  const [res, orJson] = await Promise.all([
+    doFetch(options.url ?? CATALOG_URL, { signal: AbortSignal.timeout(timeout) }),
+    orPromise,
+  ]);
   if (!res.ok) throw new Error(`models.dev answered HTTP ${res.status}`);
   const api = await res.json();
+  if (orJson) mergeOpenRouterModels(api, orJson);
   const file = slimCatalog(api);
   const total = Object.values(file.models).reduce((n, m) => n + Object.keys(m).length, 0);
   if (total === 0) throw new Error('models.dev returned no reasoning data');
@@ -215,6 +227,42 @@ export async function refreshCatalog(
   const vision = slimVision(api);
   if (vision.yes.length > 0) await storeVision(vision, dir);
   return { models: total, providers: Object.keys(file.models).length, bytes: text.length, generated: file.generated, priced };
+}
+
+let autoRefreshStarted = false;
+
+/**
+ * Silently refreshes `~/.devx/*-catalog.json` in the background if the active catalogue
+ * is older than `maxAgeDays` (default 7 days). Safe to call on startup: never throws.
+ */
+export async function maybeAutoRefreshCatalog(
+  options: { dir?: string; maxAgeDays?: number; fetchImpl?: typeof fetch } = {}
+): Promise<boolean> {
+  if (process.env.DEVX_NO_AUTO_CATALOG === '1') return false;
+  if (process.env.VITEST && !options.fetchImpl) return false;
+  if (!options.fetchImpl) {
+    if (autoRefreshStarted) return false;
+    autoRefreshStarted = true;
+  }
+
+  const maxAgeDays = options.maxAgeDays ?? 7;
+  const dir = options.dir ?? devxDir();
+  const userFile = readJsonFile<CatalogFile>(path.join(dir, 'reasoning-catalog.json'));
+  const generated = userFile?.generated || catalogInfo().generated;
+  if (generated) {
+    const ts = Date.parse(generated);
+    if (Number.isFinite(ts)) {
+      const ageDays = (Date.now() - ts) / 86_400_000;
+      if (ageDays < maxAgeDays) return false;
+    }
+  }
+
+  try {
+    await refreshCatalog({ dir, fetchImpl: options.fetchImpl, timeoutMs: 20_000 });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ───────────────────────── asking the endpoint ─────────────────────────

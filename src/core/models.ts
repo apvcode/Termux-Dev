@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { catalogContextWindow } from './vision.js';
+import { catalogContextWindow, catalogOutputLimit } from './vision.js';
 
 const FALLBACK_LIMITS: Record<string, number> = {
   'claude-3.5-sonnet': 200000,
@@ -51,6 +51,10 @@ export interface ContextInfo {
 
 export function getModelContextLimit(modelName: string): number {
   return getModelContextInfo(modelName).limit;
+}
+
+export function getModelOutputLimit(modelName: string): number | undefined {
+  return catalogOutputLimit(modelName || '');
 }
 
 /**

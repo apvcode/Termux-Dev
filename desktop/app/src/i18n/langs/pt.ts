@@ -1661,5 +1661,10 @@ const messages: Record<string, string> = {
   "Что сжато · сообщений: {0}": "O que foi comprimido · {0} mensagens",
   "Вы": "Você",
   "Не удалось сжать контекст": "Não foi possível comprimir o contexto",
+  "Обновить каталог моделей": "Atualizar catálogo de modelos",
+  "Лимиты, цены и возможности моделей · {0}": "Limites, preços e recursos dos modelos · {0}",
+  "Обновление…": "Atualizando…",
+  "Обновлено: {0} моделей, {1} цен ({2})": "Atualizado: {0} modelos, {1} preços ({2})",
+  "Не удалось обновить каталог": "Não foi possível atualizar o catálogo",
 };
 export default messages;

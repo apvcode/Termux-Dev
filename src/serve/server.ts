@@ -23,7 +23,7 @@ import {
 import { SyncEngine } from '../sync/engine.js';
 import { plainLine } from '../core/plain-text.js';
 import { effectiveReasoning } from '../core/reasoning.js';
-import { installCapabilities } from '../core/capabilities.js';
+import { catalogInfo, installCapabilities, maybeAutoRefreshCatalog, refreshCatalog } from '../core/capabilities.js';
 import { customProviders } from '../core/custom-providers.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
 import { removeUserServer, saveUserServers, userMcpFile } from '../mcp/manager.js';
@@ -260,6 +260,7 @@ export class CoreServer {
 
   async start(): Promise<ServeInfo> {
     installCapabilities();
+    void maybeAutoRefreshCatalog().catch(() => {});
     acquireServeLock(this.devxDir);
     try {
       this.startedAt = Date.now();
@@ -1687,6 +1688,13 @@ export class CoreServer {
           overrides: params?.overrides && typeof params.overrides === 'object' ? params.overrides : {},
         });
         return { handled: true, result: { overrides } };
+      }
+      case 'catalog.info': {
+        return { handled: true, result: catalogInfo() };
+      }
+      case 'catalog.refresh': {
+        const result = await refreshCatalog();
+        return { handled: true, result };
       }
       case 'library.list': {
         const files = this.personalStore.listLibrary({

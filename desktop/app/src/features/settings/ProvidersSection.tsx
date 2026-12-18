@@ -104,6 +104,36 @@ export function ProvidersSection({
 
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogQuery, setCatalogQuery] = useState('');
+  const [catalogDate, setCatalogDate] = useState<string | null>(null);
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+  const [catalogStatus, setCatalogStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!client || !connected) return;
+    client
+      .call<{ generated?: string }>('catalog.info')
+      .then((res) => {
+        if (res?.generated) setCatalogDate(res.generated);
+      })
+      .catch(() => {});
+  }, [client, connected]);
+
+  const handleRefreshCatalog = useCallback(async () => {
+    if (!client || !connected || refreshingCatalog) return;
+    setRefreshingCatalog(true);
+    setCatalogStatus(null);
+    try {
+      const res = await client.call<{ models: number; priced: number; generated: string }>('catalog.refresh');
+      if (res?.generated) setCatalogDate(res.generated);
+      setCatalogStatus(
+        tr(lang, 'Обновлено: {0} моделей, {1} цен ({2})', res.models, res.priced, res.generated),
+      );
+    } catch (err: any) {
+      setCatalogStatus(err?.message ?? tr(lang, 'Не удалось обновить каталог'));
+    } finally {
+      setRefreshingCatalog(false);
+    }
+  }, [client, connected, refreshingCatalog, lang]);
 
   // Form fields for new/edit provider
   const [nameDraft, setNameDraft] = useState('');
@@ -754,6 +784,32 @@ export function ProvidersSection({
             </div>
           </div>
         </div>
+      </div>
+      {/* Refresh model limits & pricing catalog */}
+      <div className="devx-group-card">
+        <button
+          type="button"
+          className="devx-android-row"
+          disabled={refreshingCatalog || !connected}
+          onClick={handleRefreshCatalog}
+        >
+          <span className="devx-android-row-left">
+            <span className="devx-android-row-icon">
+              <IconRefresh size={20} stroke={1.9} />
+            </span>
+            <span style={{ minWidth: 0 }}>
+              <div className="devx-android-row-title">{tr(lang, 'Обновить каталог моделей')}</div>
+              <div className="devx-session-meta">
+                {refreshingCatalog
+                  ? tr(lang, 'Обновление…')
+                  : catalogStatus
+                    ? catalogStatus
+                    : tr(lang, 'Лимиты, цены и возможности моделей · {0}', catalogDate || '—')}
+              </div>
+            </span>
+          </span>
+          <IconChevronRight size={19} stroke={1.8} style={{ color: 'var(--devx-text-secondary)' }} />
+        </button>
       </div>
     </div>
   );

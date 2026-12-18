@@ -98,7 +98,7 @@ import { columnsOf, displayWidth, tailWidth } from './width.js';
 import { COMPACT_MARK, TranscriptItem, collapsedThoughtLine, renderItem, messagesToItems, renderTranscript, toolResultRows } from './transcript.js';
 import { chooseEffort, effortCommand, Say } from './effort.js';
 import { effectiveReasoning, parseEffortArg, detectRoute, thinkLabel } from '../core/reasoning.js';
-import { catalogInfo, installCapabilities, refreshCapabilities, refreshCatalog } from '../core/capabilities.js';
+import { catalogInfo, installCapabilities, maybeAutoRefreshCatalog, refreshCapabilities, refreshCatalog } from '../core/capabilities.js';
 import { modelAcceptsImages } from '../core/vision.js';
 import { contextBreakdown } from '../core/context-stats.js';
 import { runUsagePanel } from './usage-panel.js';
@@ -1086,6 +1086,7 @@ export async function main() {
   configureWebSearch(config);
   // What each model offers for reasoning: the stored answers of the endpoint and the catalogue.
   installCapabilities();
+  void maybeAutoRefreshCatalog().catch(() => {});
   probeEndpointsAllowed = config.probeEndpoints !== false;
   config.banner = config.banner === 'off' ? 'off' : 'clean';
 
