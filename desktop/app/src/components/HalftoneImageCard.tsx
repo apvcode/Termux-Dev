@@ -541,26 +541,54 @@ function HalftoneShaderCanvas({
     };
 
     let pendingResize = true;
-    const syncSizeIfNeeded = () => {
-      if (!pendingResize) return;
-      pendingResize = false;
+    let lastResizeAt = 0;
+    let settleResizeTimer: number | null = null;
+    const syncSizeIfNeeded = (nowMs: number, force = false) => {
+      if (!pendingResize && !force) return;
       const r = stage.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 2) * LEVELS[lvl];
       const nw = Math.max(8, Math.round(r.width * dpr));
       const nh = Math.max(8, Math.round(r.height * dpr));
-      if (nw !== W || nh !== H) {
+      const diffW = Math.abs(nw - W);
+      const diffH = Math.abs(nh - H);
+      if (scene === null) {
+        pendingResize = false;
         W = nw;
         H = nh;
         canvas.width = W;
         canvas.height = H;
+        lastResizeAt = nowMs;
+        buildTargets();
+        return;
+      }
+      if (!force && diffW < 4 && diffH < 4) {
+        pendingResize = false;
+        return;
+      }
+      if (!force && nowMs - lastResizeAt < 65) {
+        return;
+      }
+      pendingResize = false;
+      if (diffW >= 2 || diffH >= 2) {
+        W = nw;
+        H = nh;
+        canvas.width = W;
+        canvas.height = H;
+        lastResizeAt = nowMs;
         buildTargets();
       }
     };
 
-    syncSizeIfNeeded();
+    syncSizeIfNeeded(performance.now(), true);
     const ro = new ResizeObserver(() => {
       pendingResize = true;
+      if (settleResizeTimer !== null) window.clearTimeout(settleResizeTimer);
+      settleResizeTimer = window.setTimeout(() => {
+        settleResizeTimer = null;
+        pendingResize = true;
+        if (!disposed) syncSizeIfNeeded(performance.now(), true);
+      }, 120);
     });
     ro.observe(stage);
 
@@ -605,7 +633,8 @@ function HalftoneShaderCanvas({
       fx.flashAnim = { t0: now };
       rev.v = 0;
       rev.final = 0;
-      rev.anim = { t0: now + 70, msWave: 2200, finalDelay: 1120, msFinal: 1150 };
+      const nonSquare = Math.abs(imgNatW / Math.max(1, imgNatH) - 1) > 0.12;
+      rev.anim = { t0: now + (nonSquare ? 180 : 70), msWave: 2200, finalDelay: 1120, msFinal: 1150 };
     };
 
     const loadSrc = (imageSrc: string) => {
@@ -687,7 +716,7 @@ function HalftoneShaderCanvas({
         }
       }
 
-      syncSizeIfNeeded();
+      syncSizeIfNeeded(now);
 
       const ea = fx.errAnim;
       if (ea) {
@@ -822,6 +851,7 @@ function HalftoneShaderCanvas({
       disposed = true;
       glCtrlRef.current = null;
       window.cancelAnimationFrame(rafId);
+      if (settleResizeTimer !== null) window.clearTimeout(settleResizeTimer);
       ro.disconnect();
       [scene, Q1, Q2, E1, E2, ...rtsToFree].forEach(freeRT);
       if (imgTex !== blank) gl.deleteTexture(imgTex);
@@ -872,7 +902,22 @@ export function HalftoneImageCard({
   fileName,
 }: HalftoneImageCardProps & { onRevealSettled?: () => void }) {
   const lang = useAppLang();
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const [wrapWidth, setWrapWidth] = useState<number>(520);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setWrapWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const [natSize, setNatSize] = useState<{ w: number; h: number } | null>(
     width && height && width > 0 && height > 0 ? { w: width, h: height } : null,
   );
@@ -942,6 +987,9 @@ export function HalftoneImageCard({
     stageAspect >= 1
       ? Math.min(520, Math.round(410 * Math.sqrt(stageAspect)))
       : Math.max(300, Math.round(400 * Math.sqrt(stageAspect)));
+
+  const targetW = Math.max(220, Math.min(wrapWidth, stageWidthPx));
+  const targetH = Math.max(160, Math.min(580, Math.round(targetW / stageAspect)));
 
   const handleDownloadClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -1019,15 +1067,15 @@ export function HalftoneImageCard({
   }
 
   return (
-    <div className="devx-halftone-wrap">
+    <div ref={wrapRef} className="devx-halftone-wrap">
       <div className={`devx-halftone-entrance${entered ? ' is-open' : ''}`}>
         <div className="devx-halftone-entrance-inner">
           <div
             ref={stageRef}
             className={`devx-halftone-stage ${revealFinished && src ? 'is-ready' : ''}`}
             style={{
-              width: `min(100%, ${stageWidthPx}px)`,
-              aspectRatio: `${stageAspect}`,
+              width: `${targetW}px`,
+              height: `${targetH}px`,
             }}
             onClick={() => {
               if (revealFinished && src && onZoom) onZoom(src);

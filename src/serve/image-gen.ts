@@ -597,6 +597,74 @@ export async function downloadUrlWithRetry(
   throw lastErr || new Error('Не удалось скачать сгенерированное изображение');
 }
 
+function cleanImageRef(rawRef: string): string {
+  return String(rawRef || '')
+    .trim()
+    .replace(/^[\s"'`\[(\{<]+|[\s"'`\])}>]+$/g, '')
+    .trim();
+}
+
+function stripExt(name: string): string {
+  const base = path.basename(name);
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(0, dot) : base;
+}
+
+function collectMessageImageAttachments(
+  data: NonNullable<ReturnType<ChatStore['getChatData']>>,
+  msg: NonNullable<ReturnType<ChatStore['getChatData']>>['messages'][number],
+  chatStore: ChatStore,
+): ResolvedSourceImage[] {
+  const attById = new Map(data.attachments.map((a) => [a.id, a]));
+  const candidates = new Set<string>(msg.attachmentIds || []);
+  for (const a of data.attachments) {
+    if (a.ownerKind === 'message' && a.ownerId === msg.id) {
+      candidates.add(a.id);
+    }
+  }
+  const out: ResolvedSourceImage[] = [];
+  const seenHashes = new Set<string>();
+  for (const attId of candidates) {
+    const att = attById.get(attId);
+    if (!att || att.kind !== 'image') continue;
+    if (att.blobHash && seenHashes.has(att.blobHash)) continue;
+    const b = chatStore.readBlob(att.blobHash);
+    if (!b || b.length === 0) continue;
+    if (att.blobHash) seenHashes.add(att.blobHash);
+    out.push({ name: att.name, mime: att.mime || 'image/png', buffer: b });
+  }
+  return out;
+}
+
+export function resolveTurnAttachedImages(opts: {
+  chatId: string;
+  userMessageId?: string;
+  chatStore: ChatStore;
+}): ResolvedSourceImage[] {
+  const data = opts.chatStore.getChatData(opts.chatId);
+  if (!data) return [];
+  const targetMsg = opts.userMessageId
+    ? data.messages.find((m) => m.id === opts.userMessageId)
+    : [...data.messages].reverse().find((m) => m.role === 'user');
+  if (!targetMsg) return [];
+  return collectMessageImageAttachments(data, targetMsg, opts.chatStore);
+}
+
+export function resolveLatestChatAttachedImages(opts: {
+  chatId: string;
+  chatStore: ChatStore;
+}): ResolvedSourceImage[] {
+  const data = opts.chatStore.getChatData(opts.chatId);
+  if (!data) return [];
+  for (let i = data.messages.length - 1; i >= 0; i--) {
+    const msg = data.messages[i];
+    if (msg.role !== 'user') continue;
+    const out = collectMessageImageAttachments(data, msg, opts.chatStore);
+    if (out.length > 0) return out;
+  }
+  return [];
+}
+
 export function resolveSourceImagesForChat(opts: {
   refs: string[];
   chatId: string;
@@ -612,7 +680,7 @@ export function resolveSourceImagesForChat(opts: {
   const seenHashes = new Set<string>();
 
   for (const rawRef of opts.refs) {
-    const clean = String(rawRef || '').trim();
+    const clean = cleanImageRef(rawRef);
     if (!clean) continue;
 
     let resolvedBuf: Buffer | null = null;
@@ -621,7 +689,11 @@ export function resolveSourceImagesForChat(opts: {
     let resolvedHash = '';
 
     // 1. Check artifact:<id> or direct library ID
-    const artId = clean.replace(/^artifact:/i, '').replace(/^attachment:/i, '').trim();
+    const artId = cleanImageRef(clean.replace(/^artifact:/i, '').replace(/^attachment:/i, ''));
+    const lower = artId.toLowerCase();
+    const baseLower = path.basename(artId).toLowerCase();
+    const stemLower = stripExt(artId).toLowerCase();
+
     if (opts.personalStore && (clean.startsWith('artifact:') || !clean.includes('.'))) {
       const lib = opts.personalStore.getLibraryFile(artId);
       if (lib && lib.blobHash && (lib.kind === 'image' || lib.mime.startsWith('image/'))) {
@@ -635,12 +707,14 @@ export function resolveSourceImagesForChat(opts: {
       }
     }
 
-    // 2. Check chat attachments by exact name, attachment id, or partial case-insensitive filename
+    // 2. Check chat attachments by id, exact name, basename, stem, or partial case-insensitive filename
     if (!resolvedBuf) {
-      const lower = artId.toLowerCase();
+      const imgAtts = atts.filter((a) => a.kind === 'image');
       const att =
-        atts.find((a) => a.kind === 'image' && (a.id === artId || a.name.toLowerCase() === lower)) ??
-        atts.find((a) => a.kind === 'image' && a.name.toLowerCase().includes(lower));
+        imgAtts.find((a) => a.id === artId || a.name.toLowerCase() === lower) ??
+        imgAtts.find((a) => path.basename(a.name).toLowerCase() === baseLower) ??
+        imgAtts.find((a) => stemLower.length > 0 && stripExt(a.name).toLowerCase() === stemLower) ??
+        imgAtts.find((a) => a.name.toLowerCase().includes(lower));
       if (att) {
         const b = opts.chatStore.readBlob(att.blobHash);
         if (b) {
@@ -654,10 +728,16 @@ export function resolveSourceImagesForChat(opts: {
 
     // 3. Fallback search across PersonalStore library by filename
     if (!resolvedBuf && opts.personalStore) {
-      const lower = artId.toLowerCase();
       const lib = opts.personalStore
         .listLibrary({ kind: 'image' })
-        .find((f) => f.id === artId || f.name.toLowerCase() === lower || f.name.toLowerCase().includes(lower));
+        .find(
+          (f) =>
+            f.id === artId ||
+            f.name.toLowerCase() === lower ||
+            path.basename(f.name).toLowerCase() === baseLower ||
+            (stemLower.length > 0 && stripExt(f.name).toLowerCase() === stemLower) ||
+            f.name.toLowerCase().includes(lower),
+        );
       if (lib && lib.blobHash) {
         const b = opts.chatStore.readBlob(lib.blobHash);
         if (b) {
@@ -1032,20 +1112,27 @@ export async function generateImageToLibrary(opts: {
             image_url: { url: `data:${s.mime};base64,${s.buffer.toString('base64')}` },
           });
         }
-        const body: any = {
-          model: settings.model,
-          modalities: ['image', 'text'],
-          messages: [{ role: 'user', content }],
+        const sendChat = (includeModalities: boolean, includeImgCfg: boolean) => {
+          const body: any = {
+            model: settings.model,
+            messages: [{ role: 'user', content }],
+          };
+          if (includeModalities) body.modalities = ['image', 'text'];
+          if (includeImgCfg && aspectRatio !== 'auto') {
+            body.image_config = { aspect_ratio: aspectRatio };
+          }
+          return fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: opts.signal,
+          });
         };
-        if (aspectRatio !== 'auto') {
-          body.image_config = { aspect_ratio: aspectRatio };
+        let res = await sendChat(true, true);
+        if (res.status === 400) {
+          await res.text().catch(() => '');
+          res = await sendChat(false, false);
         }
-        const res = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: { ...authHeaders, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: opts.signal,
-        });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}: ${await res.text().catch(() => '')}`);
         }
@@ -1094,8 +1181,16 @@ export async function generateImageToLibrary(opts: {
           rawResult = await callChatImage();
         } else if (!res.ok) {
           const errText = await res.text().catch(() => '');
-          if (/unsupported|not support|chat\/completions/i.test(errText)) {
-            rawResult = await callChatImage();
+          if (
+            res.status === 400 ||
+            res.status === 422 ||
+            /unsupported|not support|chat\/completions|multipart/i.test(errText)
+          ) {
+            try {
+              rawResult = await callChatImage();
+            } catch {
+              throw new Error(`Image Edit HTTP ${res.status}: ${errText}`);
+            }
           } else {
             throw new Error(`Image Edit HTTP ${res.status}: ${errText}`);
           }

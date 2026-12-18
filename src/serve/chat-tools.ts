@@ -13,12 +13,16 @@ import {
   ImageJobStore,
   isImageGenConfigured,
   readImageGenSettingsFromCfg,
+  resolveLatestChatAttachedImages,
   resolveSourceImagesForChat,
+  resolveTurnAttachedImages,
 } from './image-gen.js';
+import { buildDocTools, executeDocTool } from './doc-tools.js';
 
 export interface ChatToolContext {
   chatId: string;
   messageId?: string;
+  userMessageId?: string;
   spaceId: string | null;
   spaceKind: string | null;
   terminalEnabled?: boolean;
@@ -28,6 +32,7 @@ export interface ChatToolContext {
   imageJobStore?: ImageJobStore;
   imageGenSettings?: ImageGenSettings;
   onGeneratedImageBlock?: (blockMarkdown: string) => void;
+  onGeneratedFileBlock?: (blockMarkdown: string) => void;
   signal?: AbortSignal;
   broadcast: (event: any) => void;
 }
@@ -174,17 +179,33 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
   );
 
   if (ctx.terminalEnabled !== false) {
-    defs.push({
-      name: 'run_terminal',
-      description: 'Run a quick shell command or Python snippet inside the sandboxed app workspace folder.',
-      parameters: {
-        type: 'object',
-        properties: {
-          command: { type: 'string', description: 'Shell command (e.g. python3 -c "...")' },
+    defs.push(
+      {
+        name: 'run_terminal',
+        description:
+          'Run a shell command or Python snippet inside this chat sandbox workspace. All files attached to this conversation are automatically placed in ./uploads/ inside the working directory. Any output file you create can be sent to the user as a card with attach_file.',
+        parameters: {
+          type: 'object',
+          properties: {
+            command: { type: 'string', description: 'Shell command (e.g. python3 -c "...")' },
+          },
+          required: ['command'],
         },
-        required: ['command'],
       },
-    });
+      {
+        name: 'attach_file',
+        description:
+          'Hand a file from the chat sandbox working directory (or an absolute path) to the user as an interactive file card in the chat.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'Path relative to the sandbox working directory (or absolute path).' },
+            title: { type: 'string', description: 'Optional display filename with extension.' },
+          },
+          required: ['path'],
+        },
+      },
+    );
   }
 
   if (ctx.notebookStore && ctx.spaceId && (ctx.spaceKind === 'study' || ctx.spaceKind === 'ideas' || ctx.spaceKind === 'notebook')) {
@@ -457,6 +478,8 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
     });
   }
 
+  defs.push(...buildDocTools());
+
   defs.push({
     name: 'guide',
     description:
@@ -501,14 +524,36 @@ export async function executeChatTool(
       : typeof args?.source_images === 'string' && args.source_images.trim()
         ? [args.source_images.trim()]
         : [];
-    const sourceImages = resolveSourceImagesForChat({
+    let sourceImages = resolveSourceImagesForChat({
       refs: rawRefs,
       chatId: ctx.chatId,
       chatStore: ctx.chatStore,
       personalStore: pStore,
     });
     if (rawRefs.length > 0 && sourceImages.length === 0) {
-      throw new Error(`Could not find attached or library image matching: ${rawRefs.join(', ')}`);
+      sourceImages = resolveTurnAttachedImages({
+        chatId: ctx.chatId,
+        userMessageId: ctx.userMessageId,
+        chatStore: ctx.chatStore,
+      });
+      if (sourceImages.length === 0) {
+        sourceImages = resolveLatestChatAttachedImages({
+          chatId: ctx.chatId,
+          chatStore: ctx.chatStore,
+        });
+      }
+      if (sourceImages.length === 0) {
+        throw new Error(`Could not find attached or library image matching: ${rawRefs.join(', ')}`);
+      }
+    } else if (rawRefs.length === 0 && args?.ignore_attached_images !== true) {
+      const turnImages = resolveTurnAttachedImages({
+        chatId: ctx.chatId,
+        userMessageId: ctx.userMessageId,
+        chatStore: ctx.chatStore,
+      });
+      if (turnImages.length > 0) {
+        sourceImages = turnImages;
+      }
     }
     const aspectRatio = typeof args?.aspect_ratio === 'string' ? args.aspect_ratio : 'auto';
     const result = await generateImageToLibrary({
@@ -836,13 +881,47 @@ export async function executeChatTool(
   if (name === 'run_terminal') {
     const command = String(args?.command ?? '').trim();
     if (!command) throw new Error('command is required');
-    const sandboxDir = path.join(ctx.chatStore.devxDir, 'sandbox');
+    const sandboxDir = path.join(ctx.chatStore.devxDir, 'sandbox', ctx.chatId);
     fs.mkdirSync(sandboxDir, { recursive: true });
+    // Materialize chat attachments into ./uploads/ so shell/Python scripts can read them directly
+    try {
+      const full = ctx.chatStore.getChatData(ctx.chatId);
+      if (full?.attachments) {
+        const uploadsDir = path.join(sandboxDir, 'uploads');
+        fs.mkdirSync(uploadsDir, { recursive: true });
+        const usedNames = new Set<string>();
+        for (const att of Object.values(full.attachments)) {
+          if (!att?.blobHash || att.mime === 'text/x-devx-quote') continue;
+          const rawBase = path.basename(att.name || att.id || 'file').replace(/[\\/\0]/g, '_') || 'file';
+          let targetName = rawBase;
+          let suffix = 1;
+          while (usedNames.has(targetName.toLowerCase())) {
+            const ext = path.extname(rawBase);
+            const stem = ext ? rawBase.slice(0, -ext.length) : rawBase;
+            targetName = `${stem}_${suffix}${ext}`;
+            suffix += 1;
+          }
+          usedNames.add(targetName.toLowerCase());
+          const destPath = path.join(uploadsDir, targetName);
+          const buf = ctx.chatStore.readBlob(att.blobHash);
+          if (!buf) continue;
+          try {
+            const st = fs.statSync(destPath);
+            if (st.size === buf.length) continue;
+          } catch {
+            // file does not exist yet
+          }
+          fs.writeFileSync(destPath, buf);
+        }
+      }
+    } catch {
+      // ignore sync errors
+    }
     return await new Promise<string>((resolve) => {
       execFile(
         '/bin/bash',
         ['-lc', command],
-        { cwd: sandboxDir, timeout: 15_000, maxBuffer: 256 * 1024 },
+        { cwd: sandboxDir, timeout: 60_000, maxBuffer: 256 * 1024 },
         (err, stdout, stderr) => {
           const out = [stdout, stderr, err ? `Exit: ${err.message}` : '']
             .filter(Boolean)
@@ -852,6 +931,61 @@ export async function executeChatTool(
         },
       );
     });
+  }
+
+  if (name === 'attach_file') {
+    const rawPath = String(args?.path ?? '').trim();
+    if (!rawPath) throw new Error('path is required');
+    const sandboxDir = path.join(ctx.chatStore.devxDir, 'sandbox', ctx.chatId);
+    const resolved = path.resolve(sandboxDir, rawPath.replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      return `File not found: ${resolved}`;
+    }
+    const stat = fs.statSync(resolved);
+    if (stat.size > 100 * 1024 * 1024) {
+      return `File is too large (${Math.round(stat.size / (1024 * 1024))} MB; max 100 MB).`;
+    }
+    const displayName = path.basename(String(args?.title || resolved).trim() || path.basename(resolved));
+    const ext = path.extname(displayName).toLowerCase().slice(1);
+    const mimeMap: Record<string, string> = {
+      pdf: 'application/pdf',
+      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      webp: 'image/webp',
+      svg: 'image/svg+xml',
+      csv: 'text/csv',
+      txt: 'text/plain',
+      json: 'application/json',
+      zip: 'application/zip',
+    };
+    const mime = mimeMap[ext] || 'application/octet-stream';
+    if (pStore) {
+      const buf = fs.readFileSync(resolved);
+      const item = pStore.uploadLibraryFile({
+        name: displayName,
+        mime,
+        dataBase64: buf.toString('base64'),
+      });
+      ctx.onGeneratedFileBlock?.(`\`\`\`devx-file\n${item.id}\n\`\`\``);
+      return `Attached "${displayName}" (artifact:${item.id}, ${stat.size} bytes) as a file card in the chat.`;
+    }
+    return `File is ready at ${resolved} (${stat.size} bytes).`;
+  }
+
+  const docToolResult = await executeDocTool(name, args, {
+    chatId: ctx.chatId,
+    messageId: ctx.messageId,
+    spaceId: ctx.spaceId,
+    chatStore: ctx.chatStore,
+    personalStore: ctx.personalStore,
+    onGeneratedFileBlock: ctx.onGeneratedFileBlock,
+  });
+  if (docToolResult !== null) {
+    return docToolResult;
   }
 
   if (!nbStore || !ctx.spaceId) return null;

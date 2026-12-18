@@ -6,6 +6,8 @@ import {
   IconCircle,
   IconEdit,
   IconFileDiff,
+  IconFolderOpen,
+  IconGitBranch,
   IconListCheck,
   IconLoader2,
   IconMinimize,
@@ -16,7 +18,7 @@ import {
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { ThinkingSparkle } from '../../components/Ceremony';
 import { saveRememberedAgentExecMode } from '../../components/ComposerControls';
-import { CompressedContextCard, CompressingCard } from '../../components/ContextCompactionCard';
+import { CompressedContextCard, CompressingCardSlot } from '../../components/ContextCompactionCard';
 import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import { DiffBlock } from '../../components/DiffBlock';
 import { FeedSkeleton } from '../../components/FeedSkeleton';
@@ -40,6 +42,8 @@ import { consumeFreshSendPin } from '../chat/composerFlight';
 import { Composer } from './Composer';
 import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
+import { RepoExplorer } from './RepoExplorer';
+import type { RepoExplorerTab, RepoSummary } from './repoExplorerUtils';
 import { AskCard, PermCard, PlanCard } from './InteractiveCards';
 import { SubagentsFloatingPill } from './SubagentSwarmCard';
 import { SubagentInspectorDrawer } from './SubagentInspectorDrawer';
@@ -1366,6 +1370,8 @@ export function AgentWorkspace({
     pendingPerm?.id,
     pendingAsk?.id,
     pendingPlan?.id,
+    compacting?.startedAt,
+    compacting?.text.length,
     syncPinnedSpacerAndScroll,
   ]);
 
@@ -1439,6 +1445,8 @@ export function AgentWorkspace({
     pendingPerm?.id,
     pendingAsk?.id,
     pendingPlan?.id,
+    compacting?.startedAt,
+    compacting?.text.length,
   ]);
 
   const hasFeed = Boolean(activeSessionId && sessionState);
@@ -1729,6 +1737,67 @@ export function AgentWorkspace({
   useEffect(() => {
     if (thinkingModalState !== null) setBtwOpen(false);
   }, [setBtwOpen, thinkingModalState]);
+
+  const [repos, setRepos] = useState<RepoSummary[]>([]);
+  const [selectedRepoPath, setSelectedRepoPath] = useState<string | null>(null);
+  const [repoExplorerOpen, setRepoExplorerOpen] = useState(false);
+  const [repoExplorerTab, setRepoExplorerTab] = useState<RepoExplorerTab>('changes');
+  const activeCwd = sessionState?.cwd ?? '';
+  const isAgentRunning = Boolean(sessionState?.running);
+
+  const scanAgentRepos = useCallback(async () => {
+    if (!activeCwd) {
+      setRepos([]);
+      return;
+    }
+    try {
+      const res = await client.call<{ repos: RepoSummary[] }>('git.repos', { root: activeCwd });
+      const list = Array.isArray(res?.repos) ? res.repos : [];
+      setRepos(list);
+      setSelectedRepoPath((prev) => {
+        if (prev && list.some((r) => r.path === prev)) return prev;
+        return list[0]?.path ?? null;
+      });
+    } catch {
+      // keep previous repos on transient errors
+    }
+  }, [activeCwd, client]);
+
+  useEffect(() => {
+    setRepos([]);
+    setSelectedRepoPath(null);
+    if (!activeCwd) return;
+    void scanAgentRepos();
+  }, [activeCwd, scanAgentRepos]);
+
+  useEffect(() => {
+    if (!activeCwd || repoExplorerOpen) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !isAgentRunning) {
+        void scanAgentRepos();
+      }
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [activeCwd, isAgentRunning, repoExplorerOpen, scanAgentRepos]);
+
+  const primaryRepo = useMemo(() => {
+    if (!repos.length) return null;
+    if (selectedRepoPath) {
+      const found = repos.find((r) => r.path === selectedRepoPath);
+      if (found) return found;
+    }
+    return repos[0];
+  }, [repos, selectedRepoPath]);
+
+  const openRepoExplorer = useCallback((nextTab: RepoExplorerTab) => {
+    setRepoExplorerTab(nextTab);
+    setRepoExplorerOpen(true);
+  }, []);
+
+  const closeRepoExplorer = useCallback(() => {
+    setRepoExplorerOpen(false);
+    void scanAgentRepos();
+  }, [scanAgentRepos]);
 
   if (!activeSessionId || !sessionState) return null;
 
@@ -2092,13 +2161,38 @@ export function AgentWorkspace({
           />
         </div>
 
-        <ContextUsagePopover
-          client={client}
-          sessionState={sessionState}
-          folderName={folderName}
-          ctxPct={ctxPct}
-          costLabel={costLabel}
-        />
+        <div className="devx-ag-top-right">
+          {primaryRepo && (
+            <button
+              type="button"
+              className="devx-topbar-space-pill devx-rx-trigger"
+              onClick={() => openRepoExplorer('changes')}
+              title={`${primaryRepo.rel === '.' ? primaryRepo.name : primaryRepo.rel} · ${primaryRepo.branch}`}
+            >
+              <IconGitBranch size={14} stroke={1.85} />
+              <span className="devx-rx-trigger-branch">{primaryRepo.branch}</span>
+              {primaryRepo.changed > 0 && (
+                <span className="devx-rx-trigger-count">{primaryRepo.changed}</span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            className="devx-topbar-space-pill devx-rx-trigger"
+            onClick={() => openRepoExplorer('files')}
+            title={tr(lang, 'Файлы')}
+          >
+            <IconFolderOpen size={14} stroke={1.85} />
+            <span>{tr(lang, 'Файлы')}</span>
+          </button>
+          <ContextUsagePopover
+            client={client}
+            sessionState={sessionState}
+            folderName={folderName}
+            ctxPct={ctxPct}
+            costLabel={costLabel}
+          />
+        </div>
 
         {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
 
@@ -2415,15 +2509,14 @@ export function AgentWorkspace({
               </div>
             )}
 
-            {compacting && (
-              <CompressingCard
-                text={compacting.text}
-                startedAt={compacting.startedAt}
-                count={compacting.count}
-                tokens={compacting.tokens}
-                onCancel={() => void client.call('session.compact.cancel', { s: activeSessionId })}
-              />
-            )}
+            <CompressingCardSlot
+              active={Boolean(compacting)}
+              text={compacting?.text ?? ''}
+              startedAt={compacting?.startedAt ?? 0}
+              count={compacting?.count ?? 0}
+              tokens={compacting?.tokens ?? 0}
+              onCancel={() => void client.call('session.compact.cancel', { s: activeSessionId })}
+            />
 
             {pendingPerm && (
               <PermCard
@@ -2681,6 +2774,17 @@ export function AgentWorkspace({
           </div>
         </div>
       )}
+      <RepoExplorer
+        open={repoExplorerOpen}
+        initialTab={repoExplorerTab}
+        client={client}
+        cwd={sessionState.cwd}
+        repos={repos}
+        selectedRepoPath={selectedRepoPath}
+        onSelectRepo={setSelectedRepoPath}
+        onReposChanged={setRepos}
+        onClose={closeRepoExplorer}
+      />
     </div>
   );
 }

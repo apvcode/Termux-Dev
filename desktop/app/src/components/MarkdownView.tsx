@@ -506,7 +506,12 @@ function CodeBlock({
     } catch {}
   }
 
-  if (lang === 'svg') {
+  const trimmedRaw = raw.trimStart();
+  const isXmlSvg =
+    lang === 'xml' &&
+    (trimmedRaw.startsWith('<svg') || (trimmedRaw.startsWith('<?xml') && trimmedRaw.includes('<svg')));
+
+  if (lang === 'svg' || isXmlSvg) {
     if (!raw.includes('</svg>')) {
       return <div className="devx-rich-card devx-session-meta">{tr(_appLang, 'Рисуем SVG-иллюстрацию…')}</div>;
     }

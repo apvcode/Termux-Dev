@@ -659,26 +659,30 @@ export const RotatingGreeting = memo(function RotatingGreeting({
   }, [cleanName, mode, t]);
 
   const [index, setIndex] = useState(0);
-  const [visible, setVisible] = useState(true);
+  const [phase, setPhase] = useState<'visible' | 'exiting' | 'entering'>('visible');
 
   useEffect(() => {
     setIndex(0);
-    setVisible(true);
+    setPhase('visible');
+  }, [lines]);
+
+  useEffect(() => {
     if (paused || lines.length <= 1) return;
     let swapTimer = 0;
     let raf1 = 0;
     let raf2 = 0;
     const interval = window.setInterval(() => {
-      setVisible(false);
+      setPhase('exiting');
       swapTimer = window.setTimeout(() => {
         setIndex((i) => (i + 1) % lines.length);
+        setPhase('entering');
         raf1 = window.requestAnimationFrame(() => {
           raf2 = window.requestAnimationFrame(() => {
-            setVisible(true);
+            setPhase('visible');
           });
         });
-      }, 320);
-    }, 5500);
+      }, 430);
+    }, 5600);
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(swapTimer);
@@ -691,7 +695,7 @@ export const RotatingGreeting = memo(function RotatingGreeting({
 
   return (
     <h1 className="devx-greeting-stage" aria-label={line}>
-      <span className={`devx-phrase-line ${visible ? 'visible' : ''}`}>{line}</span>
+      <span className={`devx-phrase-line ${phase}`}>{line}</span>
     </h1>
   );
 });

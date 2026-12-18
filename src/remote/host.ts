@@ -22,6 +22,7 @@ import { CONFIG_PATH, patchGlobalConfig } from './config.js';
 import type { RtEvent } from './runtime.js';
 import { createWorkerApi } from './worker-api.js';
 import { plainLine } from '../core/plain-text.js';
+import * as gitBrowser from './git-browser.js';
 
 // ───────────────────────── workers ─────────────────────────
 
@@ -623,6 +624,123 @@ export class RemoteHost {
       case 'upload.begin': return this.uploadBegin(ctx, p);
       case 'upload.chunk': return this.uploadChunk(ctx, p);
       case 'upload.end': return this.uploadEnd(ctx, p);
+      case 'git.repos': {
+        const root = await this.assertRoot(ctx, p.root);
+        return { repos: await gitBrowser.scanRepos(root) };
+      }
+      case 'git.status': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        return gitBrowser.repoStatus(repo);
+      }
+      case 'git.log': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        return gitBrowser.repoLog(repo, {
+          skip: Number(p.skip ?? 0),
+          limit: Number(p.limit ?? 60),
+          file: typeof p.file === 'string' && p.file ? p.file : undefined,
+        });
+      }
+      case 'git.show': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        return gitBrowser.commitShow(repo, String(p.hash ?? ''));
+      }
+      case 'git.diff': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        return {
+          diff: await gitBrowser.workingDiff(repo, String(p.file ?? ''), p.staged === true),
+        };
+      }
+      case 'git.stage': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        const paths = Array.isArray(p.paths) ? p.paths.map(String) : [];
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: stage ${paths.length} file(s) in ${path.basename(repo)}?`,
+          lines: [repo, ...paths.slice(0, 8)],
+        });
+        await gitBrowser.stage(repo, paths);
+        return { ok: true };
+      }
+      case 'git.unstage': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        const paths = Array.isArray(p.paths) ? p.paths.map(String) : [];
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: unstage ${paths.length} file(s) in ${path.basename(repo)}?`,
+          lines: [repo, ...paths.slice(0, 8)],
+        });
+        await gitBrowser.unstage(repo, paths);
+        return { ok: true };
+      }
+      case 'git.stageAll': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: stage all changes in ${path.basename(repo)}?`,
+          lines: [repo],
+        });
+        await gitBrowser.stageAll(repo);
+        return { ok: true };
+      }
+      case 'git.unstageAll': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: unstage all changes in ${path.basename(repo)}?`,
+          lines: [repo],
+        });
+        await gitBrowser.unstageAll(repo);
+        return { ok: true };
+      }
+      case 'git.commit': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        const message = String(p.message ?? '');
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: commit in ${path.basename(repo)}?`,
+          lines: [repo, message.split(/\r?\n/)[0] || '(empty)'],
+        });
+        return gitBrowser.commit(repo, message);
+      }
+      case 'git.push': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: push ${path.basename(repo)}?`,
+          lines: [repo],
+        });
+        return gitBrowser.push(repo);
+      }
+      case 'git.pull': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: pull ${path.basename(repo)}?`,
+          lines: [repo],
+        });
+        return gitBrowser.pull(repo);
+      }
+      case 'git.fetch': {
+        const repo = await this.assertRoot(ctx, p.repo);
+        return gitBrowser.fetch(repo);
+      }
+      case 'git.init': {
+        const dir = await this.assertRoot(ctx, p.dir);
+        await this.guard(ctx, {
+          kind: 'trust',
+          title: `Git: init repository in ${path.basename(dir)}?`,
+          lines: [dir],
+        });
+        return gitBrowser.init(dir);
+      }
+      case 'fs.list': {
+        const root = await this.assertRoot(ctx, p.root);
+        return gitBrowser.listDir(root, typeof p.rel === 'string' ? p.rel : '');
+      }
+      case 'fs.read': {
+        const root = await this.assertRoot(ctx, p.root);
+        return gitBrowser.readFile(root, String(p.rel ?? ''));
+      }
     }
     // Everything else belongs to a session the phone has open.
     const s = this.byId(String(p.s ?? ''));
@@ -1025,6 +1143,33 @@ export class RemoteHost {
   }
 
   // ───────────────────────── folders ─────────────────────────
+
+  private async assertRoot(ctx: PeerCtx, raw: unknown): Promise<string> {
+    const str = String(raw ?? '').trim();
+    if (!str) throw new Error('Directory path is required.');
+    const home = os.homedir();
+    const expanded = str.replace(/^~(?=\/|$)/, home);
+    if (!path.isAbsolute(expanded)) throw new Error(`Path must be absolute: ${str}`);
+    const resolved = path.resolve(expanded);
+    const stat = await fs.stat(resolved).catch(() => null);
+    if (!stat || !stat.isDirectory()) throw new Error(`Directory not found: ${resolved}`);
+    if (ctx.trusted) return resolved;
+
+    const knownCwds = new Set<string>();
+    for (const s of this.sessions) {
+      if (s.cwd) knownCwds.add(path.resolve(s.cwd));
+    }
+    const indexed = await loadChatIndex().catch(() => []);
+    for (const e of indexed) {
+      if (e.cwd) knownCwds.add(path.resolve(e.cwd));
+    }
+    for (const c of knownCwds) {
+      if (gitBrowser.isInside(c, resolved) || gitBrowser.isInside(resolved, c)) {
+        return resolved;
+      }
+    }
+    throw new Error(`Directory is not allowed: ${resolved}`);
+  }
 
   private async listDirs(raw?: string) {
     const home = os.homedir();

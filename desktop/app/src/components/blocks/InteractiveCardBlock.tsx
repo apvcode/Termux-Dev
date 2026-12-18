@@ -1,17 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  IconCheck,
   IconCircleCheck,
   IconCircleX,
-  IconCode,
-  IconCopy,
   IconExternalLink,
-  IconGraph,
   IconMapPin,
 } from '@tabler/icons-react';
 import { getActiveCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { DevxImageBlock } from './RichAnswerBlocks';
+import { SvgArtifactBlock } from './SvgArtifactBlock';
+
+export { SvgArtifactBlock };
 
 let cardStatesCache: Record<string, any> | null = null;
 let cardStatesFetchPromise: Promise<Record<string, any>> | null = null;
@@ -35,60 +34,6 @@ async function ensureCardStates(): Promise<Record<string, any>> {
 }
 
 const CHART_PALETTE = ['#60A5FA', '#4ADE80', '#FBBF24', '#C084FC', '#F87171', '#2DD4BF', '#FB923C'];
-
-export function SvgArtifactBlock({ code }: { code: string }) {
-  const lang = useAppLang();
-  const [showCode, setShowCode] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const srcDoc = useMemo(() => {
-    const trimmed = code.trim();
-    const isLight = typeof document !== 'undefined' && document.documentElement.style.colorScheme === 'light';
-    const textCol = isLight ? '#111111' : '#F3F4F6';
-    return `<!doctype html><html><head><meta charset="utf-8"><style>
-      html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;color:${textCol};display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;overflow:hidden;}
-      svg{max-width:100%;max-height:100%;height:auto;display:block;}
-    </style></head><body>${trimmed}</body></html>`;
-  }, [code]);
-
-  const copy = () => {
-    void navigator.clipboard?.writeText(code).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    });
-  };
-
-  return (
-    <div className="devx-code-wrap devx-mermaid-wrap">
-      <div className="devx-code-header">
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <IconGraph size={14} />
-          <span>SVG</span>
-        </span>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button type="button" className="devx-copy-btn" onClick={() => setShowCode((v) => !v)}>
-            <IconCode size={14} />
-            <span>{showCode ? tr(lang, 'Вид') : tr(lang, 'Код')}</span>
-          </button>
-          <button type="button" className="devx-copy-btn" onClick={copy}>
-            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-            <span>{copied ? tr(lang, 'Скопировано') : tr(lang, 'Копировать')}</span>
-          </button>
-        </div>
-      </div>
-      {showCode ? (
-        <pre className="devx-code-pre"><code>{code}</code></pre>
-      ) : (
-        <iframe
-          className="devx-svg-iframe"
-          sandbox="allow-scripts"
-          srcDoc={srcDoc}
-          title="SVG preview"
-        />
-      )}
-    </div>
-  );
-}
 
 export function DevxChartBlock({ data }: { data: any }) {
   const lang = useAppLang();

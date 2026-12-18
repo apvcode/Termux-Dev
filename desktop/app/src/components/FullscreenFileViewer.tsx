@@ -11,6 +11,7 @@ import {
   IconExternalLink,
   IconEye,
   IconFileZip,
+  IconLayoutGrid,
   IconNotes,
   IconSearch,
   IconTextWrap,
@@ -45,7 +46,7 @@ export type OfficePreviewPayload =
     }
   | {
       format: 'sheets';
-      sheets: Array<{ name: string; rows: string[][] }>;
+      sheets: Array<{ name: string; rows: string[][]; formulas?: Record<string, string> }>;
     };
 
 export interface PreviewFileTarget {
@@ -178,6 +179,10 @@ export function FullscreenFileViewer({
 
   // Sheets
   const [sheetIdx, setSheetIdx] = useState(0);
+  const [sheetSearch, setSheetSearch] = useState('');
+  const [selectedCell, setSelectedCell] = useState<{ row: number; col: number } | null>(null);
+  const [sheetSort, setSheetSort] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null);
+  const [showSlideGrid, setShowSlideGrid] = useState(false);
 
   // Zoom (images + PDF)
   const [zoom, setZoom] = useState(1);
@@ -671,76 +676,113 @@ export function FullscreenFileViewer({
             <div className="devx-fv-empty-card">{error}</div>
           ) : data?.kind === 'office' && data.office?.format === 'slides' && viewMode === 'rendered' && currentSlide ? (
             <div className="devx-fv-slides-wrap">
-              <div className="devx-fv-slide-viewport">
-                <button
-                  type="button"
-                  className="devx-fv-nav-arrow left"
-                  disabled={slideIdx <= 0}
-                  onClick={() => goSlide(slideIdx - 1)}
-                  aria-label={tr(lang, 'Назад')}
-                >
-                  <IconChevronLeft size={22} />
-                </button>
-
-                <div key={currentSlide.index} className={`devx-fv-slide-card dir-${slideDir}`}>
-                  <div className="devx-fv-slide-glow" aria-hidden="true" />
-                  <div className="devx-fv-slide-top-meta">
-                    <span>{file.name}</span>
-                    <span>
-                      {slideIdx + 1} / {slidesCount}
-                    </span>
-                  </div>
-                  <h2 className="devx-fv-slide-title">{currentSlide.title}</h2>
-                  <div className="devx-fv-slide-body">
-                    {currentSlide.blocks.length === 0 ? (
-                      <div className="devx-fv-slide-empty">{tr(lang, 'Слайд без текста')}</div>
-                    ) : (
-                      currentSlide.blocks.map((blk, i) => (
-                        <div
-                          key={i}
-                          className={`devx-fv-slide-line lvl-${Math.min(3, blk.level)}${blk.isBullet ? ' bullet' : ''}`}
-                          style={{ animationDelay: `${Math.min(i * 35, 240)}ms` }}
-                        >
-                          {blk.isBullet && <span className="devx-fv-slide-dot" />}
-                          <span>{blk.text}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                  {currentSlide.notes && (
-                    <div className="devx-fv-slide-notes-bar">
-                      <button
-                        type="button"
-                        className="devx-fv-notes-toggle"
-                        onClick={() => setShowNotes((v) => !v)}
-                      >
-                        <IconNotes size={14} />
-                        <span>{tr(lang, 'Заметки докладчика')}</span>
-                      </button>
-                      {showNotes && <div className="devx-fv-slide-notes-text">{currentSlide.notes}</div>}
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  className="devx-fv-nav-arrow right"
-                  disabled={slideIdx >= slidesCount - 1}
-                  onClick={() => goSlide(slideIdx + 1)}
-                  aria-label={tr(lang, 'Далее')}
-                >
-                  <IconChevronRight size={22} />
-                </button>
-              </div>
-
-              {slidesCount > 1 && (
-                <div className="devx-fv-slide-dock">
+              {showSlideGrid ? (
+                <div className="devx-fv-slide-grid">
                   {data.office.slides.map((sl, i) => (
                     <button
                       key={sl.index}
                       type="button"
-                      className={`devx-fv-slide-thumb${i === slideIdx ? ' active' : ''}`}
-                      onClick={() => goSlide(i)}
+                      className={`devx-fv-slide-grid-card${i === slideIdx ? ' active' : ''}`}
+                      onClick={() => {
+                        goSlide(i);
+                        setShowSlideGrid(false);
+                      }}
+                    >
+                      <div className="devx-fv-slide-grid-num">{i + 1} / {slidesCount}</div>
+                      <div className="devx-fv-slide-grid-title">{sl.title}</div>
+                      <div className="devx-fv-slide-grid-preview">
+                        {sl.blocks.slice(0, 3).map((b, bi) => (
+                          <div key={bi} className="devx-fv-slide-grid-line">
+                            {b.isBullet ? '• ' : ''}{b.text}
+                          </div>
+                        ))}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="devx-fv-slide-viewport">
+                  <button
+                    type="button"
+                    className="devx-fv-nav-arrow left"
+                    disabled={slideIdx <= 0}
+                    onClick={() => goSlide(slideIdx - 1)}
+                    aria-label={tr(lang, 'Назад')}
+                  >
+                    <IconChevronLeft size={22} />
+                  </button>
+
+                  <div key={currentSlide.index} className={`devx-fv-slide-card dir-${slideDir}`}>
+                    <div className="devx-fv-slide-glow" aria-hidden="true" />
+                    <div className="devx-fv-slide-top-meta">
+                      <span>{file.name}</span>
+                      <span>
+                        {slideIdx + 1} / {slidesCount}
+                      </span>
+                    </div>
+                    <h2 className="devx-fv-slide-title">{currentSlide.title}</h2>
+                    <div className="devx-fv-slide-body">
+                      {currentSlide.blocks.length === 0 ? (
+                        <div className="devx-fv-slide-empty">{tr(lang, 'Слайд без текста')}</div>
+                      ) : (
+                        currentSlide.blocks.map((blk, i) => (
+                          <div
+                            key={i}
+                            className={`devx-fv-slide-line lvl-${Math.min(3, blk.level)}${blk.isBullet ? ' bullet' : ''}`}
+                            style={{ animationDelay: `${Math.min(i * 35, 240)}ms` }}
+                          >
+                            {blk.isBullet && <span className="devx-fv-slide-dot" />}
+                            <span>{blk.text}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    {currentSlide.notes && (
+                      <div className="devx-fv-slide-notes-bar">
+                        <button
+                          type="button"
+                          className="devx-fv-notes-toggle"
+                          onClick={() => setShowNotes((v) => !v)}
+                        >
+                          <IconNotes size={14} />
+                          <span>{tr(lang, 'Заметки докладчика')}</span>
+                        </button>
+                        {showNotes && <div className="devx-fv-slide-notes-text">{currentSlide.notes}</div>}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="devx-fv-nav-arrow right"
+                    disabled={slideIdx >= slidesCount - 1}
+                    onClick={() => goSlide(slideIdx + 1)}
+                    aria-label={tr(lang, 'Далее')}
+                  >
+                    <IconChevronRight size={22} />
+                  </button>
+                </div>
+              )}
+
+              {slidesCount > 1 && (
+                <div className="devx-fv-slide-dock">
+                  <button
+                    type="button"
+                    className={`devx-fv-slide-thumb${showSlideGrid ? ' active' : ''}`}
+                    onClick={() => setShowSlideGrid((v) => !v)}
+                    title={tr(lang, 'Сетка слайдов')}
+                  >
+                    <IconLayoutGrid size={14} />
+                  </button>
+                  {data.office.slides.map((sl, i) => (
+                    <button
+                      key={sl.index}
+                      type="button"
+                      className={`devx-fv-slide-thumb${i === slideIdx && !showSlideGrid ? ' active' : ''}`}
+                      onClick={() => {
+                        goSlide(i);
+                        setShowSlideGrid(false);
+                      }}
                       title={sl.title}
                     >
                       <span className="devx-fv-slide-thumb-num">{i + 1}</span>
@@ -800,49 +842,152 @@ export function FullscreenFileViewer({
               </article>
             </div>
           ) : activeSheets && viewMode === 'rendered' && currentSheet ? (
-            <div className="devx-fv-sheet-wrap">
-              {activeSheets.length > 1 && (
-                <div className="devx-fv-sheet-tabs">
-                  {activeSheets.map((sh, i) => (
-                    <button
-                      key={sh.name + i}
-                      type="button"
-                      className={`devx-fv-sheet-tab${i === sheetIdx ? ' active' : ''}`}
-                      onClick={() => setSheetIdx(i)}
-                    >
-                      {sh.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="devx-fv-sheet-scroll">
-                <table className="devx-fv-sheet-table" key={sheetIdx}>
-                  <thead>
-                    <tr>
-                      <th className="devx-fv-sheet-corner">#</th>
-                      {Array.from(
-                        { length: Math.max(1, ...currentSheet.rows.map((r) => r.length)) },
-                        (_, ci) => (
-                          <th key={ci}>{colLetter(ci)}</th>
-                        ),
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {currentSheet.rows.map((row, ri) => (
-                      <tr key={ri}>
-                        <td className="devx-fv-sheet-rownum">{ri + 1}</td>
-                        {row.map((cell, ci) => (
-                          <td key={ci} title={cell}>
-                            {cell}
-                          </td>
+            (() => {
+              const colCount = Math.max(1, ...currentSheet.rows.map((r) => r.length));
+              const q = sheetSearch.trim().toLowerCase();
+              const indexedRows = currentSheet.rows.map((row, ri) => ({ row, ri }));
+              const filteredRows = q
+                ? indexedRows.filter(({ row, ri }) => ri === 0 || row.some((c) => c.toLowerCase().includes(q)))
+                : indexedRows;
+              const sortedRows = sheetSort
+                ? [
+                    ...(filteredRows.length > 0 ? [filteredRows[0]] : []),
+                    ...filteredRows.slice(1).sort((a, b) => {
+                      const av = a.row[sheetSort.col] ?? '';
+                      const bv = b.row[sheetSort.col] ?? '';
+                      const an = Number(av);
+                      const bn = Number(bv);
+                      const cmp =
+                        av !== '' && bv !== '' && Number.isFinite(an) && Number.isFinite(bn)
+                          ? an - bn
+                          : av.localeCompare(bv);
+                      return sheetSort.dir === 'asc' ? cmp : -cmp;
+                    }),
+                  ]
+                : filteredRows;
+              const selVal = selectedCell ? currentSheet.rows[selectedCell.row]?.[selectedCell.col] ?? '' : '';
+              const selFormula = selectedCell
+                ? (currentSheet as any).formulas?.[`${selectedCell.row},${selectedCell.col}`]
+                : undefined;
+              const exportSheetCsv = () => {
+                const csv = currentSheet.rows
+                  .map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(','))
+                  .join('\n');
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${currentSheet.name || 'sheet'}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              };
+
+              return (
+                <div className="devx-fv-sheet-wrap">
+                  <div className="devx-fv-sheet-toolbar">
+                    {activeSheets.length > 1 && (
+                      <div className="devx-fv-sheet-tabs">
+                        {activeSheets.map((sh, i) => (
+                          <button
+                            key={sh.name + i}
+                            type="button"
+                            className={`devx-fv-sheet-tab${i === sheetIdx ? ' active' : ''}`}
+                            onClick={() => {
+                              setSheetIdx(i);
+                              setSelectedCell(null);
+                              setSheetSort(null);
+                            }}
+                          >
+                            {sh.name}
+                          </button>
                         ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                      </div>
+                    )}
+                    <div className="devx-fv-sheet-controls">
+                      <div className="devx-fv-sheet-search">
+                        <IconSearch size={14} />
+                        <input
+                          type="text"
+                          value={sheetSearch}
+                          onChange={(e) => setSheetSearch(e.target.value)}
+                          placeholder={tr(lang, 'Поиск в таблице')}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        className="devx-fv-sheet-tab"
+                        onClick={exportSheetCsv}
+                        title="CSV"
+                      >
+                        CSV
+                      </button>
+                    </div>
+                  </div>
+                  {selectedCell && (
+                    <div className="devx-fv-sheet-formula-bar">
+                      <span className="devx-fv-sheet-ref">
+                        {colLetter(selectedCell.col)}{selectedCell.row + 1}
+                      </span>
+                      {selFormula && <span className="devx-fv-sheet-fx">fx {selFormula}</span>}
+                      <span className="devx-fv-sheet-fval">{selVal || '—'}</span>
+                    </div>
+                  )}
+                  <div className="devx-fv-sheet-scroll">
+                    <table className="devx-fv-sheet-table" key={sheetIdx}>
+                      <thead>
+                        <tr>
+                          <th className="devx-fv-sheet-corner">#</th>
+                          {Array.from({ length: colCount }, (_, ci) => {
+                            const isSorted = sheetSort?.col === ci;
+                            return (
+                              <th
+                                key={ci}
+                                className={`devx-fv-sheet-colhead${isSorted ? ' sorted' : ''}`}
+                                onClick={() =>
+                                  setSheetSort((prev) =>
+                                    prev?.col === ci
+                                      ? prev.dir === 'asc'
+                                        ? { col: ci, dir: 'desc' }
+                                        : null
+                                      : { col: ci, dir: 'asc' },
+                                  )
+                                }
+                                title="Сортировать"
+                              >
+                                {colLetter(ci)}
+                                {isSorted ? (sheetSort.dir === 'asc' ? ' ↑' : ' ↓') : ''}
+                              </th>
+                            );
+                          })}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sortedRows.map(({ row, ri }) => (
+                          <tr key={ri}>
+                            <td className="devx-fv-sheet-rownum">{ri + 1}</td>
+                            {Array.from({ length: colCount }, (_, ci) => {
+                              const cell = row[ci] ?? '';
+                              const isSel = selectedCell?.row === ri && selectedCell?.col === ci;
+                              const hasF = Boolean((currentSheet as any).formulas?.[`${ri},${ci}`]);
+                              return (
+                                <td
+                                  key={ci}
+                                  className={`${isSel ? 'selected' : ''}${hasF ? ' has-formula' : ''}`}
+                                  onClick={() => setSelectedCell({ row: ri, col: ci })}
+                                  title={hasF ? `${(currentSheet as any).formulas[`${ri},${ci}`]} → ${cell}` : cell}
+                                >
+                                  {cell}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()
           ) : isMarkdown && viewMode === 'rendered' && data?.text !== undefined ? (
             <div className="devx-fv-scroll-area">
               <article className="devx-fv-doc-paper devx-fv-md-paper" key="md-rendered">

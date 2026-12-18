@@ -8,6 +8,7 @@ import {
   IconCopy,
   IconDownload,
   IconExternalLink,
+  IconEye,
   IconFileCode,
   IconMail,
   IconMapPin,
@@ -1121,8 +1122,33 @@ function DevxArtifactFileCard({ artifactId }: { artifactId: string }) {
     }
   };
 
+  const handleOpenPreview = () => {
+    window.dispatchEvent(
+      new CustomEvent('devx:open-file-preview', {
+        detail: {
+          id: record.id,
+          name: record.name,
+          mime: record.mime,
+          size: record.size,
+          blobHash: record.blobHash,
+        },
+      }),
+    );
+  };
+
   return (
-    <div className="devx-rich-card devx-file-card">
+    <div
+      className="devx-rich-card devx-file-card clickable"
+      onClick={handleOpenPreview}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handleOpenPreview();
+        }
+      }}
+    >
       <div className="devx-file-head">
         <div className="devx-file-info">
           <FileTypeIcon name={record.name} size={28} strokeWidth={1.75} />
@@ -1131,7 +1157,16 @@ function DevxArtifactFileCard({ artifactId }: { artifactId: string }) {
             <div className="devx-session-meta">{artifactKindLabel(lang, record)}</div>
           </div>
         </div>
-        <div className="devx-file-actions">
+        <div className="devx-file-actions" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="devx-ghost-pill"
+            onClick={handleOpenPreview}
+            title={tr(lang, 'Открыть')}
+          >
+            <IconEye size={14} />
+            <span>{tr(lang, 'Открыть')}</span>
+          </button>
           {record.blobHash && (
             <button
               type="button"

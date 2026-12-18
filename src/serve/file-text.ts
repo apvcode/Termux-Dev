@@ -1,4 +1,5 @@
 import * as zlib from 'node:zlib';
+import { PDFDocument } from 'pdf-lib';
 
 export const OFFICE_EXTENSIONS = new Set([
   'docx',
@@ -83,6 +84,34 @@ function xmlToText(xml: string, breaks: RegExp): string {
   return unescapeXml(xml.replace(breaks, '\n').replace(/<[^>]+>/g, '')).replace(/\n{3,}/g, '\n\n');
 }
 
+function colRefToIndex(ref: string): number {
+  const letters = ref.replace(/[^A-Z]/gi, '').toUpperCase();
+  if (!letters) return -1;
+  let col = 0;
+  for (let i = 0; i < letters.length; i += 1) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return col - 1;
+}
+
+function indexToColLetters(index: number): string {
+  let n = index + 1;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out || 'A';
+}
+
+function parseWorkbookSheetNames(workbookXml: string | null): string[] {
+  if (!workbookXml) return [];
+  return Array.from(workbookXml.matchAll(/<sheet\b[^>]*name="([^"]+)"/g)).map((m) =>
+    unescapeXml(m[1]),
+  );
+}
+
 function digitsOf(name: string): number {
   const digits = name.replace(/\D+/g, '');
   return digits ? Number.parseInt(digits, 10) : 0;
@@ -121,7 +150,13 @@ export function extractOfficeText(buf: Buffer, extension: string, limit: number)
       const slides = matchingNames(/^ppt\/slides\/slide\d+\.xml$/);
       if (slides.length > 0) {
         text = slides
-          .map((n) => `-- Slide ${digitsOf(n)}\n${xmlToText(readText(n) ?? '', /<\/a:p>/g)}`)
+          .map((n) => {
+            const idx = digitsOf(n);
+            const body = xmlToText(readText(n) ?? '', /<\/a:p>/g);
+            const notesXml = readText(`ppt/notesSlides/notesSlide${idx}.xml`);
+            const notes = notesXml ? xmlToText(notesXml, /<\/a:p>/g).replace(/^\d+\s*$/gm, '').trim() : '';
+            return `-- Slide ${idx}\n${body}${notes ? `\n[Notes: ${notes}]` : ''}`;
+          })
           .join('\n\n');
       }
     } else if (ext === 'odt' || ext === 'ods' || ext === 'odp') {
@@ -139,10 +174,11 @@ export function extractOfficeText(buf: Buffer, extension: string, limit: number)
           shared.push(unescapeXml(cellText));
         }
       }
+      const sheetTitles = parseWorkbookSheetNames(readText('xl/workbook.xml'));
       const sheets = matchingNames(/^xl\/worksheets\/sheet\d+\.xml$/);
       if (sheets.length > 0) {
         text = sheets
-          .map((n) => {
+          .map((n, sIdx) => {
             const sheetXml = readText(n) ?? '';
             const rows: string[] = [];
             for (const rowMatch of sheetXml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
@@ -151,20 +187,36 @@ export function extractOfficeText(buf: Buffer, extension: string, limit: number)
               for (const cellMatch of rowMatch[1].matchAll(/<c(?:\s+([^>]*?))?(?:\/>|>([\s\S]*?)<\/c>)/g)) {
                 const attrs = cellMatch[1] ?? '';
                 const body = cellMatch[2] ?? '';
+                const refMatch = attrs.match(/\br="([A-Z]+\d+)"/i);
+                const colIdx = refMatch ? colRefToIndex(refMatch[1]) : cells.length;
+                while (colIdx > cells.length && cells.length < 128) cells.push('');
+                const fMatch = body.match(/<f[^>]*>([\s\S]*?)<\/f>/);
                 const vMatch = body.match(/<v>([\s\S]*?)<\/v>/);
+                let val = '';
                 if (attrs.includes('t="s"')) {
                   const idx = vMatch ? Number.parseInt(vMatch[1], 10) : -1;
-                  cells.push(Number.isFinite(idx) && idx >= 0 && idx < shared.length ? shared[idx] : '');
+                  val = Number.isFinite(idx) && idx >= 0 && idx < shared.length ? shared[idx] : '';
+                } else if (attrs.includes('t="inlineStr"')) {
+                  val = Array.from(body.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g))
+                    .map((m) => unescapeXml(m[1]))
+                    .join('');
                 } else if (vMatch) {
-                  cells.push(unescapeXml(vMatch[1]));
+                  val = unescapeXml(vMatch[1]);
                 } else {
                   const tMatch = body.match(/<t[^>]*>([\s\S]*?)<\/t>/);
-                  cells.push(tMatch ? unescapeXml(tMatch[1]) : '');
+                  val = tMatch ? unescapeXml(tMatch[1]) : '';
                 }
+                if (fMatch && fMatch[1].trim()) {
+                  const formula = `=${unescapeXml(fMatch[1].trim())}`;
+                  val = val ? `${val} [${formula}]` : formula;
+                }
+                if (colIdx >= 0 && colIdx < 128) cells[colIdx] = val;
+                else cells.push(val);
               }
               rows.push(cells.join('\t'));
             }
-            return `-- Sheet ${digitsOf(n)}\n${rows.join('\n')}`;
+            const title = sheetTitles[sIdx];
+            return `${title ? `-- Sheet: ${title}` : `-- Sheet ${digitsOf(n)}`}\n${rows.join('\n')}`;
           })
           .join('\n\n');
       }
@@ -216,7 +268,7 @@ export type OfficePreviewPayload =
     }
   | {
       format: 'sheets';
-      sheets: Array<{ name: string; rows: string[][] }>;
+      sheets: Array<{ name: string; rows: string[][]; formulas?: Record<string, string> }>;
     };
 
 function extractParagraphText(xml: string): string {
@@ -346,32 +398,61 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
         }
       }
       const workbookXml = readText('xl/workbook.xml') ?? '';
-      const sheetTitles = Array.from(workbookXml.matchAll(/<sheet\b[^>]*name="([^"]+)"/g)).map((m) => unescapeXml(m[1]));
+      const sheetTitles = parseWorkbookSheetNames(workbookXml);
       const sheetPaths = matchingNames(/^xl\/worksheets\/sheet\d+\.xml$/);
       if (sheetPaths.length === 0) return null;
       const sheets = sheetPaths.map((n, idx) => {
         const sheetXml = readText(n) ?? '';
         const rows: string[][] = [];
+        const formulas: Record<string, string> = {};
         for (const rowMatch of sheetXml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
           if (rows.length >= 1000) break;
           const cells: string[] = [];
+          const rowFormulas: Record<number, string> = {};
           for (const cellMatch of rowMatch[1].matchAll(/<c(?:\s+([^>]*?))?(?:\/>|>([\s\S]*?)<\/c>)/g)) {
             const attrs = cellMatch[1] ?? '';
             const body = cellMatch[2] ?? '';
+            const refMatch = attrs.match(/\br="([A-Z]+\d+)"/i);
+            const colIdx = refMatch ? colRefToIndex(refMatch[1]) : cells.length;
+            while (colIdx > cells.length && cells.length < 128) cells.push('');
+            const fMatch = body.match(/<f[^>]*>([\s\S]*?)<\/f>/);
             const vMatch = body.match(/<v>([\s\S]*?)<\/v>/);
+            let val = '';
             if (attrs.includes('t="s"')) {
               const sIdx = vMatch ? Number.parseInt(vMatch[1], 10) : -1;
-              cells.push(Number.isFinite(sIdx) && sIdx >= 0 && sIdx < shared.length ? shared[sIdx] : '');
+              val = Number.isFinite(sIdx) && sIdx >= 0 && sIdx < shared.length ? shared[sIdx] : '';
+            } else if (attrs.includes('t="inlineStr"')) {
+              val = Array.from(body.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g))
+                .map((m) => unescapeXml(m[1]))
+                .join('');
             } else if (vMatch) {
-              cells.push(unescapeXml(vMatch[1]));
+              val = unescapeXml(vMatch[1]);
             } else {
               const tMatch = body.match(/<t[^>]*>([\s\S]*?)<\/t>/);
-              cells.push(tMatch ? unescapeXml(tMatch[1]) : '');
+              val = tMatch ? unescapeXml(tMatch[1]) : '';
             }
+            if (fMatch && fMatch[1].trim()) {
+              const formula = `=${unescapeXml(fMatch[1].trim())}`;
+              const targetCol = colIdx >= 0 && colIdx < 128 ? colIdx : cells.length;
+              rowFormulas[targetCol] = formula;
+              if (!val) val = formula;
+            }
+            if (colIdx >= 0 && colIdx < 128) cells[colIdx] = val;
+            else cells.push(val);
           }
-          if (cells.some((c) => c !== '')) rows.push(cells);
+          if (cells.some((c) => c !== '')) {
+            const rowIdx = rows.length;
+            for (const [cStr, f] of Object.entries(rowFormulas)) {
+              formulas[`${rowIdx},${cStr}`] = f;
+            }
+            rows.push(cells);
+          }
         }
-        return { name: sheetTitles[idx] || `Sheet ${idx + 1}`, rows };
+        return {
+          name: sheetTitles[idx] || `Sheet ${idx + 1}`,
+          rows,
+          ...(Object.keys(formulas).length > 0 ? { formulas } : {}),
+        };
       });
       return { format: 'sheets', sheets };
     }
@@ -403,4 +484,123 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
   } catch {
     return null;
   }
+}
+
+/**
+ * Produces a compact structural summary of a document (`.xlsx`, `.xlsm`, `.pptx`,
+ * `.docx`, `.pdf`, `.csv`, `.tsv`) so the AI can inspect layout, sheets, formulas,
+ * slide outlines, headings, or PDF form fields before editing.
+ */
+export async function inspectDocumentBuffer(buf: Buffer, filename: string): Promise<string> {
+  const dot = filename.lastIndexOf('.');
+  const ext = dot >= 0 ? filename.slice(dot + 1).toLowerCase() : '';
+
+  if (ext === 'pdf') {
+    try {
+      const pdf = await PDFDocument.load(buf, { ignoreEncryption: true });
+      const pages = pdf.getPages();
+      const lines: string[] = [
+        `Document: ${filename} (PDF, ${pages.length} page${pages.length === 1 ? '' : 's'})`,
+      ];
+      const title = pdf.getTitle();
+      const author = pdf.getAuthor();
+      if (title) lines.push(`Title: ${title}`);
+      if (author) lines.push(`Author: ${author}`);
+      pages.slice(0, 12).forEach((p, idx) => {
+        const { width, height } = p.getSize();
+        lines.push(`- Page ${idx + 1}: ${Math.round(width)}x${Math.round(height)} pt`);
+      });
+      if (pages.length > 12) lines.push(`... (${pages.length - 12} more pages)`);
+      try {
+        const form = pdf.getForm();
+        const fields = form.getFields();
+        if (fields.length > 0) {
+          lines.push(`Form fields (${fields.length}): ${fields.slice(0, 25).map((f) => f.getName()).join(', ')}`);
+        }
+      } catch {
+        // No AcroForm
+      }
+      return lines.join('\n');
+    } catch (err: any) {
+      return `Could not inspect PDF "${filename}": ${err?.message || String(err)}`;
+    }
+  }
+
+  if (ext === 'csv' || ext === 'tsv') {
+    const sep = ext === 'tsv' ? '\t' : ',';
+    const raw = buf.toString('utf8');
+    const lines = raw.split(/\r?\n/).filter((l) => l.length > 0);
+    const sample = lines.slice(0, 8).map((l, i) => `  Row ${i + 1}: ${l.split(sep).slice(0, 12).join(' | ')}`);
+    return [
+      `Document: ${filename} (${ext.toUpperCase()}, ${lines.length} non-empty lines)`,
+      ...sample,
+    ].join('\n');
+  }
+
+  const preview = extractOfficePreview(buf, ext);
+  if (!preview) {
+    const fallback = extractOfficeText(buf, ext, 4000);
+    if (fallback) return `Document: ${filename}\n\n${fallback}`;
+    return `Could not inspect "${filename}" (${ext || 'unknown'}).`;
+  }
+
+  if (preview.format === 'sheets') {
+    const out: string[] = [`Document: ${filename} (Workbook, ${preview.sheets.length} sheet(s))`];
+    for (const sh of preview.sheets) {
+      const colCount = Math.max(0, ...sh.rows.map((r) => r.length));
+      const fEntries = Object.entries(sh.formulas ?? {});
+      out.push(`\nSheet "${sh.name}": ${sh.rows.length} rows x ${colCount} cols, ${fEntries.length} formula(s)`);
+      sh.rows.slice(0, 10).forEach((row, rIdx) => {
+        const formatted = row
+          .slice(0, 12)
+          .map((val, cIdx) => {
+            const f = sh.formulas?.[`${rIdx},${cIdx}`];
+            const ref = `${indexToColLetters(cIdx)}${rIdx + 1}`;
+            return f ? `${ref}=${val}[${f}]` : `${ref}=${val}`;
+          })
+          .join(' | ');
+        out.push(`  ${formatted}`);
+      });
+      if (sh.rows.length > 10) out.push(`  ... (${sh.rows.length - 10} more rows)`);
+      if (fEntries.length > 0) {
+        out.push(
+          `  Formulas sample: ${fEntries
+            .slice(0, 12)
+            .map(([k, f]) => {
+              const [r, c] = k.split(',').map(Number);
+              return `${indexToColLetters(c)}${r + 1}:${f}`;
+            })
+            .join(', ')}`,
+        );
+      }
+    }
+    return out.join('\n');
+  }
+
+  if (preview.format === 'slides') {
+    const out: string[] = [`Document: ${filename} (Presentation, ${preview.slides.length} slide(s))`];
+    for (const sl of preview.slides) {
+      out.push(`\nSlide ${sl.index}: ${sl.title}`);
+      for (const b of sl.blocks.slice(0, 6)) {
+        out.push(`  ${'  '.repeat(Math.min(2, b.level))}${b.isBullet ? '- ' : ''}${b.text.slice(0, 160)}`);
+      }
+      if (sl.blocks.length > 6) out.push(`  ... (${sl.blocks.length - 6} more lines)`);
+      if (sl.notes) out.push(`  [Notes]: ${sl.notes.slice(0, 200)}`);
+    }
+    return out.join('\n');
+  }
+
+  const headings = preview.blocks.filter((b) => b.type === 'heading');
+  const tables = preview.blocks.filter((b) => b.type === 'table');
+  const out: string[] = [
+    `Document: ${filename} (Document, ${preview.blocks.length} blocks, ${headings.length} headings, ${tables.length} tables)`,
+  ];
+  for (const b of preview.blocks.slice(0, 25)) {
+    if (b.type === 'heading') out.push(`${'#'.repeat(b.level)} ${b.text}`);
+    else if (b.type === 'table') out.push(`[Table: ${b.rows.length}x${b.rows[0]?.length ?? 0}] ${b.rows[0]?.join(' | ') ?? ''}`);
+    else if (b.type === 'list-item') out.push(`- ${b.text.slice(0, 140)}`);
+    else out.push(b.text.slice(0, 160));
+  }
+  if (preview.blocks.length > 25) out.push(`... (${preview.blocks.length - 25} more blocks)`);
+  return out.join('\n');
 }

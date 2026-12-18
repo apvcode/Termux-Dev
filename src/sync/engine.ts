@@ -1228,9 +1228,23 @@ export class SyncEngine {
             this.chatStore.deleteChat(env.id);
             break;
           case 'Message':
+            if (env.payload?.chatId) {
+              this.chatStore.deleteMessageBySync(String(env.payload.chatId), env.id);
+            }
             break;
           case 'Notebook':
             this.notebookStore.deleteNotebook(env.id);
+            break;
+          case 'Source':
+            this.notebookStore.deleteSourceByMatch({ id: env.id });
+            break;
+          case 'Flashcard':
+            for (const nb of this.notebookStore.listNotebooks()) {
+              this.notebookStore.deleteCard(nb.id, env.id);
+            }
+            break;
+          case 'ConceptMap':
+            this.notebookStore.saveConceptMap(env.id, [], []);
             break;
           case 'LibraryFile':
             if (env.id === '__hidden__') this.personalStore.clearLibraryHidden();

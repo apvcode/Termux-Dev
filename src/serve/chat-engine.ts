@@ -188,6 +188,11 @@ function parseWebSearchSources(raw: string): ChatSource[] {
 
 function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
   if (name === 'generate_image') return 'image_gen';
+  if (name === 'xlsx_create' || name === 'xlsx_edit') return 'doc_excel';
+  if (name === 'pptx_create') return 'doc_slides';
+  if (name === 'docx_create') return 'doc_word';
+  if (name === 'pdf_create') return 'doc_pdf';
+  if (name === 'doc_inspect' || name === 'doc_render_preview') return 'doc_inspect';
   if (name === 'web_search') return 'search';
   if (name === 'fetch_url' || name === 'source_add_sites') return 'read';
   if (name.startsWith('memory_')) return 'memory';
@@ -200,6 +205,23 @@ function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
 
 function stepDetail(name: string, args: any): string | undefined {
   if (name === 'generate_image') return args?.prompt ? String(args.prompt).trim().slice(0, 80) : undefined;
+  if (name === 'xlsx_create') {
+    const fn = args?.filename ? String(args.filename).trim() : 'workbook.xlsx';
+    const count = Array.isArray(args?.sheets) ? args.sheets.length : 0;
+    return count > 0 ? `${fn} · ${count} листов` : fn;
+  }
+  if (name === 'xlsx_edit') return String(args?.filename || args?.source || 'workbook.xlsx').trim().slice(0, 60);
+  if (name === 'pptx_create') {
+    const fn = args?.filename ? String(args.filename).trim() : 'presentation.pptx';
+    const count = Array.isArray(args?.slides) ? args.slides.length : 0;
+    return count > 0 ? `${fn} · ${count} слайдов` : fn;
+  }
+  if (name === 'docx_create' || name === 'pdf_create') {
+    return args?.filename ? String(args.filename).trim().slice(0, 60) : undefined;
+  }
+  if (name === 'doc_inspect' || name === 'doc_render_preview') {
+    return args?.source ? String(args.source).trim().slice(0, 60) : undefined;
+  }
   if (name === 'web_search') return args?.query ? String(args.query).trim().slice(0, 80) : undefined;
   if (name === 'fetch_url') return args?.url ? extractUrlHost(String(args.url).trim()) : undefined;
   if (name === 'search_chats' || name === 'library_search' || name === 'sources_search' || name === 'memory_list') {
@@ -209,8 +231,8 @@ function stepDetail(name: string, args: any): string | undefined {
     const label = args?.title || args?.name || args?.path || args?.file || args?.id;
     return label ? String(label).trim().slice(0, 60) : undefined;
   }
-  if (name === 'read_file' || name === 'view_file' || name === 'write_file' || name === 'edit_file') {
-    const label = args?.path || args?.file || args?.name;
+  if (name === 'read_file' || name === 'view_file' || name === 'write_file' || name === 'edit_file' || name === 'attach_file') {
+    const label = args?.title || args?.path || args?.file || args?.name;
     return label ? String(label).trim().slice(0, 60) : undefined;
   }
   if (name === 'read_chat') {
@@ -559,6 +581,7 @@ export class ChatEngine {
               path: att.name,
               dataUrl: `data:${att.mime || 'image/png'};base64,${buf.toString('base64')}`,
             });
+            content = `${content}\n\n[Photo: ${att.name} (id: ${att.id}, available for generate_image)]`;
           } else {
             skippedImages.push(att.name);
           }
@@ -1129,6 +1152,7 @@ export class ChatEngine {
     const toolCtx = {
       chatId,
       messageId: assistantMessageId,
+      userMessageId,
       spaceId: data.chat.spaceId ?? null,
       spaceKind: data.chat.spaceKind ?? null,
       terminalEnabled: opts.terminal !== false,
@@ -1143,6 +1167,24 @@ export class ChatEngine {
         const chunk = `${prefix}${blockMarkdown}\n\n`;
         content += chunk;
         // Persist immediately onto the assistant message on disk so network drops never lose the generated image
+        this.store.updateMessage(chatId, assistantMessageId, (m) => ({
+          ...m,
+          content,
+          steps: steps.length > 0 ? steps : undefined,
+        }));
+        syncLive();
+        this.broadcast({
+          e: 'chat.stream',
+          chatId,
+          messageId: assistantMessageId,
+          kind: 'delta',
+          delta: chunk,
+        });
+      },
+      onGeneratedFileBlock: (blockMarkdown: string) => {
+        const prefix = content.length > 0 && !content.endsWith('\n\n') ? (content.endsWith('\n') ? '\n' : '\n\n') : '';
+        const chunk = `${prefix}${blockMarkdown}\n\n`;
+        content += chunk;
         this.store.updateMessage(chatId, assistantMessageId, (m) => ({
           ...m,
           content,

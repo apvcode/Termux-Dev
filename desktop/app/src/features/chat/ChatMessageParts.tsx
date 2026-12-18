@@ -15,7 +15,10 @@ import {
   IconCopy,
   IconDotsVertical,
   IconExternalLink,
+  IconFileSearch,
+  IconFileSpreadsheet,
   IconFileText,
+  IconFileTypePdf,
   IconGauge,
   IconKey,
   IconLoader2,
@@ -23,6 +26,7 @@ import {
   IconMoodSmile,
   IconNotebook,
   IconPhoto,
+  IconPresentation,
   IconRefresh,
   IconSearch,
   IconSparkles,
@@ -69,6 +73,11 @@ export function classifyToolStep(
   label: string;
   icon: React.ComponentType<{ size?: number; stroke?: number }>;
 } {
+  if (kind === 'doc_excel') return { label: 'Собираю таблицу', icon: IconFileSpreadsheet };
+  if (kind === 'doc_slides') return { label: 'Создаю презентацию', icon: IconPresentation };
+  if (kind === 'doc_word') return { label: 'Готовлю документ', icon: IconFileText };
+  if (kind === 'doc_pdf') return { label: 'Собираю PDF', icon: IconFileTypePdf };
+  if (kind === 'doc_inspect') return { label: 'Анализирую документ', icon: IconFileSearch };
   if (kind === 'search') return { label: 'Поиск в интернете', icon: IconWorldSearch };
   if (kind === 'read') return { label: 'Читаю сайт', icon: IconWorldWww };
   if (kind === 'memory') return { label: 'Память', icon: IconNotebook };
@@ -253,6 +262,7 @@ function useHeldStep(
   const heldAtRef = useRef<number>(0);
   const endedReasoningLenRef = useRef<number>(0);
   const prevStatusRef = useRef<string | null>(null);
+  const dismissedStepIdRef = useRef<string | null>(null);
 
   const running = useMemo(
     () => [...steps].reverse().find((s) => s.status === 'running') ?? null,
@@ -267,9 +277,11 @@ function useHeldStep(
     if (!streaming) {
       setHeld(null);
       prevStatusRef.current = null;
+      dismissedStepIdRef.current = null;
       return;
     }
     if (running) {
+      dismissedStepIdRef.current = null;
       if (!held || held.id !== running.id || held.status !== running.status || held.note !== running.note) {
         const now = performance.now();
         const age = now - heldAtRef.current;
@@ -289,7 +301,7 @@ function useHeldStep(
       return;
     }
 
-    if (latestDone) {
+    if (latestDone && latestDone.id !== dismissedStepIdRef.current) {
       if (!held || held.id !== latestDone.id) {
         setHeld(latestDone);
         heldAtRef.current = performance.now();
@@ -308,12 +320,18 @@ function useHeldStep(
     if (hasText || reasoningLen > endedReasoningLenRef.current + 36) {
       const elapsed = performance.now() - heldAtRef.current;
       const wait = Math.max(0, 1400 - elapsed);
-      const t = window.setTimeout(() => setHeld(null), wait);
+      const t = window.setTimeout(() => {
+        dismissedStepIdRef.current = held.id;
+        setHeld(null);
+      }, wait);
       return () => window.clearTimeout(t);
     }
 
     const capLeft = Math.max(0, 5800 - (performance.now() - heldAtRef.current));
-    const capTimer = window.setTimeout(() => setHeld(null), capLeft);
+    const capTimer = window.setTimeout(() => {
+      dismissedStepIdRef.current = held.id;
+      setHeld(null);
+    }, capLeft);
     return () => window.clearTimeout(capTimer);
   }, [steps, running, latestDone, held, reasoningLen, hasText, streaming]);
 
@@ -703,7 +721,7 @@ export function LiveAssistantStatus({
       <div className="devx-live-status-inner">
         <button
           type="button"
-          className={`devx-live-status-btn${tappable ? ' clickable' : ''}${heldStep?.status === 'running' ? ' running' : ''}`}
+          className={`devx-live-status-btn${tappable ? ' clickable' : ''}${streaming ? ' running' : ''}`}
           onClick={tappable ? onOpenThinking : undefined}
           disabled={!tappable}
         >
@@ -1049,6 +1067,16 @@ function stepDoneTitle(
       return tr(lang, 'Использовал MCP-сервер');
     case 'file':
       return tr(lang, 'Изучил файл');
+    case 'doc_excel':
+      return tr(lang, 'Подготовил таблицу');
+    case 'doc_slides':
+      return tr(lang, 'Собрал презентацию');
+    case 'doc_word':
+      return tr(lang, 'Подготовил документ');
+    case 'doc_pdf':
+      return tr(lang, 'Собрал PDF');
+    case 'doc_inspect':
+      return tr(lang, 'Проанализировал документ');
     case 'image_gen':
       return tr(lang, 'Создал изображение');
     default:

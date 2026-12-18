@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { IconChevronRight, IconMinimize } from '@tabler/icons-react';
 import { tr, useAppLang } from '../i18n';
 import { MarkdownView } from './MarkdownView';
@@ -61,6 +61,7 @@ export const CompressingCard = memo(function CompressingCard({
 }) {
   const lang = useAppLang();
   const [now, setNow] = useState(() => Date.now());
+  const previewRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setNow(Date.now());
@@ -69,6 +70,12 @@ export const CompressingCard = memo(function CompressingCard({
     }, 250);
     return () => window.clearInterval(timer);
   }, [startedAt]);
+
+  useEffect(() => {
+    const el = previewRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [text]);
 
   const seconds = Math.max(0, Math.floor((now - (startedAt || now)) / 1000));
   const hasPreview = text.length > 0;
@@ -92,7 +99,7 @@ export const CompressingCard = memo(function CompressingCard({
       <div className={`devx-compress-collapse${hasPreview ? ' open' : ''}`}>
         <div className="devx-compress-collapse-inner">
           <div className="devx-compressing-preview-wrap">
-            <div className="devx-compressing-preview">{preview}</div>
+            <div ref={previewRef} className="devx-compressing-preview">{preview}</div>
             <div className="devx-compressing-chars">
               {tr(lang, 'Записано: {0} символов', text.length)}
             </div>
@@ -103,6 +110,73 @@ export const CompressingCard = memo(function CompressingCard({
       <button type="button" className="devx-compressing-cancel" onClick={onCancel}>
         {tr(lang, 'Отменить')}
       </button>
+    </div>
+  );
+});
+
+export interface CompressingCardSlotProps {
+  active: boolean;
+  text: string;
+  startedAt: number;
+  count: number;
+  tokens: number;
+  onCancel: () => void;
+}
+
+export const CompressingCardSlot = memo(function CompressingCardSlot({
+  active,
+  text,
+  startedAt,
+  count,
+  tokens,
+  onCancel,
+}: CompressingCardSlotProps) {
+  const [mounted, setMounted] = useState(active);
+  const [open, setOpen] = useState(false);
+  const snapshotRef = useRef({ text, startedAt, count, tokens });
+
+  if (active) {
+    snapshotRef.current = { text, startedAt, count, tokens };
+  }
+
+  useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
+    let exitTimer: number | null = null;
+    if (active) {
+      setMounted(true);
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          setOpen(true);
+        });
+      });
+    } else if (mounted) {
+      setOpen(false);
+      exitTimer = window.setTimeout(() => {
+        setMounted(false);
+      }, 280);
+    }
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      if (exitTimer !== null) window.clearTimeout(exitTimer);
+    };
+  }, [active, mounted]);
+
+  if (!mounted) return null;
+  const shown = active ? { text, startedAt, count, tokens } : snapshotRef.current;
+
+  return (
+    <div className={`devx-compress-stage${open ? ' open' : ''}`}>
+      <div className="devx-compress-stage-inner">
+        <CompressingCard
+          text={shown.text}
+          startedAt={shown.startedAt}
+          count={shown.count}
+          tokens={shown.tokens}
+          onCancel={onCancel}
+        />
+      </div>
     </div>
   );
 });
@@ -127,9 +201,23 @@ export const CompressedContextCard = memo(function CompressedContextCard({
   onSeen?: () => void;
 }) {
   const lang = useAppLang();
-  const [open, setOpen] = useState(() => Boolean(fresh));
+  const [open, setOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
+  const [entered, setEntered] = useState(() => !fresh);
   const [shown, setShown] = useState(() => (fresh && before > after ? before : after));
+
+  useEffect(() => {
+    if (entered) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => setEntered(true));
+    });
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [entered]);
 
   useEffect(() => {
     if (!fresh) {
@@ -179,7 +267,9 @@ export const CompressedContextCard = memo(function CompressedContextCard({
   }
 
   return (
-    <div className={`devx-compressed-card${fresh ? ' fresh' : ''}`}>
+    <div className={`devx-compress-stage${entered ? ' open' : ''}`}>
+      <div className="devx-compress-stage-inner">
+        <div className={`devx-compressed-card${fresh ? ' fresh' : ''}`}>
       <button
         type="button"
         className="devx-compressed-head"
@@ -241,6 +331,8 @@ export const CompressedContextCard = memo(function CompressedContextCard({
               </>
             )}
           </div>
+        </div>
+      </div>
         </div>
       </div>
     </div>

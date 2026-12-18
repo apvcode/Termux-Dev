@@ -29,8 +29,9 @@ import {
   SpaceMentionPopover,
 } from '../../components/ComposerControls';
 import { FeedSkeleton } from '../../components/FeedSkeleton';
-import { CompressingCard } from '../../components/ContextCompactionCard';
+import { CompressingCardSlot } from '../../components/ContextCompactionCard';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
+import { FullscreenFileViewer, type PreviewFileTarget } from '../../components/FullscreenFileViewer';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import { CiteOpenContext } from '../../components/blocks/InlineRichText';
 import { DevxImageTile } from '../../components/blocks/RichAnswerBlocks';
@@ -428,10 +429,13 @@ const ChatMessageRow = memo(function ChatMessageRow({
   }, [isInflight, runningImageStep]);
 
   const hasLiveImageOrLeading = Boolean(
-    runningImageStep || leadingImg.unclosed || (hadLiveImageGen && leadingImg.item),
+    runningImageStep ||
+      leadingImg.unclosed ||
+      (hadLiveImageGen && (isInflight || leadingImg.item)),
   );
   const hoistedActive = Boolean(
     (runningImageStep && !leadingImg.item) ||
+      (hadLiveImageGen && isInflight && !leadingImg.item) ||
       (hasLiveImageOrLeading && (isInflight || !liveRevealSettled)),
   );
   const markdownContent = hoistedActive
@@ -1081,7 +1085,17 @@ export function ChatWorkspace({
   const [selectModalText, setSelectModalText] = useState<string | null>(null);
   const [sourcesModalList, setSourcesModalList] = useState<ChatSource[] | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
+  const [previewFile, setPreviewFile] = useState<PreviewFileTarget | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+
+  useEffect(() => {
+    const onOpenPreview = (ev: Event) => {
+      const detail = (ev as CustomEvent<PreviewFileTarget>).detail;
+      if (detail?.name) setPreviewFile(detail);
+    };
+    window.addEventListener('devx:open-file-preview', onOpenPreview);
+    return () => window.removeEventListener('devx:open-file-preview', onOpenPreview);
+  }, []);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const lastUserRef = useRef<HTMLDivElement | null>(null);
@@ -1216,7 +1230,7 @@ export function ChatWorkspace({
     const userTop = userEl
       ? userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop
       : 0;
-    if (!pinTurnRef.current || !userEl || userTop <= 80) {
+    if (!userEl || userTop <= 80) {
       if (spacer.style.height !== '0px') {
         spacer.style.height = '0px';
         lastScrollTopRef.current = feed.scrollTop;
@@ -1224,6 +1238,11 @@ export function ChatWorkspace({
       return { pinned: false, target: Math.max(0, feed.scrollHeight - feed.clientHeight) };
     }
     const curSpacer = spacer.offsetHeight;
+    if (!pinTurnRef.current) {
+      // Keep existing spacer height while scrolled away so the message never jumps down abruptly
+      const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      return { pinned: false, target: maxScroll };
+    }
     const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
     const desired = Math.max(0, Math.round(feed.clientHeight - 68 - contentBelowUser));
     if (desired !== curSpacer) {
@@ -1232,6 +1251,12 @@ export function ChatWorkspace({
     }
     const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
     const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 68)) : maxScroll;
+    if (desired > 0 && stickBottomRef.current && !pendingInstantScrollRef.current && Math.abs(target - feed.scrollTop) > 1) {
+      programmaticScrollRef.current = true;
+      feed.scrollTop = target;
+      lastScrollTopRef.current = feed.scrollTop;
+      programmaticScrollRef.current = false;
+    }
     return { pinned: desired > 0, target };
   }, []);
 
@@ -1254,6 +1279,10 @@ export function ChatWorkspace({
     streaming?.steps.length,
     streaming?.sources.length,
     streaming?.pendingQuestion?.qid,
+    compacting?.chatId,
+    compacting?.startedAt,
+    compacting?.text.length,
+    activeChatId ? freshCompacted[activeChatId] : '',
     Object.keys(blobUrls).length,
     syncPinSpacer,
   ]);
@@ -1339,6 +1368,10 @@ export function ChatWorkspace({
     streaming?.steps.length,
     streaming?.sources.length,
     streaming?.pendingQuestion?.qid,
+    compacting?.chatId,
+    compacting?.startedAt,
+    compacting?.text.length,
+    activeChatId ? freshCompacted[activeChatId] : '',
     Object.keys(blobUrls).length,
   ]);
 
@@ -1665,8 +1698,6 @@ export function ChatWorkspace({
         pinTurnRef.current = false;
         stickBottomRef.current = false;
         stopAutoScroll();
-      } else if (e.deltaY > 0 && pinTurnRef.current) {
-        pinTurnRef.current = false;
       }
     };
 
@@ -1677,7 +1708,7 @@ export function ChatWorkspace({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.target === el || e.clientX >= el.getBoundingClientRect().right - 20) {
+      if (e.clientX >= el.getBoundingClientRect().right - 16) {
         lastUserScrollInputRef.current = performance.now();
       }
     };
@@ -2080,19 +2111,31 @@ export function ChatWorkspace({
                       );
                     });
                   })()}
-                  {compacting && compacting.chatId === activeChatId && compacting.afterMessageId === msg.id ? (
-                    <CompressingCard
-                      text={compacting.text}
-                      startedAt={compacting.startedAt}
-                      count={compacting.count}
-                      tokens={compacting.tokens}
-                      onCancel={() => void client.call('chat.compact.cancel', { chatId: activeChatId })}
-                    />
-                  ) : null}
+                  <CompressingCardSlot
+                    active={Boolean(compacting && compacting.chatId === activeChatId && compacting.afterMessageId === msg.id)}
+                    text={compacting?.text ?? ''}
+                    startedAt={compacting?.startedAt ?? 0}
+                    count={compacting?.count ?? 0}
+                    tokens={compacting?.tokens ?? 0}
+                    onCancel={() => void client.call('chat.compact.cancel', { chatId: activeChatId })}
+                  />
                 </Fragment>
               );
             })
           )}
+
+          <CompressingCardSlot
+            active={Boolean(
+              compacting &&
+                compacting.chatId === activeChatId &&
+                (!compacting.afterMessageId || !activePath.some((m) => m.id === compacting.afterMessageId)),
+            )}
+            text={compacting?.text ?? ''}
+            startedAt={compacting?.startedAt ?? 0}
+            count={compacting?.count ?? 0}
+            tokens={compacting?.tokens ?? 0}
+            onCancel={() => void client.call('chat.compact.cancel', { chatId: activeChatId })}
+          />
 
           {streaming?.pendingQuestion && (
             <div className="devx-md-form devx-chat-question-card">
@@ -2223,6 +2266,12 @@ export function ChatWorkspace({
       })()}
 
       <SourcesListModal sources={sourcesModalList} onClose={() => setSourcesModalList(null)} />
+
+      <FullscreenFileViewer
+        file={previewFile}
+        client={client}
+        onClose={() => setPreviewFile(null)}
+      />
 
       {selectionPrompt && (
         <button

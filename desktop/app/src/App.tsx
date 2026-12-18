@@ -100,6 +100,11 @@ import {
   SplashOverlay,
   WelcomeCeremonyOverlay,
 } from './components/Ceremony';
+import {
+  IDLE_COSMOS_TIMEOUT_MS,
+  IdleCosmosCanvas,
+  useIdleDetector,
+} from './components/IdleCosmosCanvas';
 
 type WorkspaceMode = 'chat' | 'agent';
 type ActiveScreen = 'workspace' | 'projects' | 'notebooks' | 'library';
@@ -1876,11 +1881,15 @@ export function App() {
   const isHomeAmbient =
     screen === 'workspace' &&
     ((mode === 'chat' && !hasChatMessages) || (mode === 'agent' && !activeSessionId));
+  const isIdleCosmos = useIdleDetector(
+    IDLE_COSMOS_TIMEOUT_MS,
+    screen === 'workspace' && !welcomeShown && settingsPhase !== 'open' && !projectModalOpen,
+  );
 
   const mainContent = (
     <div className="devx-app-layers">
       <div
-        className={`devx-shell ${settingsPhase === 'open' ? 'settings-behind' : ''}`}
+        className={`devx-shell ${settingsPhase === 'open' ? 'settings-behind' : ''}${isIdleCosmos ? ' is-idle-cosmos' : ''}`}
         aria-hidden={settingsPhase === 'open'}
       >
       <aside
@@ -2283,6 +2292,7 @@ export function App() {
           ambient={isHomeAmbient}
           mode={mode}
         />
+        <IdleCosmosCanvas active={isIdleCosmos} />
         {connState === 'error' && (
           <div className="devx-conn-strip">
             <span>{s.coreDisconnected} ({connDetail || tr(lang, 'проверка…')})</span>
@@ -2435,7 +2445,7 @@ export function App() {
                 lang={lang}
                 name={nickname}
                 mode={mode}
-                paused={welcomeShown && !irisOpening}
+                paused={(welcomeShown && !irisOpening) || isIdleCosmos}
               />
 
               {mode === 'chat' && selectedProject && (
