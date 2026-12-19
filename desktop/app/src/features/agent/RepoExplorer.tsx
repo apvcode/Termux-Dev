@@ -679,7 +679,10 @@ export function RepoExplorer({
 
   const handleCopyPath = useCallback(async () => {
     if (!selectedFilePath) return;
-    const fullPath = `${treeRoot.replace(/\/$/, '')}/${selectedFilePath}`;
+    const isWinRoot = treeRoot.includes('\\') || /^[A-Za-z]:/.test(treeRoot);
+    const sep = isWinRoot ? '\\' : '/';
+    const normalizedRel = isWinRoot ? selectedFilePath.replace(/\//g, '\\') : selectedFilePath;
+    const fullPath = `${treeRoot.replace(/[\\/]+$/, '')}${sep}${normalizedRel.replace(/^[\\/]+/, '')}`;
     try {
       await navigator.clipboard.writeText(fullPath);
       setCopiedPath(true);

@@ -185,6 +185,21 @@ export async function writeFileAtomic(file: string, text: string, options: Write
   return { retries, backup };
 }
 
+export function renameSyncRetry(tmp: string, target: string, attempts = 4): void {
+  let lastError: any = null;
+  for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
+    try {
+      fsSync.renameSync(tmp, target);
+      return;
+    } catch (err: any) {
+      lastError = err;
+      if (!RETRY_CODES.has(err?.code) || attempt === attempts - 1) break;
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40 * (attempt + 1)); } catch {}
+    }
+  }
+  throw lastError;
+}
+
 /**
  * The same write, without promises: used when the process is going down (SIGHUP, a closed
  * terminal, an exit hook) and nothing may be awaited any more. The retries are a few short

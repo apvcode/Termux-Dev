@@ -93,14 +93,14 @@ export interface DesktopNotifyEnv {
 
 /**
  * Shows a notification on the desktop: through kitty's protocol in kitty, `notify-send` on Linux,
- * `osascript` on macOS. Returns which way was used, or 'none'. Never throws.
+ * `osascript` on macOS, or PowerShell toast on Windows. Returns which way was used, or 'none'. Never throws.
  */
-export function sendDesktopNotification(title: string, body: string, io: DesktopNotifyEnv = {}): 'kitty' | 'notify-send' | 'osascript' | 'none' {
+export function sendDesktopNotification(title: string, body: string, io: DesktopNotifyEnv = {}): 'kitty' | 'notify-send' | 'osascript' | 'powershell' | 'none' {
   const platform = io.platform ?? process.platform;
   const env = io.env ?? process.env;
   const write = io.write ?? ((text: string) => process.stdout.write(text));
   const run = io.run ?? ((command: string, args: string[]) => {
-    const child = spawn(command, args, { stdio: 'ignore', detached: true });
+    const child = spawn(command, args, { stdio: 'ignore', detached: true, windowsHide: true });
     child.on('error', () => {});
     child.unref();
   });
@@ -117,6 +117,27 @@ export function sendDesktopNotification(title: string, body: string, io: Desktop
       const q = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
       run('osascript', ['-e', `display notification ${q(body)} with title ${q(title)}`]);
       return 'osascript';
+    }
+    if (platform === 'win32') {
+      const xml = (s: string) =>
+        s
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&apos;');
+      const ps = (s: string) => `'${s.replace(/'/g, "''")}'`;
+      const toastXml = `<toast><visual><binding template="ToastGeneric"><text>${xml(title)}</text><text>${xml(body)}</text></binding></visual></toast>`;
+      const script = [
+        '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null',
+        '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null',
+        '$doc = New-Object Windows.Data.Xml.Dom.XmlDocument',
+        `$doc.LoadXml(${ps(toastXml)})`,
+        '$toast = [Windows.UI.Notifications.ToastNotification]::new($doc)',
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('DevX').Show($toast)",
+      ].join('; ');
+      run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script]);
+      return 'powershell';
     }
   } catch {}
   return 'none';

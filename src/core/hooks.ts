@@ -64,6 +64,7 @@ export const runHookProcess: HookRunner = (entry, payload, env) =>
     const child = spawn(isWindows ? 'cmd' : 'sh', isWindows ? ['/c', entry.command] : ['-c', entry.command], {
       env: { ...process.env, ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
     });
     let stdout = '';
     let stderr = '';
@@ -77,7 +78,13 @@ export const runHookProcess: HookRunner = (entry, payload, env) =>
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      try { child.kill('SIGKILL'); } catch {}
+      try {
+        if (isWindows && child.pid) {
+          spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {}
       finish(null);
     }, (entry.timeout && entry.timeout > 0 ? entry.timeout : DEFAULT_TIMEOUT_S) * 1000);
     child.stdout.on('data', (d) => { if (stdout.length < MAX_OUTPUT) stdout += d; });

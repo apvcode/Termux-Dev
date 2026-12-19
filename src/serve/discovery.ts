@@ -4,6 +4,7 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
+import { renameSyncRetry } from '../core/atomic-file.js';
 
 export interface ServeInfo {
   version: 1;
@@ -42,11 +43,15 @@ export function writeServeInfo(info: ServeInfo, dir = defaultDevxDir()): void {
   const tmp = path.join(dir, `.serve.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(info, null, 2), { mode: 0o600 });
   try { fs.chmodSync(tmp, 0o600); } catch {}
-  fs.renameSync(tmp, target);
+  renameSyncRetry(tmp, target);
   if (process.platform === 'win32') {
     try {
       const user = os.userInfo().username;
-      execFileSync('icacls', [target, '/inheritance:r', '/grant:r', `${user}:F`], { stdio: 'ignore', timeout: 3000 });
+      execFileSync('icacls', [target, '/inheritance:r', '/grant:r', `${user}:F`], {
+        stdio: 'ignore',
+        timeout: 3000,
+        windowsHide: true,
+      });
     } catch {}
   }
 }

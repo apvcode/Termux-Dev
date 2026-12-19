@@ -112,7 +112,8 @@ describe('desktop notification', () => {
 
   it('does nothing where it does not know how, and never throws', () => {
     const c = capture();
-    expect(sendDesktopNotification('T', 'B', { ...c.io, env: {}, platform: 'win32' })).toBe('none');
+    expect(sendDesktopNotification('T', 'B', { ...c.io, env: {}, platform: 'win32' })).toBe('powershell');
+    expect(c.ran[0][0]).toBe('powershell.exe');
     expect(sendDesktopNotification('T', 'B', { env: {}, platform: 'linux', run: () => { throw new Error('x'); } })).toBe('none');
   });
 });

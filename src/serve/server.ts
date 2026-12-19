@@ -153,7 +153,7 @@ export class CoreServer {
   private nextConfirmId = 1;
   private pendingPair: { id: number; resolve: (ok: boolean) => void; timer: NodeJS.Timeout } | null = null;
   private nextPairId = 1;
-  private peerUploads = new Map<string, { path: string; total: number; parts: Map<number, Buffer> }>();
+  private peerUploads = new Map<string, { path: string; total: number; parts: Map<number, Buffer>; updatedAt: number }>();
   private blobUploads = new Map<string, { tmpFile: string; size: number }>();
   private activeSyncPeerName: string | null = null;
   private peerSyncStartedAt = 0;
@@ -2627,11 +2627,18 @@ export class CoreServer {
         }
         const uploadId = String(params?.uploadId ?? '');
         const key = `${ctx.did}:${uploadId}`;
+        const nowTs = Date.now();
+        if (this.peerUploads.size > 16) {
+          for (const [k, v] of this.peerUploads) {
+            if (nowTs - v.updatedAt > 10 * 60_000) this.peerUploads.delete(k);
+          }
+        }
         let entry = this.peerUploads.get(key);
         if (!entry) {
-          entry = { path: relPath, total: totalChunks, parts: new Map() };
+          entry = { path: relPath, total: totalChunks, parts: new Map(), updatedAt: nowTs };
           this.peerUploads.set(key, entry);
         }
+        entry.updatedAt = nowTs;
         entry.parts.set(chunkIndex, chunk);
         if (entry.parts.size === entry.total) {
           const ordered: Buffer[] = [];

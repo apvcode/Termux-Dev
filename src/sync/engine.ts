@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { renameSyncRetry } from '../core/atomic-file.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
 import { customProviders, listCustomProviders } from '../core/custom-providers.js';
 import { resolveFormat } from '../core/formats.js';
@@ -190,7 +191,7 @@ function writeAtomic(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, content, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  renameSyncRetry(tmp, file);
 }
 
 function readJsonSafe<T>(file: string, fallback: T): T {
@@ -1485,7 +1486,7 @@ export class SyncEngine {
           }
         }
         fs.mkdirSync(path.dirname(cardFile), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(cardFile, JSON.stringify(all), { mode: 0o600 });
+        writeAtomic(cardFile, JSON.stringify(all));
         this.broadcast({ e: 'card.state', key: env.id, state: env.deleted ? null : all[env.id] });
         break;
       }

@@ -482,10 +482,18 @@ export function getSavedLang(): LangId {
   }
 }
 
+function syncTrayLanguage(id: LangId): void {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+  import('@tauri-apps/api/core')
+    .then(({ invoke }) => invoke('set_tray_language', { lang: id }))
+    .catch(() => {});
+}
+
 export function saveLang(id: LangId): void {
   try {
     localStorage.setItem(STORAGE_KEY, id);
   } catch {}
+  syncTrayLanguage(id);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('devx:lang-changed'));
   }

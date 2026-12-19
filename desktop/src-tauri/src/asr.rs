@@ -803,10 +803,24 @@ fn try_open_pipewire_stream(
     ))
 }
 
+#[cfg(target_os = "linux")]
+fn pipewire_capture_available() -> bool {
+    let ok = |bin: &str| {
+        Command::new(bin)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    };
+    ok("pw-record") && ok("pw-link")
+}
+
 #[tauri::command]
 pub fn asr_list_input_devices() -> Vec<AsrInputDevice> {
     #[cfg(target_os = "linux")]
-    {
+    if pipewire_capture_available() {
         let (devs, _) = list_pipewire_sources();
         if !devs.is_empty() {
             return devs;

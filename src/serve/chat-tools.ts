@@ -744,7 +744,7 @@ export async function executeChatTool(
             resolve('');
             return;
           }
-          execFile('pdftotext', ['-layout', blobPath, '-'], { timeout: 10_000, maxBuffer: 512 * 1024 }, (err, stdout) => {
+          execFile('pdftotext', ['-layout', blobPath, '-'], { timeout: 10_000, maxBuffer: 512 * 1024, windowsHide: true }, (err, stdout) => {
             resolve(!err && stdout ? stdout.trim() : '');
           });
         });
@@ -918,10 +918,11 @@ export async function executeChatTool(
       // ignore sync errors
     }
     return await new Promise<string>((resolve) => {
+      const isWin = process.platform === 'win32';
       execFile(
-        '/bin/bash',
-        ['-lc', command],
-        { cwd: sandboxDir, timeout: 60_000, maxBuffer: 256 * 1024 },
+        isWin ? 'cmd.exe' : '/bin/bash',
+        isWin ? ['/c', command] : ['-lc', command],
+        { cwd: sandboxDir, timeout: 60_000, maxBuffer: 256 * 1024, windowsHide: true },
         (err, stdout, stderr) => {
           const out = [stdout, stderr, err ? `Exit: ${err.message}` : '']
             .filter(Boolean)

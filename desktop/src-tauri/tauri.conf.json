@@ -50,6 +50,7 @@
         "depends": [
           "libwebkit2gtk-4.1-0",
           "libgtk-3-0",
+          "libasound2",
           "libayatana-appindicator3-1"
         ]
       }

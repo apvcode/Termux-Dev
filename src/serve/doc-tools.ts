@@ -1821,6 +1821,7 @@ export async function executeDocTool(
         try {
           await execFileAsync('soffice', ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, inPath], {
             timeout: 20_000,
+            windowsHide: true,
           });
           const candidate = path.join(tmpDir, `${path.basename(resolved.filename, ext)}.pdf`);
           if (fs.existsSync(candidate)) pdfPath = candidate;
@@ -1830,6 +1831,7 @@ export async function executeDocTool(
       }
       await execFileAsync('pdftoppm', ['-png', '-r', '110', '-f', '1', '-l', String(maxPages), pdfPath, path.join(tmpDir, 'page')], {
         timeout: 20_000,
+        windowsHide: true,
       });
       const images = fs
         .readdirSync(tmpDir)

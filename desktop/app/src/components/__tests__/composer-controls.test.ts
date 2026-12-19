@@ -86,8 +86,8 @@ describe('DeepSeek Harness composer controls & smooth Chat↔Agent transitions',
 
     const wsHtml = renderToStaticMarkup(
       React.createElement(WorkspaceFolderDropdown, {
-        currentCwd: '/home/mega/Projects/termux-dev',
-        recentDirs: ['/home/mega/Projects/termux-dev'],
+        currentCwd: '/workspace/termux-dev',
+        recentDirs: ['/workspace/termux-dev'],
         onSelectCwd: () => {},
         onOpenFolderPicker: () => {},
       }),
@@ -187,7 +187,7 @@ describe('DeepSeek Harness composer controls & smooth Chat↔Agent transitions',
           {
             id: 's1',
             title: 'Сессия рефакторинга',
-            cwd: '/home/mega/Projects/termux-dev',
+            cwd: '/workspace/termux-dev',
             model: 'deepseek-chat',
             updatedAt: 1000,
             createdAt: 900,
@@ -220,7 +220,7 @@ describe('DeepSeek Harness composer controls & smooth Chat↔Agent transitions',
     );
     expect(agentWs).not.toContain('devx-ws-header');
     expect(agentWs).not.toContain('devx-agent-statusbar');
-    expect(agentWs).toContain('devx-agent-float-pill');
+    expect(agentWs).toContain('devx-topbar-space-pill');
     expect(agentWs).toContain('CollapsibleTurnWork');
     expect(agentWs).toContain('AgentStepsList');
     expect(agentWs).toContain('todo_list');
@@ -251,7 +251,8 @@ describe('DeepSeek Harness composer controls & smooth Chat↔Agent transitions',
     );
     expect(agentComposer).toContain('FrostedGlassCanvas');
     expect(agentComposer).toContain('devx-composer-dock');
-    expect(agentComposer).toContain('devx-plan-toggle-btn');
+    expect(agentComposer).toContain('AgentModeDropdown');
+    expect(agentComposer).toContain("'session.mode'");
 
     useAgentStore.getState().clearSession();
     useAgentStore.getState().loadSnapshot('s1', { state: { id: 's1', title: 'Test', cwd: '/tmp', running: false, plan: true, yolo: false, extra: false, model: 'm', effort: { supported: false, levels: [], level: null, alwaysOn: false }, cost: 0, costEstimated: false, ctx: { used: 0, limit: 1000 }, trusted: true, mcpPending: 0, queued: 0 }, items: [] }, 0);

@@ -159,6 +159,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(CoreState::new())
         .manage(AsrState::new())
+        .manage(tray::TrayMenuState::new())
         .manage(TrayActive(AtomicBool::new(false)))
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
@@ -242,7 +243,8 @@ pub fn run() {
             asr_start_listening,
             asr_stop_listening,
             asr_cancel_listening,
-            asr_list_input_devices
+            asr_list_input_devices,
+            tray::set_tray_language
         ])
         .run(tauri::generate_context!())
         .expect("error while running DevX Desktop");

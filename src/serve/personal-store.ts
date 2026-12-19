@@ -1488,20 +1488,20 @@ export class PersonalStore {
             await execFileAsync(
               'pdftoppm',
               ['-jpeg', '-jpegopt', 'quality=85', '-f', '1', '-l', '1', '-singlefile', '-scale-to', '480', blobFile, tmpPrefix],
-              { timeout: 15_000 },
+              { timeout: 15_000, windowsHide: true },
             );
           } else {
             try {
               await execFileAsync(
                 'ffmpeg',
                 ['-y', '-ss', '0.25', '-i', blobFile, '-vframes', '1', '-vf', 'scale=480:-2', '-q:v', '4', tmpJpg],
-                { timeout: 15_000 },
+                { timeout: 15_000, windowsHide: true },
               );
             } catch {
               await execFileAsync(
                 'ffmpeg',
                 ['-y', '-ss', '0', '-i', blobFile, '-vframes', '1', '-vf', 'scale=480:-2', '-q:v', '4', tmpJpg],
-                { timeout: 15_000 },
+                { timeout: 15_000, windowsHide: true },
               );
             }
           }
@@ -1527,7 +1527,7 @@ export class PersonalStore {
     if (inflight) return inflight;
     const job = (async () => {
       try {
-        const { stdout } = await execFileAsync('pdfinfo', [blobFile], { timeout: 10_000 });
+        const { stdout } = await execFileAsync('pdfinfo', [blobFile], { timeout: 10_000, windowsHide: true });
         const match = stdout.match(/^Pages:\s+(\d+)/m);
         return match ? Math.max(1, Number(match[1])) : 1;
       } catch {
@@ -1574,7 +1574,7 @@ export class PersonalStore {
         execFileAsync(
           'pdftoppm',
           ['-jpeg', '-jpegopt', 'quality=88', '-f', String(reqPage), '-l', String(reqPage), '-singlefile', '-scale-to', '1280', blobFile, tmpPrefix],
-          { timeout: 20_000 },
+          { timeout: 20_000, windowsHide: true },
         ),
       );
       if (fs.existsSync(tmpJpg) && fs.statSync(tmpJpg).size > 0) {

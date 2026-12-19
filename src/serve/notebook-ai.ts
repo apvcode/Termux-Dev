@@ -119,6 +119,7 @@ export class NotebookAI {
           const { stdout } = await execFileAsync('pdftotext', ['-f', '1', '-l', '4', pdfFile, '-'], {
             timeout: 10_000,
             maxBuffer: 512 * 1024,
+            windowsHide: true,
           });
           if (stdout.trim()) sample = stdout.trim();
         } catch {}
