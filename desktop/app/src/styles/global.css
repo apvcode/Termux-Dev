@@ -13163,6 +13163,18 @@ button.devx-rich-cite.clickable:hover {
   padding-right: 12px;
   border-right: 2px solid var(--devx-text-secondary);
 }
+@media (max-width: 640px) {
+  .devx-given-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .devx-given-left {
+    padding-right: 0;
+    padding-bottom: 12px;
+    border-right: none;
+    border-bottom: 1.5px solid var(--devx-outline);
+  }
+}
 .devx-given-col { flex: 1; }
 .devx-given-si {
   padding-left: 10px;
