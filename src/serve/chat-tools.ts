@@ -1,5 +1,6 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { ToolDefinition } from '../core/types.js';
 import { fetchUrlTool } from '../tools/web.js';
@@ -921,8 +922,14 @@ export async function executeChatTool(
       const isWin = process.platform === 'win32';
       execFile(
         isWin ? 'cmd.exe' : '/bin/bash',
-        isWin ? ['/c', command] : ['-lc', command],
-        { cwd: sandboxDir, timeout: 60_000, maxBuffer: 256 * 1024, windowsHide: true },
+        isWin ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command],
+        {
+          cwd: sandboxDir,
+          timeout: 60_000,
+          maxBuffer: 256 * 1024,
+          windowsHide: true,
+          ...(isWin ? { windowsVerbatimArguments: true } : {}),
+        },
         (err, stdout, stderr) => {
           const out = [stdout, stderr, err ? `Exit: ${err.message}` : '']
             .filter(Boolean)
@@ -938,7 +945,7 @@ export async function executeChatTool(
     const rawPath = String(args?.path ?? '').trim();
     if (!rawPath) throw new Error('path is required');
     const sandboxDir = path.join(ctx.chatStore.devxDir, 'sandbox', ctx.chatId);
-    const resolved = path.resolve(sandboxDir, rawPath.replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
+    const resolved = path.resolve(sandboxDir, rawPath.replace(/^~(?=[\\/]|$)/, os.homedir()));
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
       return `File not found: ${resolved}`;
     }

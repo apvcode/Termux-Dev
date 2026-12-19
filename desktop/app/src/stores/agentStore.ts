@@ -204,6 +204,7 @@ export interface AskQuestion {
   question: string;
   options: string[];
   allowCustom?: boolean;
+  multi?: boolean;
 }
 
 export interface AskEvent {
@@ -213,6 +214,7 @@ export interface AskEvent {
 
 export interface PlanEvent {
   id: string;
+  title?: string;
   summary: string;
   files: string[];
   steps: string[];
@@ -539,6 +541,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     let turnStartedAt = state.turnStartedAt;
     let workStartedAt = state.workStartedAt;
     let compacting = state.compacting;
+    let moreCount = state.moreCount;
 
     const flushTextAndReasoning = (sec?: string) => {
       if (liveReasoning.trim()) {
@@ -751,6 +754,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         subagentDetails = {};
         btw = EMPTY_BTW_STATE;
         queuedMessages = [];
+        compacting = null;
+        moreCount = 0;
         nextSeq = 0;
         turnStartedAt = null;
         workStartedAt = null;
@@ -952,6 +957,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       turnStartedAt,
       workStartedAt,
       compacting,
+      moreCount,
       errorBanner,
     });
   },

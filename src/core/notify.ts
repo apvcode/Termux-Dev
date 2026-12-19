@@ -121,20 +121,23 @@ export function sendDesktopNotification(title: string, body: string, io: Desktop
     if (platform === 'win32') {
       const xml = (s: string) =>
         s
+          .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;')
           .replace(/'/g, '&apos;');
-      const ps = (s: string) => `'${s.replace(/'/g, "''")}'`;
       const toastXml = `<toast><visual><binding template="ToastGeneric"><text>${xml(title)}</text><text>${xml(body)}</text></binding></visual></toast>`;
+      // Base64-encode the XML payload so quotes (including Unicode smart quotes) cannot break PowerShell parsing.
+      const b64 = Buffer.from(toastXml, 'utf8').toString('base64');
       const script = [
         '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null',
         '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null',
+        `$xmlText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}'))`,
         '$doc = New-Object Windows.Data.Xml.Dom.XmlDocument',
-        `$doc.LoadXml(${ps(toastXml)})`,
+        '$doc.LoadXml($xmlText)',
         '$toast = [Windows.UI.Notifications.ToastNotification]::new($doc)',
-        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('DevX').Show($toast)",
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)",
       ].join('; ');
       run('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script]);
       return 'powershell';

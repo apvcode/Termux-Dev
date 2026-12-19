@@ -270,6 +270,7 @@ export class WebDavSyncBackend implements SyncBackend {
       try {
         const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
         if (!retryStatuses.has(res.status) || attempt === 2) return res;
+        await res.body?.cancel().catch(() => {});
       } catch (err) {
         lastErr = err;
         if (attempt === 2) throw err;
@@ -303,18 +304,24 @@ export class WebDavSyncBackend implements SyncBackend {
         await this.ensureDir('staging');
         const tmpRel = `staging/${this.deviceId.slice(0, 12)}-${crypto.randomBytes(6).toString('hex')}.tmp`;
         const tmpUrl = this.buildUrl(tmpRel);
-        const putTmp = await fetch(tmpUrl, {
-          method: 'PUT',
-          headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
-          body: new Uint8Array(data),
-          signal: AbortSignal.timeout(120_000),
-        });
+        const putTmp = await this.fetchWithRetry(
+          tmpUrl,
+          {
+            method: 'PUT',
+            headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
+            body: new Uint8Array(data),
+          },
+          120_000,
+        );
         if (!putTmp.ok) throw new Error(`WebDAV PUT failed (${putTmp.status})`);
-        const moveRes = await fetch(tmpUrl, {
-          method: 'MOVE',
-          headers: this.headers({ Destination: targetUrl, Overwrite: 'T' }),
-          signal: AbortSignal.timeout(30_000),
-        });
+        const moveRes = await this.fetchWithRetry(
+          tmpUrl,
+          {
+            method: 'MOVE',
+            headers: this.headers({ Destination: targetUrl, Overwrite: 'T' }),
+          },
+          30_000,
+        );
         if (moveRes.ok || moveRes.status === 201 || moveRes.status === 204) return;
         if (moveRes.status === 403 || moveRes.status === 405 || moveRes.status === 501) {
           this.supportsMove = false;

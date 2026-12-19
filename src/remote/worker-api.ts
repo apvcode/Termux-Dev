@@ -34,7 +34,8 @@ export function createWorkerApi(io: {
       case 'plan': {
         // A plan that is no longer waiting (the person answered at the keyboard meanwhile) says so: a button that seems
         // dead is worse than a sentence.
-        const ok = rt.decidePlan(String(p.id ?? ''), String(p.choice ?? ''));
+        const note = typeof p.note === 'string' && p.note.trim() ? p.note.trim() : undefined;
+        const ok = rt.decidePlan(String(p.id ?? ''), String(p.choice ?? ''), note);
         if (!ok) throw new Error('This plan is no longer waiting for an answer.');
         return { ok };
       }

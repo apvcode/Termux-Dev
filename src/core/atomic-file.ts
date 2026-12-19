@@ -197,6 +197,7 @@ export function renameSyncRetry(tmp: string, target: string, attempts = 4): void
       try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40 * (attempt + 1)); } catch {}
     }
   }
+  try { fsSync.unlinkSync(tmp); } catch {}
   throw lastError;
 }
 

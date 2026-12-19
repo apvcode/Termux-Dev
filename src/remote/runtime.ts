@@ -148,7 +148,7 @@ export class SessionRuntime {
   };
   private permWaiters = new Map<string, (answer: string) => void>();
   private askWaiters = new Map<string, (answers: Array<string | null>) => void>();
-  private planWaiters = new Map<string, (choice: string) => void>();
+  private planWaiters = new Map<string, (decision: { choice: string; note?: string }) => void>();
 
   constructor(opts: RuntimeOptions) {
     this.opts = opts;
@@ -374,13 +374,13 @@ export class SessionRuntime {
       this.planMode = opts.plan;
       this.history.updateSystemPrompt(await this.systemPrompt());
     }
-    if (opts.extra !== undefined) {
-      this.config.autoApproveAll = opts.extra;
-      if (opts.extra) this.config.autoApprove = true;
-    }
     if (opts.yolo !== undefined) {
       this.config.autoApprove = opts.yolo;
       if (!opts.yolo) this.config.autoApproveAll = false;
+    }
+    if (opts.extra !== undefined) {
+      this.config.autoApproveAll = opts.extra;
+      if (opts.extra) this.config.autoApprove = true;
     }
     this.sessions.setExecMode(this.currentExecMode());
     if (this.history.getMessages().some((m) => m.role !== 'system')) {
@@ -637,7 +637,7 @@ export class SessionRuntime {
       liveCompact: this.liveCompact,
       // A plan that waits for the person is live too: the turn is over (the model is idle), but the card must not vanish
       // from a chat that is opened again, or its buttons are gone for good.
-      live: this.running || this.live.plan ? {
+      live: this.running || this.live.plan || this.live.perm || this.live.ask ? {
         text: this.live.text,
         reasoning: clip(this.live.reasoning, 20000),
         tools: [...this.live.tools.values()],
@@ -952,7 +952,7 @@ export class SessionRuntime {
             reasoningStart = 0;
             break;
           case 'user_message':
-            this.emit({ e: 'queued_taken', text: event.content.split('\n\n--- Attached Files ---')[0].slice(0, 400) });
+            this.emit({ e: 'queued_taken', text: event.content.split('\n\n--- Attached Files ---')[0] });
             break;
           case 'background_note':
             if (event.content.startsWith(SUBAGENT_NOTE_MARK)) {
@@ -1106,9 +1106,12 @@ export class SessionRuntime {
     return true;
   }
 
-  private resolveOpen(): void {
+  private resolveOpen(includePlan = false): void {
     for (const w of [...this.permWaiters.values()]) w('deny');
     for (const w of [...this.askWaiters.values()]) w([]);
+    if (includePlan) {
+      for (const w of [...this.planWaiters.values()]) w({ choice: 'edit' });
+    }
   }
 
   /** In plan mode, a finished plan waits for the person: Go (work starts) or change it. */
@@ -1118,18 +1121,29 @@ export class SessionRuntime {
     const text = last && last.role === 'assistant' ? last.content : '';
     const hasText = /Цель и архитектурный обзор|Goal and architecture|Step-by-step changes|Пошаговый список изменений|FINAL PLAN|План готов|Архитектурный план|план готов/.test(text);
     if (!hasTool && !hasText) return;
-    const approved = lastPlanReady ? { summary: lastPlanReady.summary, files: lastPlanReady.files, steps: lastPlanReady.steps } : text;
+    const approved = lastPlanReady
+      ? { ...(lastPlanReady.title ? { title: lastPlanReady.title } : {}), summary: lastPlanReady.summary, files: lastPlanReady.files, steps: lastPlanReady.steps }
+      : text;
     resetPlanReady();
     const id = crypto.randomBytes(4).toString('hex');
-    const ev: RtEvent = { e: 'plan', id, summary: typeof approved === 'string' ? approved : approved.summary, files: typeof approved === 'string' ? [] : approved.files ?? [], steps: typeof approved === 'string' ? [] : approved.steps ?? [] };
+    const title = typeof approved === 'string' ? undefined : approved.title;
+    const ev: RtEvent = {
+      e: 'plan',
+      id,
+      ...(title ? { title } : {}),
+      summary: typeof approved === 'string' ? approved : approved.summary,
+      files: typeof approved === 'string' ? [] : approved.files ?? [],
+      steps: typeof approved === 'string' ? [] : approved.steps ?? [],
+    };
     this.live.plan = ev;
-    const choice = await new Promise<string>((resolve) => {
+    const decision = await new Promise<{ choice: string; note?: string }>((resolve) => {
       this.planWaiters.set(id, resolve);
       this.emit(ev);
     });
+    const { choice, note } = decision;
     this.planWaiters.delete(id);
     this.live.plan = null;
-    this.emit({ e: 'plan_done', id, choice });
+    this.emit({ e: 'plan_done', id, choice, ...(note ? { note } : {}) });
     if (choice === 'go' || choice === 'compact') {
       this.planMode = false;
       await savePlanFile(this.opts.cwd, approved as any).catch(() => null);
@@ -1140,14 +1154,17 @@ export class SessionRuntime {
         await this.compactHistory(`APPROVED PLAN (carry it out):\n${planText}`);
       }
       this.emitState();
-      await this.send('Go!');
+      await this.send(note ? `Go!\n\n${note}` : 'Go!');
+    } else if (choice === 'edit' && note) {
+      await this.send(note);
     }
   }
 
-  decidePlan(id: string, choice: string): boolean {
+  decidePlan(id: string, choice: string, note?: string): boolean {
     const w = this.planWaiters.get(id);
     if (!w) return false;
-    w(choice === 'go' || choice === 'compact' ? choice : 'edit');
+    const cleanNote = typeof note === 'string' && note.trim() ? note.trim() : undefined;
+    w({ choice: choice === 'go' || choice === 'compact' ? choice : 'edit', note: cleanNote });
     return true;
   }
 
@@ -1159,7 +1176,7 @@ export class SessionRuntime {
     this.pending.length = 0;
     this.urgentNext = null;
     this.emitQueue();
-    this.resolveOpen();
+    this.resolveOpen(true);
   }
 
   // ───────────────────────── saving and naming ─────────────────────────
@@ -1240,6 +1257,9 @@ export class SessionRuntime {
     UsageTracker.getInstance().reset();
     this.sessions.setUsage(undefined);
     globalSnapshotManager.reset();
+    this.compactAbort?.abort();
+    this.compactAbort = null;
+    this.liveCompact = null;
     this.live = { text: '', reasoning: '', tools: new Map(), perm: null, ask: null, plan: null };
     this.emit({ e: 'reset', id: this.sessions.getSession().id });
     this.emitState();
@@ -1390,7 +1410,7 @@ export class SessionRuntime {
         seconds,
         messages: archivedMsgs,
       });
-      this.lastCtxUsed = 0;
+      this.lastCtxUsed = after;
       await this.save();
       this.emit({
         e: 'compact',
@@ -1408,6 +1428,7 @@ export class SessionRuntime {
         this.emit({ e: 'compact_cancelled' });
         return { ok: false, cancelled: true, text: 'Compaction cancelled.' };
       }
+      this.emit({ e: 'compact_cancelled' });
       return { ok: false, text: `Compaction failed: ${err.message}` };
     } finally {
       if (this.compactAbort === ctrl) this.compactAbort = null;
@@ -1426,6 +1447,7 @@ export class SessionRuntime {
       this.history.popLastTurn();
       this.btwChat?.reset();
       await this.save();
+      this.emit({ e: 'replace', items: this.buildFeedItems((ref) => this.media.set(ref.id, ref)) });
       this.emit({ e: 'undone' });
       return { ok: true, text: `Put back ${diff.modified.length + diff.created.length + diff.deleted.length} file(s).` };
     }
@@ -1434,6 +1456,7 @@ export class SessionRuntime {
     this.history.popLastTurn();
     this.btwChat?.reset();
     await this.save();
+    this.emit({ e: 'replace', items: this.buildFeedItems((ref) => this.media.set(ref.id, ref)) });
     this.emit({ e: 'undone' });
     return { ok: true, text: `Reverted changes in ${count} file(s).` };
   }

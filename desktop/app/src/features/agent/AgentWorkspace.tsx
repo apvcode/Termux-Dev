@@ -2515,25 +2515,35 @@ export function AgentWorkspace({
               startedAt={compacting?.startedAt ?? 0}
               count={compacting?.count ?? 0}
               tokens={compacting?.tokens ?? 0}
-              onCancel={() => void client.call('session.compact.cancel', { s: activeSessionId })}
+              onCancel={() =>
+                void client.call('session.compact.cancel', { s: activeSessionId }).catch((err: any) => setErrorBanner(err?.message || String(err)))
+              }
             />
 
             {pendingPerm && (
               <PermCard
                 perm={pendingPerm}
-                onAnswer={(id, answer) => void client.call('perm.answer', { s: activeSessionId, id, answer })}
+                onAnswer={(id, answer) =>
+                  void client.call('perm.answer', { s: activeSessionId, id, answer }).catch((err: any) => setErrorBanner(err?.message || String(err)))
+                }
               />
             )}
             {pendingPlan && (
               <PlanCard
                 plan={pendingPlan}
-                onDecide={(id, choice) => void client.call('plan.decide', { s: activeSessionId, id, choice })}
+                onDecide={(id, choice, note) =>
+                  void client
+                    .call('plan.decide', { s: activeSessionId, id, choice, ...(note ? { note } : {}) })
+                    .catch((err: any) => setErrorBanner(err?.message || String(err)))
+                }
               />
             )}
             {pendingAsk && (
               <AskCard
                 ask={pendingAsk}
-                onAnswer={(id, answers) => void client.call('ask.answer', { s: activeSessionId, id, answers })}
+                onAnswer={(id, answers) =>
+                  void client.call('ask.answer', { s: activeSessionId, id, answers }).catch((err: any) => setErrorBanner(err?.message || String(err)))
+                }
               />
             )}
 

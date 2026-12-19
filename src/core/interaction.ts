@@ -7,6 +7,7 @@ export interface QuestionAsked {
   question: string;
   options: string[];
   allowCustom?: boolean;
+  multi?: boolean;
 }
 
 export interface InteractionHandlers {

@@ -65,6 +65,7 @@ export const runHookProcess: HookRunner = (entry, payload, env) =>
       env: { ...process.env, ...env },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: !isWindows,
     });
     let stdout = '';
     let stderr = '';
@@ -80,7 +81,10 @@ export const runHookProcess: HookRunner = (entry, payload, env) =>
       timedOut = true;
       try {
         if (isWindows && child.pid) {
-          spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+          const killer = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+          killer.on('error', () => {});
+        } else if (child.pid) {
+          try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         } else {
           child.kill('SIGKILL');
         }

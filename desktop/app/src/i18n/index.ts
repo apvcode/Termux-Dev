@@ -482,7 +482,7 @@ export function getSavedLang(): LangId {
   }
 }
 
-function syncTrayLanguage(id: LangId): void {
+export function syncTrayLanguage(id: LangId): void {
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
   import('@tauri-apps/api/core')
     .then(({ invoke }) => invoke('set_tray_language', { lang: id }))
@@ -503,6 +503,7 @@ export function useAppLang(): LangId {
   const [lang, setLang] = useState<LangId>(() => getSavedLang());
   useEffect(() => {
     const sync = () => setLang(getSavedLang());
+    syncTrayLanguage(getSavedLang());
     window.addEventListener('devx:lang-changed', sync);
     window.addEventListener('storage', sync);
     return () => {

@@ -308,6 +308,10 @@ export function RepoExplorer({
     }
   }, []);
 
+  const commitsReqRef = useRef(0);
+  const renderedRef = useRef(false);
+  renderedRef.current = rendered;
+
   // Mount/unmount animation
   useEffect(() => {
     if (open) {
@@ -321,12 +325,12 @@ export function RepoExplorer({
       });
       return () => window.cancelAnimationFrame(raf);
     }
-    if (rendered) {
+    if (renderedRef.current) {
       setPhase('exiting');
       const timer = window.setTimeout(() => setRendered(false), EXIT_ANIM_MS);
       return () => window.clearTimeout(timer);
     }
-  }, [open, initialTab, rendered]);
+  }, [open, initialTab]);
 
   // Esc key to close
   useEffect(() => {
@@ -368,6 +372,7 @@ export function RepoExplorer({
 
   const loadCommits = useCallback(
     async (reset: boolean) => {
+      const reqId = ++commitsReqRef.current;
       if (!activeRepo) {
         setCommits([]);
         setHasMoreCommits(false);
@@ -382,6 +387,7 @@ export function RepoExplorer({
           limit: LOG_PAGE_SIZE,
           file: historyFileFilter || undefined,
         });
+        if (reqId !== commitsReqRef.current) return;
         const list = Array.isArray(res?.commits) ? res.commits : [];
         setCommits((prev) => (reset ? list : [...prev, ...list]));
         setHasMoreCommits(Boolean(res?.hasMore));
@@ -394,9 +400,10 @@ export function RepoExplorer({
           setCommitDetail(null);
         }
       } catch (err: any) {
+        if (reqId !== commitsReqRef.current) return;
         setError(err?.message || String(err));
       } finally {
-        setLoadingCommits(false);
+        if (reqId === commitsReqRef.current) setLoadingCommits(false);
       }
     },
     [activeRepo, client, commits.length, historyFileFilter],

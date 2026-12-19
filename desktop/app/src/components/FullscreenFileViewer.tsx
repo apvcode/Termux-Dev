@@ -211,9 +211,12 @@ export function FullscreenFileViewer({
     }, 210);
   }, [closing, onClose]);
 
+  const pdfReqRef = useRef(0);
+
   const loadPdfPage = useCallback(
     async (target: PreviewFileTarget, page: number, dir: 'next' | 'prev' = 'next') => {
       if (!target.blobHash && !target.id) return;
+      const reqId = ++pdfReqRef.current;
       setPdfDir(dir);
       setPdfLoading(true);
       try {
@@ -227,13 +230,15 @@ export function FullscreenFileViewer({
           },
           25_000,
         );
+        if (reqId !== pdfReqRef.current) return;
         setPdfPage(res.page);
         if (typeof res.totalPages === 'number') setPdfTotal(res.totalPages);
         setPdfUrl(res.dataUrl);
       } catch {
+        if (reqId !== pdfReqRef.current) return;
         setPdfUrl(null);
       } finally {
-        setPdfLoading(false);
+        if (reqId === pdfReqRef.current) setPdfLoading(false);
       }
     },
     [client],
@@ -247,6 +252,7 @@ export function FullscreenFileViewer({
       return;
     }
     let cancelled = false;
+    pdfReqRef.current++;
     setClosing(false);
     setLoading(true);
     setError(null);

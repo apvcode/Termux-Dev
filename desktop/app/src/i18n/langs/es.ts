@@ -918,6 +918,7 @@ const messages: Record<string, string> = {
   "Свой": "Personalizado",
   "Свой ответ (необязательно)": "Respuesta propia (opcional)",
   "Свой ответ (необязательно)…": "Respuesta propia (opcional)…",
+  "Комментарий или правки (необязательно)…": "Comentario o cambios (opcional)…",
   "Свой сервис": "Servicio propio",
   "связан с": "relacionado con",
   "Связать понятия": "Vincular conceptos",

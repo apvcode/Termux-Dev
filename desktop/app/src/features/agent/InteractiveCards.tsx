@@ -73,15 +73,20 @@ export function PlanCard({
   onDecide,
 }: {
   plan: PlanEvent;
-  onDecide: (id: string, choice: 'go' | 'compact' | 'edit') => void;
+  onDecide: (id: string, choice: 'go' | 'compact' | 'edit', note?: string) => void;
 }) {
   const lang = useAppLang();
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    setNote('');
+  }, [plan.id]);
+  const trimmedNote = note.trim();
   return (
     <div className="devx-action-card plan devx-ag-plan-card devx-ag-card-in">
       <div className="devx-action-head">
         <span className="devx-action-title">
           <IconListCheck size={17} style={{ color: 'var(--devx-text)' }} />
-          <span>{tr(lang, 'План готов к утверждению')}</span>
+          <span>{plan.title || tr(lang, 'План готов к утверждению')}</span>
         </span>
         <span className="devx-ag-plan-status">{tr(lang, 'Ожидает подтверждения')}</span>
       </div>
@@ -117,15 +122,23 @@ export function PlanCard({
         </div>
       )}
 
+      <input
+        type="text"
+        className="devx-input"
+        placeholder={tr(lang, 'Комментарий или правки (необязательно)…')}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+
       <div className="devx-action-buttons">
-        <button type="button" className="devx-btn primary" onClick={() => onDecide(plan.id, 'go')}>
+        <button type="button" className="devx-btn primary" onClick={() => onDecide(plan.id, 'go', trimmedNote || undefined)}>
           <IconCheck size={15} />
           <span>{tr(lang, 'Подтвердить и выполнить')}</span>
         </button>
-        <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'compact')}>
+        <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'compact', trimmedNote || undefined)}>
           {tr(lang, 'Сжать и выполнить')}
         </button>
-        <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'edit')}>
+        <button type="button" className="devx-btn" onClick={() => onDecide(plan.id, 'edit', trimmedNote || undefined)}>
           {tr(lang, 'Внести правки')}
         </button>
       </div>
@@ -141,30 +154,37 @@ export function AskCard({
   onAnswer: (id: string, answers: Array<string | null>) => void;
 }) {
   const lang = useAppLang();
-  const [selectedOptions, setSelectedOptions] = useState<Array<string>>(() =>
-    ask.questions.map(() => ''),
+  const [selectedOptions, setSelectedOptions] = useState<Array<string[]>>(() =>
+    ask.questions.map(() => []),
   );
   const [customAnswers, setCustomAnswers] = useState<Array<string>>(() =>
     ask.questions.map(() => ''),
   );
 
   useEffect(() => {
-    setSelectedOptions(ask.questions.map(() => ''));
+    setSelectedOptions(ask.questions.map(() => []));
     setCustomAnswers(ask.questions.map(() => ''));
   }, [ask.id, ask.questions]);
 
-  const selectOptionAt = (idx: number, opt: string) => {
-    const nextOpt = selectedOptions[idx] === opt ? '' : opt;
-    setSelectedOptions((prev) => prev.map((v, i) => (i === idx ? nextOpt : v)));
-    if (nextOpt) {
+  const selectOptionAt = (idx: number, opt: string, multi: boolean) => {
+    setSelectedOptions((prev) =>
+      prev.map((cur, i) => {
+        if (i !== idx) return cur;
+        if (multi) {
+          return cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt];
+        }
+        return cur.length === 1 && cur[0] === opt ? [] : [opt];
+      }),
+    );
+    if (!multi) {
       setCustomAnswers((prev) => prev.map((v, i) => (i === idx ? '' : v)));
     }
   };
 
-  const setCustomAt = (idx: number, val: string) => {
+  const setCustomAt = (idx: number, val: string, multi: boolean) => {
     setCustomAnswers((prev) => prev.map((v, i) => (i === idx ? val : v)));
-    if (val.length > 0) {
-      setSelectedOptions((prev) => prev.map((v, i) => (i === idx ? '' : v)));
+    if (!multi && val.length > 0) {
+      setSelectedOptions((prev) => prev.map((v, i) => (i === idx ? [] : v)));
     }
   };
 
@@ -187,8 +207,8 @@ export function AskCard({
                   <button
                     key={opt}
                     type="button"
-                    className={`devx-opt-chip ${selectedOptions[idx] === opt ? 'selected' : ''}`}
-                    onClick={() => selectOptionAt(idx, opt)}
+                    className={`devx-opt-chip ${(selectedOptions[idx] ?? []).includes(opt) ? 'selected' : ''}`}
+                    onClick={() => selectOptionAt(idx, opt, Boolean(q.multi))}
                   >
                     {opt}
                   </button>
@@ -201,7 +221,7 @@ export function AskCard({
                 className="devx-input"
                 placeholder={tr(lang, 'Свой ответ (необязательно)…')}
                 value={customAnswers[idx] ?? ''}
-                onChange={(e) => setCustomAt(idx, e.target.value)}
+                onChange={(e) => setCustomAt(idx, e.target.value, Boolean(q.multi))}
               />
             )}
           </div>
@@ -215,10 +235,14 @@ export function AskCard({
           onClick={() =>
             onAnswer(
               ask.id,
-              ask.questions.map((_, idx) => {
+              ask.questions.map((q, idx) => {
                 const custom = (customAnswers[idx] ?? '').trim();
-                const chosen = (selectedOptions[idx] ?? '').trim();
-                return custom || chosen || null;
+                const chosen = selectedOptions[idx] ?? [];
+                if (q.multi) {
+                  const parts = [...chosen, ...(custom ? [custom] : [])];
+                  return parts.length > 0 ? parts.join(', ') : null;
+                }
+                return custom || chosen[0] || null;
               }),
             )
           }

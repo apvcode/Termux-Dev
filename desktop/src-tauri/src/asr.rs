@@ -965,7 +965,12 @@ pub fn asr_start_listening(
                         .and_then(|mut ds| {
                             ds.find(|d| d.name().ok().as_deref() == Some(target_name))
                         })
-                        .or_else(|| host.default_input_device())
+                        .or_else(|| {
+                            eprintln!(
+                                "[asr] Requested input device '{target_name}' not found in cpal backend; falling back to default input device"
+                            );
+                            host.default_input_device()
+                        })
                 } else {
                     host.default_input_device()
                 }

@@ -2,6 +2,7 @@ import { Tool } from '../core/types.js';
 import pc from 'picocolors';
 
 export interface PlanReadyData {
+  title?: string;
   summary: string;
   files?: string[];
   steps?: string[];
@@ -46,6 +47,10 @@ export const planReadyTool: Tool = {
     parameters: {
       type: 'object',
       properties: {
+        title: {
+          type: 'string',
+          description: 'Short 3-7 word title for the plan.'
+        },
         summary: {
           type: 'string',
           description: 'A brief 1-2 sentence summary of what will be built or modified.'
@@ -74,11 +79,13 @@ export const planReadyTool: Tool = {
       throw new Error("'summary' is required: a string with a 1-2 sentence summary of the plan. Call plan_ready again with 'summary', 'files' (array of strings) and 'steps' (array of strings).");
     }
   },
-  execute: async (args: { summary: string; files?: unknown; steps?: unknown }) => {
+  execute: async (args: { title?: unknown; summary: string; files?: unknown; steps?: unknown }) => {
+    const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
     const summary = args.summary.trim();
     const files = toStringList(args.files);
     const steps = toStringList(args.steps);
     lastPlanReady = {
+      ...(title ? { title } : {}),
       summary,
       files: files.length > 0 ? files : undefined,
       steps: steps.length > 0 ? steps : undefined,
@@ -89,6 +96,7 @@ export const planReadyTool: Tool = {
     return JSON.stringify({
       type: 'plan_ready',
       status: 'shown to the user, who approves it or asks for changes',
+      ...(title ? { title } : {}),
       summary,
       ...(files.length > 0 ? { files } : {}),
       ...(steps.length > 0 ? { steps } : {}),

@@ -242,15 +242,26 @@ export const runCommand: CommandRunner = (command, args, options = {}) =>
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-OUTPUT_KEEP);
     };
-    // On Windows npm is a .cmd file, which only a shell can start; quote args safely for cmd.exe.
+    // On Windows npm is a .cmd file, which only a shell can start; build a safe cmd.exe command string.
     const isWin = process.platform === 'win32';
     const quoteWinArg = (a: string): string => {
-      if (!a.length) return '""';
-      if (!/[\s"&|<>^()%!]/.test(a)) return a;
-      return `"${a.replace(/"/g, '""').replace(/%/g, '%%').replace(/\^/g, '^^')}"`;
+      const clean = a.replace(/[\r\n]/g, '');
+      if (!clean.length) return '""';
+      if (!/[\s"&|<>^()%!]/.test(clean)) return clean;
+      // Inside cmd.exe double quotes, escape embedded quotes, double trailing backslashes, and neutralise % expansion.
+      const escaped = clean
+        .replace(/(\\*)"/g, '$1$1\\"')
+        .replace(/(\\+)$/, '$1$1')
+        .replace(/%/g, '"^%"');
+      return `"${escaped}"`;
     };
     const child = isWin
-      ? spawn(command, args.map(quoteWinArg), { cwd: options.cwd, shell: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      ? spawn(`${quoteWinArg(command)} ${args.map(quoteWinArg).join(' ')}`.trim(), [], {
+          cwd: options.cwd,
+          shell: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        })
       : spawn(command, args, { cwd: options.cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);

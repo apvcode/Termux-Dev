@@ -12,6 +12,7 @@ interface QuestionItem {
   question: string;
   options: string[];
   allowCustom?: boolean;
+  multi?: boolean;
 }
 
 export const askQuestionsTool: Tool = {
@@ -35,7 +36,8 @@ export const askQuestionsTool: Tool = {
                 items: { type: 'string' },
                 description: '2 to 6 multiple choice options for the user to pick from'
               },
-              allowCustom: { type: 'boolean', description: 'Whether to allow typing a custom answer (default true)' }
+              allowCustom: { type: 'boolean', description: 'Whether to allow typing a custom answer (default true)' },
+              multi: { type: 'boolean', description: 'Whether the user may select multiple options (default false)' }
             },
             required: ['question', 'options']
           }

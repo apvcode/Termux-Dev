@@ -2617,8 +2617,11 @@ export class CoreServer {
         const { backend } = await this.syncEngine.ensurePeerVault(vaultDir);
         const relPath = String(params?.path ?? '');
         const chunk = Buffer.from(String(params?.dataBase64 ?? ''), 'base64');
-        const totalChunks = Math.max(1, Number(params?.totalChunks || 1));
-        const chunkIndex = Number(params?.chunkIndex ?? 0);
+        const totalChunks = Math.max(1, Math.floor(Number(params?.totalChunks || 1)));
+        const chunkIndex = Math.floor(Number(params?.chunkIndex ?? 0));
+        if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= totalChunks) {
+          throw new Error(`Invalid upload chunk index ${chunkIndex} of ${totalChunks}`);
+        }
         this.recordPeerTransfer(ctx, 'pulling', chunk.length, totalChunks <= 1 || chunkIndex === 0 ? 1 : 0);
         if (totalChunks <= 1) {
           await backend.put(relPath, chunk);
@@ -2628,10 +2631,8 @@ export class CoreServer {
         const uploadId = String(params?.uploadId ?? '');
         const key = `${ctx.did}:${uploadId}`;
         const nowTs = Date.now();
-        if (this.peerUploads.size > 16) {
-          for (const [k, v] of this.peerUploads) {
-            if (nowTs - v.updatedAt > 10 * 60_000) this.peerUploads.delete(k);
-          }
+        for (const [k, v] of this.peerUploads) {
+          if (nowTs - v.updatedAt > 10 * 60_000) this.peerUploads.delete(k);
         }
         let entry = this.peerUploads.get(key);
         if (!entry) {
@@ -2641,13 +2642,13 @@ export class CoreServer {
         entry.updatedAt = nowTs;
         entry.parts.set(chunkIndex, chunk);
         if (entry.parts.size === entry.total) {
+          this.peerUploads.delete(key);
           const ordered: Buffer[] = [];
           for (let i = 0; i < entry.total; i++) {
             const part = entry.parts.get(i);
             if (!part) throw new Error(`Missing upload chunk ${i}`);
             ordered.push(part);
           }
-          this.peerUploads.delete(key);
           await backend.put(entry.path, Buffer.concat(ordered));
           if (!entry.path.startsWith('blobs/')) {
             this.schedulePeerVaultPull(ctx);

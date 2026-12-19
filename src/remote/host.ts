@@ -848,7 +848,8 @@ export class RemoteHost {
       case 'plan.decide': {
         const choice = String(p.choice ?? '');
         if (choice !== 'go' && choice !== 'compact' && choice !== 'edit') throw new Error('Unknown answer to the plan.');
-        return s.worker.call('plan', { id: String(p.id ?? ''), choice });
+        const note = typeof p.note === 'string' && p.note.trim() ? p.note.trim().slice(0, 4000) : undefined;
+        return s.worker.call('plan', { id: String(p.id ?? ''), choice, ...(note ? { note } : {}) });
       }
       default: throw new Error(`Unknown request: ${m}`);
     }
