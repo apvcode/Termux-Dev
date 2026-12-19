@@ -1,3 +1,5 @@
+import { normalizeLang, tr } from '../../i18n';
+
 export type RepoExplorerTab = 'changes' | 'history' | 'files';
 
 export interface RepoSummary {
@@ -124,11 +126,10 @@ export function splitFilePath(relPath: string): { name: string; dir: string } {
 
 export function formatRelativeTime(timestampMs: number, lang: string, nowMs = Date.now()): string {
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-  const isRu = lang.toLowerCase().startsWith('ru') || lang.toLowerCase().startsWith('uk');
 
   try {
     if (diffSec < 60) {
-      return isRu ? '\u0442\u043e\u043b\u044c\u043a\u043e \u0447\u0442\u043e' : 'just now';
+      return tr(normalizeLang(lang), 'только что');
     }
     const rtf = new Intl.RelativeTimeFormat(lang || 'en', { numeric: 'always', style: 'short' });
     const min = Math.floor(diffSec / 60);

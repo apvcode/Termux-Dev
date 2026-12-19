@@ -1163,13 +1163,11 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
   const hasSearch = useMemo(
     () =>
       sources.length > 0 ||
-      steps.some(
-        (s) =>
-          s.kind === 'search' ||
-          s.kind === 'read' ||
-          classifyToolStep(s.label, s.kind).label === 'Поиск в интернете' ||
-          classifyToolStep(s.label, s.kind).label === 'Читаю сайт',
-      ),
+      steps.some((s) => {
+        if (s.kind === 'search' || s.kind === 'read') return true;
+        const stepIcon = classifyToolStep(s.label, s.kind).icon;
+        return stepIcon === IconWorldSearch || stepIcon === IconWorldWww;
+      }),
     [sources.length, steps],
   );
   const titleText = tr(lang, hasSearch ? 'Мышление и поиск' : 'Мышление');

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { renameSyncRetry } from '../core/atomic-file.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
 import { customProviders } from '../core/custom-providers.js';
 import { CONFIG_PATH } from '../remote/config.js';
@@ -479,7 +480,7 @@ export class ImageJobStore {
     const trimmed = jobs.slice(-120);
     const tmp = `${this.file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, this.file);
+    renameSyncRetry(tmp, this.file);
   }
 
   upsert(job: ImageGenJob): void {

@@ -504,10 +504,10 @@ export function FullscreenFileViewer({
                 {(data?.size ?? file.size ?? 0) > 0 && (
                   <span>{formatBytes(data?.size ?? file.size)}</span>
                 )}
-                {slidesCount > 0 && <span>· {slidesCount} сл.</span>}
-                {data?.kind === 'pdf' && pdfTotal > 0 && <span>· {pdfTotal} стр.</span>}
+                {slidesCount > 0 && <span>· {slidesCount} {tr(lang, 'сл.')}</span>}
+                {data?.kind === 'pdf' && pdfTotal > 0 && <span>· {pdfTotal} {tr(lang, 'стр.')}</span>}
                 {textLines.length > 0 && data?.kind === 'text' && (
-                  <span>· {textLines.length} строк</span>
+                  <span>· {textLines.length} {tr(lang, 'строк')}</span>
                 )}
               </div>
             </div>
@@ -585,7 +585,7 @@ export function FullscreenFileViewer({
                   type="button"
                   className="devx-fv-mini-btn"
                   onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                  title="Уменьшить"
+                  title={tr(lang, 'Уменьшить')}
                 >
                   <IconZoomOut size={15} />
                 </button>
@@ -594,7 +594,7 @@ export function FullscreenFileViewer({
                   type="button"
                   className="devx-fv-mini-btn"
                   onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-                  title="Увеличить"
+                  title={tr(lang, 'Увеличить')}
                 >
                   <IconZoomIn size={15} />
                 </button>
@@ -603,7 +603,7 @@ export function FullscreenFileViewer({
                     type="button"
                     className="devx-fv-mini-btn"
                     onClick={() => setZoom(1)}
-                    title="Сбросить масштаб"
+                    title={tr(lang, 'Сбросить масштаб')}
                   >
                     <IconZoomReset size={14} />
                   </button>
@@ -953,7 +953,7 @@ export function FullscreenFileViewer({
                                       : { col: ci, dir: 'asc' },
                                   )
                                 }
-                                title="Сортировать"
+                                title={tr(lang, 'Сортировать')}
                               >
                                 {colLetter(ci)}
                                 {isSorted ? (sheetSort.dir === 'asc' ? ' ↑' : ' ↓') : ''}

@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import { renameSyncRetry } from '../core/atomic-file.js';
 import path from 'path';
 import { promisify } from 'util';
 import { BUILTIN_SKILLS_DATA } from './builtin-skills.js';
@@ -336,7 +337,7 @@ function writeAtomic(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, content, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  renameSyncRetry(tmp, file);
 }
 
 function readJsonSafe<T>(file: string, fallback: T): T {
@@ -1506,7 +1507,7 @@ export class PersonalStore {
             }
           }
           if (fs.existsSync(tmpJpg) && fs.statSync(tmpJpg).size > 0) {
-            fs.renameSync(tmpJpg, cachedJpg);
+            renameSyncRetry(tmpJpg, cachedJpg);
             return `data:image/jpeg;base64,${fs.readFileSync(cachedJpg).toString('base64')}`;
           }
         } catch {
@@ -1578,7 +1579,7 @@ export class PersonalStore {
         ),
       );
       if (fs.existsSync(tmpJpg) && fs.statSync(tmpJpg).size > 0) {
-        fs.renameSync(tmpJpg, cachedPage);
+        renameSyncRetry(tmpJpg, cachedPage);
         return {
           page: reqPage,
           totalPages,

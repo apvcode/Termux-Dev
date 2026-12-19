@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { renameSyncRetry } from '../core/atomic-file.js';
 import { ChatStore, ModelRef, newId } from './chat-store.js';
 
 export type NotebookKind = 'study' | 'ideas';
@@ -138,7 +139,7 @@ function writeAtomic(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, content, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  renameSyncRetry(tmp, file);
 }
 
 function readJsonSafe<T>(file: string, fallback: T): T {

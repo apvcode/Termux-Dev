@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { renameSyncRetry } from '../core/atomic-file.js';
 
 export interface ModelRef {
   provider: string;
@@ -244,7 +245,7 @@ function writeAtomic(file: string, content: string | Buffer): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, content, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  renameSyncRetry(tmp, file);
 }
 
 /** Persistent JSON + content-addressed blob store for Desktop Chat mode. */
@@ -786,7 +787,7 @@ export class ChatStore {
     const target = path.join(this.blobsDir, hash);
     if (!fs.existsSync(target)) {
       try {
-        fs.renameSync(tempFile, target);
+        renameSyncRetry(tempFile, target);
       } catch {
         fs.copyFileSync(tempFile, target);
         try { fs.rmSync(tempFile, { force: true }); } catch {}

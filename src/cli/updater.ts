@@ -242,8 +242,16 @@ export const runCommand: CommandRunner = (command, args, options = {}) =>
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-OUTPUT_KEEP);
     };
-    // On Windows npm is a .cmd file, which only a shell can start.
-    const child = spawn(command, args, { cwd: options.cwd, shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    // On Windows npm is a .cmd file, which only a shell can start; quote args safely for cmd.exe.
+    const isWin = process.platform === 'win32';
+    const quoteWinArg = (a: string): string => {
+      if (!a.length) return '""';
+      if (!/[\s"&|<>^()%!]/.test(a)) return a;
+      return `"${a.replace(/"/g, '""').replace(/%/g, '%%').replace(/\^/g, '^^')}"`;
+    };
+    const child = isWin
+      ? spawn(command, args.map(quoteWinArg), { cwd: options.cwd, shell: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      : spawn(command, args, { cwd: options.cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
     child.on('error', (err) => resolve({ code: -1, output: output + String(err.message) }));

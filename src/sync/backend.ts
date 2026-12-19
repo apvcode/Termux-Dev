@@ -262,12 +262,30 @@ export class WebDavSyncBackend implements SyncBackend {
     }
   }
 
+  private async fetchWithRetry(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+    const retryStatuses = new Set([429, 502, 503, 504]);
+    let lastErr: unknown;
+    let delay = 250;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+        if (!retryStatuses.has(res.status) || attempt === 2) return res;
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 2) throw err;
+      }
+      await sleepMs(delay);
+      delay *= 2;
+    }
+    throw lastErr;
+  }
+
   async get(relPath: string): Promise<Buffer | null> {
-    const res = await fetch(this.buildUrl(relPath), {
-      method: 'GET',
-      headers: this.headers(),
-      signal: AbortSignal.timeout(120_000),
-    });
+    const res = await this.fetchWithRetry(
+      this.buildUrl(relPath),
+      { method: 'GET', headers: this.headers() },
+      120_000,
+    );
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`WebDAV GET failed (${res.status}) for ${relPath}`);
     return Buffer.from(await res.arrayBuffer());
@@ -309,27 +327,33 @@ export class WebDavSyncBackend implements SyncBackend {
       }
     }
 
-    const res = await fetch(targetUrl, {
-      method: 'PUT',
-      headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
-      body: new Uint8Array(data),
-      signal: AbortSignal.timeout(120_000),
-    });
+    const res = await this.fetchWithRetry(
+      targetUrl,
+      {
+        method: 'PUT',
+        headers: this.headers({ 'Content-Type': 'application/octet-stream' }),
+        body: new Uint8Array(data),
+      },
+      120_000,
+    );
     if (!res.ok) throw new Error(`WebDAV PUT failed (${res.status}) for ${clean}`);
   }
 
   async list(relDir: string): Promise<string[]> {
     const clean = normalizeRelPath(relDir);
     const dirUrl = `${this.buildUrl(clean)}${clean ? '/' : ''}`;
-    const res = await fetch(dirUrl, {
-      method: 'PROPFIND',
-      headers: this.headers({
-        Depth: '1',
-        'Content-Type': 'application/xml; charset=utf-8',
-      }),
-      body: '<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>',
-      signal: AbortSignal.timeout(15_000),
-    });
+    const res = await this.fetchWithRetry(
+      dirUrl,
+      {
+        method: 'PROPFIND',
+        headers: this.headers({
+          Depth: '1',
+          'Content-Type': 'application/xml; charset=utf-8',
+        }),
+        body: '<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>',
+      },
+      15_000,
+    );
     if (res.status === 404) return [];
     if (!res.ok && res.status !== 207) {
       throw new Error(`WebDAV PROPFIND failed (${res.status}) for ${clean}`);
@@ -357,11 +381,11 @@ export class WebDavSyncBackend implements SyncBackend {
   }
 
   async delete(relPath: string): Promise<void> {
-    const res = await fetch(this.buildUrl(relPath), {
-      method: 'DELETE',
-      headers: this.headers(),
-      signal: AbortSignal.timeout(15_000),
-    });
+    const res = await this.fetchWithRetry(
+      this.buildUrl(relPath),
+      { method: 'DELETE', headers: this.headers() },
+      15_000,
+    );
     if (!res.ok && res.status !== 404) {
       throw new Error(`WebDAV DELETE failed (${res.status}) for ${relPath}`);
     }

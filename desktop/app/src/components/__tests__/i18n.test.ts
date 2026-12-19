@@ -22,9 +22,11 @@ const RAW_KEY_VARS = new Set([
   'TRAIT_GROUPS',
   'QUICK_TIPS',
   'AGENT_EXEC_MODES',
+  'LOCAL_ASR_LANGUAGES',
+  'ERROR_CARD_META',
 ]);
 
-const SKIP_ALL_VARS = new Set(['REGENERATE_MODIFIERS']);
+const SKIP_ALL_VARS = new Set(['REGENERATE_MODIFIERS', 'DEMO_SCRIPT_RU']);
 const RAW_KEY_FNS = new Set(['classifyToolStep']);
 const NON_RU_LANGS = LANGUAGES.map((l) => l.id).filter((id): id is Exclude<LangId, 'ru'> => id !== 'ru');
 
