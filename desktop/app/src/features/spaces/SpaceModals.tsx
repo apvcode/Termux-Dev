@@ -7,6 +7,7 @@ import {
   IconExternalLink,
   IconFile,
   IconFileImport,
+  IconFileText,
   IconLink,
   IconMessagePlus,
   IconPlus,
@@ -362,7 +363,7 @@ export function SourcesManagerModal({
                       } catch {}
                     }}
                   >
-                    <IconSparkles size={14} />
+                    <IconFileText size={14} />
                   </button>
                   <AndroidSwitch
                     checked={src.enabled}
@@ -551,7 +552,7 @@ export function SourceViewerModal({
               }
             }}
           >
-            <IconSparkles size={14} />
+            <IconFileText size={14} />
             <span>{summarizing ? tr(lang, 'Анализ…') : tr(lang, 'Описать заново')}</span>
           </PillButton>
         ) : undefined

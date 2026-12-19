@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 
-export const IDLE_COSMOS_TIMEOUT_MS = 45_000;
+export const IDLE_COSMOS_TIMEOUT_MS = 5 * 60_000;
 
 export function useIdleDetector(timeoutMs: number, enabled: boolean): boolean {
   const [idle, setIdle] = useState(false);

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   IconChevronDown,
   IconChevronLeft,
@@ -479,7 +480,7 @@ export function FullscreenFileViewer({
     Boolean(data?.text) &&
     (viewMode === 'source' || (data?.kind === 'text' && !isMarkdown && !isHtml && !isCsv));
 
-  return (
+  return createPortal(
     <div
       className={`devx-fv-backdrop${closing ? ' closing' : ''}`}
       role="dialog"
@@ -1131,6 +1132,7 @@ export function FullscreenFileViewer({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

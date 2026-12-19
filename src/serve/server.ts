@@ -1291,8 +1291,10 @@ export class CoreServer {
       }
       case 'notebook.source.delete': {
         const notebookId = String(params?.notebookId ?? params?.spaceId ?? '');
-        const deleted = this.notebookStore.deleteSource(notebookId, String(params?.sourceId ?? ''));
+        const sourceId = String(params?.sourceId ?? '');
+        const deleted = this.notebookStore.deleteSource(notebookId, sourceId);
         if (deleted) {
+          this.syncEngine.recordLocalDeletions([{ type: 'Source', id: sourceId }]);
           this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
           this.host.broadcastLocal({ e: 'project.updated', projectId: notebookId });
           this.host.broadcastLocal({ e: 'notebook.list.updated' });
@@ -1366,8 +1368,10 @@ export class CoreServer {
       }
       case 'notebook.cards.delete': {
         const notebookId = String(params?.notebookId ?? '');
-        const deleted = this.notebookStore.deleteCard(notebookId, String(params?.cardId ?? ''));
+        const cardId = String(params?.cardId ?? '');
+        const deleted = this.notebookStore.deleteCard(notebookId, cardId);
         if (deleted) {
+          this.syncEngine.recordLocalDeletions([{ type: 'Flashcard', id: cardId }]);
           this.host.broadcastLocal({ e: 'notebook.updated', notebookId });
           this.host.broadcastLocal({ e: 'notebook.list.updated' });
         }
@@ -1453,12 +1457,22 @@ export class CoreServer {
         return { handled: true, result: { note } };
       }
       case 'memory.delete': {
-        const deleted = this.personalStore.deleteMemory(String(params?.id ?? ''));
-        if (deleted) this.host.broadcastLocal({ e: 'memory.updated' });
+        const memId = String(params?.id ?? '');
+        const deleted = this.personalStore.deleteMemory(memId);
+        if (deleted) {
+          this.syncEngine.recordLocalDeletions([{ type: 'MemoryNote', id: memId }]);
+          this.host.broadcastLocal({ e: 'memory.updated' });
+        }
         return { handled: true, result: { deleted } };
       }
       case 'memory.clear': {
+        const existingIds = this.personalStore.listMemory({ includeExpired: true }).map((m) => m.id);
         const cleared = this.personalStore.clearMemoryNotes();
+        if (existingIds.length > 0) {
+          this.syncEngine.recordLocalDeletions(
+            existingIds.map((id) => ({ type: 'MemoryNote' as const, id })),
+          );
+        }
         this.host.broadcastLocal({ e: 'memory.updated' });
         return { handled: true, result: { cleared } };
       }
@@ -1616,8 +1630,12 @@ export class CoreServer {
         return { handled: true, result: { skill } };
       }
       case 'skills.delete': {
-        const deleted = this.personalStore.deleteSkill(String(params?.id ?? ''));
-        if (deleted) this.host.broadcastLocal({ e: 'skills.updated' });
+        const skillId = String(params?.id ?? '');
+        const deleted = this.personalStore.deleteSkill(skillId);
+        if (deleted) {
+          this.syncEngine.recordLocalDeletions([{ type: 'Skill', id: skillId }]);
+          this.host.broadcastLocal({ e: 'skills.updated' });
+        }
         return { handled: true, result: { deleted } };
       }
       case 'skills.suggestMeta': {
@@ -1752,6 +1770,11 @@ export class CoreServer {
           blobHash: typeof params?.blobHash === 'string' ? params.blobHash : undefined,
           everywhere: params?.everywhere === true,
         });
+        if (del.deletedIds.length > 0) {
+          this.syncEngine.recordLocalDeletions(
+            del.deletedIds.map((id) => ({ type: 'LibraryFile' as const, id })),
+          );
+        }
         if (del.deleted) this.host.broadcastLocal({ e: 'library.updated' });
         for (const chatId of del.affectedChatIds) {
           this.host.broadcastLocal({ e: 'chat.updated', chatId });

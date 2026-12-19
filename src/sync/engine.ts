@@ -512,7 +512,11 @@ export class SyncEngine {
         const isDeletedNbChild =
           (env.type === 'Source' || env.type === 'Flashcard' || env.type === 'ConceptMap') &&
           deletedNotebookIds.has(
-            String(env.type === 'ConceptMap' ? env.id : env.payload?.notebookId ?? ''),
+            String(
+              env.type === 'ConceptMap'
+                ? env.id
+                : env.payload?.notebookId ?? env.payload?.spaceId ?? '',
+            ),
           );
         if (!isDeletedMsg && !isDeletedNbChild) continue;
         const hlc = clock.tick(now);
@@ -568,7 +572,11 @@ export class SyncEngine {
         }
       }
     } else if (env.type === 'Source' || env.type === 'Flashcard' || env.type === 'ConceptMap') {
-      const nbId = String(env.type === 'ConceptMap' ? env.id : env.payload.notebookId ?? '');
+      const nbId = String(
+        env.type === 'ConceptMap'
+          ? env.id
+          : env.payload.notebookId ?? env.payload.spaceId ?? '',
+      );
       if (nbId && state.envelopes[`Notebook:${nbId}`]?.deleted) return true;
     }
     return false;
@@ -1239,7 +1247,7 @@ export class SyncEngine {
             this.notebookStore.deleteSourceByMatch({ id: env.id });
             break;
           case 'Flashcard':
-            for (const nb of this.notebookStore.listNotebooks()) {
+            for (const nb of this.notebookStore.listNotebooks(true)) {
               this.notebookStore.deleteCard(nb.id, env.id);
             }
             break;
@@ -1260,6 +1268,36 @@ export class SyncEngine {
           case 'Skill':
             if (!env.id.startsWith('builtin-')) this.personalStore.deleteSkill(env.id);
             break;
+          case 'Persona':
+            try { fs.rmSync(this.personalStore.personaFile, { force: true }); } catch {}
+            break;
+          case 'Provider':
+            await this.patchGlobalCfg((cfg) => {
+              if (cfg.baseUrls) delete cfg.baseUrls[env.id];
+              if (cfg.apiKeys) delete cfg.apiKeys[env.id];
+              if (cfg.customProviders) delete cfg.customProviders[env.id];
+              if (cfg.provider === env.id) {
+                cfg.provider = undefined;
+                cfg.apiKey = undefined;
+                cfg.baseUrl = undefined;
+              }
+            });
+            break;
+          case 'CardState': {
+            const cardFile = path.join(path.dirname(this.configFile), 'card-states.json');
+            let all: Record<string, any> = {};
+            try {
+              if (fs.existsSync(cardFile)) {
+                all = JSON.parse(fs.readFileSync(cardFile, 'utf8')) || {};
+              }
+            } catch {}
+            if (env.id in all) {
+              delete all[env.id];
+              writeAtomic(cardFile, JSON.stringify(all, null, 2));
+              this.broadcast({ e: 'card.state', key: env.id, state: null });
+            }
+            break;
+          }
           default:
             break;
         }

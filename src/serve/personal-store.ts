@@ -1174,7 +1174,10 @@ export class PersonalStore {
 
     // 1. Standalone library uploads
     for (const rec of this.readLibraryRaw()) {
-      if (!rec.deletedAt) upsert(rec);
+      if (rec.deletedAt) continue;
+      const ts = validTs(rec.updatedAt) ?? validTs(rec.firstSeenAt) ?? 0;
+      if (this.isHiddenInLibrary(rec.id, rec.blobHash, ts, hidden)) continue;
+      upsert(rec);
     }
 
     // 2. Chat attachments (exclude locked chats & quote markers to match Android Library)
@@ -1591,7 +1594,7 @@ export class PersonalStore {
   deleteLibraryEntry(
     id: string,
     opts: { blobHash?: string; everywhere?: boolean } = {},
-  ): { deleted: boolean; affectedChatIds: string[]; affectedNotebookIds: string[] } {
+  ): { deleted: boolean; deletedIds: string[]; affectedChatIds: string[]; affectedNotebookIds: string[] } {
     if (
       typeof id !== 'string' ||
       !id.trim() ||
@@ -1686,6 +1689,7 @@ export class PersonalStore {
 
     return {
       deleted: deletedStandalone || hiddenDerivedCount > 0,
+      deletedIds: matchedStandalone.map((f) => f.id),
       affectedChatIds: [],
       affectedNotebookIds: [],
     };

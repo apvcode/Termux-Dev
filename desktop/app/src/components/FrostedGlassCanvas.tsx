@@ -11,8 +11,123 @@ interface FrostedGlassCanvasProps {
   active?: boolean;
 }
 
+export type GlassMode = 'off' | 'blur' | 'liquid';
+
+export interface LiquidLensMap {
+  w: number;
+  h: number;
+  /** X displacement in working buffer pixels per bevel pixel. */
+  dx: Float32Array;
+  /** Y displacement in working buffer pixels per bevel pixel. */
+  dy: Float32Array;
+  /** Specular rim highlight intensity (0..255) per pixel. */
+  spec: Uint8Array;
+  /** Chromatic dispersion strength (0..1) per pixel. */
+  disp: Float32Array;
+  /** Compact list of indices where refraction/specular is non-zero (fast scroll loop). */
+  activeIndices: Int32Array;
+}
+
+/**
+ * Precomputes a Snell's-law beveled capsule/circle refraction map once per element resize.
+ * Flat interior has zero displacement (clear transparent center); the curved outer bevel
+ * bends underlying pixels inward along the SDF normal with subtle chromatic RGB dispersion.
+ */
+export function buildLiquidLensMap(
+  w: number,
+  h: number,
+  cornerRadius: number,
+  bezelWidth: number,
+  strength: number,
+): LiquidLensMap {
+  const count = w * h;
+  const dx = new Float32Array(count);
+  const dy = new Float32Array(count);
+  const spec = new Uint8Array(count);
+  const disp = new Float32Array(count);
+  const activeList: number[] = [];
+
+  const hx = w * 0.5;
+  const hy = h * 0.5;
+  const r = Math.max(0, Math.min(cornerRadius, hx, hy));
+  const ix = Math.max(0, hx - r);
+  const iy = Math.max(0, hy - r);
+  const bezel = Math.max(2, Math.min(bezelWidth, Math.min(hx, hy)));
+
+  // Directional studio highlight (top-left key light + subtle bottom-right bounce)
+  const lx = -0.52;
+  const ly = -0.85;
+
+  for (let y = 0; y < h; y++) {
+    const py = y + 0.5 - hy;
+    const ay = Math.abs(py);
+    const qy = ay - iy;
+    for (let x = 0; x < w; x++) {
+      const px = x + 0.5 - hx;
+      const ax = Math.abs(px);
+      const qx = ax - ix;
+
+      const ox = qx > 0 ? qx : 0;
+      const oy = qy > 0 ? qy : 0;
+      const outside = Math.hypot(ox, oy);
+      const inside = Math.min(Math.max(qx, qy), 0);
+      const dist = outside + inside - r;
+
+      if (dist < -bezel) continue;
+
+      let nx = 0;
+      let ny = 0;
+      if (outside > 0.0001) {
+        nx = (ox / outside) * (px < 0 ? -1 : 1);
+        ny = (oy / outside) * (py < 0 ? -1 : 1);
+      } else if (qx > qy) {
+        nx = px < 0 ? -1 : 1;
+      } else {
+        ny = py < 0 ? -1 : 1;
+      }
+
+      const idx = y * w + x;
+      const t = Math.max(0, Math.min(1, 1 + dist / bezel));
+      // Convex bevel profile: flat inner edge, steep glass curvature toward the rim
+      const curve = t * t * (0.35 + 0.65 * t);
+      const mag = curve * strength;
+
+      dx[idx] = -nx * mag;
+      dy[idx] = -ny * mag;
+      disp[idx] = curve;
+
+      // Subtle directional glass rim gleam (no harsh white ring)
+      const rim = t * t * t;
+      const dotKey = nx * lx + ny * ly;
+      const key = dotKey > 0 ? dotKey * dotKey : 0;
+      const bounce = dotKey < 0 ? (-dotKey) * (-dotKey) * 0.25 : 0;
+      const sVal = Math.min(1, (key * 0.45 + bounce) * rim);
+      spec[idx] = Math.round(sVal * 255);
+
+      activeList.push(idx);
+    }
+  }
+
+  return {
+    w,
+    h,
+    dx,
+    dy,
+    spec,
+    disp,
+    activeIndices: Int32Array.from(activeList),
+  };
+}
+
+export function normalizeGlassMode(raw: string | null | undefined): GlassMode {
+  if (raw === '0' || raw === 'off') return 'off';
+  if (raw === 'liquid') return 'liquid';
+  return 'blur';
+}
+
 interface FeedStripCache {
   cacheKey: string;
+  mode: GlassMode;
   feedWidth: number;
   feedHeight: number;
   stripCanvas: HTMLCanvasElement;
@@ -32,6 +147,7 @@ interface ThemeSnapshot {
   textRgb: Rgb;
   baseRgb: Rgb;
   isLight: boolean;
+  glassMode: GlassMode;
   blurEnabled: boolean;
 }
 
@@ -46,6 +162,63 @@ interface SampledBlock {
   bgColor?: string;
   accentColor?: string;
   imgEl?: HTMLImageElement;
+  text?: string;
+  fontSize?: number;
+  fontWeight?: string;
+  fontFamily?: string;
+  lineHeight?: number;
+  textColor?: string;
+  textAlign?: CanvasTextAlign;
+  padLeft?: number;
+  padTop?: number;
+  padRight?: number;
+}
+
+function drawWrappedText(
+  ctx: CanvasRenderingContext2D,
+  rawText: string,
+  x: number,
+  y: number,
+  maxW: number,
+  maxH: number,
+  lineHeight: number,
+  align: CanvasTextAlign,
+) {
+  if (maxW < 8 || maxH < 6 || !rawText) return;
+  const paragraphs = rawText.split('\n');
+  let curY = y;
+  const endY = y + maxH + lineHeight * 0.35;
+  ctx.textBaseline = 'top';
+  ctx.textAlign = align;
+  const drawX = align === 'center' ? x + maxW * 0.5 : align === 'right' ? x + maxW : x;
+
+  for (let p = 0; p < paragraphs.length; p++) {
+    if (curY > endY) break;
+    const para = paragraphs[p];
+    if (!para.trim()) {
+      curY += lineHeight * 0.65;
+      continue;
+    }
+    const words = para.split(/\s+/);
+    let line = '';
+    for (let w = 0; w < words.length; w++) {
+      const word = words[w];
+      if (!word) continue;
+      const test = line ? `${line} ${word}` : word;
+      if (line && ctx.measureText(test).width > maxW) {
+        ctx.fillText(line, drawX, curY);
+        curY += lineHeight;
+        if (curY > endY) return;
+        line = word;
+      } else {
+        line = test;
+      }
+    }
+    if (line) {
+      ctx.fillText(line, drawX, curY);
+      curY += lineHeight;
+    }
+  }
 }
 
 function parseColorRgb(raw: string, fallback: Rgb): Rgb {
@@ -84,13 +257,14 @@ function mixRgb(a: Rgb, b: Rgb, weightA: number): Rgb {
 function readThemeSnapshot(): ThemeSnapshot {
   const styles = getComputedStyle(document.documentElement);
   const isLight = document.documentElement.style.colorScheme === 'light';
-  const blurEnabled = document.documentElement.dataset.blur !== '0';
+  const glassMode = normalizeGlassMode(document.documentElement.dataset.blur);
+  const blurEnabled = glassMode !== 'off';
   const bgRgb = parseColorRgb(styles.getPropertyValue('--devx-bg'), isLight ? [255, 255, 255] : [22, 22, 22]);
   const cardRgb = parseColorRgb(styles.getPropertyValue('--devx-card'), isLight ? [235, 235, 235] : [42, 42, 42]);
   const drawerRgb = parseColorRgb(styles.getPropertyValue('--devx-drawer'), isLight ? [241, 241, 241] : [26, 26, 26]);
   const textRgb = parseColorRgb(styles.getPropertyValue('--devx-text'), isLight ? [20, 20, 20] : [240, 240, 240]);
   const baseRgb = mixRgb(cardRgb, drawerRgb, 0.55);
-  return { bgRgb, cardRgb, drawerRgb, textRgb, baseRgb, isLight, blurEnabled };
+  return { bgRgb, cardRgb, drawerRgb, textRgb, baseRgb, isLight, glassMode, blurEnabled };
 }
 
 function fillRounded(
@@ -136,6 +310,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
   const s0Ref = useRef<HTMLCanvasElement | null>(null);
   const s1Ref = useRef<HTMLCanvasElement | null>(null);
   const s2Ref = useRef<HTMLCanvasElement | null>(null);
+  const workRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -157,6 +332,8 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
 
     let theme = readThemeSnapshot();
     let cachedEntry: FeedStripCache | null = null;
+    let lensMap: LiquidLensMap | null = null;
+    let workOut: ImageData | null = null;
     let pillLeftInFeed = 0;
     let pillTopInFeedOffset = 0;
     let pillW = 1;
@@ -172,13 +349,14 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       const feed = feedRef.current;
       if (!theme.blurEnabled || !feed || !cachedEntry) return;
 
+      const isLiquid = theme.glassMode === 'liquid';
       const sy = feed.scrollTop;
       if (Math.abs(feed.scrollHeight - cachedEntry.feedHeight) > 80) {
         feedStripCache.delete(feed);
         scheduleRebuild(true);
         return;
       }
-      if (!force && Math.abs(sy - lastDrawnSy) < 3) return;
+      if (!force && Math.abs(sy - lastDrawnSy) < (isLiquid ? 1 : 3)) return;
 
       const { stripCanvas, stripW, stripH, feedWidth, syScale } = cachedEntry;
       const srcX = Math.max(0, Math.min(stripW - 1, (pillLeftInFeed / Math.max(1, feedWidth)) * stripW));
@@ -190,13 +368,103 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       );
 
       const dCtx = display.getContext('2d');
-      if (dCtx) {
+      if (!dCtx) return;
+
+      if (!isLiquid || !lensMap || !workRef.current) {
         dCtx.clearRect(0, 0, dw, dh);
         dCtx.imageSmoothingEnabled = true;
         dCtx.imageSmoothingQuality = 'low';
         dCtx.drawImage(stripCanvas, srcX, srcY, srcW, srcH, 0, 0, dw, dh);
         lastDrawnSy = sy;
+        return;
       }
+
+      const work = workRef.current;
+      const wCtx = work.getContext('2d', { willReadFrequently: true });
+      if (!wCtx) return;
+
+      // Sample slightly padded region so edge refraction pulls authentic nearby pixels
+      const padX = Math.min(16, Math.max(4, Math.round(dw * 0.035)));
+      const padY = Math.min(16, Math.max(4, Math.round(dh * 0.08)));
+      const stripPadX = (padX / Math.max(1, dw)) * srcW;
+      const stripPadY = (padY / Math.max(1, dh)) * srcH;
+      const sX = Math.max(0, srcX - stripPadX);
+      const sY = Math.max(0, srcY - stripPadY);
+      const sW = Math.max(1, Math.min(stripW - sX, srcW + stripPadX * 2));
+      const sH = Math.max(1, Math.min(stripH - sY, srcH + stripPadY * 2));
+
+      wCtx.clearRect(0, 0, dw, dh);
+      wCtx.imageSmoothingEnabled = true;
+      wCtx.imageSmoothingQuality = 'high';
+      wCtx.drawImage(stripCanvas, sX, sY, sW, sH, 0, 0, dw, dh);
+
+      const srcData = wCtx.getImageData(0, 0, dw, dh).data;
+      if (!workOut || workOut.width !== dw || workOut.height !== dh) {
+        workOut = dCtx.createImageData(dw, dh);
+      }
+      const dstData = workOut.data;
+
+      // Fast direct copy for the crystal-clear center zone
+      dstData.set(srcData);
+
+      // Apply Snell's-law refraction with smooth bilinear interpolation + chromatic dispersion
+      const { dx, dy, spec, disp, activeIndices } = lensMap;
+      const maxX = dw - 1.001;
+      const maxY = dh - 1.001;
+      const chromaScale = theme.isLight ? 0.14 : 0.15;
+      const specStrength = theme.isLight ? 0.26 : 0.12;
+      const specTone = 255;
+
+      const sampleBilinear = (fx: number, fy: number, ch: number): number => {
+        const cx = fx < 0 ? 0 : fx > maxX ? maxX : fx;
+        const cy = fy < 0 ? 0 : fy > maxY ? maxY : fy;
+        const x0 = cx | 0;
+        const y0 = cy | 0;
+        const tx = cx - x0;
+        const ty = cy - y0;
+        const row0 = y0 * dw;
+        const row1 = row0 + dw;
+        const i00 = (row0 + x0) * 4 + ch;
+        const i10 = i00 + 4;
+        const i01 = (row1 + x0) * 4 + ch;
+        const i11 = i01 + 4;
+        const top = srcData[i00] + (srcData[i10] - srcData[i00]) * tx;
+        const bot = srcData[i01] + (srcData[i11] - srcData[i01]) * tx;
+        return top + (bot - top) * ty;
+      };
+
+      for (let k = 0; k < activeIndices.length; k++) {
+        const idx = activeIndices[k];
+        const x = idx % dw;
+        const y = (idx - x) / dw;
+        const ox = dx[idx];
+        const oy = dy[idx];
+        const dCurve = disp[idx];
+
+        const sp = 1 + chromaScale * dCurve;
+        const sm = 1 - chromaScale * dCurve;
+
+        let rr = sampleBilinear(x + ox * sp, y + oy * sp, 0);
+        let gg = sampleBilinear(x + ox, y + oy, 1);
+        let bb = sampleBilinear(x + ox * sm, y + oy * sm, 2);
+
+        const sAlpha = (spec[idx] / 255) * specStrength;
+        if (sAlpha > 0.004) {
+          const inv = 1 - sAlpha;
+          rr = rr * inv + specTone * sAlpha;
+          gg = gg * inv + specTone * sAlpha;
+          bb = bb * inv + specTone * sAlpha;
+        }
+
+        const outOff = idx * 4;
+        dstData[outOff] = rr > 255 ? 255 : rr | 0;
+        dstData[outOff + 1] = gg > 255 ? 255 : gg | 0;
+        dstData[outOff + 2] = bb > 255 ? 255 : bb | 0;
+        dstData[outOff + 3] = 255;
+      }
+
+      dCtx.putImageData(workOut, 0, 0);
+      lastDrawnSy = sy;
     };
 
     const rebuildBackdrop = (invalidate = false) => {
@@ -231,24 +499,96 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       pillLeftInFeed = pillRect.left - feedRect.left;
       pillTopInFeedOffset = pillRect.top - feedRect.top;
 
-      dw = Math.max(16, Math.min(96, Math.round(pillW * 0.12)));
-      dh = Math.max(16, Math.min(28, Math.round(pillH * 0.2)));
+      const isLiquid = theme.glassMode === 'liquid';
+      if (isLiquid) {
+        const isCircle = pillW <= 120 && Math.abs(pillW - pillH) <= 20;
+        dw = isCircle
+          ? Math.max(40, Math.min(76, Math.round(pillW * 1.4)))
+          : Math.max(160, Math.min(560, Math.round(pillW * 0.75)));
+        dh = isCircle
+          ? Math.max(40, Math.min(76, Math.round(pillH * 1.4)))
+          : Math.max(40, Math.min(140, Math.round(pillH * 0.78)));
+        ensureSize(workRef, dw, dh);
+        const cssRadius = parseFloat(getComputedStyle(pill).borderTopLeftRadius) || (isCircle ? pillH * 0.5 : 26);
+        const scaledRadius = Math.min(dw, dh) * 0.5 < (cssRadius * dh) / Math.max(1, pillH)
+          ? Math.min(dw, dh) * 0.5
+          : (cssRadius * dh) / Math.max(1, pillH);
+        const bezel = isCircle
+          ? Math.min(dw, dh) * 0.36
+          : Math.max(12, Math.min(26, dh * 0.30));
+        const strength = isCircle
+          ? Math.min(dw, dh) * 0.22
+          : Math.max(10, Math.min(19, dh * 0.22));
+        if (!lensMap || lensMap.w !== dw || lensMap.h !== dh) {
+          lensMap = buildLiquidLensMap(dw, dh, scaledRadius, bezel, strength);
+          workOut = null;
+        }
+      } else {
+        lensMap = null;
+        workOut = null;
+        dw = Math.max(16, Math.min(96, Math.round(pillW * 0.12)));
+        dh = Math.max(16, Math.min(28, Math.round(pillH * 0.2)));
+      }
       if (display.width !== dw) display.width = dw;
       if (display.height !== dh) display.height = dh;
       display.style.height = '100%';
       display.style.transform = 'translate3d(0, 0, 0)';
 
-      const themeKey = `${theme.isLight ? 1 : 0}|${theme.blurEnabled ? 1 : 0}|${theme.bgRgb.join(',')}|${theme.cardRgb.join(',')}|${theme.textRgb.join(',')}`;
+      const themeKey = `${theme.isLight ? 1 : 0}|${theme.glassMode}|${theme.bgRgb.join(',')}|${theme.cardRgb.join(',')}|${theme.textRgb.join(',')}`;
       const cacheKey = `${String(contentKey ?? '')}|${Math.round(feedWidth)}|${Math.round(feedHeight)}|${themeKey}`;
       const existing = feedStripCache.get(feed);
 
-      if (existing && existing.cacheKey === cacheKey) {
+      if (existing && existing.cacheKey === cacheKey && existing.mode === theme.glassMode) {
         cachedEntry = existing;
         drawViewport(true);
         return;
       }
 
       const scrollTop = feed.scrollTop;
+
+      const collectTextMeta = (el: HTMLElement) => {
+        if (!isLiquid) return undefined;
+        const raw = (el.innerText || el.textContent || '').trim();
+        if (!raw) return undefined;
+        const cs = getComputedStyle(el);
+        const fontSize = parseFloat(cs.fontSize) || 14;
+        const rawLh = parseFloat(cs.lineHeight);
+        const lineHeight = Number.isFinite(rawLh) && rawLh > 0 ? rawLh : fontSize * 1.45;
+        const alignRaw = cs.textAlign;
+        const textAlign: CanvasTextAlign =
+          alignRaw === 'center' ? 'center' : alignRaw === 'right' || alignRaw === 'end' ? 'right' : 'left';
+        return {
+          text: raw.length > 600 ? raw.slice(0, 600) : raw,
+          fontSize,
+          fontWeight: cs.fontWeight || '400',
+          fontFamily: cs.fontFamily || 'system-ui, sans-serif',
+          lineHeight,
+          textColor: cs.color || `rgb(${theme.textRgb[0]}, ${theme.textRgb[1]}, ${theme.textRgb[2]})`,
+          textAlign,
+          padLeft: parseFloat(cs.paddingLeft) || 0,
+          padTop: parseFloat(cs.paddingTop) || 0,
+          padRight: parseFloat(cs.paddingRight) || 0,
+        };
+      };
+
+      // Selector covering all collapsed/hidden accordions so hidden DOM text never leaks into glass
+      const HIDDEN_SEL =
+        '.devx-ag-collapse:not(.open), .devx-compress-collapse:not(.open), .devx-ag-tools-body:not(.open), details:not([open]), [aria-hidden="true"]';
+      const isHiddenInCollapsed = (el: HTMLElement): boolean => {
+        if (el.closest(HIDDEN_SEL)) return true;
+        // Also skip anything inside a zero-height grid/overflow collapse wrapper
+        let p: HTMLElement | null = el.parentElement;
+        while (p && p !== feedInner) {
+          if (p.classList.contains('devx-compress-collapse-inner') && (p.parentElement?.getBoundingClientRect().height ?? 0) < 2) {
+            return true;
+          }
+          if (p.classList.contains('devx-collapse-body') && (p.getBoundingClientRect().height ?? 0) < 2) {
+            return true;
+          }
+          p = p.parentElement;
+        }
+        return false;
+      };
 
       // Collect block silhouettes once per feed update (never during scroll)
       const blocks: SampledBlock[] = [];
@@ -263,7 +603,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
           const mediaImgs = wrap.querySelectorAll('img');
           for (let m = 0; m < mediaImgs.length; m++) {
             const imgEl = mediaImgs[m] as HTMLImageElement;
-            if (imgEl.closest('.devx-ag-collapse:not(.open), details:not([open]), [aria-hidden="true"]')) {
+            if (isHiddenInCollapsed(imgEl)) {
               continue;
             }
             const ir = imgEl.getBoundingClientRect();
@@ -282,7 +622,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
           const filePills = wrap.querySelectorAll('.devx-att-file-pill, .devx-att-chip');
           for (let f = 0; f < filePills.length; f++) {
             const pillEl = filePills[f] as HTMLElement;
-            if (pillEl.closest('.devx-ag-collapse:not(.open), details:not([open]), [aria-hidden="true"]')) {
+            if (isHiddenInCollapsed(pillEl)) {
               continue;
             }
             const fr = pillEl.getBoundingClientRect();
@@ -298,12 +638,10 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
           }
 
           const bubble = wrap.querySelector('.devx-msg-user') as HTMLElement | null;
-          if (
-            bubble &&
-            !bubble.closest('.devx-ag-collapse:not(.open), details:not([open]), [aria-hidden="true"]')
-          ) {
+          if (bubble && !isHiddenInCollapsed(bubble)) {
             const br = bubble.getBoundingClientRect();
             if (br.width >= 4 && br.height >= 4) {
+              const textMeta = collectTextMeta(bubble);
               blocks.push({
                 kind: 'user-bubble',
                 left: br.left - feedRect.left,
@@ -311,6 +649,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
                 width: br.width,
                 height: br.height,
                 radius: 22,
+                ...textMeta,
               });
             }
           }
@@ -322,7 +661,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
         );
         for (let b = 0; b < els.length; b++) {
           const el = els[b] as HTMLElement;
-          if (el.closest('.devx-ag-collapse:not(.open), details:not([open]), [aria-hidden="true"]')) {
+          if (isHiddenInCollapsed(el)) {
             continue;
           }
           if (el.tagName === 'PRE' && el.closest('.devx-code-wrap')) continue;
@@ -356,24 +695,32 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
               cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : undefined;
             const borderLeft =
               cs.borderLeftColor && cs.borderLeftWidth !== '0px' ? cs.borderLeftColor : undefined;
-            blocks.push({ kind: 'card', ...base, radius: 14, bgColor, accentColor: borderLeft });
+            const textMeta = collectTextMeta(el);
+            blocks.push({ kind: 'card', ...base, radius: 14, bgColor, accentColor: borderLeft, ...textMeta });
           } else if (el.classList.contains('katex-display')) {
-            blocks.push({ kind: 'katex', ...base, radius: 8 });
+            const textMeta = collectTextMeta(el);
+            blocks.push({ kind: 'katex', ...base, radius: 8, ...textMeta });
           } else {
+            const textMeta = collectTextMeta(el);
             blocks.push({
               kind: 'text',
               ...base,
               radius: 10,
               isHeading: /^H[1-4]$/.test(el.tagName),
+              ...textMeta,
             });
           }
         }
       }
 
-      // Render static blurred strip spanning the full feedWidth/feedHeight at low resolution
-      const stripW = 128;
-      const stripH = Math.max(16, Math.min(1600, Math.round(feedHeight * 0.18)));
+      // Render static strip spanning the full feedWidth/feedHeight.
+      // Liquid mode keeps a uniform aspect ratio (sx === syScale) so real rasterized text
+      // and images refract cleanly without squishing or fake placeholder bars.
+      const stripW = isLiquid ? 640 : 128;
       const sx = stripW / feedWidth;
+      const stripH = isLiquid
+        ? Math.max(32, Math.min(4096, Math.round(feedHeight * sx)))
+        : Math.max(16, Math.min(1600, Math.round(feedHeight * 0.18)));
       const syScale = stripH / feedHeight;
 
       const s0 = ensureSize(s0Ref, stripW, stripH);
@@ -417,8 +764,27 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
         } else if (b.kind === 'user-bubble' || b.kind === 'file-pill') {
           x0.fillStyle = `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`;
           fillRounded(x0, bx, by, bw, bh, b.radius * syScale);
-          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.14 : 0.18})`;
-          fillRounded(x0, bx + bw * 0.1, by + bh * 0.24, bw * 0.8, bh * 0.52, 4 * syScale);
+          if (isLiquid && b.text && b.fontSize && b.lineHeight) {
+            x0.save();
+            x0.scale(sx, syScale);
+            x0.beginPath();
+            if (typeof x0.roundRect === 'function') {
+              x0.roundRect(b.left, b.top, b.width, b.height, b.radius);
+            } else {
+              x0.rect(b.left, b.top, b.width, b.height);
+            }
+            x0.clip();
+            x0.font = `${b.fontWeight ?? '400'} ${b.fontSize}px ${b.fontFamily ?? 'system-ui, sans-serif'}`;
+            x0.fillStyle = b.textColor ?? `rgb(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]})`;
+            const pl = b.padLeft ?? 14;
+            const pt = b.padTop ?? 10;
+            const pr = b.padRight ?? 14;
+            drawWrappedText(x0, b.text, b.left + pl, b.top + pt, b.width - pl - pr, b.height - pt, b.lineHeight, b.textAlign ?? 'left');
+            x0.restore();
+          } else if (!isLiquid) {
+            x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.14 : 0.18})`;
+            fillRounded(x0, bx + bw * 0.1, by + bh * 0.24, bw * 0.8, bh * 0.52, 4 * syScale);
+          }
         } else if (b.kind === 'card') {
           x0.fillStyle = b.bgColor ?? `rgb(${cardRgb[0]}, ${cardRgb[1]}, ${cardRgb[2]})`;
           fillRounded(x0, bx, by, bw, bh, b.radius * syScale);
@@ -426,31 +792,75 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
             x0.fillStyle = b.accentColor;
             fillRounded(x0, bx, by, Math.max(3, 6 * sx), bh, 2 * syScale);
           }
-          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.11 : 0.16})`;
-          fillRounded(
-            x0,
-            bx + 8 * sx,
-            by + 6 * syScale,
-            Math.max(4, bw - 16 * sx),
-            Math.max(2, bh - 12 * syScale),
-            4 * syScale,
-          );
+          if (isLiquid && b.text && b.fontSize && b.lineHeight) {
+            x0.save();
+            x0.scale(sx, syScale);
+            x0.beginPath();
+            if (typeof x0.roundRect === 'function') {
+              x0.roundRect(b.left, b.top, b.width, b.height, b.radius);
+            } else {
+              x0.rect(b.left, b.top, b.width, b.height);
+            }
+            x0.clip();
+            x0.font = `${b.fontWeight ?? '400'} ${Math.min(13.5, b.fontSize)}px ${b.fontFamily ?? 'monospace'}`;
+            x0.fillStyle = b.textColor ?? `rgb(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]})`;
+            const pl = Math.max(10, b.padLeft ?? 12);
+            const pt = Math.max(8, b.padTop ?? 10);
+            const pr = Math.max(10, b.padRight ?? 12);
+            drawWrappedText(x0, b.text, b.left + pl, b.top + pt, b.width - pl - pr, b.height - pt, b.lineHeight, b.textAlign ?? 'left');
+            x0.restore();
+          } else if (!isLiquid) {
+            x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.11 : 0.16})`;
+            fillRounded(
+              x0,
+              bx + 8 * sx,
+              by + 6 * syScale,
+              Math.max(4, bw - 16 * sx),
+              Math.max(2, bh - 12 * syScale),
+              4 * syScale,
+            );
+          }
         } else if (b.kind === 'katex') {
-          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.15 : 0.22})`;
-          fillRounded(x0, bx + bw * 0.1, by + 1, bw * 0.8, Math.max(2, bh - 2), 4 * syScale);
+          if (isLiquid && b.text && b.fontSize) {
+            x0.save();
+            x0.scale(sx, syScale);
+            x0.font = `${b.fontWeight ?? '400'} ${b.fontSize}px ${b.fontFamily ?? 'serif'}`;
+            x0.fillStyle = b.textColor ?? `rgb(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]})`;
+            x0.textBaseline = 'middle';
+            x0.textAlign = 'center';
+            x0.fillText(b.text.slice(0, 60), b.left + b.width * 0.5, b.top + b.height * 0.5);
+            x0.restore();
+          } else if (!isLiquid) {
+            x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${isLight ? 0.15 : 0.22})`;
+            fillRounded(x0, bx + bw * 0.1, by + 1, bw * 0.8, Math.max(2, bh - 2), 4 * syScale);
+          }
         } else {
-          x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${
-            b.isHeading ? (isLight ? 0.20 : 0.26) : isLight ? 0.14 : 0.19
-          })`;
-          fillRounded(x0, bx, by + 1, bw * 0.92, Math.max(2, bh - 2), 6 * syScale);
+          if (isLiquid && b.text && b.fontSize && b.lineHeight) {
+            x0.save();
+            x0.scale(sx, syScale);
+            x0.font = `${b.fontWeight ?? '400'} ${b.fontSize}px ${b.fontFamily ?? 'system-ui, sans-serif'}`;
+            x0.fillStyle = b.textColor ?? `rgb(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]})`;
+            const pl = b.padLeft ?? 0;
+            const pt = b.padTop ?? 0;
+            const pr = b.padRight ?? 0;
+            drawWrappedText(x0, b.text, b.left + pl, b.top + pt, b.width - pl - pr, b.height - pt, b.lineHeight, b.textAlign ?? 'left');
+            x0.restore();
+          } else if (!isLiquid) {
+            x0.fillStyle = `rgba(${textRgb[0]}, ${textRgb[1]}, ${textRgb[2]}, ${
+              b.isHeading ? (isLight ? 0.20 : 0.26) : isLight ? 0.14 : 0.19
+            })`;
+            fillRounded(x0, bx, by + 1, bw * 0.92, Math.max(2, bh - 2), 6 * syScale);
+          }
         }
       }
 
-      // Smooth multi-stage down/upsample blur once (never during scroll)
-      stepBlit(s0, s1);
-      stepBlit(s1, s2);
-      stepBlit(s2, s1);
-      stepBlit(s1, s0);
+      if (!isLiquid) {
+        // Smooth multi-stage down/upsample blur once (never during scroll)
+        stepBlit(s0, s1);
+        stepBlit(s1, s2);
+        stepBlit(s2, s1);
+        stepBlit(s1, s0);
+      }
 
       const stripCanvas = existing?.stripCanvas ?? document.createElement('canvas');
       if (stripCanvas.width !== stripW) stripCanvas.width = stripW;
@@ -463,6 +873,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
 
       const nextEntry: FeedStripCache = {
         cacheKey,
+        mode: theme.glassMode,
         feedWidth,
         feedHeight,
         stripCanvas,

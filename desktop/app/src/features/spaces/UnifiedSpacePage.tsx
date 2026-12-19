@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   IconArchive,
   IconArrowLeft,
@@ -20,6 +21,7 @@ import {
   IconFileImport,
   IconLink,
   IconMessageDots,
+  IconMessageOff,
   IconMessagePlus,
   IconNetwork,
   IconPaperclip,
@@ -165,6 +167,27 @@ export function UnifiedSpacePage({
   const [heroMenuOpen, setHeroMenuOpen] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [chatMenu, setChatMenu] = useState<{ chat: ChatListItem; x: number; y: number } | null>(null);
+  const [chatToDelete, setChatToDelete] = useState<ChatListItem | null>(null);
+  const [chatToRename, setChatToRename] = useState<{ chat: ChatListItem; draft: string } | null>(null);
+
+  useEffect(() => {
+    if (!chatMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement | null)?.closest('.devx-chat-menu-popup')) {
+        setChatMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setChatMenu(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [chatMenu]);
 
   // Modals
   const [sourcesOpen, setSourcesOpen] = useState(false);
@@ -1724,8 +1747,16 @@ export function UnifiedSpacePage({
                   <button
                     key={c.id}
                     type="button"
-                    className="devx-sp-chat-card"
+                    className={`devx-sp-chat-card${chatMenu?.chat.id === c.id ? ' menu-open' : ''}`}
                     onClick={() => onOpenChat(c.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      const menuW = 244;
+                      const menuH = 190;
+                      const x = Math.min(Math.max(8, e.clientX), Math.max(8, window.innerWidth - menuW - 8));
+                      const y = Math.min(Math.max(8, e.clientY), Math.max(8, window.innerHeight - menuH - 8));
+                      setChatMenu({ chat: c, x, y });
+                    }}
                   >
                     <div className="devx-sp-chat-top">
                       <span className="devx-sp-chat-title">
@@ -2071,6 +2102,172 @@ export function UnifiedSpacePage({
             </PillButton>
           </div>
         </div>
+      </AndroidModal>
+
+      {/* Past chat context menu (matches sidebar right-click menu) */}
+      {chatMenu &&
+        createPortal(
+          <div className="devx-chat-menu-popup" style={{ left: chatMenu.x, top: chatMenu.y }}>
+            <button
+              type="button"
+              className="devx-pop-menu-item"
+              onClick={async () => {
+                const target = chatMenu.chat;
+                setChatMenu(null);
+                try {
+                  await client.call('chat.update', { chatId: target.id, pinned: !target.pinned });
+                  onRefreshLists();
+                  await onRefreshSpace();
+                } catch (err: any) {
+                  showToast(err?.message || tr(lang, 'Не удалось обновить чат'), 'error');
+                }
+              }}
+            >
+              <IconPin size={17} stroke={1.8} />
+              <span>{chatMenu.chat.pinned ? tr(lang, 'Открепить') : tr(lang, 'Закрепить')}</span>
+            </button>
+            <button
+              type="button"
+              className="devx-pop-menu-item"
+              onClick={() => {
+                const target = chatMenu.chat;
+                setChatMenu(null);
+                setChatToRename({ chat: target, draft: target.title || '' });
+              }}
+            >
+              <IconEdit size={17} stroke={1.8} />
+              <span>{tr(lang, 'Переименовать')}</span>
+            </button>
+            <button
+              type="button"
+              className="devx-pop-menu-item"
+              onClick={async () => {
+                const target = chatMenu.chat;
+                setChatMenu(null);
+                try {
+                  await client.call('chat.update', { chatId: target.id, archived: true });
+                  onRefreshLists();
+                  await onRefreshSpace();
+                  showToast(tr(lang, 'Чат перемещён в архив'));
+                } catch (err: any) {
+                  showToast(err?.message || tr(lang, 'Не удалось архивировать чат'), 'error');
+                }
+              }}
+            >
+              <IconArchive size={17} stroke={1.8} />
+              <span>{tr(lang, 'В архив')}</span>
+            </button>
+            <button
+              type="button"
+              className="devx-pop-menu-item"
+              style={{ color: 'var(--devx-danger)' }}
+              onClick={() => {
+                const target = chatMenu.chat;
+                setChatMenu(null);
+                setChatToDelete(target);
+              }}
+            >
+              <IconMessageOff size={17} stroke={1.8} />
+              <span>{tr(lang, 'Удалить')}</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+
+      {/* Rename past chat modal */}
+      <AndroidModal
+        open={Boolean(chatToRename)}
+        onClose={() => setChatToRename(null)}
+        title={tr(lang, 'Переименовать')}
+        width={420}
+      >
+        {chatToRename && (
+          <div className="devx-sp-modal-col">
+            <input
+              type="text"
+              autoFocus
+              className="devx-input"
+              value={chatToRename.draft}
+              onChange={(e) => setChatToRename({ ...chatToRename, draft: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && chatToRename.draft.trim()) {
+                  const target = chatToRename.chat;
+                  const title = chatToRename.draft.trim();
+                  setChatToRename(null);
+                  void client
+                    .call('chat.update', { chatId: target.id, title })
+                    .then(() => {
+                      onRefreshLists();
+                      return onRefreshSpace();
+                    })
+                    .catch((err: any) => showToast(err?.message || tr(lang, 'Не удалось переименовать чат'), 'error'));
+                }
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <PillButton variant="ghost" onClick={() => setChatToRename(null)}>
+                {tr(lang, 'Отмена')}
+              </PillButton>
+              <PillButton
+                variant="primary"
+                disabled={!chatToRename.draft.trim()}
+                onClick={async () => {
+                  const target = chatToRename.chat;
+                  const title = chatToRename.draft.trim();
+                  setChatToRename(null);
+                  try {
+                    await client.call('chat.update', { chatId: target.id, title });
+                    onRefreshLists();
+                    await onRefreshSpace();
+                  } catch (err: any) {
+                    showToast(err?.message || tr(lang, 'Не удалось переименовать чат'), 'error');
+                  }
+                }}
+              >
+                {tr(lang, 'Сохранить')}
+              </PillButton>
+            </div>
+          </div>
+        )}
+      </AndroidModal>
+
+      {/* Delete past chat confirmation */}
+      <AndroidModal
+        open={Boolean(chatToDelete)}
+        onClose={() => setChatToDelete(null)}
+        title={tr(lang, 'Удалить чат?')}
+        width={420}
+      >
+        {chatToDelete && (
+          <div className="devx-sp-modal-col">
+            <div style={{ fontSize: 14, color: 'var(--devx-text-secondary)', lineHeight: 1.5 }}>
+              <b>{chatToDelete.title || tr(lang, 'Новый чат')}</b> — {tr(lang, 'чат будет перемещён в корзину.')}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <PillButton variant="ghost" onClick={() => setChatToDelete(null)}>
+                {tr(lang, 'Отмена')}
+              </PillButton>
+              <PillButton
+                variant="danger"
+                onClick={async () => {
+                  const target = chatToDelete;
+                  setChatToDelete(null);
+                  try {
+                    await client.call('chat.delete', { chatId: target.id });
+                    onRefreshLists();
+                    await onRefreshSpace();
+                    showToast(tr(lang, 'Чат удалён'));
+                  } catch (err: any) {
+                    showToast(err?.message || tr(lang, 'Не удалось удалить чат'), 'error');
+                  }
+                }}
+              >
+                <IconTrash size={14} />
+                <span>{tr(lang, 'Удалить')}</span>
+              </PillButton>
+            </div>
+          </div>
+        )}
       </AndroidModal>
     </section>
   );

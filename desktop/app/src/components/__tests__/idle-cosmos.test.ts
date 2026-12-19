@@ -8,8 +8,8 @@ import { IDLE_COSMOS_TIMEOUT_MS, IdleCosmosCanvas } from '../IdleCosmosCanvas';
 const APP_SRC = path.resolve(import.meta.dirname, '../..');
 
 describe('IdleCosmosCanvas & HalftoneImageCard smooth transitions', () => {
-  it('renders pure GPU CSS/SVG IdleCosmosCanvas with 45s timeout and no canvas element', () => {
-    expect(IDLE_COSMOS_TIMEOUT_MS).toBe(45_000);
+  it('renders pure GPU CSS/SVG IdleCosmosCanvas with 5m timeout and no canvas element', () => {
+    expect(IDLE_COSMOS_TIMEOUT_MS).toBe(5 * 60_000);
 
     const inactiveHtml = renderToStaticMarkup(React.createElement(IdleCosmosCanvas, { active: false }));
     expect(inactiveHtml).toContain('devx-idle-cosmos-layer');

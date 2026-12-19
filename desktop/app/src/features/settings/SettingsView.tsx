@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   IconAdjustments,
   IconArrowLeft,
@@ -115,18 +115,37 @@ export function SettingsView({
       return '';
     }
   });
-  const [blurGlass, setBlurGlass] = useState<boolean>(() => {
+  const [glassMode, setGlassMode] = useState<'off' | 'blur' | 'liquid'>(() => {
     try {
-      return localStorage.getItem('devx.blur') !== '0';
+      const raw = localStorage.getItem('devx.blur');
+      if (raw === '0') return 'off';
+      if (raw === 'liquid') return 'liquid';
+      return 'blur';
     } catch {
-      return true;
+      return 'blur';
     }
   });
+  const applyGlassMode = (next: 'off' | 'blur' | 'liquid') => {
+    setGlassMode(next);
+    const val = next === 'off' ? '0' : next === 'liquid' ? 'liquid' : '1';
+    try {
+      localStorage.setItem('devx.blur', val);
+    } catch {}
+    document.documentElement.dataset.blur = val;
+    window.dispatchEvent(new Event('devx:prefs-changed'));
+  };
   const [thinkingGlow, setThinkingGlow] = useState<boolean>(() => {
     try {
       return localStorage.getItem('devx.glow') === '1';
     } catch {
       return false;
+    }
+  });
+  const [idleCosmos, setIdleCosmos] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('devx.idleCosmos') !== '0';
+    } catch {
+      return true;
     }
   });
   const [notifyDone, setNotifyDone] = useState<boolean>(() => {
@@ -214,6 +233,7 @@ export function SettingsView({
   }, [onBack]);
 
   const selectTheme = (next: ThemeId) => {
+    if (next === theme) return;
     onThemeChange(next);
   };
 
@@ -299,7 +319,7 @@ export function SettingsView({
         key={id}
         type="button"
         className={`devx-theme-tile ${active ? 'active' : ''}`}
-        onClick={() => void selectTheme(id)}
+        onClick={() => selectTheme(id)}
       >
         <div className="devx-theme-swatch" style={{ background: p.bg, borderColor: p.outline }}>
           <span className="devx-swatch-bar" style={{ background: p.drawer }} />
@@ -307,7 +327,7 @@ export function SettingsView({
         </div>
         <div className="devx-theme-tile-foot">
           <span>{label}</span>
-          {active && <IconCheck size={14} />}
+          {active && <IconCheck size={14} className="devx-theme-check" />}
         </div>
       </button>
     );
@@ -642,39 +662,34 @@ export function SettingsView({
                 <div className="devx-theme-grid">{OTHER_THEMES.map(renderThemeTile)}</div>
 
                 <div className="devx-android-sec-label">{tr(lang, 'Эффекты')}</div>
-                <div className="devx-android-group">
-                  <div
-                    className="devx-android-row"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      const next = !blurGlass;
-                      setBlurGlass(next);
-                      try {
-                        localStorage.setItem('devx.blur', next ? '1' : '0');
-                      } catch {}
-                      window.dispatchEvent(new Event('devx:prefs-changed'));
-                    }}
-                  >
-                    <div>
-                      <div className="devx-android-row-title">{tr(lang, 'Размытое стекло')}</div>
-                      <div className="devx-session-meta">{tr(lang, 'Полупрозрачные поверхности карточек и меню')}</div>
+                <div className="devx-android-group devx-effects-group">
+                  <div className="devx-android-row devx-android-row-glass devx-effects-row" data-effect="glass" data-mode={glassMode}>
+                    <div className="devx-effects-copy">
+                      <div className="devx-android-row-title">{tr(lang, 'Эффект стекла')}</div>
+                      <div key={glassMode} className="devx-session-meta devx-glass-meta">
+                        {glassMode === 'liquid'
+                          ? tr(lang, 'Линзовое преломление по краям и блик, как на видео')
+                          : glassMode === 'blur'
+                            ? tr(lang, 'Классическое размытие поверх ленты')
+                            : tr(lang, 'Непрозрачные поверхности без эффектов')}
+                      </div>
                     </div>
-                    <AndroidSwitch
-                      checked={blurGlass}
-                      onChange={(next) => {
-                        setBlurGlass(next);
-                        try {
-                          localStorage.setItem('devx.blur', next ? '1' : '0');
-                        } catch {}
-                        window.dispatchEvent(new Event('devx:prefs-changed'));
-                      }}
-                      label={tr(lang, 'Размытое стекло')}
+                    <GlassModeSegmented
+                      value={glassMode}
+                      onChange={applyGlassMode}
+                      ariaLabel={tr(lang, 'Эффект стекла')}
+                      options={[
+                        { id: 'off', label: tr(lang, 'Нет') },
+                        { id: 'blur', label: tr(lang, 'Блюр') },
+                        { id: 'liquid', label: tr(lang, 'Жидкое') },
+                      ]}
                     />
                   </div>
                   <div className="devx-android-divider" />
                   <div
-                    className="devx-android-row"
+                    className="devx-android-row devx-effects-row"
+                    data-effect="glow"
+                    data-active={thinkingGlow ? '1' : '0'}
                     role="button"
                     tabIndex={0}
                     onClick={() => {
@@ -686,7 +701,7 @@ export function SettingsView({
                       window.dispatchEvent(new Event('devx:prefs-changed'));
                     }}
                   >
-                    <div>
+                    <div className="devx-effects-copy">
                       <div className="devx-android-row-title">{tr(lang, 'Свечение чата')}</div>
                       <div className="devx-session-meta">{tr(lang, 'Атмосферное сияние над чатом и полем ввода')}</div>
                     </div>
@@ -700,6 +715,38 @@ export function SettingsView({
                         window.dispatchEvent(new Event('devx:prefs-changed'));
                       }}
                       label={tr(lang, 'Свечение чата')}
+                    />
+                  </div>
+                  <div className="devx-android-divider" />
+                  <div
+                    className="devx-android-row devx-effects-row"
+                    data-effect="cosmos"
+                    data-active={idleCosmos ? '1' : '0'}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      const next = !idleCosmos;
+                      setIdleCosmos(next);
+                      try {
+                        localStorage.setItem('devx.idleCosmos', next ? '1' : '0');
+                      } catch {}
+                      window.dispatchEvent(new Event('devx:prefs-changed'));
+                    }}
+                  >
+                    <div className="devx-effects-copy">
+                      <div className="devx-android-row-title">{tr(lang, 'Космос при бездействии')}</div>
+                      <div className="devx-session-meta">{tr(lang, 'Показывает звёздное небо через 5 минут бездействия')}</div>
+                    </div>
+                    <AndroidSwitch
+                      checked={idleCosmos}
+                      onChange={(next) => {
+                        setIdleCosmos(next);
+                        try {
+                          localStorage.setItem('devx.idleCosmos', next ? '1' : '0');
+                        } catch {}
+                        window.dispatchEvent(new Event('devx:prefs-changed'));
+                      }}
+                      label={tr(lang, 'Космос при бездействии')}
                     />
                   </div>
                 </div>
@@ -880,6 +927,81 @@ export function SettingsView({
         kind={toast?.kind ?? 'info'}
         onClear={() => setToast(null)}
       />
+    </div>
+  );
+}
+
+function GlassModeSegmented({
+  value,
+  onChange,
+  ariaLabel,
+  options,
+}: {
+  value: 'off' | 'blur' | 'liquid';
+  onChange: (next: 'off' | 'blur' | 'liquid') => void;
+  ariaLabel: string;
+  options: ReadonlyArray<{ id: 'off' | 'blur' | 'liquid'; label: string }>;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [thumb, setThumb] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 3,
+    width: 0,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const btn = btnRefs.current[value];
+      const track = trackRef.current;
+      if (!btn || !track) return;
+      setThumb((prev) => ({
+        left: btn.offsetLeft,
+        width: btn.offsetWidth,
+        ready: prev.width > 0,
+      }));
+    };
+    measure();
+    const track = trackRef.current;
+    if (!track || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(track);
+    return () => ro.disconnect();
+  }, [value, options.map((o) => o.label).join('|')]);
+
+  return (
+    <div
+      ref={trackRef}
+      className="devx-glass-segmented"
+      role="radiogroup"
+      aria-label={ariaLabel}
+      data-mode={value}
+    >
+      <span
+        aria-hidden="true"
+        className={`devx-glass-seg-thumb${thumb.ready ? ' ready' : ''}`}
+        data-mode={value}
+        style={{
+          width: thumb.width > 0 ? `${thumb.width}px` : undefined,
+          transform: `translate3d(${thumb.left}px, 0, 0)`,
+          opacity: thumb.width > 0 ? 1 : 0,
+        }}
+      />
+      {options.map((opt) => (
+        <button
+          key={opt.id}
+          ref={(el) => {
+            btnRefs.current[opt.id] = el;
+          }}
+          type="button"
+          role="radio"
+          aria-checked={value === opt.id}
+          className={`devx-glass-seg-btn${value === opt.id ? ' active' : ''}`}
+          onClick={() => onChange(opt.id)}
+        >
+          {opt.label}
+        </button>
+      ))}
     </div>
   );
 }

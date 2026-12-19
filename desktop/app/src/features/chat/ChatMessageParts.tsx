@@ -412,26 +412,26 @@ export function FlyingUserBubble({
     content.animate(
       [
         {
-          transform: `translate(${dx}px, ${dy}px)`,
-          opacity: 0.84,
+          transform: `translate(${dx}px, ${dy}px) scale(0.96)`,
+          opacity: 0.78,
         },
         {
-          transform: 'translate(0, 0)',
+          transform: 'translate(0, 0) scale(1)',
           opacity: 1,
         },
       ],
-      { duration: 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' },
+      { duration: 620, easing: 'cubic-bezier(0.18, 0.9, 0.24, 1)', fill: 'both' },
     );
 
     if (bg) {
       bg.animate(
         [
-          { transform: 'scale(0.86, 0.72)', opacity: 0, offset: 0 },
-          { transform: 'scale(0.88, 0.78)', opacity: 0.08, offset: 0.12 },
-          { transform: 'scale(1, 1)', opacity: 1, offset: 0.78 },
+          { transform: 'scale(0.90, 0.80)', opacity: 0, offset: 0 },
+          { transform: 'scale(0.92, 0.84)', opacity: 0.12, offset: 0.22 },
+          { transform: 'scale(1, 1)', opacity: 1, offset: 0.86 },
           { transform: 'scale(1, 1)', opacity: 1, offset: 1 },
         ],
-        { duration: 380, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' },
+        { duration: 620, easing: 'cubic-bezier(0.18, 0.9, 0.24, 1)', fill: 'both' },
       );
     }
   }, [isLatest]);

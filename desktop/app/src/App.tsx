@@ -70,6 +70,7 @@ import {
   filesToDraftAttachments,
 } from './features/chat/attachments';
 import { ChatWorkspace } from './features/chat/ChatWorkspace';
+import { ChatContextPopover } from './features/chat/ChatContextPopover';
 import { markComposerGlide, markSendFlight } from './features/chat/composerFlight';
 import { ProjectModal } from './features/chat/ProjectModal';
 import { NotebooksView } from './features/notebooks/NotebooksView';
@@ -698,6 +699,7 @@ export function App() {
     };
   }, []);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [requestedProjectId, setRequestedProjectId] = useState<string | null>(null);
 
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'detached' | 'error'>('connecting');
   const [connDetail, setConnDetail] = useState<string>('');
@@ -740,6 +742,13 @@ export function App() {
       return localStorage.getItem('devx.nickname') || '';
     } catch {
       return '';
+    }
+  });
+  const [idleCosmosEnabled, setIdleCosmosEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('devx.idleCosmos') !== '0';
+    } catch {
+      return true;
     }
   });
   const [splashPhase, setSplashPhase] = useState<'show' | 'leaving' | 'done'>('show');
@@ -841,6 +850,8 @@ export function App() {
     isHomeDropEnabled,
   );
   const activeChat = useChatStore((st) => st.activeChat);
+  const activePath = useChatStore((st) => st.activePath);
+  const activeAttachmentsById = useChatStore((st) => st.attachmentsById);
   const hasChatMessages = useChatStore((st) => Boolean(st.activeChatId && st.activePath.length > 0));
   const isChatStreamAwaiting = useChatStore((st) =>
     Boolean(
@@ -883,8 +894,11 @@ export function App() {
   useEffect(() => {
     const syncPrefs = () => {
       try {
-        document.documentElement.dataset.blur = localStorage.getItem('devx.blur') === '0' ? '0' : '1';
+        const rawBlur = localStorage.getItem('devx.blur');
+        document.documentElement.dataset.blur =
+          rawBlur === '0' ? '0' : rawBlur === 'liquid' ? 'liquid' : '1';
         document.documentElement.dataset.glow = localStorage.getItem('devx.glow') === '1' ? '1' : '0';
+        setIdleCosmosEnabled(localStorage.getItem('devx.idleCosmos') !== '0');
         setNickname(localStorage.getItem('devx.nickname') || '');
       } catch {}
     };
@@ -1883,7 +1897,7 @@ export function App() {
     ((mode === 'chat' && !hasChatMessages) || (mode === 'agent' && !activeSessionId));
   const isIdleCosmos = useIdleDetector(
     IDLE_COSMOS_TIMEOUT_MS,
-    screen === 'workspace' && !welcomeShown && settingsPhase !== 'open' && !projectModalOpen,
+    idleCosmosEnabled && screen === 'workspace' && !welcomeShown && settingsPhase !== 'open' && !projectModalOpen,
   );
 
   const mainContent = (
@@ -2310,51 +2324,95 @@ export function App() {
           const isHomeScreen =
             screen === 'workspace' &&
             (mode === 'chat' ? !activeChatId : !activeSessionId);
+          const openActiveChatSpace =
+            screen === 'workspace' && mode === 'chat' && activeChat?.spaceId
+              ? () => {
+                  const sid = activeChat.spaceId!;
+                  const kind = String(activeChat.spaceKind ?? '').toLowerCase();
+                  const isNotebook =
+                    kind === 'notebook' ||
+                    kind === 'study' ||
+                    notebooks.some((n) => n.id === sid);
+                  const isProject =
+                    kind === 'project' ||
+                    (!isNotebook && projects.some((p) => p.id === sid));
+                  if (isNotebook) {
+                    setScreen('notebooks');
+                    if (clientRef.current) {
+                      void clientRef.current
+                        .call<NotebookFullData>('notebook.get', { notebookId: sid })
+                        .then((data) => setActiveNotebookData(data))
+                        .catch(() => {});
+                    }
+                  } else if (isProject) {
+                    setActiveProjectId(sid);
+                    setRequestedProjectId(sid);
+                    setScreen('projects');
+                  }
+                }
+              : undefined;
           return (
             <header className="devx-minimal-topbar floating">
-              <div
-                className={`devx-mode-pills${isHomeScreen ? '' : ' hidden'}`}
-                role="tablist"
-                aria-hidden={!isHomeScreen}
-              >
-                <span className="devx-mode-pill-thumb" data-mode={mode} aria-hidden="true" />
-                <button
-                  type="button"
-                  role="tab"
-                  tabIndex={isHomeScreen ? 0 : -1}
-                  aria-selected={mode === 'chat'}
-                  className={`devx-top-pill ${mode === 'chat' ? 'active' : ''}`}
-                  onClick={() => {
-                    switchWorkspaceMode('chat');
-                    setScreen('workspace');
-                  }}
+              <div className="devx-topbar-left">
+                {openActiveChatSpace && (
+                  <button
+                    type="button"
+                    className="devx-topbar-back-btn"
+                    onClick={openActiveChatSpace}
+                    title={tr(lang, 'Назад')}
+                    aria-label={tr(lang, 'Назад')}
+                  >
+                    <IconArrowLeft size={16} stroke={1.85} />
+                    <span>{tr(lang, 'Назад')}</span>
+                  </button>
+                )}
+                <div
+                  className={`devx-mode-pills${isHomeScreen ? '' : ' hidden'}`}
+                  role="tablist"
+                  aria-hidden={!isHomeScreen}
                 >
-                  <IconMessageCircle size={15} stroke={1.75} />
-                  <span>{s.chatMode}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  tabIndex={isHomeScreen ? 0 : -1}
-                  aria-selected={mode === 'agent'}
-                  className={`devx-top-pill ${mode === 'agent' ? 'active' : ''}`}
-                  onClick={() => {
-                    switchWorkspaceMode('agent');
-                    setScreen('workspace');
-                  }}
-                >
-                  <IconTerminal2 size={15} stroke={1.75} />
-                  <span>{s.agentMode}</span>
-                  {sessions.some((x) => x.running) && <span className="devx-sess-dot running" />}
-                </button>
+                  <span className="devx-mode-pill-thumb" data-mode={mode} aria-hidden="true" />
+                  <button
+                    type="button"
+                    role="tab"
+                    tabIndex={isHomeScreen ? 0 : -1}
+                    aria-selected={mode === 'chat'}
+                    className={`devx-top-pill ${mode === 'chat' ? 'active' : ''}`}
+                    onClick={() => {
+                      switchWorkspaceMode('chat');
+                      setScreen('workspace');
+                    }}
+                  >
+                    <IconMessageCircle size={15} stroke={1.75} />
+                    <span>{s.chatMode}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    tabIndex={isHomeScreen ? 0 : -1}
+                    aria-selected={mode === 'agent'}
+                    className={`devx-top-pill ${mode === 'agent' ? 'active' : ''}`}
+                    onClick={() => {
+                      switchWorkspaceMode('agent');
+                      setScreen('workspace');
+                    }}
+                  >
+                    <IconTerminal2 size={15} stroke={1.75} />
+                    <span>{s.agentMode}</span>
+                    {sessions.some((x) => x.running) && <span className="devx-sess-dot running" />}
+                  </button>
+                </div>
               </div>
 
               <div className="devx-topbar-actions">
                 {screen === 'workspace' && mode === 'chat' && activeChat?.spaceName && (
-                  <span className="devx-topbar-space-pill">
-                    <IconFolder size={13} />
-                    <span>{activeChat.spaceName}</span>
-                  </span>
+                  <ChatContextPopover
+                    spaceName={activeChat.spaceName}
+                    chat={activeChat}
+                    messages={activePath}
+                    attachmentsById={activeAttachmentsById}
+                    onOpenSpace={openActiveChatSpace}
+                  />
                 )}
               </div>
             </header>
@@ -2392,6 +2450,8 @@ export function App() {
               setEditingProject(null);
               setProjectModalOpen(true);
             }}
+            requestedProjectId={requestedProjectId}
+            onRequestedProjectHandled={() => setRequestedProjectId(null)}
           />
         ) : screen === 'notebooks' ? (
           <NotebooksView
@@ -2545,6 +2605,7 @@ export function App() {
         onSelectSession={(sid) => void openSession({ id: sid })}
         onSelectProject={(pid) => {
           setActiveProjectId(pid);
+          setRequestedProjectId(pid);
           setScreen('projects');
         }}
         onSelectNotebook={(nid) => {

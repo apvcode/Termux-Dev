@@ -35,6 +35,8 @@ interface ProjectsViewProps {
   onStartProjectChat: (projectId: string, initialPrompt?: string) => void;
   onEditProject: (project: ProjectRecord) => void;
   onCreateProject: () => void;
+  requestedProjectId?: string | null;
+  onRequestedProjectHandled?: () => void;
 }
 
 export function ProjectsView({
@@ -47,6 +49,8 @@ export function ProjectsView({
   onStartProjectChat,
   onEditProject,
   onCreateProject,
+  requestedProjectId,
+  onRequestedProjectHandled,
 }: ProjectsViewProps) {
   const lang = useAppLang();
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -86,6 +90,13 @@ export function ProjectsView({
     },
     [loadProjectDetail],
   );
+
+  useEffect(() => {
+    if (requestedProjectId && client) {
+      void openProject(requestedProjectId);
+      onRequestedProjectHandled?.();
+    }
+  }, [requestedProjectId, client, openProject, onRequestedProjectHandled]);
 
   // Sync projectDetail when list updates (e.g., after ProjectModal save or backend event)
   useEffect(() => {

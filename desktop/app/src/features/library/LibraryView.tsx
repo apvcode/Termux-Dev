@@ -567,7 +567,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     }
     if (preview && deletedIds.has(preview.item.id)) setPreview(null);
     if (usesItem && deletedIds.has(usesItem.id)) setUsesItem(null);
-    if (!explicitTargets) {
+    if (deletedCount > 0) {
       setSelectedIds(new Set());
       setSelectMode(false);
     }
@@ -908,30 +908,28 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
         </div>
       )}
 
-      {selectMode && (
-        <div className="devx-lib-sel-bar">
-          <PillButton
-            variant="outline"
-            onClick={() => {
-              if (selectedIds.size === visibleFiles.length) setSelectedIds(new Set());
-              else setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
-            }}
-          >
-            {selectedIds.size === visibleFiles.length ? tr(lang, 'Снять все') : tr(lang, 'Выбрать все')}
-          </PillButton>
-          <span className="devx-session-meta">{tr(lang, 'Выбрано: {0}', selectedIds.size)}</span>
-          <PillButton
-            variant="danger"
-            disabled={selectedIds.size === 0}
-            onClick={() => {
-              const targets = files.filter((f) => selectedIds.has(f.id));
-              if (targets.length > 0) setDeleteConfirmItems(targets);
-            }}
-          >
-            {tr(lang, 'Удалить')}
-          </PillButton>
-        </div>
-      )}
+      <div className={`devx-lib-sel-bar${selectMode ? ' is-open' : ''}`} aria-hidden={!selectMode}>
+        <PillButton
+          variant="outline"
+          onClick={() => {
+            if (selectedIds.size === visibleFiles.length) setSelectedIds(new Set());
+            else setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
+          }}
+        >
+          {selectedIds.size === visibleFiles.length ? tr(lang, 'Снять все') : tr(lang, 'Выбрать все')}
+        </PillButton>
+        <span className="devx-session-meta">{tr(lang, 'Выбрано: {0}', selectedIds.size)}</span>
+        <PillButton
+          variant="danger"
+          disabled={selectedIds.size === 0}
+          onClick={() => {
+            const targets = files.filter((f) => selectedIds.has(f.id));
+            if (targets.length > 0) setDeleteConfirmItems(targets);
+          }}
+        >
+          {tr(lang, 'Удалить')}
+        </PillButton>
+      </div>
 
       {client && (
         <FullscreenFileViewer
