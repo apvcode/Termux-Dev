@@ -1099,6 +1099,7 @@ export function ChatWorkspace({
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const lastUserRef = useRef<HTMLDivElement | null>(null);
+  const stableMsgKeysRef = useRef<Map<string, string>>(new Map());
   const spacerRef = useRef<HTMLDivElement | null>(null);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
   const addDraftRef = useRef<((draft: DraftInput) => void) | null>(null);
@@ -1150,9 +1151,10 @@ export function ChatWorkspace({
     showScrollBottomRef.current = false;
     setShowScrollBottom(false);
     const freshSend = consumeFreshSendPin();
-    pinTurnRef.current = Boolean(activeChatId);
+    pinTurnRef.current = freshSend;
     pendingInstantScrollRef.current = Boolean(activeChatId) && !freshSend;
     lastScrollTopRef.current = 0;
+    stableMsgKeysRef.current.clear();
     if (spacerRef.current) spacerRef.current.style.height = '0px';
   }, [activeChatId, stopAutoScroll]);
 
@@ -1238,13 +1240,20 @@ export function ChatWorkspace({
       return { pinned: false, target: Math.max(0, feed.scrollHeight - feed.clientHeight) };
     }
     const curSpacer = spacer.offsetHeight;
+    const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
+    const desired = Math.max(0, Math.round(feed.clientHeight - 68 - contentBelowUser));
     if (!pinTurnRef.current) {
-      // Keep existing spacer height while scrolled away so the message never jumps down abruptly
+      if (stickBottomRef.current && curSpacer > 0) {
+        spacer.style.height = '0px';
+        lastScrollTopRef.current = feed.scrollTop;
+      } else if (desired < curSpacer) {
+        // Shrink stale below-viewport spacer as content grows so scrolling down never reveals a blank void
+        spacer.style.height = `${desired}px`;
+        lastScrollTopRef.current = feed.scrollTop;
+      }
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
       return { pinned: false, target: maxScroll };
     }
-    const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
-    const desired = Math.max(0, Math.round(feed.clientHeight - 68 - contentBelowUser));
     if (desired !== curSpacer) {
       spacer.style.height = `${desired}px`;
       lastScrollTopRef.current = feed.scrollTop;
@@ -1404,6 +1413,12 @@ export function ChatWorkspace({
           })),
           userName: localStorage.getItem('devx.nickname') || '',
         });
+        if (sent?.userMessage?.id) {
+          stableMsgKeysRef.current.set(sent.userMessage.id, tempUserId);
+        }
+        if (sent?.assistantMessage?.id) {
+          stableMsgKeysRef.current.set(sent.assistantMessage.id, tempAssistantId);
+        }
         reconcileSentTurn(
           activeChatId,
           tempUserId,
@@ -2034,7 +2049,7 @@ export function ChatWorkspace({
               const siblings = siblingsMap[msg.parentId ?? 'root'] ?? EMPTY_SIBLINGS;
 
               return (
-                <Fragment key={msg.id}>
+                <Fragment key={stableMsgKeysRef.current.get(msg.id) ?? msg.id}>
                   <ChatMessageRow
                     msg={msg}
                     attachments={atts}

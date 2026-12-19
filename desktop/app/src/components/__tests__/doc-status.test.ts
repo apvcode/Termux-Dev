@@ -4,6 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { classifyToolStep, LiveAssistantStatus, ThinkingSidePanel } from '../../features/chat/ChatMessageParts';
+import { FileTypeIcon } from '../FileTypeIcon';
 
 describe('Document step classification and animated status bar', () => {
   it('maps all document step kinds to dedicated labels and icons', () => {
@@ -63,5 +64,39 @@ describe('Document step classification and animated status bar', () => {
     );
     expect(panelHtml).toContain('Собираю таблицу');
     expect(panelHtml).toContain('budget.xlsx · 2 листов');
+    expect(panelHtml).toContain('<linearGradient');
+    const stepIconHtml = renderToStaticMarkup(
+      React.createElement(classifyToolStep('', 'doc_excel', 'budget.xlsx', 'xlsx_create').icon, { size: 18 }),
+    );
+    expect(stepIconHtml).toContain('<linearGradient');
+  });
+
+  it('detects specific document actions and renders colored Fluent SVG icons', () => {
+    expect(classifyToolStep('', 'doc_excel', 'report.xlsx', 'xlsx_edit').label).toBe('Редактирую таблицу');
+    expect(classifyToolStep('', 'doc_word', 'brief.docx', 'docx_edit').label).toBe('Редактирую документ');
+    expect(classifyToolStep('', 'doc_inspect', 'LLM-benchmarks-dec-2026.xlsx').label).toBe('Анализирую таблицу');
+    expect(classifyToolStep('', 'doc_inspect', 'report.docx').label).toBe('Анализирую документ Word');
+    expect(classifyToolStep('', 'doc_inspect', 'deck.pptx').label).toBe('Анализирую презентацию');
+    expect(classifyToolStep('', 'doc_inspect', 'spec.pdf').label).toBe('Анализирую PDF');
+    expect(classifyToolStep('', 'file', 'metrics.xlsx').label).toBe('Читаю таблицу');
+    expect(classifyToolStep('', 'file', 'notes.docx').label).toBe('Читаю документ Word');
+    expect(classifyToolStep('', 'file', 'pitch.pptx').label).toBe('Читаю презентацию');
+    expect(classifyToolStep('', 'file', 'manual.pdf').label).toBe('Читаю PDF');
+
+    const docxSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'report.docx', size: 32 }));
+    const xlsxSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'LLM-benchmarks-dec-2026.xlsx', size: 32 }));
+    const pptxSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'slides.pptx', size: 32 }));
+    const pdfSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'manual.pdf', size: 32 }));
+    const csvSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'data.csv', size: 32 }));
+    const epubSvg = renderToStaticMarkup(React.createElement(FileTypeIcon, { name: 'book.epub', size: 32 }));
+
+    for (const svg of [docxSvg, xlsxSvg, pptxSvg, pdfSvg, csvSvg, epubSvg]) {
+      expect(svg).toContain('<linearGradient');
+      expect(svg).toContain('viewBox="0 0 32 32"');
+    }
+    expect(pdfSvg).toContain('>PDF<');
+    expect(docxSvg).toContain('#3A7BFF');
+    expect(xlsxSvg).toContain('#28A964');
+    expect(pptxSvg).toContain('#F25E32');
   });
 });

@@ -15,10 +15,7 @@ import {
   IconCopy,
   IconDotsVertical,
   IconExternalLink,
-  IconFileSearch,
-  IconFileSpreadsheet,
   IconFileText,
-  IconFileTypePdf,
   IconGauge,
   IconKey,
   IconLoader2,
@@ -26,7 +23,6 @@ import {
   IconMoodSmile,
   IconNotebook,
   IconPhoto,
-  IconPresentation,
   IconRefresh,
   IconSearch,
   IconSparkles,
@@ -42,10 +38,20 @@ import {
 } from '@tabler/icons-react';
 import { tr, useAppLang } from '../../i18n';
 import { ThinkingSparkle } from '../../components/Ceremony';
+import {
+  AnimatedTerminalIcon,
+  CsvBrandIcon,
+  DocInspectBrandIcon,
+  EbookBrandIcon,
+  ExcelBrandIcon,
+  PdfBrandIcon,
+  PowerPointBrandIcon,
+  WordBrandIcon,
+} from '../../components/DocBrandIcons';
 import { BlockCachedMarkdownView, MarkdownView, snapCodePoint } from '../../components/MarkdownView';
 import { ChatSource, ChatStep } from '../../stores/chatStore';
 import { AndroidModal } from '../settings/SettingsPrimitives';
-import { consumeSendFlight } from './composerFlight';
+import { consumeSendFlight, type SendFlightRect } from './composerFlight';
 
 export type RegenerateKind =
   | 'longer'
@@ -66,26 +72,100 @@ export const REGENERATE_MODIFIERS: Record<RegenerateKind, string | null> = {
   retry: null,
 };
 
+type DetectedDocKind = 'excel' | 'csv' | 'word' | 'slides' | 'pdf' | 'ebook';
+
+function detectDocKind(text?: string): DetectedDocKind | null {
+  if (!text) return null;
+  const s = text.toLowerCase();
+  if (/\.(xlsx|xls|xlsm|xlsb|ods|numbers)\b/.test(s) || /\b(openpyxl|excel|xlsx_create|xlsx_edit)\b/.test(s)) {
+    return 'excel';
+  }
+  if (/\.(csv|tsv)\b/.test(s)) return 'csv';
+  if (/\.(docx|doc|docm|dotx|odt|rtf|pages)\b/.test(s) || /\b(python-docx|docx_create|docx_edit|word)\b/.test(s)) {
+    return 'word';
+  }
+  if (/\.(pptx|ppt|pptm|odp|key)\b/.test(s) || /\b(python-pptx|pptx_create|powerpoint)\b/.test(s)) {
+    return 'slides';
+  }
+  if (/\.pdf\b/.test(s) || /\bpdf_create\b/.test(s)) return 'pdf';
+  if (/\.(epub|fb2|mobi|azw3|djvu)\b/.test(s)) return 'ebook';
+  return null;
+}
+
+function docIconForKind(doc: DetectedDocKind) {
+  switch (doc) {
+    case 'excel':
+      return ExcelBrandIcon;
+    case 'csv':
+      return CsvBrandIcon;
+    case 'word':
+      return WordBrandIcon;
+    case 'slides':
+      return PowerPointBrandIcon;
+    case 'pdf':
+      return PdfBrandIcon;
+    case 'ebook':
+      return EbookBrandIcon;
+  }
+}
+
 export function classifyToolStep(
   rawLabel: string,
   kind?: ChatStep['kind'],
+  detail?: string,
+  name?: string,
 ): {
   label: string;
   icon: React.ComponentType<{ size?: number; stroke?: number }>;
+  isDocBrand?: boolean;
 } {
-  if (kind === 'doc_excel') return { label: 'Собираю таблицу', icon: IconFileSpreadsheet };
-  if (kind === 'doc_slides') return { label: 'Создаю презентацию', icon: IconPresentation };
-  if (kind === 'doc_word') return { label: 'Готовлю документ', icon: IconFileText };
-  if (kind === 'doc_pdf') return { label: 'Собираю PDF', icon: IconFileTypePdf };
-  if (kind === 'doc_inspect') return { label: 'Анализирую документ', icon: IconFileSearch };
+  if (kind === 'doc_excel') {
+    return {
+      label: name === 'xlsx_edit' ? 'Редактирую таблицу' : 'Собираю таблицу',
+      icon: ExcelBrandIcon,
+      isDocBrand: true,
+    };
+  }
+  if (kind === 'doc_slides') {
+    return { label: 'Создаю презентацию', icon: PowerPointBrandIcon, isDocBrand: true };
+  }
+  if (kind === 'doc_word') {
+    return {
+      label: name === 'docx_edit' ? 'Редактирую документ' : 'Готовлю документ',
+      icon: WordBrandIcon,
+      isDocBrand: true,
+    };
+  }
+  if (kind === 'doc_pdf') {
+    return { label: 'Собираю PDF', icon: PdfBrandIcon, isDocBrand: true };
+  }
+  if (kind === 'doc_inspect') {
+    const doc = detectDocKind(detail || rawLabel);
+    if (doc === 'excel') return { label: 'Анализирую таблицу', icon: ExcelBrandIcon, isDocBrand: true };
+    if (doc === 'csv') return { label: 'Анализирую таблицу', icon: CsvBrandIcon, isDocBrand: true };
+    if (doc === 'word') return { label: 'Анализирую документ Word', icon: WordBrandIcon, isDocBrand: true };
+    if (doc === 'slides') return { label: 'Анализирую презентацию', icon: PowerPointBrandIcon, isDocBrand: true };
+    if (doc === 'pdf') return { label: 'Анализирую PDF', icon: PdfBrandIcon, isDocBrand: true };
+    if (doc === 'ebook') return { label: 'Анализирую книгу', icon: EbookBrandIcon, isDocBrand: true };
+    return { label: 'Анализирую документ', icon: DocInspectBrandIcon, isDocBrand: true };
+  }
   if (kind === 'search') return { label: 'Поиск в интернете', icon: IconWorldSearch };
   if (kind === 'read') return { label: 'Читаю сайт', icon: IconWorldWww };
   if (kind === 'memory') return { label: 'Память', icon: IconNotebook };
   if (kind === 'history') return { label: 'Ищу в чатах', icon: IconSearch };
   if (kind === 'skill') return { label: 'Читаю навык', icon: IconBolt };
   if (kind === 'mcp') return { label: 'Использую MCP-сервер', icon: IconBrain };
-  if (kind === 'file') return { label: 'Смотрю файл', icon: IconFileText };
-  if (kind === 'terminal') return { label: 'Терминал и Python', icon: IconTerminal2 };
+  if (kind === 'file') {
+    const doc = detectDocKind(detail || rawLabel);
+    if (doc === 'excel') return { label: 'Читаю таблицу', icon: docIconForKind(doc), isDocBrand: true };
+    if (doc === 'csv') return { label: 'Читаю таблицу', icon: docIconForKind(doc), isDocBrand: true };
+    if (doc === 'word') return { label: 'Читаю документ Word', icon: docIconForKind(doc), isDocBrand: true };
+    if (doc === 'slides') return { label: 'Читаю презентацию', icon: docIconForKind(doc), isDocBrand: true };
+    if (doc === 'pdf') return { label: 'Читаю PDF', icon: docIconForKind(doc), isDocBrand: true };
+    if (doc === 'ebook') return { label: 'Читаю книгу', icon: docIconForKind(doc), isDocBrand: true };
+    return { label: 'Смотрю файл', icon: IconFileText };
+  }
+  if (kind === 'terminal') return { label: 'Терминал и Python', icon: AnimatedTerminalIcon };
   if (kind === 'image_gen') return { label: 'Создаю изображение', icon: IconPhoto };
 
   const s = rawLabel.toLowerCase();
@@ -396,44 +476,64 @@ export function FlyingUserBubble({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const bgRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const pendingFlightRef = useRef<SendFlightRect | null>(null);
 
   useLayoutEffect(() => {
     if (!isLatest || !wrapRef.current || !contentRef.current) return;
-    const from = consumeSendFlight();
+    const from = pendingFlightRef.current ?? consumeSendFlight();
     if (!from) return;
-    const wrap = wrapRef.current;
-    const content = contentRef.current;
-    const bg = bgRef.current;
-    const to = wrap.getBoundingClientRect();
-    const dx = from.left + Math.min(from.width * 0.35, 140) - (to.left + 18);
-    const dy = from.top + (from.height - 22) * 0.5 - (to.top + 12);
-    if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+    pendingFlightRef.current = from;
 
-    content.animate(
-      [
-        {
-          transform: `translate(${dx}px, ${dy}px) scale(0.96)`,
-          opacity: 0.78,
-        },
-        {
-          transform: 'translate(0, 0) scale(1)',
-          opacity: 1,
-        },
-      ],
-      { duration: 620, easing: 'cubic-bezier(0.18, 0.9, 0.24, 1)', fill: 'both' },
-    );
+    let cancelled = false;
+    // Wait a microtask so parent ChatWorkspace's useLayoutEffect (syncPinSpacer)
+    // updates feed.scrollTop before we measure the bubble's final viewport rect.
+    // Microtasks flush before paint, so there is no flash on frame 1.
+    queueMicrotask(() => {
+      if (cancelled) return;
+      pendingFlightRef.current = null;
+      const wrap = wrapRef.current;
+      const content = contentRef.current;
+      const bg = bgRef.current;
+      if (!wrap || !content) return;
 
-    if (bg) {
-      bg.animate(
+      const to = wrap.getBoundingClientRect();
+      const dx = from.left + Math.min(from.width * 0.35, 140) - (to.left + 18);
+      const dy = from.top + (from.height - 22) * 0.5 - (to.top + 12);
+      if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+
+      const duration = 740;
+      const easing = 'cubic-bezier(0.32, 0.72, 0.24, 1)';
+
+      content.animate(
         [
-          { transform: 'scale(0.90, 0.80)', opacity: 0, offset: 0 },
-          { transform: 'scale(0.92, 0.84)', opacity: 0.12, offset: 0.22 },
-          { transform: 'scale(1, 1)', opacity: 1, offset: 0.86 },
-          { transform: 'scale(1, 1)', opacity: 1, offset: 1 },
+          {
+            transform: `translate(${dx}px, ${dy}px) scale(0.96)`,
+            opacity: 0.78,
+          },
+          {
+            transform: 'translate(0, 0) scale(1)',
+            opacity: 1,
+          },
         ],
-        { duration: 620, easing: 'cubic-bezier(0.18, 0.9, 0.24, 1)', fill: 'both' },
+        { duration, easing, fill: 'both' },
       );
-    }
+
+      if (bg) {
+        bg.animate(
+          [
+            { transform: 'scale(0.90, 0.80)', opacity: 0, offset: 0 },
+            { transform: 'scale(0.93, 0.86)', opacity: 0.14, offset: 0.28 },
+            { transform: 'scale(1, 1)', opacity: 1, offset: 0.88 },
+            { transform: 'scale(1, 1)', opacity: 1, offset: 1 },
+          ],
+          { duration, easing, fill: 'both' },
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isLatest]);
 
   return (
@@ -612,7 +712,9 @@ export function LiveAssistantStatus({
   const hasSteps = steps.length > 0;
   const hasAnyThinking = hasReasoning || hasSteps;
   const tappable = Boolean(heldStep || hasAnyThinking);
-  const activeInfo = heldStep ? classifyToolStep(heldStep.label, heldStep.kind) : null;
+  const activeInfo = heldStep
+    ? classifyToolStep(heldStep.label, heldStep.kind, heldStep.detail, heldStep.name)
+    : null;
   const isImageGenStep =
     heldStep?.kind === 'image_gen' || heldStep?.name === 'generate_image';
   const StepIcon = activeInfo && !isImageGenStep ? activeInfo.icon : undefined;
@@ -620,6 +722,10 @@ export function LiveAssistantStatus({
     ? `${tr(lang, activeInfo.label)}${heldStep?.detail ? ` · ${heldStep.detail}` : ''}`
     : (headline ?? '');
   const show = streaming && (!hasContent || Boolean(heldStep) || hasAnyThinking);
+  const currentDocKind = heldStep ? detectDocKind(heldStep.detail || heldStep.label) : null;
+  const liveIconKey = StepIcon
+    ? `step-${heldStep?.kind || heldStep?.name}-${currentDocKind || activeInfo?.label || ''}`
+    : 'sparkle';
 
   const lastLabelRef = useRef<{
     key: string;
@@ -636,7 +742,7 @@ export function LiveAssistantStatus({
     lastLabelRef.current = {
       key: activeInfo ? `step:${statusText}` : `thought:${statusText}`,
       text: statusText,
-      iconKey: StepIcon ? `step-${heldStep?.kind || heldStep?.name}` : 'sparkle',
+      iconKey: liveIconKey,
       IconComp: StepIcon,
     };
   }
@@ -646,11 +752,7 @@ export function LiveAssistantStatus({
       ? `step:${statusText}`
       : `thought:${statusText}`
     : lastLabelRef.current.key;
-  const effectiveIconKey = streaming
-    ? StepIcon
-      ? `step-${heldStep?.kind || heldStep?.name}`
-      : 'sparkle'
-    : lastLabelRef.current.iconKey;
+  const effectiveIconKey = streaming ? liveIconKey : lastLabelRef.current.iconKey;
   const EffectiveIcon = streaming ? StepIcon : lastLabelRef.current.IconComp;
 
   // Smooth 2-layer crossfade for label and icon so switching tools or headlines never snaps or shifts layout
@@ -728,11 +830,11 @@ export function LiveAssistantStatus({
           <span className="devx-live-icon-stage" aria-hidden="true">
             {iconTransition.exiting && (
               <span key={`exit-${iconTransition.exiting.key}`} className="devx-live-icon-layer exiting">
-                {ExitingIcon ? <ExitingIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={19} />}
+                {ExitingIcon ? <ExitingIcon size={18} stroke={1.85} /> : <ThinkingSparkle size={19} />}
               </span>
             )}
             <span key={`cur-${iconTransition.current.key}`} className="devx-live-icon-layer entering">
-              {CurrentIcon ? <CurrentIcon size={17} stroke={1.85} /> : <ThinkingSparkle size={19} />}
+              {CurrentIcon ? <CurrentIcon size={18} stroke={1.85} /> : <ThinkingSparkle size={19} />}
             </span>
           </span>
 
@@ -1044,12 +1146,14 @@ function stepDoneTitle(
   kind?: ChatStep['kind'],
   done = true,
   name?: string,
+  detail?: string,
 ): string {
   if (name === 'guide') {
     return done ? tr(lang, 'Изучил руководство') : tr(lang, 'Читаю руководство');
   }
-  const info = classifyToolStep(rawLabel, kind);
+  const info = classifyToolStep(rawLabel, kind, detail, name);
   if (!done) return tr(lang, info.label);
+  const doc = detectDocKind(detail || rawLabel);
   switch (kind) {
     case 'search':
       return tr(lang, 'Выполнил поиск в интернете');
@@ -1066,16 +1170,30 @@ function stepDoneTitle(
     case 'mcp':
       return tr(lang, 'Использовал MCP-сервер');
     case 'file':
+      if (doc === 'excel' || doc === 'csv') return tr(lang, 'Изучил таблицу');
+      if (doc === 'word') return tr(lang, 'Изучил документ Word');
+      if (doc === 'slides') return tr(lang, 'Изучил презентацию');
+      if (doc === 'pdf') return tr(lang, 'Изучил PDF');
+      if (doc === 'ebook') return tr(lang, 'Изучил книгу');
       return tr(lang, 'Изучил файл');
     case 'doc_excel':
-      return tr(lang, 'Подготовил таблицу');
+      return name === 'xlsx_edit'
+        ? tr(lang, 'Отредактировал таблицу')
+        : tr(lang, 'Подготовил таблицу');
     case 'doc_slides':
       return tr(lang, 'Собрал презентацию');
     case 'doc_word':
-      return tr(lang, 'Подготовил документ');
+      return name === 'docx_edit'
+        ? tr(lang, 'Отредактировал документ')
+        : tr(lang, 'Подготовил документ');
     case 'doc_pdf':
       return tr(lang, 'Собрал PDF');
     case 'doc_inspect':
+      if (doc === 'excel' || doc === 'csv') return tr(lang, 'Проанализировал таблицу');
+      if (doc === 'word') return tr(lang, 'Проанализировал документ Word');
+      if (doc === 'slides') return tr(lang, 'Проанализировал презентацию');
+      if (doc === 'pdf') return tr(lang, 'Проанализировал PDF');
+      if (doc === 'ebook') return tr(lang, 'Проанализировал книгу');
       return tr(lang, 'Проанализировал документ');
     case 'image_gen':
       return tr(lang, 'Создал изображение');
@@ -1352,7 +1470,9 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
                     : [];
                 const shownSources = showAllSources ? stepSources : stepSources.slice(0, 4);
                 const hiddenCount = Math.max(0, stepSources.length - shownSources.length);
-                const titleText = stepDoneTitle(lang, st.label, st.kind, !running, st.name);
+                const stepInfo = classifyToolStep(st.label, st.kind, st.detail, st.name);
+                const StepBrandIcon = stepInfo.isDocBrand ? stepInfo.icon : null;
+                const titleText = stepDoneTitle(lang, st.label, st.kind, !running, st.name, st.detail);
 
                 return (
                   <div key={item.key} className="devx-qwen-node">
@@ -1369,7 +1489,17 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
                       {!isLast && <span className="devx-qwen-line" />}
                     </div>
                     <div className="devx-qwen-content">
-                      <div className="devx-qwen-step-title">{titleText}</div>
+                      <div
+                        className="devx-qwen-step-title"
+                        style={
+                          StepBrandIcon
+                            ? { display: 'inline-flex', alignItems: 'center', gap: 6 }
+                            : undefined
+                        }
+                      >
+                        {StepBrandIcon && <StepBrandIcon size={16} />}
+                        <span>{titleText}</span>
+                      </div>
                       {st.detail && (
                         <div className="devx-qwen-step-detail">{st.detail}</div>
                       )}

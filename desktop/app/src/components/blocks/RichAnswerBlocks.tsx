@@ -1151,7 +1151,7 @@ function DevxArtifactFileCard({ artifactId }: { artifactId: string }) {
     >
       <div className="devx-file-head">
         <div className="devx-file-info">
-          <FileTypeIcon name={record.name} size={28} strokeWidth={1.75} />
+          <FileTypeIcon name={record.name} size={32} strokeWidth={1.75} />
           <div style={{ minWidth: 0 }}>
             <div className="devx-rich-card-title" style={{ marginBottom: 0 }}>{record.name}</div>
             <div className="devx-session-meta">{artifactKindLabel(lang, record)}</div>

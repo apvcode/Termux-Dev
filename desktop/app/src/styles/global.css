@@ -19138,11 +19138,11 @@ button.devx-rich-cite.clickable:hover {
   display: flex;
   flex-direction: column;
   will-change: opacity;
-  animation: devx-fv-fade-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: devx-fv-fade-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .devx-fv-backdrop.closing {
-  animation: devx-fv-fade-out 0.16s cubic-bezier(0.4, 0, 1, 1) both;
+  animation: devx-fv-fade-out 0.24s cubic-bezier(0.32, 0, 0.67, 0) both;
 }
 
 @keyframes devx-fv-fade-in {
@@ -19170,32 +19170,32 @@ button.devx-rich-cite.clickable:hover {
   height: 100%;
   min-height: 0;
   will-change: transform, opacity;
-  animation: devx-fv-stage-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: devx-fv-stage-in 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .devx-fv-backdrop.closing .devx-fv-shell {
-  animation: devx-fv-stage-out 0.16s cubic-bezier(0.4, 0, 1, 1) both;
+  animation: devx-fv-stage-out 0.24s cubic-bezier(0.32, 0, 0.67, 0) both;
 }
 
 @keyframes devx-fv-stage-in {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(16px) scale(0.965);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes devx-fv-stage-out {
   from {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(10px) scale(0.975);
   }
 }
 
@@ -20078,6 +20078,7 @@ button.devx-rich-cite.clickable:hover {
 }
 
 .devx-fv-pdf-stage {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -20092,6 +20093,7 @@ button.devx-rich-cite.clickable:hover {
   display: flex;
   align-items: flex-start;
   justify-content: center;
+  padding-right: 48px;
 }
 
 .devx-fv-pdf-img {
@@ -20099,19 +20101,151 @@ button.devx-rich-cite.clickable:hover {
   border-radius: 14px;
   box-shadow: 0 20px 54px rgba(0, 0, 0, 0.45);
   transform-origin: top center;
-  transition: transform 0.2s ease, opacity 0.16s ease;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
 }
 
 .devx-fv-pdf-img.dir-next {
-  animation: devx-fv-slide-next 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: devx-fv-slide-next 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .devx-fv-pdf-img.dir-prev {
-  animation: devx-fv-slide-prev 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: devx-fv-slide-prev 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .devx-fv-pdf-img.loading {
   opacity: 0.65;
+}
+
+/* Floating detached right-side PDF scrubber */
+.devx-fv-pdf-scrubber {
+  position: absolute;
+  top: 24px;
+  bottom: 24px;
+  right: 18px;
+  width: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 12;
+  cursor: ns-resize;
+  user-select: none;
+  touch-action: none;
+  opacity: 0.46;
+  transition: opacity 0.22s ease;
+}
+
+.devx-fv-pdf-scrubber:hover,
+.devx-fv-pdf-scrubber.dragging {
+  opacity: 1;
+}
+
+.devx-fv-pdf-scrubber-track {
+  position: relative;
+  width: 4px;
+  height: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--devx-card) 70%, rgba(255, 255, 255, 0.14));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--devx-outline) 60%, transparent);
+}
+
+.devx-fv-pdf-scrubber-thumb {
+  position: absolute;
+  left: 50%;
+  width: 12px;
+  height: 46px;
+  margin-left: -6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--devx-card) 92%, rgba(255, 255, 255, 0.12));
+  border: 1px solid color-mix(in srgb, var(--devx-outline) 85%, rgba(255, 255, 255, 0.18));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  transition:
+    top 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.16s ease,
+    margin-left 0.16s ease,
+    background-color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.devx-fv-pdf-scrubber.dragging .devx-fv-pdf-scrubber-thumb {
+  transition: width 0.16s ease, margin-left 0.16s ease, background-color 0.16s ease;
+  width: 15px;
+  margin-left: -7.5px;
+  background: var(--devx-accent);
+  border-color: var(--devx-accent);
+}
+
+.devx-fv-pdf-scrubber-thumb > span {
+  width: 5px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--devx-text-secondary) 82%, transparent);
+}
+
+.devx-fv-pdf-scrubber.dragging .devx-fv-pdf-scrubber-thumb > span {
+  width: 7px;
+  background: var(--devx-on-accent, #111);
+}
+
+.devx-fv-pdf-scrubber-bubble {
+  position: absolute;
+  right: 26px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--devx-card) 96%, transparent);
+  border: 1px solid var(--devx-outline);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--devx-text);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-50%) scale(0.9);
+  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.devx-fv-pdf-scrubber.dragging .devx-fv-pdf-scrubber-bubble,
+.devx-fv-pdf-scrubber:hover .devx-fv-pdf-scrubber-bubble {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
+/* Smooth animated terminal icon */
+.devx-term-anim-icon .devx-term-cursor {
+  animation: devx-term-cursor-breathe 1.35s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.devx-term-anim-icon .devx-term-chevron {
+  animation: devx-term-chevron-pulse 1.35s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes devx-term-cursor-breathe {
+  0%,
+  100% {
+    opacity: 0.18;
+    transform: translateX(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(0.85px);
+  }
+}
+
+@keyframes devx-term-chevron-pulse {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: translateX(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(0.8px);
+  }
 }
 
 .devx-fv-pdf-dock {

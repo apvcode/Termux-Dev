@@ -1,5 +1,55 @@
-import { memo, type ReactNode } from 'react';
+import { memo, type ComponentType, type ReactNode } from 'react';
+import {
+  ArchiveBrandIcon,
+  CsvBrandIcon,
+  EbookBrandIcon,
+  ExcelBrandIcon,
+  OneNoteBrandIcon,
+  PdfBrandIcon,
+  PowerPointBrandIcon,
+  WordBrandIcon,
+  type DocBrandIconProps,
+} from './DocBrandIcons';
 import { FILE_EXT_TO_ICON, FILE_TYPE_ICONS } from './fileTypeIconData';
+
+const BRAND_ICON_EXTS: Record<string, ComponentType<DocBrandIconProps>> = {
+  doc: WordBrandIcon,
+  docx: WordBrandIcon,
+  docm: WordBrandIcon,
+  dotx: WordBrandIcon,
+  odt: WordBrandIcon,
+  rtf: WordBrandIcon,
+  pages: WordBrandIcon,
+  xls: ExcelBrandIcon,
+  xlsx: ExcelBrandIcon,
+  xlsm: ExcelBrandIcon,
+  xlsb: ExcelBrandIcon,
+  ods: ExcelBrandIcon,
+  numbers: ExcelBrandIcon,
+  ppt: PowerPointBrandIcon,
+  pptx: PowerPointBrandIcon,
+  pptm: PowerPointBrandIcon,
+  odp: PowerPointBrandIcon,
+  key: PowerPointBrandIcon,
+  pdf: PdfBrandIcon,
+  csv: CsvBrandIcon,
+  tsv: CsvBrandIcon,
+  one: OneNoteBrandIcon,
+  onetoc2: OneNoteBrandIcon,
+  epub: EbookBrandIcon,
+  fb2: EbookBrandIcon,
+  mobi: EbookBrandIcon,
+  azw3: EbookBrandIcon,
+  djvu: EbookBrandIcon,
+  zip: ArchiveBrandIcon,
+  '7z': ArchiveBrandIcon,
+  rar: ArchiveBrandIcon,
+  tar: ArchiveBrandIcon,
+  gz: ArchiveBrandIcon,
+  tgz: ArchiveBrandIcon,
+  bz2: ArchiveBrandIcon,
+  xz: ArchiveBrandIcon,
+};
 
 export function getFileIconKey(fileName: string): string {
   const base = (fileName.split(/[\\/]/).pop() ?? fileName).trim();
@@ -479,6 +529,14 @@ export const FileTypeIcon = memo(function FileTypeIcon({
   strokeWidth = 1.85,
   className,
 }: FileTypeIconProps) {
+  const base = (name.split(/[\\/]/).pop() ?? name).trim().toLowerCase();
+  const dot = base.lastIndexOf('.');
+  const ext = dot >= 0 ? base.slice(dot + 1) : base;
+  const BrandIcon = BRAND_ICON_EXTS[ext];
+  if (BrandIcon) {
+    return <BrandIcon size={size} stroke={strokeWidth} className={className} />;
+  }
+
   const glyphId = resolveGlyphId(name);
   if (glyphId && GLYPH_BUILDERS[glyphId]) {
     return (

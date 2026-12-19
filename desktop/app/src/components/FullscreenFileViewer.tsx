@@ -177,6 +177,9 @@ export function FullscreenFileViewer({
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfDir, setPdfDir] = useState<'next' | 'prev'>('next');
+  const [pdfScrubbing, setPdfScrubbing] = useState(false);
+  const [pdfScrubPage, setPdfScrubPage] = useState<number | null>(null);
+  const pdfTrackRef = useRef<HTMLDivElement | null>(null);
 
   // Sheets
   const [sheetIdx, setSheetIdx] = useState(0);
@@ -208,7 +211,7 @@ export function FullscreenFileViewer({
     window.setTimeout(() => {
       setClosing(false);
       onClose();
-    }, 210);
+    }, 240);
   }, [closing, onClose]);
 
   const pdfReqRef = useRef(0);
@@ -1048,6 +1051,63 @@ export function FullscreenFileViewer({
                     <IconChevronRight size={22} />
                   </button>
                 )}
+                {pdfTotal > 1 && (() => {
+                  const shownPage = pdfScrubbing && pdfScrubPage !== null ? pdfScrubPage : pdfPage;
+                  const frac = pdfTotal > 1 ? (shownPage - 1) / (pdfTotal - 1) : 0;
+                  const pct = Math.max(0, Math.min(1, frac));
+                  const pageFromClientY = (clientY: number) => {
+                    const rect = pdfTrackRef.current?.getBoundingClientRect();
+                    if (!rect || rect.height <= 0) return pdfPage;
+                    const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+                    return Math.round(ratio * (pdfTotal - 1)) + 1;
+                  };
+                  return (
+                    <div
+                      className={`devx-fv-pdf-scrubber${pdfScrubbing ? ' dragging' : ''}`}
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        const next = pageFromClientY(e.clientY);
+                        setPdfScrubbing(true);
+                        setPdfScrubPage(next);
+                      }}
+                      onPointerMove={(e) => {
+                        if (!pdfScrubbing) return;
+                        setPdfScrubPage(pageFromClientY(e.clientY));
+                      }}
+                      onPointerUp={(e) => {
+                        if (!pdfScrubbing) return;
+                        const next = pageFromClientY(e.clientY);
+                        setPdfScrubbing(false);
+                        setPdfScrubPage(null);
+                        if (next !== pdfPage) {
+                          void loadPdfPage(file, next, next > pdfPage ? 'next' : 'prev');
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        setPdfScrubbing(false);
+                        setPdfScrubPage(null);
+                      }}
+                    >
+                      <div ref={pdfTrackRef} className="devx-fv-pdf-scrubber-track">
+                        <div
+                          className="devx-fv-pdf-scrubber-bubble"
+                          style={{ top: `calc(${pct} * (100% - 46px) + 23px)` }}
+                        >
+                          {shownPage} / {pdfTotal}
+                        </div>
+                        <div
+                          className="devx-fv-pdf-scrubber-thumb"
+                          style={{ top: `calc(${pct} * (100% - 46px))` }}
+                        >
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
               {pdfTotal > 0 && (
                 <div className="devx-fv-pdf-dock">
