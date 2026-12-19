@@ -136,6 +136,7 @@ export interface MessageRecord {
     totalTokens?: number;
     cost?: number;
   } | null;
+  reaction?: string | null;
   status: 'complete' | 'inflight' | 'stopped' | 'error';
   errorDetail?: string | null;
   createdAt: number;
@@ -241,6 +242,7 @@ interface ChatStoreState {
   streaming: StreamingState | null;
   compacting: ChatCompactingState | null;
   freshCompacted: Record<string, string>;
+  justReactedIds: Record<string, number>;
   loadingChat: boolean;
   errorBanner: string | null;
   imageGenJobs: Record<string, LiveImageJobState>;
@@ -294,6 +296,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
   streaming: null,
   compacting: null,
   freshCompacted: {},
+  justReactedIds: {},
   loadingChat: false,
   errorBanner: null,
   imageGenJobs: {},
@@ -515,6 +518,7 @@ export const useChatStore = create<ChatStoreState>((set) => ({
         activePath: path,
         siblingsMap: payload.siblingsMap || {},
         attachmentsById: attMap,
+        justReactedIds: state.activeChatId === payload.chat.id ? state.justReactedIds : {},
         loadingChat: false,
         errorBanner: null,
         streaming: nextStream,
@@ -706,6 +710,20 @@ export const useChatStore = create<ChatStoreState>((set) => ({
             activePath: nextPath,
             messages: nextMsgs,
             errorBanner: ev.kind === 'error' && ev.error ? String(ev.error) : state.errorBanner,
+          };
+        }
+        case 'reaction': {
+          const emoji = typeof ev.reaction === 'string' && ev.reaction ? ev.reaction : null;
+          if (!messageId || !emoji) return state;
+          const applyReaction = (m: MessageRecord): MessageRecord =>
+            m.id === messageId ? { ...m, reaction: emoji } : m;
+          return {
+            activePath: state.activePath.map(applyReaction),
+            messages: state.messages.map(applyReaction),
+            justReactedIds: {
+              ...state.justReactedIds,
+              [messageId]: Date.now(),
+            },
           };
         }
         default:

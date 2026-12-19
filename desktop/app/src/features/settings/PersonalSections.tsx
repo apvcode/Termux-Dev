@@ -73,6 +73,7 @@ interface PersonaData {
   stylePreset: string | null;
   traits: PersonaTraits;
   customInstructions: string;
+  reactionsEnabled: boolean;
 }
 
 interface MemoryItem {
@@ -551,6 +552,7 @@ export function PersonaSection({
     stylePreset: 'default',
     traits: { ...DEFAULT_TRAITS },
     customInstructions: '',
+    reactionsEnabled: true,
   });
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     answers: true,
@@ -580,7 +582,10 @@ export function PersonaSection({
     try {
       const res = await client.call<{ persona: PersonaData }>('persona.get');
       if (res.persona) {
-        setPersona(res.persona);
+        setPersona({
+          ...res.persona,
+          reactionsEnabled: res.persona.reactionsEnabled !== false,
+        });
         emitPresetMeta(res.persona.traits);
       }
     } catch (err: any) {
@@ -613,6 +618,7 @@ export function PersonaSection({
           stylePreset: next.stylePreset,
           traits: next.traits,
           customInstructions: next.customInstructions,
+          reactionsEnabled: next.reactionsEnabled,
         });
         if (!silent) onNotice(tr(lang, 'Характер обновлён.'));
       } catch (err: any) {
@@ -646,7 +652,8 @@ export function PersonaSection({
   const isDefault =
     matchedPreset === 'default' &&
     (!persona.assistantName.trim() || persona.assistantName.trim() === 'DevX') &&
-    !persona.customInstructions.trim();
+    !persona.customInstructions.trim() &&
+    persona.reactionsEnabled !== false;
 
   const applyPreset = (id: string) => {
     const preset = PERSONA_PRESETS.find((p) => p.id === id);
@@ -662,6 +669,7 @@ export function PersonaSection({
       stylePreset: 'default',
       traits: { ...DEFAULT_TRAITS },
       customInstructions: '',
+      reactionsEnabled: true,
     };
     setPersona(next);
     emitPresetMeta(next.traits);
@@ -846,6 +854,42 @@ export function PersonaSection({
           </div>
         );
       })}
+
+      {/* Реакции на сообщения */}
+      <div className="devx-android-group">
+        <div
+          className="devx-android-row"
+          role="switch"
+          aria-checked={persona.reactionsEnabled}
+          tabIndex={0}
+          style={{ cursor: 'pointer', alignItems: 'center', gap: 14 }}
+          onClick={() => scheduleSave({ ...persona, reactionsEnabled: !persona.reactionsEnabled })}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') {
+              e.preventDefault();
+              scheduleSave({ ...persona, reactionsEnabled: !persona.reactionsEnabled });
+            }
+          }}
+        >
+          <span className="devx-android-row-left" style={{ alignItems: 'center', gap: 12 }}>
+            <span className="devx-persona-react-preview" aria-hidden="true">
+              <span>👍</span>
+              <span>❤️</span>
+              <span>🔥</span>
+            </span>
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <span className="devx-android-row-title">{tr(lang, 'Реакции на сообщения')}</span>
+              <span className="devx-hint-caption" style={{ padding: 0 }}>
+                {tr(lang, 'ИИ иногда ставит эмодзи-реакцию на ваши сообщения после ответа. При отключении старые реакции сохраняются.')}
+              </span>
+            </span>
+          </span>
+          <AndroidSwitch
+            checked={persona.reactionsEnabled}
+            onChange={(v) => scheduleSave({ ...persona, reactionsEnabled: v })}
+          />
+        </div>
+      </div>
 
       {/* Имя и инструкции */}
       <div className="devx-android-sec-label">{tr(lang, 'Имя и инструкции')}</div>

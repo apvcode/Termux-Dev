@@ -22601,3 +22601,155 @@ button.devx-rich-cite.clickable:hover {
   object-fit: contain;
   border-radius: 6px;
 }
+
+/* ───────── AI Reactions on User Messages ───────── */
+
+.devx-msg-user-wrap.has-reaction .devx-msg-actions.user {
+  margin-top: 10px;
+}
+
+.devx-user-reaction-wrap.overlay {
+  position: absolute;
+  right: -6px;
+  bottom: -12px;
+  z-index: 3;
+  pointer-events: auto;
+}
+
+.devx-user-reaction-wrap.standalone {
+  position: relative;
+  align-self: flex-end;
+  margin-top: -6px;
+  z-index: 3;
+}
+
+.devx-user-reaction-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--devx-card) 92%, var(--devx-accent) 8%);
+  border: 1px solid color-mix(in srgb, var(--devx-accent) 26%, var(--devx-border) 74%);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  font-size: 14px;
+  line-height: 1;
+  user-select: none;
+  cursor: default;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease;
+}
+
+.devx-user-reaction-pill:hover {
+  transform: scale(1.14) translateY(-1px);
+  border-color: color-mix(in srgb, var(--devx-accent) 55%, var(--devx-border) 45%);
+}
+
+.devx-user-reaction-emoji {
+  position: relative;
+  z-index: 2;
+  display: block;
+  transform: translateY(0.5px);
+}
+
+.devx-user-reaction-pill.fresh {
+  animation: devx-react-pop 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-user-reaction-ring {
+  position: absolute;
+  inset: -2px;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--devx-accent) 70%, #ffffff 30%);
+  pointer-events: none;
+  animation: devx-react-ring 620ms ease-out forwards;
+}
+
+.devx-user-reaction-sparks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.devx-user-reaction-spark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  margin-top: -2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--devx-accent) 80%, #fff 20%);
+  opacity: 0;
+  animation: devx-react-spark 650ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes devx-react-pop {
+  0% {
+    transform: scale(0) rotate(-18deg);
+    opacity: 0;
+  }
+  45% {
+    transform: scale(1.28) rotate(8deg);
+    opacity: 1;
+  }
+  72% {
+    transform: scale(0.92) rotate(-3deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes devx-react-ring {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+@keyframes devx-react-spark {
+  0% {
+    transform: rotate(var(--react-angle)) translateX(8px) scale(0.5);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    transform: rotate(var(--react-angle)) translateX(26px) scale(0.2);
+    opacity: 0;
+  }
+}
+
+.devx-persona-react-preview {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.devx-persona-react-preview > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--devx-card-inner, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--devx-border);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.devx-persona-react-preview > span + span {
+  margin-left: -7px;
+}

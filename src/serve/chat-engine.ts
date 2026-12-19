@@ -30,6 +30,11 @@ import type {
 import path from 'path';
 import type { PersonalStore } from './personal-store.js';
 import {
+  extractReaction,
+  REACTION_PROMPT_SECTION,
+  stripStreamingReaction,
+} from './reactions.js';
+import {
   BLOCKS_GUIDE,
   buildMentionsPrompt,
   buildNotebookPrompt,
@@ -376,6 +381,7 @@ export class ChatEngine {
     notebookSummary?: string | null;
     mentionsPrompt?: string;
     personaPrompt?: string;
+    reactionsEnabled?: boolean;
     memoryPrompt?: string;
     skillsPrompt?: string;
     messageChain?: MessageRecord[];
@@ -406,6 +412,10 @@ export class ChatEngine {
 
     if (opts.personaPrompt && opts.personaPrompt.trim()) {
       sections.push(opts.personaPrompt.trim());
+    }
+
+    if (opts.reactionsEnabled !== false) {
+      sections.push(REACTION_PROMPT_SECTION);
     }
 
     if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
@@ -1063,6 +1073,9 @@ export class ChatEngine {
 
     const userText = data.messages.find((m) => m.id === userMessageId)?.content ?? '';
     const personaPrompt = this.personalStore ? this.personalStore.buildPersonaPrompt() : '';
+    const reactionsEnabled = this.personalStore
+      ? this.personalStore.getPersona().reactionsEnabled !== false
+      : true;
     const memoryPrompt = this.personalStore
       ? this.personalStore.collectMemoryPrompt(data.chat.spaceId, userText)
       : '';
@@ -1125,12 +1138,14 @@ export class ChatEngine {
       notebookSummary: notebook?.summary ?? null,
       mentionsPrompt,
       personaPrompt,
+      reactionsEnabled,
       memoryPrompt,
       skillsPrompt,
       messageChain,
     }) + (opts.modifier ? `\n\n## Regenerate Instruction\n${opts.modifier}` : '');
     const llmMessages = this.buildLlmMessages(data, userMessageId, systemPrompt);
     let content = '';
+    let streamedVisible = '';
     let reasoning = '';
     const steps: ChatStep[] = [];
     const sources: ChatSource[] = [];
@@ -1141,12 +1156,27 @@ export class ChatEngine {
     const syncLive = () => {
       this.liveStates.set(chatId, {
         messageId: assistantMessageId,
-        content,
+        content: stripStreamingReaction(content),
         reasoning,
         steps,
         sources,
         startedAt,
       });
+    };
+
+    const emitVisibleDelta = () => {
+      const nextVisible = stripStreamingReaction(content);
+      if (nextVisible.startsWith(streamedVisible) && nextVisible.length > streamedVisible.length) {
+        const delta = nextVisible.slice(streamedVisible.length);
+        streamedVisible = nextVisible;
+        this.broadcast({
+          e: 'chat.stream',
+          chatId,
+          messageId: assistantMessageId,
+          kind: 'delta',
+          delta,
+        });
+      }
     };
 
     const toolCtx = {
@@ -1331,26 +1361,14 @@ export class ChatEngine {
               turnText += chunk.delta;
               content += chunk.delta;
               syncLive();
-              this.broadcast({
-                e: 'chat.stream',
-                chatId,
-                messageId: assistantMessageId,
-                kind: 'delta',
-                delta: chunk.delta,
-              });
+              emitVisibleDelta();
             }
           }
           if (!turnText && turnResponse?.content) {
             turnText = turnResponse.content;
             content += turnResponse.content;
             syncLive();
-            this.broadcast({
-              e: 'chat.stream',
-              chatId,
-              messageId: assistantMessageId,
-              kind: 'delta',
-              delta: turnResponse.content,
-            });
+            emitVisibleDelta();
           }
           if (turnResponse?.reasoning && !turnReasoning) {
             turnReasoning = turnResponse.reasoning;
@@ -1374,13 +1392,7 @@ export class ChatEngine {
             turnText = turnResponse.content;
             content += turnResponse.content;
             syncLive();
-            this.broadcast({
-              e: 'chat.stream',
-              chatId,
-              messageId: assistantMessageId,
-              kind: 'delta',
-              delta: turnResponse.content,
-            });
+            emitVisibleDelta();
           }
           if (turnResponse.reasoning) {
             turnReasoning = turnResponse.reasoning;
@@ -1618,9 +1630,10 @@ export class ChatEngine {
 
       const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
       const status: MessageRecord['status'] = ctrl.signal.aborted ? 'stopped' : 'complete';
+      const { cleanText, reaction } = extractReaction(content);
       const updated = this.store.updateMessage(chatId, assistantMessageId, (m) => ({
         ...m,
-        content,
+        content: cleanText,
         reasoning: reasoning ? { text: reasoning, durationSeconds: Number(elapsedSec) } : null,
         steps: steps.length > 0 ? steps : undefined,
         sources: sources.length > 0 ? sources : undefined,
@@ -1641,6 +1654,29 @@ export class ChatEngine {
         message: updated,
       });
       this.broadcast({ e: 'chat.updated', chatId });
+
+      if (status === 'complete' && reaction && reactionsEnabled) {
+        setTimeout(() => {
+          try {
+            const reacted = this.store.updateMessage(chatId, userMessageId, (m) => ({
+              ...m,
+              reaction,
+            }));
+            if (reacted) {
+              this.broadcast({
+                e: 'chat.stream',
+                chatId,
+                messageId: userMessageId,
+                kind: 'reaction',
+                reaction,
+              });
+              this.broadcast({ e: 'chat.updated', chatId });
+            }
+          } catch (reactErr: any) {
+            this.log(`chat-engine reaction error (${chatId}): ${reactErr?.message || reactErr}`);
+          }
+        }, 220);
+      }
     } catch (err: any) {
       const aborted = ctrl.signal.aborted || err?.name === 'AbortError';
       const errMsg = aborted ? undefined : String(err?.message || 'Chat generation failed');

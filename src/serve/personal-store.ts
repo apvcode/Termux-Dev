@@ -127,6 +127,7 @@ export interface PersonaRecord {
   stylePreset: StylePreset | null;
   traits: PersonaTraits;
   customInstructions: string;
+  reactionsEnabled: boolean;
   updatedAt: number;
 }
 
@@ -472,6 +473,7 @@ export class PersonalStore {
         typeof raw?.customInstructions === 'string'
           ? raw.customInstructions.slice(0, 1500)
           : '',
+      reactionsEnabled: raw?.reactionsEnabled !== false,
       updatedAt: typeof raw?.updatedAt === 'number' ? raw.updatedAt : 0,
     };
   }
@@ -482,6 +484,7 @@ export class PersonalStore {
       stylePreset: StylePreset | null;
       traits: Partial<PersonaTraits>;
       customInstructions: string;
+      reactionsEnabled: boolean;
     }>,
   ): PersonaRecord {
     const cur = this.getPersona();
@@ -516,6 +519,10 @@ export class PersonalStore {
         patch.customInstructions !== undefined
           ? String(patch.customInstructions).slice(0, 1500)
           : cur.customInstructions,
+      reactionsEnabled:
+        patch.reactionsEnabled !== undefined
+          ? Boolean(patch.reactionsEnabled)
+          : cur.reactionsEnabled,
       updatedAt: Date.now(),
     };
     writeAtomic(this.personaFile, JSON.stringify(next, null, 2));
@@ -1705,7 +1712,11 @@ export class PersonalStore {
   }
 
   importPersona(p: PersonaRecord): void {
-    writeAtomic(this.personaFile, JSON.stringify(p, null, 2));
+    const normalized: PersonaRecord = {
+      ...p,
+      reactionsEnabled: p?.reactionsEnabled !== false,
+    };
+    writeAtomic(this.personaFile, JSON.stringify(normalized, null, 2));
   }
 
   importMemoryNote(note: MemoryNoteRecord): void {

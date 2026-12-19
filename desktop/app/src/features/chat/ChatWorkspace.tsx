@@ -273,6 +273,7 @@ interface ChatMessageRowProps {
   displaySources: ChatSource[];
   editingThis: boolean;
   editDraft: string;
+  justReacted?: boolean;
   rowRef?: React.Ref<HTMLDivElement>;
   onSelectBranch: (parentId: string | null, childId: string) => void;
   onCopy: (id: string, text: string) => void;
@@ -309,6 +310,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   displaySources,
   editingThis,
   editDraft,
+  justReacted,
   rowRef,
   onSelectBranch,
   onCopy,
@@ -329,8 +331,36 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
   if (msg.role === 'user') {
     const showBubble = editingThis || Boolean(msg.content.trim());
+    const reaction = !editingThis ? msg.reaction || null : null;
+    const reactionPill = reaction ? (
+      <div
+        className={`devx-user-reaction-wrap${showBubble ? ' overlay' : ' standalone'}`}
+        aria-label={reaction}
+      >
+        <div
+          key={`${msg.id}-${reaction}-${justReacted ? 'fresh' : 'static'}`}
+          className={`devx-user-reaction-pill${justReacted ? ' fresh' : ''}`}
+        >
+          {justReacted && (
+            <>
+              <span className="devx-user-reaction-ring" aria-hidden="true" />
+              <span className="devx-user-reaction-sparks" aria-hidden="true">
+                {[0, 60, 120, 180, 240, 300].map((deg) => (
+                  <span
+                    key={deg}
+                    className="devx-user-reaction-spark"
+                    style={{ '--react-angle': `${deg}deg` } as React.CSSProperties}
+                  />
+                ))}
+              </span>
+            </>
+          )}
+          <span className="devx-user-reaction-emoji">{reaction}</span>
+        </div>
+      </div>
+    ) : null;
     return (
-      <div ref={rowRef} className="devx-msg-user-wrap">
+      <div ref={rowRef} className={`devx-msg-user-wrap${reaction ? ' has-reaction' : ''}`}>
         {!editingThis && attachments.length > 0 && (
           <MessageAttachmentsBlock
             atts={attachments}
@@ -343,7 +373,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         )}
 
         {showBubble && (
-          <FlyingUserBubble isLatest={isLatestUser}>
+          <FlyingUserBubble isLatest={isLatestUser} overlay={reactionPill}>
             {editingThis ? (
               <div className="devx-user-edit-box">
                 <textarea
@@ -381,6 +411,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             )}
           </FlyingUserBubble>
         )}
+        {!showBubble && reactionPill}
 
         {!editingThis && (
           <div className="devx-msg-actions user">
@@ -1033,6 +1064,7 @@ export function ChatWorkspace({
   const streaming = useChatStore((s) => s.streaming);
   const compacting = useChatStore((s) => s.compacting);
   const freshCompacted = useChatStore((s) => s.freshCompacted);
+  const justReactedIds = useChatStore((s) => s.justReactedIds);
   const clearFreshCompacted = useChatStore((s) => s.clearFreshCompacted);
   const loadingChat = useChatStore((s) => s.loadingChat);
   const errorBanner = useChatStore((s) => s.errorBanner);
@@ -2065,6 +2097,7 @@ export function ChatWorkspace({
                     displaySources={displaySources}
                     editingThis={editingThis}
                     editDraft={editingThis ? editDraft : ''}
+                    justReacted={Boolean(justReactedIds[msg.id])}
                     rowRef={isLatestUser ? lastUserRef : undefined}
                     onSelectBranch={handleSelectBranch}
                     onCopy={handleCopy}

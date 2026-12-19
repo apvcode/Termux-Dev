@@ -468,9 +468,11 @@ export function SiteFavicon({
 
 export function FlyingUserBubble({
   isLatest,
+  overlay,
   children,
 }: {
   isLatest: boolean;
+  overlay?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -501,8 +503,8 @@ export function FlyingUserBubble({
       const dy = from.top + (from.height - 22) * 0.5 - (to.top + 12);
       if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
 
-      const duration = 740;
-      const easing = 'cubic-bezier(0.32, 0.72, 0.24, 1)';
+      const duration = 340;
+      const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
       content.animate(
         [
@@ -542,6 +544,7 @@ export function FlyingUserBubble({
       <div ref={contentRef} className="devx-msg-user-inner">
         {children}
       </div>
+      {overlay}
     </div>
   );
 }

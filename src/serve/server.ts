@@ -1424,6 +1424,8 @@ export class CoreServer {
           traits: params?.traits && typeof params.traits === 'object' ? params.traits : undefined,
           customInstructions:
             typeof params?.customInstructions === 'string' ? params.customInstructions : undefined,
+          reactionsEnabled:
+            typeof params?.reactionsEnabled === 'boolean' ? params.reactionsEnabled : undefined,
         });
         this.host.broadcastLocal({ e: 'persona.updated', persona });
         return { handled: true, result: { persona } };

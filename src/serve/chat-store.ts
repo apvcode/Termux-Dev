@@ -105,6 +105,7 @@ export interface MessageRecord {
   steps?: ChatStep[];
   sources?: ChatSource[];
   usage?: ChatUsage | null;
+  reaction?: string | null;
   status: 'complete' | 'inflight' | 'stopped' | 'error';
   errorDetail?: string | null;
   createdAt: number;

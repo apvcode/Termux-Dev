@@ -1920,5 +1920,7 @@ const messages: Record<string, string> = {
   "Изучил PDF": "PDF consulté",
   "Читаю книгу": "Lecture du livre",
   "Изучил книгу": "Livre consulté",
+  "Реакции на сообщения": "Réactions aux messages",
+  "ИИ иногда ставит эмодзи-реакцию на ваши сообщения после ответа. При отключении старые реакции сохраняются.": "L’IA ajoute parfois une réaction emoji à vos messages après sa réponse. Les anciennes réactions sont conservées si vous désactivez cette option.",
 };
 export default messages;
