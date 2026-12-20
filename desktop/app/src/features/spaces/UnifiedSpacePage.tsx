@@ -517,6 +517,32 @@ export function UnifiedSpacePage({
     }
   };
 
+  const handleExportPdfCheatsheet = async () => {
+    setHeroMenuOpen(false);
+    try {
+      const res = await client.call<{ filename: string; mime: string; base64: string }>(
+        'notebook.cheatsheet.pdf',
+        { notebookId: space.id },
+        30_000,
+      );
+      const bin = atob(res.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: res.mime || 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename || 'cheatsheet.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(tr(lang, 'PDF-шпаргалка сохранена: {0}', res.filename));
+    } catch (err: any) {
+      showToast(err?.message || tr(lang, 'Ошибка экспорта'), 'error');
+    }
+  };
+
   const handleExport = async (format: 'md' | 'devxbook' | 'anki' | 'csv') => {
     setHeroMenuOpen(false);
     try {
@@ -823,6 +849,10 @@ export function UnifiedSpacePage({
                         <button type="button" className="devx-nb-menu-item" onClick={() => void handleExport('csv')}>
                           <IconFileExport size={15} />
                           <span>{tr(lang, 'Экспорт CSV')}</span>
+                        </button>
+                        <button type="button" className="devx-nb-menu-item" onClick={() => void handleExportPdfCheatsheet()}>
+                          <IconFileExport size={15} />
+                          <span>{tr(lang, 'Шпаргалка (PDF)')}</span>
                         </button>
                       </>
                     )}
@@ -1363,11 +1393,20 @@ export function UnifiedSpacePage({
                             'Собери структурированный конспект по пройденному материалу и источникам блокнота.',
                           ),
                         },
-                      ].map((mode) => (
+                        {
+                          icon: <IconSparkles size={16} style={{ color: tint }} />,
+                          label: tr(lang, 'Мини-задачи'),
+                          prompt: tr(
+                            lang,
+                            'Дай мне по одной практической мини-задаче по теме блокнота и проверяй решение по шагам: если я ошибусь, дай подсказку именно на этом шаге, а не сразу готовый ответ.',
+                          ),
+                        },
+                      ].map((mode, idx) => (
                         <button
                           key={mode.label}
                           type="button"
                           className="devx-sp-mode-chip"
+                          style={{ animationDelay: `${idx * 42}ms` }}
                           onClick={() => onStartChat(mode.prompt)}
                         >
                           {mode.icon}
@@ -1869,6 +1908,7 @@ export function UnifiedSpacePage({
           onRefreshLists();
         }}
         onToast={showToast}
+        onAskAi={(p) => onStartChat(p)}
       />
 
       {space.isNotebook && (

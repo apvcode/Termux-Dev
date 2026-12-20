@@ -8,6 +8,14 @@ import type { LLMProvider, Message, ToolDefinition, TokenUsage } from '../core/t
 import { createProvider } from '../providers/index.js';
 import { CONFIG_PATH, forProvider } from '../remote/config.js';
 import { fetchUrlTool, webSearchTool } from '../tools/web.js';
+import { imageSearchTool } from '../tools/image-search.js';
+import {
+  WORKSPACE_STUDIO_TOOLS,
+  isWorkspaceStudioAvailable,
+  workspaceThemeTool,
+  workspaceWallpaperTool,
+  workspaceWidgetsTool,
+} from '../tools/workspace-studio.js';
 import { extractOfficeText, listZipEntries, OFFICE_EXTENSIONS } from './file-text.js';
 import {
   AttachmentInput,
@@ -194,11 +202,12 @@ function parseWebSearchSources(raw: string): ChatSource[] {
 function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
   if (name === 'generate_image') return 'image_gen';
   if (name === 'xlsx_create' || name === 'xlsx_edit') return 'doc_excel';
-  if (name === 'pptx_create') return 'doc_slides';
-  if (name === 'docx_create') return 'doc_word';
-  if (name === 'pdf_create') return 'doc_pdf';
-  if (name === 'doc_inspect' || name === 'doc_render_preview') return 'doc_inspect';
-  if (name === 'web_search') return 'search';
+  if (name === 'pptx_create' || name === 'pptx_edit') return 'doc_slides';
+  if (name === 'docx_create' || name === 'docx_edit') return 'doc_word';
+  if (name === 'pdf_create' || name === 'pdf_edit') return 'doc_pdf';
+  if (name === 'doc_inspect' || name === 'doc_render_preview' || name === 'doc_diff' || name === 'doc_convert') return 'doc_inspect';
+  if (name === 'web_search' || name === 'image_search') return 'search';
+  if (name === 'workspace_theme' || name === 'workspace_wallpaper' || name === 'workspace_widgets') return 'file';
   if (name === 'fetch_url' || name === 'source_add_sites') return 'read';
   if (name.startsWith('memory_')) return 'memory';
   if (name === 'search_chats' || name === 'read_chat') return 'history';
@@ -221,13 +230,30 @@ function stepDetail(name: string, args: any): string | undefined {
     const count = Array.isArray(args?.slides) ? args.slides.length : 0;
     return count > 0 ? `${fn} · ${count} слайдов` : fn;
   }
-  if (name === 'docx_create' || name === 'pdf_create') {
-    return args?.filename ? String(args.filename).trim().slice(0, 60) : undefined;
+  if (name === 'pptx_edit') return String(args?.filename || args?.source || 'presentation.pptx').trim().slice(0, 60);
+  if (name === 'docx_create' || name === 'docx_edit' || name === 'pdf_create') {
+    return String(args?.filename || args?.source || '').trim().slice(0, 60) || undefined;
+  }
+  if (name === 'pdf_edit') {
+    return String(args?.filename || args?.source || args?.action || 'document.pdf').trim().slice(0, 60);
+  }
+  if (name === 'doc_diff') {
+    const a = args?.source_a ? String(args.source_a).trim() : '';
+    const b = args?.source_b ? String(args.source_b).trim() : '';
+    return a && b ? `${a} ↔ ${b}`.slice(0, 60) : undefined;
+  }
+  if (name === 'doc_convert') {
+    const src = args?.source ? String(args.source).trim() : '';
+    const fmt = args?.target_format ? String(args.target_format).trim().toUpperCase() : '';
+    return src && fmt ? `${src} → ${fmt}`.slice(0, 60) : undefined;
   }
   if (name === 'doc_inspect' || name === 'doc_render_preview') {
     return args?.source ? String(args.source).trim().slice(0, 60) : undefined;
   }
   if (name === 'web_search') return args?.query ? String(args.query).trim().slice(0, 80) : undefined;
+  if (name === 'image_search') {
+    return args?.query ? String(args.query).trim().slice(0, 80) : args?.url ? extractUrlHost(String(args.url).trim()) : undefined;
+  }
   if (name === 'fetch_url') return args?.url ? extractUrlHost(String(args.url).trim()) : undefined;
   if (name === 'search_chats' || name === 'library_search' || name === 'sources_search' || name === 'memory_list') {
     return args?.query ? String(args.query).trim().slice(0, 60) : undefined;
@@ -287,6 +313,18 @@ function toolLabel(name: string, args: any): string {
   }
   if (name === 'web_search') {
     return args?.query ? `Поиск в интернете · ${String(args.query).slice(0, 60)}` : 'Поиск в интернете';
+  }
+  if (name === 'image_search') {
+    return args?.query ? `Поиск фото · ${String(args.query).slice(0, 60)}` : 'Поиск фото';
+  }
+  if (name === 'workspace_theme') {
+    return args?.historyLabel ? `Оформление · ${String(args.historyLabel).slice(0, 48)}` : 'Оформление';
+  }
+  if (name === 'workspace_wallpaper') {
+    return args?.layer ? `Обои · ${String(args.layer)}` : 'Обои';
+  }
+  if (name === 'workspace_widgets') {
+    return args?.widget?.kind ? `Виджет · ${String(args.widget.kind)}` : 'Виджеты';
   }
   if (name === 'fetch_url') {
     return args?.url ? `Читаю сайт · ${extractUrlHost(String(args.url))}` : 'Читаю сайт';
@@ -406,6 +444,15 @@ export class ChatEngine {
       );
     }
 
+    if (isWorkspaceStudioAvailable()) {
+      sections.push(
+        `## Workspace Studio (Desktop live customization)
+Tools \`workspace_theme\`, \`workspace_wallpaper\`, and \`workspace_widgets\` are ACTIVE in this session.
+When the user asks to change the DevX Desktop look (theme, colors, wallpapers, fonts, chat width, corner radius, composer, glass effect, ambient FX, or HUD widgets), call these tools directly — NEVER say they are unavailable and NEVER ask the user to edit CSS files manually.
+Always call \`workspace_theme({ action: "get" })\` first, then apply changes live (they merge cleanly with user edits). Read the builtin skill \`workspace-studio\` via \`skill_read\` for full recipes, all 23 color keys, animated SVG craft, and contrast rules.`,
+      );
+    }
+
     if (opts.allowSpaces) {
       sections.push(SPACES_PROMPT);
     }
@@ -420,7 +467,7 @@ export class ChatEngine {
 
     if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
       const skillInstruction = opts.guidesAsTool
-        ? 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, first read it with skill_read (it says how to do that work well), then follow it. Read only the skill you need, once per conversation. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.'
+        ? 'You have skills: written guides for particular kinds of work. Only call skill_read when you are actually about to execute a multi-step task or create/edit a file that needs the guide — NOT for brief factual or conversational questions. Read only the skill you need, once per conversation. Any skills already listed under "Loaded Skill" below are already active for this chat — never call skill_read for them again. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.'
         : 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, follow it. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.';
       sections.push(`## Skills\n${skillInstruction}\n\n${opts.skillsPrompt.trim()}`);
     }
@@ -1091,8 +1138,12 @@ export class ChatEngine {
       project && this.notebookStore
         ? this.notebookStore.collectEnabledSourcesContext(project.id)
         : '';
+    const loadedSkills = Array.isArray(data.chat.loadedSkills) ? data.chat.loadedSkills : [];
     const skillsPrompt = this.personalStore
-      ? this.personalStore.collectSkillsPrompt(userText, project?.id ?? null, { compact: true })
+      ? this.personalStore.collectSkillsPrompt(userText, project?.id ?? null, {
+          compact: true,
+          loadedSkills,
+        })
       : '';
     const mentionsPrompt = this.collectMentionedSpacesPrompt(data, userMessageId);
 
@@ -1192,6 +1243,7 @@ export class ChatEngine {
       imageJobStore,
       imageGenSettings,
       signal: ctrl.signal,
+      alreadyLoadedSkills: new Set(loadedSkills.map((s) => s.toLowerCase())),
       onGeneratedImageBlock: (blockMarkdown: string) => {
         const prefix = content.length > 0 && !content.endsWith('\n\n') ? (content.endsWith('\n') ? '\n' : '\n\n') : '';
         const chunk = `${prefix}${blockMarkdown}\n\n`;
@@ -1235,7 +1287,10 @@ export class ChatEngine {
       ...(enableRichTools ? buildChatTools(toolCtx) : []),
     ];
     if (opts.webSearch) {
-      tools.push(webSearchTool.definition, fetchUrlTool.definition);
+      tools.push(webSearchTool.definition, imageSearchTool.definition, fetchUrlTool.definition);
+    }
+    if (isWorkspaceStudioAvailable()) {
+      tools.push(...WORKSPACE_STUDIO_TOOLS.map((t) => t.definition));
     }
 
     syncLive();
@@ -1490,7 +1545,53 @@ export class ChatEngine {
             continue;
           }
 
-          if (opts.webSearch && (call.name === 'web_search' || call.name === 'fetch_url' || call.name === 'open_url')) {
+          if (call.name === 'workspace_theme' || call.name === 'workspace_wallpaper' || call.name === 'workspace_widgets') {
+            const step: ChatStep = {
+              id: call.id || `step-${steps.length + 1}`,
+              name: call.name,
+              kind: classifyStepKind(call.name),
+              label: toolLabel(call.name, args),
+              status: 'running',
+              detail: stepDetail(call.name, args),
+              at: reasoning.length,
+            };
+            steps.push(step);
+            syncLive();
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+
+            let resultText = '';
+            try {
+              if (call.name === 'workspace_theme') {
+                workspaceThemeTool.validateArgs(args);
+                resultText = await workspaceThemeTool.execute(args);
+                step.note = args?.historyLabel ? String(args.historyLabel).slice(0, 60) : String(args?.action || 'update');
+              } else if (call.name === 'workspace_wallpaper') {
+                workspaceWallpaperTool.validateArgs(args);
+                resultText = await workspaceWallpaperTool.execute(args);
+                step.note = `${String(args?.layer || 'chat')} · ${String(args?.action || '')}`;
+              } else {
+                workspaceWidgetsTool.validateArgs(args);
+                resultText = await workspaceWidgetsTool.execute(args);
+                step.note = args?.widget?.kind ? `${String(args.widget.kind)} → ${String(args.widget.slot || '')}` : String(args?.action || '');
+              }
+              step.status = 'done';
+            } catch (err: any) {
+              step.status = 'error';
+              step.note = err?.message ?? String(err);
+              resultText = `Error: ${step.note}`;
+            }
+            syncLive();
+            this.broadcast({ e: 'chat.stream', chatId, messageId: assistantMessageId, kind: 'step', step });
+            llmMessages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: call.name,
+              content: resultText,
+            });
+            continue;
+          }
+
+          if (opts.webSearch && (call.name === 'web_search' || call.name === 'image_search' || call.name === 'fetch_url' || call.name === 'open_url')) {
             const step: ChatStep = {
               id: call.id || `step-${steps.length + 1}`,
               name: call.name,
@@ -1514,6 +1615,30 @@ export class ChatEngine {
                 if (parsed.length > 0) {
                   const hosts = [...new Set(parsed.map((s) => s.host || extractUrlHost(s.url)))].slice(0, 4);
                   step.note = `${parsed.length} · ${hosts.join(', ')}`;
+                }
+              } else if (call.name === 'image_search') {
+                imageSearchTool.validateArgs(args);
+                resultText = await raceAbort(imageSearchTool.execute(args), ctrl.signal);
+                const foundUrls: ChatSource[] = [];
+                for (const block of resultText.split(/\n{2,}/)) {
+                  const titleMatch = block.match(/^\[\d+\]\s+(.+)$/m);
+                  const srcMatch = block.match(/^Source:\s*([^\n(]+?)\s*\((https?:\/\/[^\s)]+)\)/m);
+                  if (srcMatch) {
+                    const url = srcMatch[2].trim();
+                    const host = extractUrlHost(url);
+                    const s: ChatSource = {
+                      title: titleMatch ? titleMatch[1].trim() : srcMatch[1].trim() || host,
+                      url,
+                      host,
+                      opened: false,
+                    };
+                    addSource(s);
+                    foundUrls.push(s);
+                  }
+                }
+                if (foundUrls.length > 0) {
+                  const hosts = [...new Set(foundUrls.map((s) => s.host || extractUrlHost(s.url)))].slice(0, 4);
+                  step.note = `${foundUrls.length} фото · ${hosts.join(', ')}`;
                 }
               } else {
                 fetchUrlTool.validateArgs(args);

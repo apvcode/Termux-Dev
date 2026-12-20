@@ -4,6 +4,14 @@ import { backgroundTool } from './background.js';
 import { searchTool } from './search.js';
 import { askQuestionsTool } from './questions.js';
 import { webSearchTool, fetchUrlTool } from './web.js';
+import { imageSearchTool } from './image-search.js';
+import {
+  WORKSPACE_STUDIO_TOOLS,
+  isWorkspaceStudioAvailable,
+  workspaceThemeTool,
+  workspaceWallpaperTool,
+  workspaceWidgetsTool,
+} from './workspace-studio.js';
 import { diagnoseCodeTool } from './diagnostics.js';
 import { installPackageTool } from './packages.js';
 import { saveMemoryTool } from '../core/memory.js';
@@ -27,7 +35,8 @@ export interface ToolSourceOptions {
 }
 
 export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
-  const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, searchSessionHistoryTool, ...(isPhoneAttached() ? [sendFileTool] : [])];
+  const studioTools = isWorkspaceStudioAvailable() ? WORKSPACE_STUDIO_TOOLS : [];
+  const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, imageSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, searchSessionHistoryTool, ...studioTools, ...(isPhoneAttached() ? [sendFileTool] : [])];
   const manager = MCPManager.getInstance();
   // The tools of the big servers are not sent until the agent loads them; `mcp_search` is how it does.
   const mcpTools = [...(manager.hasLazy() ? [createMcpSearchTool(manager)] : []), ...manager.getTools()];
@@ -48,7 +57,7 @@ export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
  */
 export function getSubagentWorkerTools(mode: SubagentMode): Tool[] {
   if (mode === 'read_only') {
-    return [readFileTool, listDirTool, searchTool, webSearchTool, fetchUrlTool, searchChatsTool];
+    return [readFileTool, listDirTool, searchTool, webSearchTool, imageSearchTool, fetchUrlTool, searchChatsTool];
   }
   const manager = MCPManager.getInstance();
   const mcpTools = [...(manager.hasLazy() ? [createMcpSearchTool(manager)] : []), ...manager.getTools()];
@@ -57,6 +66,7 @@ export function getSubagentWorkerTools(mode: SubagentMode): Tool[] {
     listDirTool,
     searchTool,
     webSearchTool,
+    imageSearchTool,
     fetchUrlTool,
     searchChatsTool,
     writeFileTool,
@@ -74,7 +84,7 @@ export function getSubagentWorkerTools(mode: SubagentMode): Tool[] {
  * no ask_questions: the panel never changes the project and never takes the keyboard for a card.
  */
 export function getBtwTools(): Tool[] {
-  return [readFileTool, listDirTool, searchTool, webSearchTool, fetchUrlTool];
+  return [readFileTool, listDirTool, searchTool, webSearchTool, imageSearchTool, fetchUrlTool];
 }
 
 /** The tools for an agent run: asked again before every request, so what the agent loads is there at its next step. */
@@ -85,6 +95,6 @@ export function getToolSource(planMode: boolean, opts?: ToolSourceOptions): Tool
   };
 }
 
-export { webSearchTool, fetchUrlTool, diagnoseCodeTool, installPackageTool, saveMemoryTool, planReadyTool, lastPlanReady, resetPlanReady, todoListTool, currentTodoList, resetTodoList, servePreviewTool };
+export { webSearchTool, imageSearchTool, fetchUrlTool, diagnoseCodeTool, installPackageTool, saveMemoryTool, planReadyTool, lastPlanReady, resetPlanReady, todoListTool, currentTodoList, resetTodoList, servePreviewTool, workspaceThemeTool, workspaceWallpaperTool, workspaceWidgetsTool };
 
 

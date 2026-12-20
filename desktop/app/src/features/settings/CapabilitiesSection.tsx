@@ -3,6 +3,7 @@ import { IconChevronRight, IconPlus, IconRefresh, IconServer, IconTrash } from '
 import type { DesktopCoreClient } from '../../api/coreClient';
 import type { ProviderInfo } from '../../stores/agentStore';
 import { tr, useAppLang } from '../../i18n';
+import { useWorkspaceThemeStore } from '../../stores/workspaceThemeStore';
 import {
   AndroidModal,
   AndroidSwitch,
@@ -108,6 +109,7 @@ export function CapabilitiesSection({
 }) {
   const lang = useAppLang();
   const [workTools, setWorkTools] = useState(() => readPrefBool('devx.cap.workTools', true));
+  const [uiCustomize, setUiCustomize] = useState(() => readPrefBool('devx.cap.uiCustomize', true));
   const [terminal, setTerminal] = useState(() => readPrefBool('devx.cap.terminal', true));
   const [shopTools, setShopTools] = useState(() => readPrefBool('devx.cap.shopTools', true));
   const [twoGis, setTwoGis] = useState(() => readPrefBool('devx.cap.twoGis', true));
@@ -166,8 +168,14 @@ export function CapabilitiesSection({
         };
       }>('settings.get')
       .then((res) => {
-        if (cancelled || !res?.settings?.imageGen) return;
-        const ig = res.settings.imageGen;
+        if (cancelled) return;
+        const s: any = res?.settings;
+        if (s && typeof s.uiCustomize === 'boolean') {
+          setUiCustomize(s.uiCustomize);
+          writePref('devx.cap.uiCustomize', s.uiCustomize ? '1' : '0');
+        }
+        if (!s?.imageGen) return;
+        const ig = s.imageGen;
         setImgEnabled(Boolean(ig.enabled));
         setImgProvider(ig.provider || '');
         setImgModel(ig.model || '');
@@ -344,6 +352,61 @@ export function CapabilitiesSection({
               {tr(lang, 'Позволяет ассистенту искать информацию и открывать сайты, когда это нужно. По умолчанию включено.')} </div>
           </div>
           <AndroidSwitch checked={webSearchEnabled} onChange={onWebSearchChange} label={tr(lang, 'Поиск в интернете')} />
+        </div>
+
+        <div className="devx-android-divider" />
+
+        {/* 1b. Кастомизация рабочей области (Workspace Studio) */}
+        <div
+          className="devx-android-row"
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            const next = !uiCustomize;
+            setUiCustomize(next);
+            writePref('devx.cap.uiCustomize', next ? '1' : '0');
+            useWorkspaceThemeStore.setState({ uiCustomizeEnabled: next });
+            if (client && connected) {
+              void client.call('settings.patch', { patch: { uiCustomize: next } }).catch((err: any) => {
+                onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
+              });
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              const next = !uiCustomize;
+              setUiCustomize(next);
+              writePref('devx.cap.uiCustomize', next ? '1' : '0');
+              useWorkspaceThemeStore.setState({ uiCustomizeEnabled: next });
+              if (client && connected) {
+                void client.call('settings.patch', { patch: { uiCustomize: next } }).catch((err: any) => {
+                  onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
+                });
+              }
+            }
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="devx-android-row-title">{tr(lang, 'Кастомизация рабочей области')}</div>
+            <div className="devx-session-meta">
+              {tr(lang, 'Разрешить ИИ менять тему, цвета, обои, шрифты, строку ввода и виджеты в реальном времени (в чате и агенте). По умолчанию включено.')}
+            </div>
+          </div>
+          <AndroidSwitch
+            checked={uiCustomize}
+            onChange={(next) => {
+              setUiCustomize(next);
+              writePref('devx.cap.uiCustomize', next ? '1' : '0');
+              useWorkspaceThemeStore.setState({ uiCustomizeEnabled: next });
+              if (client && connected) {
+                void client.call('settings.patch', { patch: { uiCustomize: next } }).catch((err: any) => {
+                  onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
+                });
+              }
+            }}
+            label={tr(lang, 'Кастомизация рабочей области')}
+          />
         </div>
 
         <div className="devx-android-divider" />

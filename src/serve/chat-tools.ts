@@ -35,6 +35,7 @@ export interface ChatToolContext {
   onGeneratedImageBlock?: (blockMarkdown: string) => void;
   onGeneratedFileBlock?: (blockMarkdown: string) => void;
   signal?: AbortSignal;
+  alreadyLoadedSkills?: Set<string>;
   broadcast: (event: any) => void;
 }
 
@@ -769,6 +770,11 @@ export async function executeChatTool(
       .listSkills()
       .find((s) => s.enabled && (s.name.toLowerCase() === q || s.slug.toLowerCase() === q));
     if (!sk) return `Skill "${args?.name}" not found or disabled.`;
+    const already = ctx.alreadyLoadedSkills;
+    if (already && (already.has(sk.slug.toLowerCase()) || already.has(sk.name.toLowerCase()))) {
+      return `Skill "${sk.name}" is already loaded in your system instructions above for this chat — follow those instructions directly without calling skill_read again.`;
+    }
+    ctx.chatStore.recordLoadedSkill(ctx.chatId, sk.slug || sk.name);
     return `# ${sk.name}\n${sk.description}\n\n${sk.instructionsMarkdown}`;
   }
 

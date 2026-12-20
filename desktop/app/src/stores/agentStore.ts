@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { trStatic } from '../i18n';
 import type { SessionListItem } from '../api/coreClient';
+import { notifyCompletion } from '../utils/notify';
 
 export interface OrchestraState {
   enabled: boolean;
@@ -517,7 +518,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
 
   applyEvent: (sessionId, n, ev) => {
     const state = get();
-    if (!state.activeSessionId || state.activeSessionId !== sessionId) return;
+    const matchesResetPrev =
+      ev?.e === 'reset' &&
+      typeof ev?.prevId === 'string' &&
+      ev.prevId.length > 0 &&
+      state.activeSessionId === ev.prevId;
+    if (!state.activeSessionId || (state.activeSessionId !== sessionId && !matchesResetPrev)) return;
     if (n > 0 && n <= state.seq && ev?.e !== 'reset') return;
 
     const kind = String(ev?.e ?? '');
@@ -915,6 +921,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         items.push({ k: 'error', text: String(ev.text ?? trStatic('Ошибка')), fatal: !!ev.fatal });
         break;
       case 'turn_end': {
+        const wasRunning = Boolean(state.sessionState?.running || state.turnStartedAt !== null);
         const refStart = workStartedAt ?? turnStartedAt;
         const elapsedSec =
           refStart !== null
@@ -925,6 +932,25 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         turnStartedAt = null;
         workStartedAt = null;
         if (sessionState) sessionState = { ...sessionState, running: false };
+        if (wasRunning) {
+          let lastReply = '';
+          for (let i = items.length - 1; i >= 0; i--) {
+            const it = items[i];
+            if (it.k === 'assistant' && it.text.trim()) {
+              lastReply = it.text;
+              break;
+            }
+          }
+          const cwdName = sessionState?.cwd
+            ? sessionState.cwd.split(/[\\/]/).filter(Boolean).pop()
+            : undefined;
+          const sessionTitle =
+            state.sessions.find((s) => s.id === sessionId)?.title ||
+            (cwdName ? `DevX Agent · ${cwdName}` : 'DevX Agent');
+          queueMicrotask(() => {
+            notifyCompletion({ mode: 'agent', title: sessionTitle, text: lastReply });
+          });
+        }
         break;
       }
       case 'gone':

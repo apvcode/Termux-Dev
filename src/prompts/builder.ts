@@ -149,5 +149,17 @@ export async function buildSystemPrompt(
     } catch {}
   }
 
+  try {
+    const { isWorkspaceStudioAvailable } = await import('../tools/workspace-studio.js');
+    if (isWorkspaceStudioAvailable()) {
+      prompt += `\n## Workspace Studio (DevX Desktop live customization)
+You have live tools to customize DevX Desktop globally (both Chat and Agent modes):
+- \`workspace_theme\`: get current theme/settings, update baseTheme/colors (23 keys)/typography/layout/effects (\`glassMode\`: off/blur/liquid, \`ambientFx\`: none/bubbles/grid/stars/grain), save/apply/delete presets, undo, reset. Changes apply immediately in real time and merge cleanly with user edits.
+- \`workspace_wallpaper\`: set wallpapers on \`home\`, \`chat\`, or \`chatColumn\` (side art framing the reading column) via \`generate\` (AI image gen if enabled), \`set_svg\` (safe animated SVG with CSS @keyframes, no scripts/DOCTYPE/foreignObject, <=512 KiB), \`set_gradient\`, or \`set_file\`. Always keep \`chat\` wallpapers dimmed/readable (\`opacity: 0.35–0.6\`, \`dim: 0.35–0.65\`). If \`generate\` returns \`image_gen_disabled\`, immediately craft an animated SVG or gradient instead.
+- \`workspace_widgets\`: add/update/remove live HUD widgets (\`context-meter\`, \`token-counter\`, \`model-pill\`, \`session-stats\`, \`clock-timer\`, \`custom-banner\`) in slots \`top-left\`, \`top-center\`, \`top-right\`, \`above-composer\`, \`composer-footer\`, \`bottom-left\`, \`bottom-right\`, \`sidebar-footer\`.
+Always call \`workspace_theme({ action: "get" })\` first when redesigning the interface so you preserve user preferences and know whether \`imageGenAvailable\` is true.\n`;
+    }
+  } catch {}
+
   return prompt;
 }

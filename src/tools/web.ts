@@ -1,4 +1,5 @@
 import { searchWeb } from './search-backends.js';
+import { extractPageImages } from './image-search.js';
 import dns from 'dns/promises';
 import net from 'net';
 import { Tool } from '../core/types.js';
@@ -244,12 +245,23 @@ export const fetchUrlTool: Tool = {
         return 'Webpage returned empty text content.';
       }
 
-      const maxLength = 10000;
-      if (cleanText.length > maxLength) {
-        return cleanText.substring(0, maxLength) + `\n\n[... truncated ${cleanText.length - maxLength} characters]`;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      let imageSuffix = '';
+      if (!contentType || contentType.includes('html')) {
+        const imgs = extractPageImages(html, res.url || targetUrl, 5);
+        if (imgs.length > 0) {
+          imageSuffix =
+            '\n\nImages on page:\n' +
+            imgs.map((img, i) => `${i + 1}. ${img.title} — ${img.imageUrl}`).join('\n');
+        }
       }
 
-      return cleanText;
+      const maxLength = 10000;
+      if (cleanText.length > maxLength) {
+        return cleanText.substring(0, maxLength) + `\n\n[... truncated ${cleanText.length - maxLength} characters]` + imageSuffix;
+      }
+
+      return cleanText + imageSuffix;
     } catch (err: any) {
       return `Failed to fetch URL: ${err.message}`;
     }

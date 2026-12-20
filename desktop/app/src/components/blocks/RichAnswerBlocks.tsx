@@ -12,7 +12,9 @@ import {
   IconFileCode,
   IconMail,
   IconMapPin,
+  IconMaximize,
   IconPhone,
+  IconPhoto,
   IconPlayerPause,
   IconPlayerPlay,
   IconQuote,
@@ -21,6 +23,7 @@ import {
   IconStarFilled,
   IconSun,
   IconWorld,
+  IconX,
 } from '@tabler/icons-react';
 import { getActiveCoreClient } from '../../api/coreClient';
 import { claimFreshImageReveal, useChatStore } from '../../stores/chatStore';
@@ -737,17 +740,220 @@ export interface RawImageItem {
   height?: number;
   aspectRatio?: string;
   error?: string;
+  sourceUrl?: string;
+  source?: string;
+  pageUrl?: string;
+  link?: string;
+  sourceTitle?: string;
+  site?: string;
+  credit?: string;
+  author?: string;
+}
+
+export interface ZoomImagePayload {
+  src: string;
+  caption?: string;
+  sourceUrl?: string;
+  sourceTitle?: string;
+}
+
+function resolvePhotoSource(item: RawImageItem): { sourceUrl?: string; sourceLabel?: string } {
+  const rawLink = (item.sourceUrl || item.pageUrl || item.link || (item.source && /^https?:\/\//i.test(item.source) ? item.source : '') || '').trim();
+  const sourceUrl = /^https?:\/\//i.test(rawLink) ? rawLink : undefined;
+  const fallbackHref = sourceUrl || (item.src && /^https?:\/\//i.test(item.src) ? item.src : undefined);
+  const explicitLabel = (item.sourceTitle || item.site || item.credit || item.author || (item.source && !/^https?:\/\//i.test(item.source) ? item.source : '') || '').trim();
+  const sourceLabel = explicitLabel || (fallbackHref ? extractDomain(fallbackHref) : undefined);
+  return { sourceUrl: fallbackHref, sourceLabel };
+}
+
+export function WebPhotoLightbox({
+  payload,
+  onClose,
+}: {
+  payload: ZoomImagePayload | null;
+  onClose: () => void;
+}) {
+  const lang = useAppLang();
+  useEffect(() => {
+    if (!payload) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [payload, onClose]);
+
+  if (!payload) return null;
+  const targetUrl = payload.sourceUrl || payload.src;
+  const label = payload.sourceTitle || (targetUrl ? extractDomain(targetUrl) : '');
+
+  return (
+    <div className="devx-img-lightbox" onClick={onClose} role="dialog" aria-modal="true">
+      <div className="devx-img-lightbox-top" onClick={(e) => e.stopPropagation()}>
+        {targetUrl && /^https?:\/\//i.test(targetUrl) && (
+          <a
+            className="devx-img-lightbox-btn"
+            href={targetUrl}
+            target="_blank"
+            rel="noreferrer noopener"
+            title={tr(lang, 'Открыть источник')}
+          >
+            <IconExternalLink size={16} />
+            <span>{label || tr(lang, 'Источник')}</span>
+          </a>
+        )}
+        <button
+          type="button"
+          className="devx-img-lightbox-close"
+          onClick={onClose}
+          aria-label={tr(lang, 'Закрыть')}
+        >
+          <IconX size={18} />
+        </button>
+      </div>
+      <div className="devx-img-lightbox-body" onClick={(e) => e.stopPropagation()}>
+        <img src={payload.src} alt={payload.caption || ''} referrerPolicy="no-referrer" />
+        {(payload.caption || label) && (
+          <div className="devx-img-lightbox-caption">
+            {payload.caption && <span>{payload.caption}</span>}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function WebPhotoCard({
+  item,
+  single = true,
+  onZoom,
+}: {
+  item: RawImageItem;
+  single?: boolean;
+  onZoom?: (payload: ZoomImagePayload) => void;
+}) {
+  const lang = useAppLang();
+  const src = String(item.src || '').trim();
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [localZoom, setLocalZoom] = useState<ZoomImagePayload | null>(null);
+  const { sourceUrl, sourceLabel } = resolvePhotoSource(item);
+
+  useEffect(() => {
+    setLoaded(false);
+    setFailed(false);
+  }, [src]);
+
+  if (!src) return null;
+
+  const openZoom = () => {
+    const payload: ZoomImagePayload = {
+      src,
+      caption: item.caption,
+      sourceUrl,
+      sourceTitle: sourceLabel,
+    };
+    if (onZoom) onZoom(payload);
+    else setLocalZoom(payload);
+  };
+
+  if (failed) {
+    return (
+      <a
+        className={`devx-web-photo-fallback ${single ? 'is-single' : ''}`}
+        href={sourceUrl || src}
+        target="_blank"
+        rel="noreferrer noopener"
+      >
+        <div className="devx-web-photo-fallback-icon">
+          <IconPhoto size={18} />
+        </div>
+        <div className="devx-web-photo-fallback-meta">
+          <div className="devx-web-photo-fallback-title">
+            {item.caption || tr(lang, 'Изображение')}
+          </div>
+          <div className="devx-web-photo-fallback-sub">
+            <IconExternalLink size={12} />
+            <span>{sourceLabel || extractDomain(src)}</span>
+          </div>
+        </div>
+      </a>
+    );
+  }
+
+  return (
+    <>
+      <figure className={`devx-web-photo-card ${single ? 'is-single' : ''}`}>
+        <div className="devx-web-photo-media" onClick={openZoom}>
+          {!loaded && <div className="devx-web-photo-shimmer" aria-hidden="true" />}
+          <img
+            src={src}
+            alt={item.caption || ''}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className={`devx-web-photo-img ${loaded ? 'is-loaded' : ''}`}
+            onLoad={() => setLoaded(true)}
+            onError={() => setFailed(true)}
+          />
+          <div className="devx-web-photo-actions" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="devx-halftone-action-btn"
+              onClick={openZoom}
+              title={tr(lang, 'Увеличить')}
+              aria-label={tr(lang, 'Увеличить')}
+            >
+              <IconMaximize size={15} />
+            </button>
+            {sourceUrl && (
+              <a
+                className="devx-halftone-action-btn"
+                href={sourceUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                title={tr(lang, 'Открыть источник')}
+                aria-label={tr(lang, 'Открыть источник')}
+              >
+                <IconExternalLink size={15} />
+              </a>
+            )}
+          </div>
+        </div>
+        {(item.caption || sourceUrl) && (
+          <figcaption className="devx-web-photo-footer">
+            {item.caption && <span className="devx-web-photo-caption">{item.caption}</span>}
+            {sourceUrl && (
+              <a
+                className="devx-web-photo-source"
+                href={sourceUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                <IconExternalLink size={11} />
+                <span>{sourceLabel}</span>
+              </a>
+            )}
+          </figcaption>
+        )}
+      </figure>
+      {!onZoom && <WebPhotoLightbox payload={localZoom} onClose={() => setLocalZoom(null)} />}
+    </>
+  );
 }
 
 export function DevxImageTile({
   item,
   onZoom,
+  onZoomPayload,
+  single = true,
   forceLiveGenerating,
   forcePlayReveal,
   onRevealSettled,
 }: {
   item?: RawImageItem | null;
   onZoom?: (src: string) => void;
+  onZoomPayload?: (payload: ZoomImagePayload) => void;
+  single?: boolean;
   forceLiveGenerating?: boolean;
   forcePlayReveal?: boolean;
   onRevealSettled?: () => void;
@@ -771,6 +977,8 @@ export function DevxImageTile({
     rawSrc.startsWith('http://') ||
     rawSrc.startsWith('data:') ||
     rawSrc.startsWith('blob:');
+  const isExternalWebPhoto =
+    directValidSrc && !effectiveArtifactId && !jobId && !safeItem.status && !forceLiveGenerating;
 
   const initialCacheKey = effectiveArtifactId || rawSrc;
   const [resolved, setResolved] = useState<{ dataUrl: string; name?: string } | null>(() =>
@@ -941,6 +1149,22 @@ export function DevxImageTile({
     );
   }
 
+  if (isExternalWebPhoto) {
+    return (
+      <WebPhotoCard
+        item={safeItem}
+        single={single}
+        onZoom={
+          onZoomPayload
+            ? onZoomPayload
+            : onZoom
+              ? (p) => onZoom(p.src)
+              : undefined
+        }
+      />
+    );
+  }
+
   return (
     <HalftoneImageCard
       src={resolved?.dataUrl || null}
@@ -976,23 +1200,40 @@ export function DevxImageBlock({ data }: { data: any }) {
             height: data.height,
             aspectRatio: data.aspectRatio,
             error: data.error,
+            sourceUrl: data.sourceUrl,
+            source: data.source,
+            pageUrl: data.pageUrl,
+            link: data.link,
+            sourceTitle: data.sourceTitle,
+            site: data.site,
+            credit: data.credit,
+            author: data.author,
           },
         ]
       : [];
-  const [zoomSrc, setZoomSrc] = useState<string | null>(null);
+  const [zoomPayload, setZoomPayload] = useState<ZoomImagePayload | null>(null);
   if (images.length === 0) return null;
+  const isSingle = images.length === 1;
   return (
     <>
-      <div className={`devx-image-gallery ${images.length === 1 ? 'is-single' : ''}`}>
+      <div className={`devx-image-gallery ${isSingle ? 'is-single' : ''}`}>
         {images.map((im, i) => (
-          <DevxImageTile key={im.jobId || im.src || i} item={im} onZoom={setZoomSrc} />
+          <DevxImageTile
+            key={im.jobId || im.src || i}
+            item={im}
+            single={isSingle}
+            onZoom={(src) =>
+              setZoomPayload({
+                src,
+                caption: im.caption,
+                ...resolvePhotoSource(im),
+              })
+            }
+            onZoomPayload={(p) => setZoomPayload(p)}
+          />
         ))}
       </div>
-      {zoomSrc && (
-        <div className="devx-img-lightbox" onClick={() => setZoomSrc(null)}>
-          <img src={zoomSrc} alt="" />
-        </div>
-      )}
+      <WebPhotoLightbox payload={zoomPayload} onClose={() => setZoomPayload(null)} />
     </>
   );
 }

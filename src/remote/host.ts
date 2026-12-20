@@ -29,6 +29,7 @@ import * as gitBrowser from './git-browser.js';
 /** One running session, wherever it lives (a child process; in tests, this process). */
 export interface Worker {
   call(m: string, p?: any, timeoutMs?: number): Promise<any>;
+  notify?: (msg: any) => void;
   onEvent: (e: RtEvent) => void;
   onRpc: (method: string, params: any) => Promise<any>;
   onExit: () => void;
@@ -43,14 +44,16 @@ export const spawnProcessWorker: WorkerFactory = (cwd) => new Promise((resolve, 
   const proc: ChildProcess = fork(workerEntry(), [], { cwd, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, DEVX_REMOTE_WORKER: '1' } });
   let next = 0;
   const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  const safeSend = (m: any) => { try { if (proc.connected) proc.send(m); } catch {} };
   const w: Worker = {
     onEvent: () => {}, onRpc: async () => { throw new Error('no host'); }, onExit: () => {},
+    notify: (msg: any) => safeSend(msg),
     call: (m, p, timeoutMs = 60_000) => new Promise((res, rej) => {
       if (!proc.connected) return rej(new Error('the session process is gone'));
       const id = ++next;
       const timer = setTimeout(() => { waiting.delete(id); rej(new Error(`${m}: no answer`)); }, timeoutMs);
       waiting.set(id, { resolve: res, reject: rej, timer });
-      proc.send({ id, m, p });
+      try { proc.send({ id, m, p }); } catch (e) { clearTimeout(timer); waiting.delete(id); rej(e); }
     }),
     kill: () => { try { proc.kill(); } catch {} },
   };
@@ -59,7 +62,10 @@ export const spawnProcessWorker: WorkerFactory = (cwd) => new Promise((resolve, 
     if (msg?.ready) { ready = true; return resolve(w); }
     if (msg?.ev) return w.onEvent(msg.ev);
     if (typeof msg?.rpc === 'number') {
-      w.onRpc(msg.m, msg.p).then((r) => proc.send({ rpcRes: msg.rpc, ok: true, r }), (e) => proc.send({ rpcRes: msg.rpc, ok: false, err: e.message }));
+      w.onRpc(msg.m, msg.p).then(
+        (r) => safeSend({ rpcRes: msg.rpc, ok: true, r }),
+        (e) => safeSend({ rpcRes: msg.rpc, ok: false, err: e?.message ?? String(e) }),
+      );
       return;
     }
     if (typeof msg?.id === 'number') {
@@ -183,6 +189,10 @@ export interface HostOptions {
   onLocalRpc?: (ctx: PeerCtx, method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
   /** Optional handler for peer RPCs from paired phones (e.g. `sync.peer.*`). */
   onPeerRpc?: (ctx: PeerCtx, method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
+  /** Optional handler for RPCs initiated by session child workers (e.g. `workspace.studio.*`). */
+  onWorkerRpc?: (method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
+  /** Optional getter returning whether Workspace Studio is enabled for new/running workers. */
+  getStudioEnabled?: () => boolean;
 }
 
 export interface PairInfo {
@@ -976,11 +986,21 @@ export class RemoteHost {
     if (s) worker.onExit();
   }
 
+  /** Push live Workspace Studio enable/disable state to all running child workers. */
+  broadcastStudioEnabled(enabled: boolean): void {
+    for (const s of this.sessions) {
+      try { s.worker.notify?.({ studioEnabled: enabled }); } catch {}
+    }
+  }
+
   private async spawn(cwd: string, sessionId?: string, plan?: boolean, clientType?: PeerClientType, yolo?: boolean, extra?: boolean, orchestra?: any): Promise<OpenSession> {
     const worker = await this.workerFactory(cwd);
     const s: OpenSession = { worker, id: '', cwd, seq: 0, history: [], peers: new Set(), lastActive: Date.now(), used: !!sessionId, pending: new Set(), batch: null, flush: null, state: null };
     worker.onEvent = (e) => this.onSessionEvent(s, e);
     worker.onRpc = (method, params) => this.onWorkerRpc(s, method, params);
+    if (this.opts.getStudioEnabled) {
+      try { worker.notify?.({ studioEnabled: this.opts.getStudioEnabled() }); } catch {}
+    }
     worker.onExit = () => {
       this.sessions.delete(s);
       for (const ctx of s.peers) { ctx.attached.delete(s); ctx.peer.send({ k: 'ev', s: s.id, n: ++s.seq, e: { e: 'gone' } }); }
@@ -1031,7 +1051,16 @@ export class RemoteHost {
       if (e.id && e.id !== s.id) s.id = e.id;
       if (changedTitle || changedRunning) { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     }
-    if (e.e === 'reset' && e.id) { s.id = e.id; s.seq = 0; s.history = []; clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
+    if (e.e === 'reset' && e.id) {
+      const prevId = s.id;
+      s.id = e.id;
+      s.seq = 0;
+      s.history = [];
+      clearChatIndexCache();
+      this.broadcastGlobal({ e: 'sessions' });
+      this.send(s, { ...e, prevId }, prevId);
+      return;
+    }
     if (e.e === 'turn_end') { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     this.send(s, e);
   }
@@ -1044,11 +1073,12 @@ export class RemoteHost {
     this.send(s, { e: b.e, d: b.d });
   }
 
-  private send(s: OpenSession, e: RtEvent): void {
+  private send(s: OpenSession, e: RtEvent, overrideSessionId?: string): void {
     const n = ++s.seq;
     s.history.push({ n, e });
     if (s.history.length > EVENT_HISTORY_MAX) s.history.shift();
-    for (const ctx of s.peers) ctx.peer.send({ k: 'ev', s: s.id, n, e });
+    const targetId = overrideSessionId ?? s.id;
+    for (const ctx of s.peers) ctx.peer.send({ k: 'ev', s: targetId, n, e });
   }
 
   private broadcastGlobal(e: RtEvent): void {
@@ -1091,7 +1121,13 @@ export class RemoteHost {
   }
 
   private async onWorkerRpc(s: OpenSession, method: string, params: any): Promise<any> {
-    if (method !== 'phone_memory') throw new Error('unknown');
+    if (method !== 'phone_memory') {
+      if (this.opts.onWorkerRpc) {
+        const res = await this.opts.onWorkerRpc(method, params);
+        if (res?.handled) return res.result;
+      }
+      throw new Error('unknown');
+    }
     const holders = [...s.peers].filter((p) => p.profile.memory);
     const ctx = holders[holders.length - 1];
     if (!ctx) throw new Error('no connected phone shares its memory');

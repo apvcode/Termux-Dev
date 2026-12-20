@@ -112,5 +112,114 @@ export const BUILTIN_SKILLS_DATA: BuiltinSkillSeed[] = [
     "description": "Use this skill any time a spreadsheet file is the primary input or output. This means any task where the user wants to: open, read, edit, or fix an existing .xlsx, .xlsm, .xltx, .csv, or .tsv file (e.g., adding columns, computing formulas, formatting, charting, cleaning messy data); create a new spreadsheet from scratch or from other data sources; or convert between tabular file formats. Trigger especially when the user references a spreadsheet file by name or path — even casually (like \\\"the xlsx in my downloads\\\") — and wants something done to it or produced from it. Also trigger for cleaning or restructuring messy tabular data files (malformed rows, misplaced headers, junk data) into proper spreadsheets. The deliverable must be a spreadsheet file. Do NOT trigger when the primary deliverable is a Word document, HTML report, standalone Python script, database pipeline, or Google Sheets API integration, even if tabular data is involved.",
     "slashCommand": null,
     "instructionsMarkdown": "# XLSX creation, editing, and analysis\n\n> **Built-in DevX Tools (USE FIRST):** If `xlsx_create`, `xlsx_edit`, and `doc_inspect` are available in your tools, ALWAYS call them directly for creating, editing, and inspecting `.xlsx` spreadsheets — they handle styling, freeze panes, auto-filters, Excel formula evaluation/recalculation, and error detection automatically, and attach the file card in chat. Do NOT write raw `openpyxl` scripts or call `libreoffice` for standard spreadsheet tasks.\n\n| Task | Approach |\n|---|---|\n| **Create** or **edit** with formulas/formatting | `openpyxl` — see gotchas below |\n| **Bulk data** in or out | `pandas` (`read_excel`, `to_excel`) |\n| **Quick look** at a sheet | `markitdown file.xlsx` — `## SheetName` per sheet; reads `.xlsm` too. No cell coordinates, so don't plan edits from it |\n| **Read** a model (formulas *and* values) | two `load_workbook` passes — see gotchas |\n\n> `openpyxl`, `pandas`, and `markitdown` are preinstalled — do not run `pip install` first; write the script and import directly. Only if an import fails (or the `markitdown` command is missing): `pip install` the missing package.\n\n> Script paths below are relative to this skill's directory.\n\n## Requirements for every output\n\n- **Professional font** (Arial, Times New Roman) throughout, unless the user says otherwise.\n- **Zero formula errors.** Never ship while `recalc.py` reports `errors_found`. If you think an error predates you, prove it: load the *original* with `data_only=True` and look at that cell. An error you introduced looks exactly like one you inherited.\n- **Use formulas, never hardcoded results.** Write `sheet['B10'] = '=SUM(B2:B9)'`, not the Python-computed total. The sheet must recalculate when its inputs change.\n- **Follow the user's spec literally.** Exact tab names, exact column headers, and the formula they spelled out. A redesign that computes something else fails, however elegant.\n- **Document every assumption and hardcoded number** where the reader will see it — a cell comment, or an adjacent cell at a table's end. Cite a real source when one exists (`Source: Company 10-K, FY2024, Page 45, Revenue Note, [SEC EDGAR URL]`); when the number came from the user, say so plainly.\n- **A workbook *you create* for someone to fill in** needs a short legend naming which cells to edit, and one example row of realistic values showing the expected format. Never add such a row to a file you were asked to edit.\n- **Editing an existing file: match its conventions exactly.** They override every guideline here. Find its designated input cells first — a distinct font color, fill, or shading marks them — write only there, and leave every existing formula untouched.\n\n## Recalculate (mandatory whenever the file contains formulas)\n\nopenpyxl writes formulas as strings with **no cached values**. Until you recalculate, every\nformula cell reads back as `None` to anything reading cached values — `pandas`,\n`load_workbook(data_only=True)`, and most previewers.\n\n```bash\npython scripts/recalc.py output.xlsx [timeout_seconds]   # default 30\n```\n\nLibreOffice computes every formula, the file is **rewritten in place**, and you get JSON:\n`status` (`success` | `errors_found`), `total_formulas`, `total_errors`, and an\n`error_summary` naming up to 100 cells per error type (`locations_truncated` says how many it\nwithheld — trust `total_errors`, not the length of the list). Fix what it names and run it\nagain. **JSON with an `error` key instead of a `status` means nothing was recalculated**, and\nonly that case exits non-zero — `errors_found` exits 0, so never treat a clean exit as a clean\nworkbook.\n\n**A green recalc proves your formulas *evaluate*, not that they are *right*.** An off-by-one\nrange or a reference to the wrong row yields a clean, error-free file with wrong numbers.\nWrite 2–3 formulas first and check they pull the values you expect, before building out a grid.\n\n**A workbook that links to another file loses those links** if you re-save it with openpyxl and\nthen recalculate. Such a formula reads `='[1]Returns Analysis'!$B$2` — the `[1]` is an index\ninto the workbook's external-reference list, naming a *separate file on disk*, not a sheet.\nThat file is rarely present here, so the cell's cached value is the only thing holding its\ndata. openpyxl strips that value on save; LibreOffice then has to resolve the reference for\nreal, fails, writes `#NAME?`, and deletes every link. `recalc.py` refuses to run in that state\n— copy those cells' values out of the original before you save over them (`--force` overrides,\nand accepts the loss).\n\n## Choosing formulas that survive verification\n\nLibreOffice implements fewer functions than Excel, and one it cannot evaluate becomes a\nliteral `#NAME?` baked into the file you deliver.\n\n- **Prefer Excel-2007-era functions** — `SUMIFS`, `INDEX`, `MATCH`, `IFERROR`, `SUMPRODUCT` — which need no prefix.\n- **Six post-2007 functions work, but only with an `_xlfn.` prefix**, because openpyxl writes your formula into the XML verbatim and Excel stores post-2007 names prefixed (its UI hides the prefix): `_xlfn.TEXTJOIN`, `_xlfn.CONCAT`, `_xlfn.IFS`, `_xlfn.SWITCH`, `_xlfn.MAXIFS`, `_xlfn.MINIFS`. Written bare, each yields `#NAME?`.\n- **Never use `XLOOKUP`, `XMATCH`, `SORT`, `FILTER`, `UNIQUE`, or `SEQUENCE`.** The runtime's LibreOffice cannot evaluate them under *any* prefix. Newer builds do evaluate them, but they are spilling array functions and an openpyxl-written file has no spill metadata, so only the top-left cell of the range gets a value — and `recalc.py` reports `total_errors: 0` on the truncated result. Use `INDEX`/`MATCH` for lookups, and sort, filter, and de-duplicate in Python before writing the cells.\n- A formula LibreOffice could not parse is written back **lowercased** — a quick tell beside a `#NAME?`.\n\n## openpyxl gotchas\n\n- **Reading a model takes two loads.** `data_only=True` yields cached values with the formulas gone; the default yields formula strings with no values. One pass cannot give you both.\n- **`data_only=True` is destructive if you save.** That workbook has no formulas left, so saving replaces every one with a literal — permanently.\n- **`data_only=True` on a file openpyxl just wrote returns `None` everywhere** — run `recalc.py` first. (A formula whose result is `\"\"` also reads back as `None`.)\n- **Merged cells: write the top-left anchor only.** Every other cell in the range is a `MergedCell` whose `.value` is read-only.\n- **`.xlsm` loses its macros unless you pass `keep_vba=True`** to `load_workbook`.\n- **A sheet name containing a space must be quoted** in a cross-sheet reference: `='Assumptions Inputs'!$B$5`. Unquoted, it evaluates to `#VALUE!`.\n\n## Financial models\n\nUnless the user says otherwise, or the existing file already does something else.\n\n**Color:** blue text (`0,0,255`) for hardcoded inputs and scenario levers · black for formulas ·\ngreen (`0,128,0`) for links to another sheet · red (`255,0,0`) for links to another file ·\nyellow fill (`255,255,0`) for key assumptions and cells the user should fill in.\n\n**Numbers:** currency `$#,##0`, with the unit named in the header (`Revenue ($mm)`) · zeros\nrender as `-`, including in percentages (`$#,##0;($#,##0);-`) · negatives in parentheses ·\npercentages `0.0%`, **stored as fractions** (`0.15` renders `15.0%`; storing `15` renders\n`1500.0%`) · valuation multiples `0.0x` · years as text (`\"2024\"`, never `2,024`).\n\n**Structure:** every assumption in its own labeled cell, referenced by the formulas that use it\n(`=B5*(1+$B$6)`, never `=B5*1.05`) · formulas consistent across every projection period, since a\nlone edited cell mid-row is the commonest silent error · guard denominators that can be zero.\n\n## Dependencies\n\n`openpyxl`, `pandas`, `markitdown` (pip, preinstalled — install only if an import fails or the command is missing) · LibreOffice (`soffice`, auto-configured for sandboxed environments via `scripts/office/soffice.py`)"
+  },
+  {
+    "id": "builtin-workspace-studio",
+    "name": "workspace-studio",
+    "slug": "workspace-studio",
+    "description": "Настройка тем, обоев (ИИ, анимированный SVG, градиент), шрифтов, стекла и живых HUD-виджетов в DevX Desktop через workspace_theme, workspace_wallpaper и workspace_widgets. Используй, когда просят оформить или кастомизировать интерфейс.",
+    "slashCommand": "/theme",
+    "instructionsMarkdown": `# DevX Workspace Studio — руководство по кастомизации DevX Desktop
+
+Ты умеешь **на лету** менять внешний вид всего DevX Desktop (глобально — и обычный чат, и режим агента) с помощью трёх живых инструментов:
+- \`workspace_theme\` — палитра, базовая тема, шрифты, размеры, скругления, стиль сообщений, стекло, свечение, атмосфера, пресеты, откат/сброс.
+- \`workspace_wallpaper\` — 3 слоя обоев (\`home\`, \`chat\`, \`chatColumn\`): ИИ-генерация, анимированный SVG, CSS-градиент или локальный файл.
+- \`workspace_widgets\` — живые HUD-виджеты в 8 слотах интерфейса.
+
+> **Важно:** Все изменения применяются **немедленно в реальном времени** и объединяются (deep-merge) с ручными настройками пользователя. Никогда не говори, что инструменты недоступны, и не проси пользователя править CSS вручную, если эти инструменты есть в списке!
+
+---
+
+## 1. Порядок работы (всегда соблюдай)
+
+1. **Сначала вызови** \`workspace_theme({ action: "get" })\` — чтобы увидеть текущую тему, пользовательские цвета, виджеты и поле \`imageGenAvailable\`.
+2. **Обнови тему** через \`workspace_theme({ action: "update", ... })\` — задай \`baseTheme\`, \`mode\`, \`colors\`, \`typography\`, \`layout\`, \`effects\` и короткий \`historyLabel\` на русском (он появится в тосте с кнопкой «Отменить»).
+3. **Настрой обои** через \`workspace_wallpaper\`:
+   - Если \`imageGenAvailable === true\` и пользователь просит фото/арт/картину/туманность/пейзаж — смело вызывай \`action: "generate"\` (обычно \`aspectRatio: "16:9"\`).
+   - Если \`imageGenAvailable === false\` или нужно чистое векторное/анимированное искусство (звёзды, сетка, волны, пузырьки, полярное сияние, геометрический орнамент) — создавай богатый анимированный SVG через \`action: "set_svg"\` (см. раздел 4).
+   - Для лёгкого градиента без SVG используй \`action: "set_gradient"\`.
+4. **При запросе добавь виджеты** через \`workspace_widgets({ action: "add", widget: { ... } })\` — обычно достаточно 1–3 аккуратных виджетов, чтобы не перегружать экран.
+5. **Предложи сохранить** получившийся образ как кастомную тему (\`workspace_theme({ action: "save_preset", presetName: "..." })\`).
+
+---
+
+## 2. Полный справочник \`workspace_theme\`
+
+- **actions:** \`get\`, \`update\`, \`save_preset\`, \`apply_preset\`, \`list_presets\`, \`delete_preset\`, \`undo\`, \`reset\`
+- **Переключение на встроенную тему:** вызови \`apply_preset({ presetId: "ocean" })\` — это чисто переключает на тему из быстрого выбора без наслоений. **Встроенные темы удалять нельзя**, удалять можно только кастомные темы!
+- **baseTheme:** \`"black"\`, \`"gray"\`, \`"light"\`, \`"midnight"\`, \`"forest"\`, \`"dusk"\`, \`"ember"\`, \`"ocean"\`, \`"paper"\`, \`"sakura"\`, \`"mint"\`, \`"system"\`
+- **mode:** \`"dark"\` | \`"light"\`
+- **colors** (23 ключа; значения: \`#rrggbb\`, \`#rrggbbaa\`, \`rgb()\`, \`rgba()\`, \`hsl()\`, \`transparent\`; передай \`null\`, чтобы сбросить конкретный ключ):
+  - Поверхности и границы: \`bg\`, \`drawer\`, \`card\`, \`cardInner\`, \`outline\`
+  - Текст: \`text\`, \`textSecondary\`, \`textDisabled\`
+  - Акцент и статусы: \`accent\`, \`onAccent\`, \`success\`, \`warning\`, \`danger\`
+  - Пузыри и строка ввода: \`userBubbleBg\`, \`userBubbleText\`, \`assistantSurface\`, \`composerBg\`, \`composerBorder\`
+  - Свечение: \`glowChatA\`, \`glowChatB\`, \`glowAgentA\`, \`glowAgentB\`, \`glowRim\`
+- **typography:** \`uiFont\`, \`chatFont\`, \`monoFont\` (без \`;{}<>\` и \`url(\`), \`fontSizePx\` (12–22), \`lineHeight\` (1.2–2.2)
+- **layout:** \`chatMaxWidthPx\` (520–1600), \`bubbleRadiusPx\` (0–32), \`composerRadiusPx\` (0–36), \`composerMaxWidthPx\` (460–1280), \`composerMinHeightPx\` (44–150), \`sidebarWidthPx\` (200–340), \`messageStyle\` (\`"default"\` | \`"glass"\` | \`"minimal"\` | \`"transparent-ai"\`), \`greetingText\` (до 120 символов), \`greetingSizePx\` (16–52 — размер заголовка приветствия на главном экране), \`greetingStyle\` (\`"auto"\` | \`"pill"\` | \`"plain"\` | \`"hidden"\`)
+- **effects:** \`glassMode\` (\`"off"\` | \`"blur"\` | \`"liquid"\`), \`thinkingGlow\` (bool), \`idleCosmos\` (bool), \`ambientFx\` (\`"none"\` | \`"bubbles"\` | \`"grid"\` | \`"stars"\` | \`"grain"\`), \`ambientOpacity\` (0–1)
+
+---
+
+## 3. Правила читаемости и контраста
+
+- **Всегда береги глаза и читаемость!**
+  - Слой \`chat\` (под текстом переписки): \`opacity: 0.38–0.65\`, \`dim: 0.30–0.60\`, **\`blur: 0\`** по умолчанию (держи обои чёткими — для читаемости используй \`dim\` и \`opacity\`, а не размытие!).
+  - Слой \`home\` (главный экран нового чата): можно смелее — \`opacity: 0.85–1.0\`, \`dim: 0–0.2\`, \`blur: 0\`.
+  - Слой \`chatColumn\` (декоративные края по бокам колонки чтения): держи центр 30%–70% почти пустым/прозрачным, а акценты, созвездия, пиксель-арт или свечение располагай слева и справа!
+- При \`glassMode: "blur"\` или \`"liquid"\` используй полупрозрачные \`composerBg\` и \`card\` (например \`rgba(18, 24, 48, 0.58)\`), чтобы стекло красиво просвечивало обои.
+- Проверяй контраст: светлый текст на тёмном фоне (минимум 4.5:1), тёмный текст на светлом фоне, \`userBubbleText\` всегда контрастен к \`userBubbleBg\`.
+
+---
+
+## 4. Анимированные SVG-обои (\`action: "set_svg"\`)
+
+- Размер строго **≤ 512 KiB**.
+- Корень: \`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">\`
+- **ЗАПРЕЩЕНО (будет отклонено валидатором):** \`<script>\`, \`<!DOCTYPE>\`, \`<!ENTITY>\`, \`<foreignObject>\`, атрибуты \`on*=\`, \`javascript:\`, внешние URL.
+- **РЕКОМЕНДУЕТСЯ:**
+  - Обои в DevX Desktop автоматически **запекаются один раз в GPU-текстуру** ради стабильных 60fps без лагов на WebKitGTK. Поэтому рисуй **выразительный статичный** SVG (без тяжёлых \`@keyframes\` на весь экран) и без \`<feGaussianBlur>\` / \`<filter>\` — используй только мягкие \`radialGradient\` с плавными альфа-стопами (\`0%\` → \`45%\` → \`100% transparent\`).
+  - Для живого движения (звёзды, пузырьки, сетка, зерно) используй лёгкий встроенный слой \`effects.ambientFx\` (\`"stars"\` / \`"bubbles"\` / \`"grid"\` / \`"grain"\`).
+  - Многослойность: (1) базовый градиент неба, (2) 2–3 больших мягких \`radialGradient\`-пятна (туманности), (3) аккуратные звёзды/частицы/тонкие орбиты.
+
+---
+
+## 5. Живые HUD-виджеты (\`workspace_widgets\`)
+
+- **actions:** \`list\`, \`add\`, \`update\`, \`remove\`, \`clear\`
+- **kind (6 типов):**
+  - \`context-meter\` — заполнение контекста + предупреждение (\`showPercent\`, \`warnAtPercent\`: 10–99)
+  - \`token-counter\` — потрачено токенов и стоимость (\`showCost\`)
+  - \`model-pill\` — текущая модель и индикатор генерации
+  - \`session-stats\` — число сообщений и файлов
+  - \`clock-timer\` — часы/таймер (\`mode\`: \`"clock"\` | \`"session"\` | \`"pomodoro"\`)
+  - \`custom-banner\` — текстовый/эмодзи бейдж (\`icon\`, \`label\`, \`text\`)
+- **slot (8 позиций):** \`top-left\`, \`top-center\`, \`top-right\`, \`above-composer\`, \`composer-footer\`, \`bottom-left\`, \`bottom-right\`, \`sidebar-footer\`
+- **style:** \`"pill"\` | \`"bar"\` | \`"card"\` | \`"minimal"\`, **scope:** \`"all"\` | \`"chat"\` | \`"agent"\`
+
+---
+
+## 6. Готовые эстетические рецепты
+
+### Космос / Deep Space
+- \`baseTheme: "midnight"\`, \`bg: "#050711"\`, \`drawer: "#0a0f22"\`, \`card: "rgba(17, 25, 52, 0.72)"\`, \`outline: "rgba(124, 156, 255, 0.25)"\`, \`text: "#eef2ff"\`, \`accent: "#7dd3fc"\`, \`userBubbleBg: "rgba(56, 98, 196, 0.34)"\`, \`composerBg: "rgba(11, 16, 36, 0.68)"\`, \`glowChatA: "rgba(124, 58, 237, 0.26)"\`, \`glowChatB: "rgba(56, 189, 248, 0.16)"\`
+- \`effects: { glassMode: "liquid", thinkingGlow: true, ambientFx: "stars", ambientOpacity: 0.7 }\`
+- \`layout: { messageStyle: "glass", bubbleRadiusPx: 20, greetingText: "С возвращением на орбиту." }\`
+- Обои: \`home\` — туманность + яркие звёзды (\`opacity: 0.95, dim: 0.1\`); \`chat\` — глубокий космос (\`opacity: 0.55, dim: 0.42\`).
+- Виджеты: \`context-meter\` (\`style: "bar"\`, \`slot: "above-composer"\`) + \`token-counter\` (\`slot: "composer-footer"\`).
+
+### Frutiger Aero (светлый или ночной)
+- \`baseTheme: "ocean"\` (ночной) или \`"light"\` (дневной), \`glassMode: "liquid"\`, \`ambientFx: "bubbles"\`, \`ambientOpacity: 0.65\`
+- Светлый: \`accent: "#0ea5e9"\`, \`composerBg: "rgba(255, 255, 255, 0.72)"\`, \`userBubbleBg: "rgba(255, 255, 255, 0.78)"\`, \`userBubbleText: "#0c2233"\`
+- SVG: плавные бирюзово-небесные световые ленты и прозрачные мыльные пузыри с бликами.
+
+### Минимал-стекло (Calm Glass)
+- \`baseTheme: "gray"\`, \`glassMode: "blur"\`, \`ambientFx: "grain"\`, \`ambientOpacity: 0.25\`, \`chatMaxWidthPx: 780\`, \`messageStyle: "transparent-ai"\`.
+
+### Киберпанк / Synthwave
+- \`baseTheme: "dusk"\`, \`bg: "#090512"\`, \`accent: "#ff4d9d"\`, \`glowChatA: "rgba(255, 77, 157, 0.25)"\`, \`glowChatB: "rgba(34, 211, 238, 0.18)"\`, \`ambientFx: "grid"\`, \`ambientOpacity: 0.45\`.
+
+### Уютный лес (Cozy Forest)
+- \`baseTheme: "forest"\`, \`bg: "#0a1410"\`, \`accent: "#7ad9a0"\`, \`fontSizePx: 15.5\`, \`lineHeight: 1.65\`, \`greetingText: "Спокойный фокус. Что создаём?"\`.`
   }
 ];

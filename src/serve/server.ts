@@ -15,11 +15,20 @@ import { NotebookStore } from './notebook-store.js';
 import { PersonalStore } from './personal-store.js';
 import {
   ImageJobStore,
+  generateImageToLibrary,
+  isImageGenConfigured,
   listImageGenerationModels,
   normalizeImageGenSettings,
   readImageGenSettingsFromCfg,
   resumePendingImageJob,
 } from './image-gen.js';
+import { ThemeStore } from './theme-store.js';
+import {
+  registerWorkspaceStudioBridge,
+  workspaceThemeTool,
+  workspaceWallpaperTool,
+  workspaceWidgetsTool,
+} from '../tools/workspace-studio.js';
 import { SyncEngine } from '../sync/engine.js';
 import { plainLine } from '../core/plain-text.js';
 import { effectiveReasoning } from '../core/reasoning.js';
@@ -128,6 +137,7 @@ export class CoreServer {
   readonly notebookAI: NotebookAI;
   readonly personalStore: PersonalStore;
   readonly imageJobStore: ImageJobStore;
+  readonly themeStore: ThemeStore;
   readonly syncEngine: SyncEngine;
   readonly chatEngine: ChatEngine;
 
@@ -198,6 +208,8 @@ export class CoreServer {
       log: this.log,
       onLocalRpc: (ctx, method, params) => this.handleLocalRpc(ctx, method, params),
       onPeerRpc: (ctx, method, params) => this.handlePeerRpc(ctx, method, params),
+      onWorkerRpc: (method, params) => this.handleWorkerRpc(method, params),
+      getStudioEnabled: () => this.isUiCustomizeEnabled(),
     });
     this.host.onChange = () => {
       this.broadcastRemoteDevices();
@@ -211,6 +223,35 @@ export class CoreServer {
     });
     this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
     this.imageJobStore = new ImageJobStore(this.devxDir);
+    this.themeStore = new ThemeStore(this.devxDir);
+    registerWorkspaceStudioBridge({
+      themeStore: this.themeStore,
+      broadcast: (ev) => this.host.broadcastLocal(ev),
+      isEnabled: () => this.isUiCustomizeEnabled(),
+      isImageGenEnabled: () => this.isImageGenEnabledForStudio(),
+      generateWallpaper: async (prompt, aspectRatio) => {
+        const res = await generateImageToLibrary({
+          prompt,
+          aspectRatio: aspectRatio || '16:9',
+          chatId: '__workspace-studio__',
+          messageId: `wall-${Date.now().toString(36)}`,
+          jobStore: this.imageJobStore,
+          chatStore: this.chatStore,
+          personalStore: undefined,
+          broadcast: () => {},
+          signal: AbortSignal.timeout(120_000),
+        });
+        if (!res.job.blobHash) {
+          const latest = this.imageJobStore.get(res.job.id);
+          throw new Error(latest?.error || res.job.error || 'Не удалось получить сгенерированное изображение для обоев.');
+        }
+        const buf = this.chatStore.readBlob(res.job.blobHash);
+        if (!buf) {
+          throw new Error('Файл сгенерированных обоев не найден.');
+        }
+        return { buffer: buf, mime: res.job.mime || 'image/png' };
+      },
+    });
     this.syncEngine = new SyncEngine({
       devxDir: this.devxDir,
       configPath: opts.configPath,
@@ -291,6 +332,7 @@ export class CoreServer {
       writeServeInfo(info, this.devxDir);
       this.startExternalWatchers();
       for (const pj of this.imageJobStore.listPending()) {
+        if (pj.chatId === '__workspace-studio__') continue;
         void resumePendingImageJob({
           jobId: pj.id,
           jobStore: this.imageJobStore,
@@ -723,6 +765,7 @@ export class CoreServer {
         await patchGlobalConfig((c) => {
           if (typeof patch.language === 'string') c.language = patch.language;
           if (typeof patch.theme === 'string') c.theme = patch.theme;
+          if (typeof patch.uiCustomize === 'boolean') c.uiCustomize = patch.uiCustomize;
           if (typeof patch.model === 'string') c.model = patch.model;
           if (typeof patch.maxIterations === 'number' && Number.isFinite(patch.maxIterations) && patch.maxIterations >= 1) {
             c.maxIterations = Math.round(patch.maxIterations);
@@ -782,6 +825,16 @@ export class CoreServer {
         }
         const settings = this.readSanitizedSettings();
         this.host.broadcastLocal({ e: 'settings.updated', settings });
+        if (patch.uiCustomize !== undefined) {
+          this.host.broadcastStudioEnabled(this.isUiCustomizeEnabled());
+        }
+        if (
+          patch.uiCustomize !== undefined ||
+          patch.imageGen !== undefined ||
+          patch.imageGenKey !== undefined
+        ) {
+          this.host.broadcastLocal({ e: 'workspace.theme', ...this.readWorkspaceThemePayload() });
+        }
         return { handled: true, result: { settings } };
       }
       case 'settings.autostart.get':
@@ -1196,6 +1249,43 @@ export class CoreServer {
                 ? this.notebookStore.exportCardsCsv(nbId)
                 : this.notebookStore.exportNotebookMarkdown(nbId);
         return { handled: true, result: out };
+      }
+      case 'notebook.cheatsheet.pdf': {
+        const nbId = String(params?.notebookId ?? '');
+        const full = this.notebookStore.getNotebookData(nbId);
+        if (!full) throw new Error('Notebook not found');
+        const { notebook, cards } = full;
+        const sections: string[] = [];
+        const rawSheet = String(notebook.cheatsheet || '').trim();
+        if (rawSheet) {
+          sections.push(rawSheet);
+        }
+        const cardsList = Array.isArray(cards) ? cards : [];
+        if (cardsList.length > 0 && rawSheet.length < 400) {
+          sections.push('## Ключевые карточки');
+          for (const c of cardsList.slice(0, 28)) {
+            sections.push(`- **${String(c.front || '').replace(/\n+/g, ' ').trim()}** — ${String(c.back || '').replace(/\n+/g, ' ').trim()}`);
+          }
+        }
+        if (sections.length === 0) {
+          sections.push('Шпаргалка пока пуста. Попроси DevX заполнить её по источникам блокнота.');
+        }
+        const { createCheatsheetPdfBuffer } = await import('./doc-tools.js');
+        const safeName =
+          String(notebook.name || 'cheatsheet')
+            .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || 'cheatsheet';
+        const out = await createCheatsheetPdfBuffer(notebook.name || 'Шпаргалка', sections.join('\n\n'));
+        return {
+          handled: true,
+          result: {
+            filename: `${safeName}-cheatsheet.pdf`,
+            mime: 'application/pdf',
+            base64: out.buffer.toString('base64'),
+            pageCount: out.pageCount,
+          },
+        };
       }
       case 'notebook.import': {
         const notebook = this.notebookStore.importNotebookPackage(params?.pkg);
@@ -1899,6 +1989,176 @@ export class CoreServer {
           },
         };
       }
+      case 'theme.state': {
+        return {
+          handled: true,
+          result: this.readWorkspaceThemePayload(),
+        };
+      }
+      case 'theme.patch': {
+        const patch = params?.patch && typeof params.patch === 'object' ? params.patch : {};
+        const label = typeof params?.label === 'string' && params.label.trim() ? params.label.trim() : 'Настройки пользователя';
+        const { payload, historyId } = this.themeStore.patchConfig(patch, label);
+        const full = {
+          state: payload.state,
+          resolvedAssets: payload.resolvedAssets,
+          uiCustomizeEnabled: this.isUiCustomizeEnabled(),
+          imageGenEnabled: this.isImageGenEnabledForStudio(),
+        };
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { historyId, label, source: 'user', timestamp: Date.now() },
+        });
+        return { handled: true, result: full };
+      }
+      case 'theme.undo': {
+        const payload = this.themeStore.undo();
+        const full = {
+          state: payload.state,
+          resolvedAssets: payload.resolvedAssets,
+          uiCustomizeEnabled: this.isUiCustomizeEnabled(),
+          imageGenEnabled: this.isImageGenEnabledForStudio(),
+        };
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: full };
+      }
+      case 'theme.revert': {
+        const historyId = String(params?.historyId || '');
+        const payload = this.themeStore.revertTo(historyId, { selective: params?.selective === true });
+        const full = {
+          state: payload.state,
+          resolvedAssets: payload.resolvedAssets,
+          uiCustomizeEnabled: this.isUiCustomizeEnabled(),
+          imageGenEnabled: this.isImageGenEnabledForStudio(),
+        };
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: full };
+      }
+      case 'theme.reset': {
+        const baseTheme = typeof params?.baseTheme === 'string' ? params.baseTheme : undefined;
+        const payload = this.themeStore.reset(baseTheme);
+        const full = {
+          state: payload.state,
+          resolvedAssets: payload.resolvedAssets,
+          uiCustomizeEnabled: this.isUiCustomizeEnabled(),
+          imageGenEnabled: this.isImageGenEnabledForStudio(),
+        };
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: full };
+      }
+      case 'theme.preset.save': {
+        const name = String(params?.name || '').trim();
+        const description = typeof params?.description === 'string' ? params.description : undefined;
+        const id = typeof params?.id === 'string' ? params.id : undefined;
+        const saved = this.themeStore.saveCurrentAsTheme(name, description, id);
+        const full = this.readWorkspaceThemePayload();
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: { ...full, saved } };
+      }
+      case 'theme.preset.apply': {
+        const id = String(params?.id || '').trim();
+        this.themeStore.applyCustomTheme(id);
+        const full = this.readWorkspaceThemePayload();
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: full };
+      }
+      case 'theme.preset.delete': {
+        const id = String(params?.id || '').trim();
+        this.themeStore.deleteCustomTheme(id);
+        const full = this.readWorkspaceThemePayload();
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: full };
+      }
+      case 'theme.preset.export': {
+        const id = String(params?.id || '').trim();
+        const pkg = this.themeStore.exportThemePackage(id);
+        return { handled: true, result: { package: pkg } };
+      }
+      case 'theme.preset.import': {
+        const imported = this.themeStore.importThemePackage(params?.package);
+        const full = this.readWorkspaceThemePayload();
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: { ...full, imported } };
+      }
+      case 'theme.asset.upload': {
+        const layer = params?.layer as 'home' | 'chat' | 'chatColumn';
+        if (!['home', 'chat', 'chatColumn'].includes(layer)) {
+          throw new Error('Invalid wallpaper layer');
+        }
+        const name = String(params?.name || 'wallpaper.png');
+        const mime = String(params?.mime || '');
+        const b64 = String(params?.base64 || '').replace(/^data:[^;]+;base64,/i, '');
+        const buf = Buffer.from(b64, 'base64');
+        const asset = mime === 'image/svg+xml' || name.toLowerCase().endsWith('.svg')
+          ? this.themeStore.saveSvgAsset(buf.toString('utf8'), path.basename(name, path.extname(name)))
+          : this.themeStore.saveAssetBuffer(buf, mime || path.extname(name), undefined, name);
+        const opts = params?.options && typeof params.options === 'object' ? params.options : {};
+        this.themeStore.patchConfig(
+          {
+            wallpapers: {
+              [layer]: {
+                fit: 'cover',
+                opacity: layer === 'chat' ? 0.55 : 1,
+                dim: layer === 'chat' ? 0.35 : 0,
+                ...opts,
+                asset,
+                gradient: '' as any,
+              },
+            },
+          },
+          `Загружены обои (${layer})`,
+        );
+        const full = this.readWorkspaceThemePayload();
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: full };
+      }
+      case 'theme.wallpaper.generate': {
+        const layer = params?.layer as 'home' | 'chat' | 'chatColumn';
+        if (!['home', 'chat', 'chatColumn'].includes(layer)) {
+          throw new Error('Invalid wallpaper layer');
+        }
+        const prompt = String(params?.prompt || '').trim();
+        if (!prompt) throw new Error('Введите описание для обоев');
+        if (!this.isImageGenEnabledForStudio()) {
+          throw new Error('Генерация изображений не включена в Настройках → Возможности и MCP.');
+        }
+        const gen = await generateImageToLibrary({
+          prompt,
+          aspectRatio: typeof params?.aspectRatio === 'string' ? params.aspectRatio : '16:9',
+          chatId: '__workspace-studio__',
+          messageId: `wall-${Date.now().toString(36)}`,
+          jobStore: this.imageJobStore,
+          chatStore: this.chatStore,
+          personalStore: undefined,
+          broadcast: () => {},
+          signal: AbortSignal.timeout(120_000),
+        });
+        if (!gen.job.blobHash) {
+          const latest = this.imageJobStore.get(gen.job.id);
+          throw new Error(latest?.error || gen.job.error || 'Не удалось сгенерировать обои.');
+        }
+        const buf = this.chatStore.readBlob(gen.job.blobHash);
+        if (!buf) throw new Error('Файл сгенерированных обоев не найден.');
+        const asset = this.themeStore.saveAssetBuffer(buf, gen.job.mime || 'image/png', undefined, `gen-${layer}`);
+        this.themeStore.patchConfig(
+          {
+            wallpapers: {
+              [layer]: {
+                fit: 'cover',
+                opacity: layer === 'chat' ? 0.55 : 1,
+                dim: layer === 'chat' ? 0.35 : 0,
+                asset,
+                gradient: '' as any,
+              },
+            },
+          },
+          `Сгенерированы обои (${layer})`,
+        );
+        const full = this.readWorkspaceThemePayload();
+        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        return { handled: true, result: full };
+      }
       case 'data.backup.export': {
         const chats = this.chatStore
           .listChats({ archived: true })
@@ -1920,6 +2180,7 @@ export class CoreServer {
           memorySettings: this.personalStore.getMemorySettings(),
           skills: this.personalStore.listSkills().filter((s) => !s.builtin),
           providerOverrides: this.personalStore.getProviderOverrides(),
+          workspaceThemes: this.themeStore.exportAllForBackup(),
           projects,
           chats,
           notebooks,
@@ -1973,6 +2234,10 @@ export class CoreServer {
           for (const [pid, entry] of Object.entries<any>(backup.providerOverrides)) {
             this.personalStore.setProviderOverrides(pid, entry);
           }
+        }
+        if (backup.workspaceThemes) {
+          this.themeStore.importAllFromBackup(backup.workspaceThemes);
+          this.host.broadcastLocal({ e: 'workspace.theme', ...this.readWorkspaceThemePayload() });
         }
         if (Array.isArray(backup.projects)) {
           for (const p of backup.projects) this.chatStore.importProject(p);
@@ -2711,12 +2976,68 @@ export class CoreServer {
     }
   }
 
+  private async handleWorkerRpc(
+    method: string,
+    params: any,
+  ): Promise<{ handled: boolean; result?: any }> {
+    if (method === 'workspace.studio.available') {
+      return { handled: true, result: { enabled: this.isUiCustomizeEnabled() } };
+    }
+    if (method === 'workspace.studio.exec') {
+      const toolName = String(params?.tool || '');
+      const args = params?.args ?? {};
+      const tool =
+        toolName === 'workspace_theme'
+          ? workspaceThemeTool
+          : toolName === 'workspace_wallpaper'
+            ? workspaceWallpaperTool
+            : toolName === 'workspace_widgets'
+              ? workspaceWidgetsTool
+              : null;
+      if (!tool) throw new Error(`Unknown workspace studio tool: ${toolName}`);
+      tool.validateArgs(args);
+      const result = await tool.execute(args);
+      return { handled: true, result: { result } };
+    }
+    return { handled: false };
+  }
+
+  private isUiCustomizeEnabled(): boolean {
+    try {
+      const cfg = JSON.parse(fsSync.readFileSync(this.configPath || CONFIG_PATH(), 'utf8'));
+      return cfg.uiCustomize !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  private isImageGenEnabledForStudio(): boolean {
+    try {
+      const cfg = JSON.parse(fsSync.readFileSync(this.configPath || CONFIG_PATH(), 'utf8'));
+      return isImageGenConfigured(readImageGenSettingsFromCfg(cfg));
+    } catch {
+      return false;
+    }
+  }
+
+  private readWorkspaceThemePayload() {
+    const payload = this.themeStore.getState();
+    return {
+      state: payload.state,
+      resolvedAssets: payload.resolvedAssets,
+      presets: this.themeStore.listCustomThemes(),
+      uiCustomizeEnabled: this.isUiCustomizeEnabled(),
+      imageGenEnabled: this.isImageGenEnabledForStudio(),
+    };
+  }
+
   private readSanitizedSettings() {
     let cfg: any = {};
     try { cfg = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')); } catch {}
     return {
       language: typeof cfg.language === 'string' ? cfg.language : 'en',
       theme: typeof cfg.theme === 'string' ? cfg.theme : 'black',
+      uiCustomize: cfg.uiCustomize !== false,
       provider: typeof cfg.provider === 'string' ? cfg.provider : '',
       model: typeof cfg.model === 'string' ? cfg.model : '',
       maxIterations: Number(cfg.maxIterations) || 50,

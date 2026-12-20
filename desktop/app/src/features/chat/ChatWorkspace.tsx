@@ -33,6 +33,9 @@ import { CompressingCardSlot } from '../../components/ContextCompactionCard';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FullscreenFileViewer, type PreviewFileTarget } from '../../components/FullscreenFileViewer';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
+import { WorkspaceBackdrop } from '../../components/WorkspaceBackdrop';
+import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
+import { useWorkspaceThemeStore } from '../../stores/workspaceThemeStore';
 import { CiteOpenContext } from '../../components/blocks/InlineRichText';
 import { DevxImageTile } from '../../components/blocks/RichAnswerBlocks';
 import { extractLeadingDevxImage, StreamingMarkdownView } from '../../components/MarkdownView';
@@ -593,6 +596,7 @@ interface ChatComposerDockProps {
   onScrollToBottom?: () => void;
   canCompact?: boolean;
   onCompact?: () => void;
+  hudMetrics?: WorkspaceHudMetrics;
 }
 
 const ChatComposerDock = memo(function ChatComposerDock({
@@ -615,6 +619,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   onScrollToBottom,
   canCompact = false,
   onCompact,
+  hudMetrics,
 }: ChatComposerDockProps) {
   const lang = useAppLang();
   const providers = useAgentStore((s) => s.providers);
@@ -872,6 +877,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
 
   return (
     <div className={`devx-composer-dock${glideIn ? ' devx-composer-glide-in' : ''}`}>
+      {hudMetrics && <WorkspaceHudLayer slot="above-composer" metrics={hudMetrics} />}
       <div className="devx-composer-shell">
         <CommandPlusPopover
           open={plusOpen}
@@ -1042,6 +1048,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
           </div>
         </div>
       </div>
+      {hudMetrics && <WorkspaceHudLayer slot="composer-footer" metrics={hudMetrics} />}
     </div>
   );
 });
@@ -2032,6 +2039,46 @@ export function ChatWorkspace({
     } catch {}
   };
 
+  const activeChatModelId = activeChat?.model?.model || defaultModel;
+  const activeChatProviderId = activeChat?.model?.provider || defaultProvider;
+  const resolvedContextLimit = useAgentStore((s) => {
+    const list = activeChatProviderId ? s.modelsByProvider[activeChatProviderId] : undefined;
+    const hit = list?.find((m) => m.id === activeChatModelId) ?? s.models.find((m) => m.id === activeChatModelId);
+    return hit?.context && hit.context > 0 ? hit.context : null;
+  });
+  const hasHudWidgets = useWorkspaceThemeStore((s) => Boolean(s.config.widgets && s.config.widgets.length > 0));
+  const attachmentCount = useMemo(() => (hasHudWidgets ? Object.keys(attachmentsById).length : 0), [hasHudWidgets, attachmentsById]);
+  const chatTokenTotals = useMemo(() => {
+    if (!hasHudWidgets) return { prompt: 0, completion: 0 };
+    let prompt = 0;
+    let completion = 0;
+    for (const m of activePath) {
+      const len = m.content?.length ?? 0;
+      if (m.role === 'user') prompt += Math.ceil(len / 3.2);
+      else if (m.role === 'assistant') completion += Math.ceil(len / 3.2);
+    }
+    return { prompt, completion };
+  }, [hasHudWidgets, activePath]);
+  const chatHudMetrics = useMemo<WorkspaceHudMetrics>(() => {
+    const mLower = (activeChatModelId || '').toLowerCase();
+    const guessLimit = mLower.includes('gemini')
+      ? 1_000_000
+      : mLower.includes('claude') || mLower.includes('gpt-5') || mLower.includes('gpt-6') || mLower.includes('o3') || mLower.includes('o4')
+        ? 200_000
+        : 128_000;
+    return {
+      mode: 'chat',
+      contextUsed: chatTokenTotals.prompt + chatTokenTotals.completion,
+      contextLimit: resolvedContextLimit ?? guessLimit,
+      promptTokens: chatTokenTotals.prompt,
+      completionTokens: chatTokenTotals.completion,
+      modelName: activeChatModelId,
+      streaming: isStreaming,
+      messageCount: activePath.length,
+      attachmentCount,
+    };
+  }, [chatTokenTotals, resolvedContextLimit, activeChatModelId, isStreaming, activePath.length, attachmentCount]);
+
   if (!activeChatId || !activeChat) return null;
 
   return (
@@ -2041,6 +2088,12 @@ export function ChatWorkspace({
         className="devx-workspace devx-chat-workspace"
         {...chatDropProps}
       >
+      <WorkspaceBackdrop isHome={activePath.length === 0} />
+      <WorkspaceHudLayer slot="top-left" metrics={chatHudMetrics} />
+      <WorkspaceHudLayer slot="top-center" metrics={chatHudMetrics} />
+      <WorkspaceHudLayer slot="top-right" metrics={chatHudMetrics} />
+      <WorkspaceHudLayer slot="bottom-left" metrics={chatHudMetrics} />
+      <WorkspaceHudLayer slot="bottom-right" metrics={chatHudMetrics} />
       <DropZoneOverlay active={chatDragActive} />
       {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
 
@@ -2247,6 +2300,7 @@ export function ChatWorkspace({
 
       <ChatComposerDock
         client={client}
+        hudMetrics={hasHudWidgets ? chatHudMetrics : undefined}
         canCompact={canCompact}
         onCompact={handleCompact}
         currentModel={activeChat?.model?.model || defaultModel}
@@ -2319,6 +2373,9 @@ export function ChatWorkspace({
         file={previewFile}
         client={client}
         onClose={() => setPreviewFile(null)}
+        onAskAi={(p) => {
+          void sendMessage(p, []);
+        }}
       />
 
       {selectionPrompt && (

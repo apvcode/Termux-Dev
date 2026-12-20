@@ -366,3 +366,323 @@ export function applyTheme(mode: ThemeId): Palette {
   } catch {}
   return palette;
 }
+
+export interface WallpaperLayerConfig {
+  asset?: string;
+  gradient?: string;
+  opacity?: number;
+  blur?: number;
+  dim?: number;
+  fit?: 'cover' | 'contain' | 'tile';
+  rendering?: 'auto' | 'pixelated';
+}
+
+export interface WorkspaceColorOverrides {
+  bg?: string;
+  drawer?: string;
+  card?: string;
+  cardInner?: string;
+  outline?: string;
+  text?: string;
+  textSecondary?: string;
+  textDisabled?: string;
+  accent?: string;
+  onAccent?: string;
+  success?: string;
+  warning?: string;
+  danger?: string;
+  userBubbleBg?: string;
+  userBubbleText?: string;
+  assistantSurface?: string;
+  composerBg?: string;
+  composerBorder?: string;
+  glowChatA?: string;
+  glowChatB?: string;
+  glowAgentA?: string;
+  glowAgentB?: string;
+  glowRim?: string;
+}
+
+export interface WorkspaceWidgetConfig {
+  id: string;
+  kind: 'context-meter' | 'token-counter' | 'model-pill' | 'session-stats' | 'clock-timer' | 'custom-banner';
+  slot:
+    | 'top-left'
+    | 'top-center'
+    | 'top-right'
+    | 'above-composer'
+    | 'composer-footer'
+    | 'bottom-left'
+    | 'bottom-right'
+    | 'sidebar-footer';
+  scope?: 'all' | 'chat' | 'agent';
+  style?: 'pill' | 'bar' | 'card' | 'minimal';
+  accentColor?: string;
+  bgOpacity?: number;
+  label?: string;
+  text?: string;
+  icon?: string;
+  showCost?: boolean;
+  showPercent?: boolean;
+  warnAtPercent?: number;
+  mode?: 'clock' | 'session' | 'pomodoro';
+  enabled?: boolean;
+}
+
+export interface WorkspaceThemeConfig {
+  baseTheme?: string;
+  mode?: 'dark' | 'light';
+  colors?: WorkspaceColorOverrides;
+  wallpapers?: {
+    home?: WallpaperLayerConfig | null;
+    chat?: WallpaperLayerConfig | null;
+    chatColumn?: WallpaperLayerConfig | null;
+  };
+  typography?: {
+    uiFont?: string;
+    chatFont?: string;
+    monoFont?: string;
+    fontSizePx?: number;
+    lineHeight?: number;
+  };
+  layout?: {
+    chatMaxWidthPx?: number;
+    bubbleRadiusPx?: number;
+    composerRadiusPx?: number;
+    composerMaxWidthPx?: number;
+    composerMinHeightPx?: number;
+    sidebarWidthPx?: number;
+    messageStyle?: 'default' | 'glass' | 'minimal' | 'transparent-ai';
+    greetingText?: string;
+    greetingSizePx?: number;
+    greetingStyle?: 'auto' | 'pill' | 'plain' | 'hidden';
+  };
+  effects?: {
+    glassMode?: 'off' | 'blur' | 'liquid';
+    thinkingGlow?: boolean;
+    idleCosmos?: boolean;
+    ambientFx?: 'none' | 'bubbles' | 'grid' | 'stars' | 'grain';
+    ambientOpacity?: number;
+  };
+  widgets?: WorkspaceWidgetConfig[];
+}
+
+const OPTIONAL_CSS_VARS: Array<string> = [
+  '--devx-user-bubble-bg',
+  '--devx-user-bubble-text',
+  '--devx-assistant-surface',
+  '--devx-composer-bg',
+  '--devx-composer-border',
+  '--devx-font-ui',
+  '--devx-font-chat',
+  '--devx-font-mono',
+  '--devx-chat-font-size',
+  '--devx-chat-line-height',
+  '--devx-chat-max-width',
+  '--devx-bubble-radius',
+  '--devx-composer-radius',
+  '--devx-composer-max-width',
+  '--devx-composer-min-height',
+  '--devx-sidebar-width',
+  '--devx-greeting-size',
+];
+
+function setOrRemove(root: HTMLElement, prop: string, val?: string | number): void {
+  if (val === undefined || val === null || val === '') {
+    root.style.removeProperty(prop);
+  } else {
+    root.style.setProperty(prop, String(val));
+  }
+}
+
+let themeMorphTimer: number | null = null;
+let themeInitialized = false;
+
+function triggerThemeMorph(root: HTMLElement): void {
+  if (!themeInitialized) {
+    themeInitialized = true;
+    return;
+  }
+  root.classList.add('devx-theme-morphing');
+  if (themeMorphTimer !== null) window.clearTimeout(themeMorphTimer);
+  themeMorphTimer = window.setTimeout(() => {
+    root.classList.remove('devx-theme-morphing');
+    themeMorphTimer = null;
+  }, 520);
+}
+
+function toggleAttr(root: HTMLElement, attr: string, on: boolean): void {
+  if (on) root.setAttribute(attr, '1');
+  else root.removeAttribute(attr);
+}
+
+const WS_FLAG_ATTRS = [
+  'data-ws-font-ui',
+  'data-ws-font-chat',
+  'data-ws-font-mono',
+  'data-ws-chat-width',
+  'data-ws-font-size',
+  'data-ws-line-height',
+  'data-ws-bubble-radius',
+  'data-ws-user-bubble-bg',
+  'data-ws-user-bubble-text',
+  'data-ws-assistant-surface',
+  'data-ws-composer-radius',
+  'data-ws-composer-bg',
+  'data-ws-composer-border',
+  'data-ws-greeting-size',
+  'data-ws-composer-width',
+  'data-ws-composer-height',
+  'data-ws-sidebar-width',
+];
+
+export function applyWorkspaceTheme(
+  config: WorkspaceThemeConfig | null | undefined,
+  fallbackBaseTheme?: ThemeId,
+): void {
+  const root = document.documentElement;
+  triggerThemeMorph(root);
+  const baseId = (
+    config?.baseTheme && (config.baseTheme === 'system' || config.baseTheme in PALETTES)
+      ? config.baseTheme
+      : fallbackBaseTheme ?? getSavedTheme()
+  ) as ThemeId;
+
+  const palette = applyTheme(baseId);
+
+  if (!config) {
+    for (const v of OPTIONAL_CSS_VARS) root.style.removeProperty(v);
+    for (const a of WS_FLAG_ATTRS) root.removeAttribute(a);
+    root.removeAttribute('data-message-style');
+    root.removeAttribute('data-greeting-style');
+    root.removeAttribute('data-has-chat-wallpaper');
+    return;
+  }
+
+  const c = config.colors ?? {};
+  // Prevent invisible text if user/AI accidentally picks identical fg/bg
+  const effBg = (c.bg || palette.bg).toLowerCase();
+  const effText = (c.text || palette.text).toLowerCase();
+
+  const setIfDefined = (prop: string, val?: string) => {
+    if (val !== undefined && val !== null && val !== '') {
+      root.style.setProperty(prop, val);
+    }
+  };
+
+  setIfDefined('--devx-bg', c.bg);
+  setIfDefined('--devx-drawer', c.drawer);
+  setIfDefined('--devx-card', c.card);
+  setIfDefined('--devx-card-inner', c.cardInner);
+  setIfDefined('--devx-outline', c.outline);
+  setIfDefined('--devx-text', effText === effBg ? palette.text : c.text);
+  setIfDefined('--devx-text-secondary', c.textSecondary);
+  setIfDefined('--devx-text-disabled', c.textDisabled);
+  setIfDefined('--devx-accent', c.accent);
+  setIfDefined('--devx-on-accent', c.onAccent);
+  setIfDefined('--devx-success', c.success);
+  setIfDefined('--devx-warning', c.warning);
+  setIfDefined('--devx-danger', c.danger);
+  setIfDefined('--devx-glow-chat-a', c.glowChatA);
+  setIfDefined('--devx-glow-chat-b', c.glowChatB);
+  setIfDefined('--devx-glow-agent-a', c.glowAgentA);
+  setIfDefined('--devx-glow-agent-b', c.glowAgentB);
+  setIfDefined('--devx-glow-rim', c.glowRim);
+
+  setOrRemove(root, '--devx-user-bubble-bg', c.userBubbleBg);
+  setOrRemove(root, '--devx-user-bubble-text', c.userBubbleText);
+  setOrRemove(root, '--devx-assistant-surface', c.assistantSurface);
+  setOrRemove(root, '--devx-composer-bg', c.composerBg);
+  setOrRemove(root, '--devx-composer-border', c.composerBorder);
+
+  toggleAttr(root, 'data-ws-user-bubble-bg', Boolean(c.userBubbleBg));
+  toggleAttr(root, 'data-ws-user-bubble-text', Boolean(c.userBubbleText));
+  toggleAttr(root, 'data-ws-assistant-surface', Boolean(c.assistantSurface));
+  toggleAttr(root, 'data-ws-composer-bg', Boolean(c.composerBg));
+  toggleAttr(root, 'data-ws-composer-border', Boolean(c.composerBorder));
+
+  if (config.mode === 'light' || config.mode === 'dark') {
+    root.style.colorScheme = config.mode;
+  }
+
+  const t = config.typography ?? {};
+  setOrRemove(root, '--devx-font-ui', t.uiFont);
+  setOrRemove(root, '--devx-font-chat', t.chatFont);
+  setOrRemove(root, '--devx-font-mono', t.monoFont);
+  setOrRemove(root, '--devx-chat-font-size', typeof t.fontSizePx === 'number' ? `${t.fontSizePx}px` : undefined);
+  setOrRemove(root, '--devx-chat-line-height', typeof t.lineHeight === 'number' ? String(t.lineHeight) : undefined);
+
+  toggleAttr(root, 'data-ws-font-ui', Boolean(t.uiFont));
+  toggleAttr(root, 'data-ws-font-chat', Boolean(t.chatFont));
+  toggleAttr(root, 'data-ws-font-mono', Boolean(t.monoFont));
+  toggleAttr(root, 'data-ws-font-size', typeof t.fontSizePx === 'number');
+  toggleAttr(root, 'data-ws-line-height', typeof t.lineHeight === 'number');
+
+  const l = config.layout ?? {};
+  setOrRemove(root, '--devx-chat-max-width', typeof l.chatMaxWidthPx === 'number' ? `${l.chatMaxWidthPx}px` : undefined);
+  setOrRemove(root, '--devx-bubble-radius', typeof l.bubbleRadiusPx === 'number' ? `${l.bubbleRadiusPx}px` : undefined);
+  setOrRemove(root, '--devx-composer-radius', typeof l.composerRadiusPx === 'number' ? `${l.composerRadiusPx}px` : undefined);
+  setOrRemove(root, '--devx-composer-max-width', typeof l.composerMaxWidthPx === 'number' ? `${l.composerMaxWidthPx}px` : undefined);
+  setOrRemove(root, '--devx-composer-min-height', typeof l.composerMinHeightPx === 'number' ? `${l.composerMinHeightPx}px` : undefined);
+  setOrRemove(root, '--devx-sidebar-width', typeof l.sidebarWidthPx === 'number' ? `${l.sidebarWidthPx}px` : undefined);
+  setOrRemove(root, '--devx-greeting-size', typeof l.greetingSizePx === 'number' ? `${l.greetingSizePx}px` : undefined);
+
+  toggleAttr(root, 'data-ws-chat-width', typeof l.chatMaxWidthPx === 'number');
+  toggleAttr(root, 'data-ws-bubble-radius', typeof l.bubbleRadiusPx === 'number');
+  toggleAttr(root, 'data-ws-composer-radius', typeof l.composerRadiusPx === 'number');
+  toggleAttr(root, 'data-ws-composer-width', typeof l.composerMaxWidthPx === 'number');
+  toggleAttr(root, 'data-ws-composer-height', typeof l.composerMinHeightPx === 'number');
+  toggleAttr(root, 'data-ws-sidebar-width', typeof l.sidebarWidthPx === 'number');
+  toggleAttr(root, 'data-ws-greeting-size', typeof l.greetingSizePx === 'number');
+
+  if (l.greetingStyle && l.greetingStyle !== 'auto') {
+    root.setAttribute('data-greeting-style', l.greetingStyle);
+  } else {
+    root.removeAttribute('data-greeting-style');
+  }
+
+  if (l.messageStyle && l.messageStyle !== 'default') {
+    root.setAttribute('data-message-style', l.messageStyle);
+  } else {
+    root.removeAttribute('data-message-style');
+  }
+
+  const hasChatWp = Boolean(config.wallpapers?.chat?.asset || config.wallpapers?.chat?.gradient);
+  if (hasChatWp) {
+    root.setAttribute('data-has-chat-wallpaper', '1');
+  } else {
+    root.removeAttribute('data-has-chat-wallpaper');
+  }
+
+  const fx = config.effects;
+  if (fx) {
+    let prefsDirty = false;
+    try {
+      if (fx.glassMode === 'off' || fx.glassMode === 'blur' || fx.glassMode === 'liquid') {
+        const blurVal = fx.glassMode === 'off' ? '0' : fx.glassMode === 'liquid' ? 'liquid' : '1';
+        if (localStorage.getItem('devx.blur') !== blurVal) {
+          localStorage.setItem('devx.blur', blurVal);
+          localStorage.setItem('devx.glassMode', fx.glassMode);
+          prefsDirty = true;
+        }
+      }
+      if (typeof fx.thinkingGlow === 'boolean') {
+        const next = fx.thinkingGlow ? '1' : '0';
+        if (localStorage.getItem('devx.glow') !== next) {
+          localStorage.setItem('devx.glow', next);
+          prefsDirty = true;
+        }
+      }
+      if (typeof fx.idleCosmos === 'boolean') {
+        const next = fx.idleCosmos ? '1' : '0';
+        if (localStorage.getItem('devx.idleCosmos') !== next) {
+          localStorage.setItem('devx.idleCosmos', next);
+          prefsDirty = true;
+        }
+      }
+    } catch {}
+    if (prefsDirty) {
+      window.dispatchEvent(new Event('devx:prefs-changed'));
+    }
+  }
+}

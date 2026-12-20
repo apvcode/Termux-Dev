@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconCheck,
+  IconDownload,
   IconChevronLeft,
   IconChevronRight,
   IconClipboardList,
@@ -407,6 +408,7 @@ interface SourceViewerModalProps {
   onClose: () => void;
   onChanged: () => Promise<void>;
   onToast: (msg: string, kind?: 'info' | 'error') => void;
+  onAskAi?: (prompt: string) => void;
 }
 
 export function SourceViewerModal({
@@ -417,6 +419,7 @@ export function SourceViewerModal({
   onClose,
   onChanged,
   onToast,
+  onAskAi,
 }: SourceViewerModalProps) {
   const lang = useAppLang();
   const [loading, setLoading] = useState(false);
@@ -533,6 +536,7 @@ export function SourceViewerModal({
       }
       client={client}
       onClose={onClose}
+      onAskAi={onAskAi}
       onToast={onToast}
       extraActions={
         source && spaceId ? (
@@ -1345,13 +1349,45 @@ export function CheatsheetModal({
   const lang = useAppLang();
   const [draft, setDraft] = useState(space.cheatsheet);
   const [preview, setPreview] = useState(Boolean(space.cheatsheet.trim()));
+  const [pdfState, setPdfState] = useState<'idle' | 'loading' | 'done'>('idle');
 
   useEffect(() => {
     if (open) {
       setDraft(space.cheatsheet);
       setPreview(Boolean(space.cheatsheet.trim()));
+      setPdfState('idle');
     }
   }, [open, space.cheatsheet]);
+
+  const downloadPdf = async () => {
+    if (pdfState === 'loading') return;
+    setPdfState('loading');
+    try {
+      const res = await client.call<{ filename: string; mime: string; base64: string }>(
+        'notebook.cheatsheet.pdf',
+        { notebookId: space.id },
+        30_000,
+      );
+      const bin = atob(res.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: res.mime || 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.filename || 'cheatsheet.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setPdfState('done');
+      onToast(tr(lang, 'PDF-шпаргалка сохранена: {0}', res.filename));
+      window.setTimeout(() => setPdfState('idle'), 2200);
+    } catch (err: any) {
+      setPdfState('idle');
+      onToast(err?.message || tr(lang, 'Не удалось создать PDF'), 'error');
+    }
+  };
 
   const save = async () => {
     try {
@@ -1392,7 +1428,24 @@ export function CheatsheetModal({
               {tr(lang, 'Править')}
             </button>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {space.isNotebook && (
+              <PillButton
+                variant="outline"
+                onClick={() => void downloadPdf()}
+              >
+                <span className={pdfState === 'done' ? 'devx-btn-pop' : undefined} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  {pdfState === 'done' ? <IconCheck size={14} /> : <IconDownload size={14} />}
+                  <span>
+                    {pdfState === 'loading'
+                      ? tr(lang, 'Создаю PDF…')
+                      : pdfState === 'done'
+                        ? tr(lang, 'Готово!')
+                        : tr(lang, 'Скачать PDF')}
+                  </span>
+                </span>
+              </PillButton>
+            )}
             <PillButton
               variant="outline"
               onClick={() => {

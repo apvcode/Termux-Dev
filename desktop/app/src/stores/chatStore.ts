@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { notifyCompletion } from '../utils/notify';
 
 export interface ModelRef {
   provider: string;
@@ -603,6 +604,18 @@ export const useChatStore = create<ChatStoreState>((set) => ({
       if (ev.e !== 'chat.stream') return state;
       const chatId = String(ev.chatId || '');
       const messageId = String(ev.messageId || '');
+      if (ev.kind === 'done' && chatId) {
+        const chatTitle =
+          (state.activeChat?.id === chatId ? state.activeChat.title : state.chats.find((c) => c.id === chatId)?.title) ||
+          'DevX';
+        const finalMsg = ev.message as MessageRecord | undefined;
+        const replyText = finalMsg?.content || (state.streaming?.chatId === chatId ? state.streaming.content : '');
+        if (replyText || state.streaming?.chatId === chatId) {
+          queueMicrotask(() => {
+            notifyCompletion({ mode: 'chat', title: chatTitle, text: replyText });
+          });
+        }
+      }
       if (!chatId || (state.activeChatId && state.activeChatId !== chatId)) {
         return state;
       }

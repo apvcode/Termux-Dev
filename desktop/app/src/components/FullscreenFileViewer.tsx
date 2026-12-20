@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  IconBolt,
+  IconBulb,
+  IconCards,
+  IconChecklist,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
@@ -11,10 +15,18 @@ import {
   IconDownload,
   IconExternalLink,
   IconEye,
+  IconFileTypePdf,
   IconFileZip,
+  IconLanguage,
   IconLayoutGrid,
+  IconList,
   IconNotes,
+  IconPlayerPause,
+  IconPlayerPlay,
+  IconPresentation,
   IconSearch,
+  IconSparkles,
+  IconSwitchHorizontal,
   IconTextWrap,
   IconX,
   IconZoomIn,
@@ -25,6 +37,25 @@ import type { DesktopCoreClient } from '../api/coreClient';
 import { tr, useAppLang } from '../i18n';
 import { FileTypeIcon } from './FileTypeIcon';
 import { MarkdownView } from './MarkdownView';
+import { OfficeChartView, type OfficeChartData } from './OfficeChartView';
+
+export interface DocRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  code?: boolean;
+  color?: string;
+  highlight?: string;
+  href?: string;
+}
+
+export interface SlideTransition {
+  kind: 'fade' | 'push' | 'wipe' | 'zoom' | 'cover' | 'split' | 'none';
+  dir?: 'l' | 'r' | 'u' | 'd';
+  durationMs?: number;
+}
 
 export type OfficePreviewPayload =
   | {
@@ -32,23 +63,87 @@ export type OfficePreviewPayload =
       slides: Array<{
         index: number;
         title: string;
-        blocks: Array<{ text: string; level: number; isBullet: boolean }>;
+        background?: string;
+        accent?: string;
+        transition?: SlideTransition;
+        hasAnimations?: boolean;
+        blocks: Array<{ text: string; runs?: DocRun[]; level: number; isBullet: boolean }>;
+        images?: Array<{ dataUrl: string; alt?: string }>;
+        tables?: Array<{ rows: string[][] }>;
+        charts?: OfficeChartData[];
         notes?: string;
       }>;
     }
   | {
       format: 'document';
       blocks: Array<
-        | { type: 'heading'; level: number; text: string }
-        | { type: 'paragraph'; text: string }
-        | { type: 'list-item'; text: string }
+        | { type: 'heading'; level: number; text: string; runs?: DocRun[]; align?: 'left' | 'center' | 'right' | 'justify' }
+        | { type: 'paragraph'; text: string; runs?: DocRun[]; align?: 'left' | 'center' | 'right' | 'justify' }
+        | { type: 'list-item'; text: string; runs?: DocRun[]; level?: number; ordered?: boolean; align?: 'left' | 'center' | 'right' | 'justify' }
+        | { type: 'callout'; text: string; runs?: DocRun[]; accent?: string }
+        | { type: 'image'; dataUrl: string; alt?: string }
+        | { type: 'divider' }
         | { type: 'table'; rows: string[][] }
       >;
     }
   | {
       format: 'sheets';
-      sheets: Array<{ name: string; rows: string[][]; formulas?: Record<string, string> }>;
+      sheets: Array<{
+        name: string;
+        rows: string[][];
+        formulas?: Record<string, string>;
+        charts?: OfficeChartData[];
+        images?: Array<{ dataUrl: string; alt?: string }>;
+      }>;
     };
+
+function renderDocRuns(runs: DocRun[] | undefined, fallbackText: string): React.ReactNode {
+  if (!runs || runs.length === 0) return fallbackText;
+  return runs.map((r, idx) => {
+    const style: React.CSSProperties = {};
+    if (r.color) style.color = r.color;
+    if (r.highlight) {
+      style.backgroundColor = r.highlight;
+      style.borderRadius = '3px';
+      style.padding = '0 2px';
+    }
+    if (r.bold) style.fontWeight = 700;
+    if (r.italic) style.fontStyle = 'italic';
+    const decos: string[] = [];
+    if (r.underline) decos.push('underline');
+    if (r.strike) decos.push('line-through');
+    if (decos.length > 0) style.textDecoration = decos.join(' ');
+
+    if (r.href && /^https?:\/\//i.test(r.href)) {
+      return (
+        <a
+          key={idx}
+          href={r.href}
+          target="_blank"
+          rel="noreferrer"
+          className="devx-fv-doc-link"
+          style={style}
+        >
+          {r.text}
+        </a>
+      );
+    }
+    if (r.code) {
+      return (
+        <code key={idx} className="devx-fv-doc-code" style={style}>
+          {r.text}
+        </code>
+      );
+    }
+    return Object.keys(style).length > 0 ? (
+      <span key={idx} style={style}>
+        {r.text}
+      </span>
+    ) : (
+      <React.Fragment key={idx}>{r.text}</React.Fragment>
+    );
+  });
+}
 
 export interface PreviewFileTarget {
   id?: string;
@@ -78,6 +173,7 @@ interface FullscreenFileViewerProps {
   onClose: () => void;
   onToast?: (msg: string, kind?: 'info' | 'error') => void;
   extraActions?: React.ReactNode;
+  onAskAi?: (prompt: string) => void;
 }
 
 function formatBytes(bytes?: number): string {
@@ -155,12 +251,38 @@ export function FullscreenFileViewer({
   onClose,
   onToast,
   extraActions,
+  onAskAi,
 }: FullscreenFileViewerProps) {
   const lang = useAppLang();
   const [closing, setClosing] = useState(false);
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState<LoadedPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [aiBarOpen, setAiBarOpen] = useState(false);
+  const [selPop, setSelPop] = useState<{ text: string; x: number; y: number } | null>(null);
+  const viewerBodyRef = useRef<HTMLDivElement | null>(null);
+  const aiMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!aiBarOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (aiMenuRef.current && !aiMenuRef.current.contains(e.target as Node)) {
+        setAiBarOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setAiBarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [aiBarOpen]);
 
   // View mode for md/html/office
   const [viewMode, setViewMode] = useState<'rendered' | 'source'>('rendered');
@@ -171,6 +293,15 @@ export function FullscreenFileViewer({
   const [slideIdx, setSlideIdx] = useState(0);
   const [slideDir, setSlideDir] = useState<'next' | 'prev'>('next');
   const [showNotes, setShowNotes] = useState(false);
+  const [stepMode, setStepMode] = useState(false);
+  const [revealCount, setRevealCount] = useState(999);
+  const [autoPlay, setAutoPlay] = useState(false);
+  const [slideshowMode, setSlideshowMode] = useState(false);
+
+  // Word outline & inline image zoom
+  const [showOutline, setShowOutline] = useState(false);
+  const [lightboxImg, setLightboxImg] = useState<string | null>(null);
+  const outlineRef = useRef<HTMLDivElement | null>(null);
 
   const [pdfPage, setPdfPage] = useState(1);
   const [pdfTotal, setPdfTotal] = useState(0);
@@ -184,6 +315,7 @@ export function FullscreenFileViewer({
   // Sheets
   const [sheetIdx, setSheetIdx] = useState(0);
   const [sheetSearch, setSheetSearch] = useState('');
+  const [sheetViewMode, setSheetViewMode] = useState<'both' | 'table' | 'charts'>('both');
   const [selectedCell, setSelectedCell] = useState<{ row: number; col: number } | null>(null);
   const [sheetSort, setSheetSort] = useState<{ col: number; dir: 'asc' | 'desc' } | null>(null);
   const [showSlideGrid, setShowSlideGrid] = useState(false);
@@ -208,11 +340,47 @@ export function FullscreenFileViewer({
   const handleRequestClose = useCallback(() => {
     if (closing) return;
     setClosing(true);
+    setAiBarOpen(false);
+    setSelPop(null);
     window.setTimeout(() => {
       setClosing(false);
       onClose();
     }, 240);
   }, [closing, onClose]);
+
+  const sendViewerPrompt = useCallback(
+    (prompt: string) => {
+      if (!onAskAi) return;
+      setSelPop(null);
+      setAiBarOpen(false);
+      handleRequestClose();
+      window.setTimeout(() => onAskAi(prompt), 260);
+    },
+    [handleRequestClose, onAskAi],
+  );
+
+  const handleBodyMouseUp = useCallback(() => {
+    if (!onAskAi) return;
+    const sel = window.getSelection();
+    const raw = sel?.toString().trim() ?? '';
+    if (raw.length < 3 || !sel || sel.rangeCount === 0) {
+      setSelPop(null);
+      return;
+    }
+    const container = viewerBodyRef.current;
+    if (!container || !sel.anchorNode || !container.contains(sel.anchorNode)) {
+      setSelPop(null);
+      return;
+    }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setSelPop(null);
+      return;
+    }
+    const x = Math.max(120, Math.min(window.innerWidth - 120, rect.left + rect.width / 2));
+    const y = Math.max(72, rect.top - 10);
+    setSelPop({ text: raw.slice(0, 1200), x, y });
+  }, [onAskAi]);
 
   const pdfReqRef = useRef(0);
 
@@ -270,6 +438,8 @@ export function FullscreenFileViewer({
     setPdfUrl(null);
     setPdfTotal(0);
     setPdfPage(file.initialPage && file.initialPage > 0 ? file.initialPage : 1);
+    setAiBarOpen(false);
+    setSelPop(null);
 
     const run = async () => {
       const isPdf = ext === 'pdf' || file.mime === 'application/pdf';
@@ -373,6 +543,19 @@ export function FullscreenFileViewer({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (lightboxImg) {
+          setLightboxImg(null);
+          return;
+        }
+        if (showOutline) {
+          setShowOutline(false);
+          return;
+        }
+        if (slideshowMode) {
+          setSlideshowMode(false);
+          setAutoPlay(false);
+          return;
+        }
         handleRequestClose();
         return;
       }
@@ -388,9 +571,23 @@ export function FullscreenFileViewer({
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
       if (slidesCount > 0) {
+        const activeSlide =
+          data?.kind === 'office' && data.office?.format === 'slides'
+            ? data.office.slides[slideIdx]
+            : null;
+        const totalRevealItems = activeSlide
+          ? activeSlide.blocks.length +
+            (activeSlide.images?.length ?? 0) +
+            (activeSlide.tables?.length ?? 0) +
+            (activeSlide.charts?.length ?? 0)
+          : 0;
         if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
           e.preventDefault();
-          goSlide(slideIdx + 1);
+          if (stepMode && revealCount < totalRevealItems) {
+            setRevealCount((r) => r + 1);
+          } else {
+            goSlide(slideIdx + 1);
+          }
         } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
           e.preventDefault();
           goSlide(slideIdx - 1);
@@ -411,7 +608,32 @@ export function FullscreenFileViewer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [data?.kind, file, goSlide, handleRequestClose, loadPdfPage, pdfLoading, pdfPage, pdfTotal, slideIdx, slidesCount]);
+  }, [data, file, goSlide, handleRequestClose, lightboxImg, loadPdfPage, pdfLoading, pdfPage, pdfTotal, revealCount, showOutline, slideIdx, slidesCount, slideshowMode, stepMode]);
+
+  // Reset reveal count when changing slide in step mode
+  useEffect(() => {
+    if (data?.kind !== 'office' || data.office?.format !== 'slides') return;
+    const sl = data.office.slides[slideIdx];
+    if (!sl) return;
+    if (stepMode) {
+      setRevealCount(slideshowMode ? 0 : 1);
+    } else {
+      setRevealCount(999);
+    }
+  }, [data, slideIdx, stepMode, slideshowMode]);
+
+  // Auto-play timer for presentations
+  useEffect(() => {
+    if (!autoPlay || slidesCount <= 1) return;
+    const id = window.setInterval(() => {
+      if (slideIdx < slidesCount - 1) {
+        goSlide(slideIdx + 1);
+      } else {
+        setAutoPlay(false);
+      }
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [autoPlay, goSlide, slideIdx, slidesCount]);
 
   // Text lines & search matches
   const textLines = useMemo(() => {
@@ -497,7 +719,7 @@ export function FullscreenFileViewer({
       aria-label={file.name}
       onClick={handleRequestClose}
     >
-      <div className="devx-fv-shell" onClick={(e) => e.stopPropagation()}>
+      <div className={`devx-fv-shell${slideshowMode ? ' slideshow' : ''}`} onClick={(e) => e.stopPropagation()}>
         {/* Top Floating Glass Toolbar */}
         <header className="devx-fv-topbar">
           <div className="devx-fv-title-group">
@@ -623,6 +845,78 @@ export function FullscreenFileViewer({
 
           <div className="devx-fv-actions">
             {extraActions}
+            {onAskAi && !loading && !error && data && (
+              <div className="devx-fv-ai-wrap" ref={aiMenuRef}>
+                <button
+                  type="button"
+                  className={`devx-fv-action-btn devx-fv-ai-trigger${aiBarOpen ? ' active' : ''}`}
+                  onClick={() => setAiBarOpen((v) => !v)}
+                  title={tr(lang, 'ИИ-действия')}
+                  aria-label={tr(lang, 'ИИ-действия')}
+                  aria-expanded={aiBarOpen}
+                >
+                  <IconBolt size={16} />
+                </button>
+                {aiBarOpen && (
+                  <div className="devx-fv-ai-dropdown" role="menu">
+                    {[
+                      {
+                        icon: IconBulb,
+                        label: tr(lang, 'Объяснить'),
+                        prompt: tr(lang, 'Разбери и кратко объясни содержимое файла «{0}».', file.name),
+                      },
+                      {
+                        icon: IconCards,
+                        label: tr(lang, 'Карточки'),
+                        prompt: tr(lang, 'Создай 8–10 учебных карточек по файлу «{0}».', file.name),
+                      },
+                      {
+                        icon: IconChecklist,
+                        label: tr(lang, 'Вычитать'),
+                        prompt: tr(
+                          lang,
+                          'Проведи подробную вычитку и проверку файла «{0}» по чек-листу: структура, ошибки, стиль, оформление — и выпиши конкретные замечания.',
+                          file.name,
+                        ),
+                      },
+                      {
+                        icon: IconFileTypePdf,
+                        label: tr(lang, 'Шпаргалка PDF'),
+                        prompt: tr(
+                          lang,
+                          'Сделай компактную одностраничную PDF-шпаргалку с главными тезисами и формулами по файлу «{0}» через pdf_create.',
+                          file.name,
+                        ),
+                      },
+                      {
+                        icon: IconSwitchHorizontal,
+                        label: tr(lang, 'Конвертировать'),
+                        prompt: tr(
+                          lang,
+                          'Конвертируй файл «{0}» в другой удобный формат через doc_convert (предложи лучшие варианты или спроси меня).',
+                          file.name,
+                        ),
+                      },
+                    ].map((act, idx) => {
+                      const Icon = act.icon;
+                      return (
+                        <button
+                          key={act.label}
+                          type="button"
+                          role="menuitem"
+                          className="devx-fv-ai-item"
+                          style={{ animationDelay: `${idx * 28}ms` }}
+                          onClick={() => sendViewerPrompt(act.prompt)}
+                        >
+                          <Icon size={15} />
+                          <span>{act.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             {file.url && (
               <button
                 type="button"
@@ -676,7 +970,14 @@ export function FullscreenFileViewer({
         </header>
 
         {/* Main Stage */}
-        <div className="devx-fv-stage">
+        <div
+          className="devx-fv-stage"
+          ref={viewerBodyRef}
+          onMouseUp={handleBodyMouseUp}
+          onMouseDown={() => {
+            if (selPop) setSelPop(null);
+          }}
+        >
           {loading ? (
             <div className="devx-fv-loading">
               <div className="devx-fv-spinner" />
@@ -685,174 +986,387 @@ export function FullscreenFileViewer({
           ) : error ? (
             <div className="devx-fv-empty-card">{error}</div>
           ) : data?.kind === 'office' && data.office?.format === 'slides' && viewMode === 'rendered' && currentSlide ? (
-            <div className="devx-fv-slides-wrap">
-              {showSlideGrid ? (
-                <div className="devx-fv-slide-grid">
-                  {data.office.slides.map((sl, i) => (
-                    <button
-                      key={sl.index}
-                      type="button"
-                      className={`devx-fv-slide-grid-card${i === slideIdx ? ' active' : ''}`}
-                      onClick={() => {
-                        goSlide(i);
-                        setShowSlideGrid(false);
-                      }}
-                    >
-                      <div className="devx-fv-slide-grid-num">{i + 1} / {slidesCount}</div>
-                      <div className="devx-fv-slide-grid-title">{sl.title}</div>
-                      <div className="devx-fv-slide-grid-preview">
-                        {sl.blocks.slice(0, 3).map((b, bi) => (
-                          <div key={bi} className="devx-fv-slide-grid-line">
-                            {b.isBullet ? '• ' : ''}{b.text}
-                          </div>
-                        ))}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="devx-fv-slide-viewport">
-                  <button
-                    type="button"
-                    className="devx-fv-nav-arrow left"
-                    disabled={slideIdx <= 0}
-                    onClick={() => goSlide(slideIdx - 1)}
-                    aria-label={tr(lang, 'Назад')}
-                  >
-                    <IconChevronLeft size={22} />
-                  </button>
+            (() => {
+              const totalReveal =
+                currentSlide.blocks.length +
+                (currentSlide.images?.length ?? 0) +
+                (currentSlide.tables?.length ?? 0) +
+                (currentSlide.charts?.length ?? 0);
+              const transKind = currentSlide.transition?.kind && currentSlide.transition.kind !== 'none'
+                ? currentSlide.transition.kind
+                : 'fade';
+              const transDur = currentSlide.transition?.durationMs ?? 420;
+              const advanceSlideOrReveal = () => {
+                if (stepMode && revealCount < totalReveal) {
+                  setRevealCount((r) => r + 1);
+                } else if (slideIdx < slidesCount - 1) {
+                  goSlide(slideIdx + 1);
+                }
+              };
+              let itemSeq = 0;
 
-                  <div key={currentSlide.index} className={`devx-fv-slide-card dir-${slideDir}`}>
-                    <div className="devx-fv-slide-glow" aria-hidden="true" />
-                    <div className="devx-fv-slide-top-meta">
-                      <span>{file.name}</span>
-                      <span>
-                        {slideIdx + 1} / {slidesCount}
-                      </span>
-                    </div>
-                    <h2 className="devx-fv-slide-title">{currentSlide.title}</h2>
-                    <div className="devx-fv-slide-body">
-                      {currentSlide.blocks.length === 0 ? (
-                        <div className="devx-fv-slide-empty">{tr(lang, 'Слайд без текста')}</div>
-                      ) : (
-                        currentSlide.blocks.map((blk, i) => (
-                          <div
-                            key={i}
-                            className={`devx-fv-slide-line lvl-${Math.min(3, blk.level)}${blk.isBullet ? ' bullet' : ''}`}
-                            style={{ animationDelay: `${Math.min(i * 35, 240)}ms` }}
-                          >
-                            {blk.isBullet && <span className="devx-fv-slide-dot" />}
-                            <span>{blk.text}</span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                    {currentSlide.notes && (
-                      <div className="devx-fv-slide-notes-bar">
-                        <button
-                          type="button"
-                          className="devx-fv-notes-toggle"
-                          onClick={() => setShowNotes((v) => !v)}
-                        >
-                          <IconNotes size={14} />
-                          <span>{tr(lang, 'Заметки докладчика')}</span>
-                        </button>
-                        {showNotes && <div className="devx-fv-slide-notes-text">{currentSlide.notes}</div>}
-                      </div>
+              return (
+                <div className={`devx-fv-slides-wrap${slideshowMode ? ' slideshow' : ''}`}>
+                  <div className="devx-fv-slide-controls-bar">
+                    <button
+                      type="button"
+                      className={`devx-fv-slide-ctrl-btn${stepMode ? ' active' : ''}`}
+                      onClick={() => setStepMode((v) => !v)}
+                      title={tr(lang, 'Пошагово')}
+                    >
+                      <IconSparkles size={14} />
+                      <span>{tr(lang, 'Пошагово')}</span>
+                    </button>
+                    {slidesCount > 1 && (
+                      <button
+                        type="button"
+                        className={`devx-fv-slide-ctrl-btn${autoPlay ? ' active' : ''}`}
+                        onClick={() => setAutoPlay((v) => !v)}
+                        title={tr(lang, 'Автопоказ')}
+                      >
+                        {autoPlay ? <IconPlayerPause size={14} /> : <IconPlayerPlay size={14} />}
+                        <span>{tr(lang, 'Авто')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`devx-fv-slide-ctrl-btn${slideshowMode ? ' active' : ''}`}
+                      onClick={() => setSlideshowMode((v) => !v)}
+                      title={tr(lang, 'Показ слайдов')}
+                    >
+                      <IconPresentation size={14} />
+                      <span>{slideshowMode ? tr(lang, 'Выйти из показа') : tr(lang, 'Показ')}</span>
+                    </button>
+                    {currentSlide.hasAnimations && (
+                      <span className="devx-fv-slide-anim-badge">{tr(lang, 'Анимация')}</span>
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    className="devx-fv-nav-arrow right"
-                    disabled={slideIdx >= slidesCount - 1}
-                    onClick={() => goSlide(slideIdx + 1)}
-                    aria-label={tr(lang, 'Далее')}
-                  >
-                    <IconChevronRight size={22} />
-                  </button>
-                </div>
-              )}
+                  {showSlideGrid && !slideshowMode ? (
+                    <div className="devx-fv-slide-grid">
+                      {data.office.slides.map((sl, i) => (
+                        <button
+                          key={sl.index}
+                          type="button"
+                          className={`devx-fv-slide-grid-card${i === slideIdx ? ' active' : ''}`}
+                          onClick={() => {
+                            goSlide(i);
+                            setShowSlideGrid(false);
+                          }}
+                        >
+                          <div className="devx-fv-slide-grid-num">{i + 1} / {slidesCount}</div>
+                          <div className="devx-fv-slide-grid-title">{sl.title}</div>
+                          <div className="devx-fv-slide-grid-preview">
+                            {sl.blocks.slice(0, 3).map((b, bi) => (
+                              <div key={bi} className="devx-fv-slide-grid-line">
+                                {b.isBullet ? '• ' : ''}{b.text}
+                              </div>
+                            ))}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="devx-fv-slide-viewport">
+                      <button
+                        type="button"
+                        className="devx-fv-nav-arrow left"
+                        disabled={slideIdx <= 0}
+                        onClick={() => goSlide(slideIdx - 1)}
+                        aria-label={tr(lang, 'Назад')}
+                      >
+                        <IconChevronLeft size={22} />
+                      </button>
 
-              {slidesCount > 1 && (
-                <div className="devx-fv-slide-dock">
-                  <button
-                    type="button"
-                    className={`devx-fv-slide-thumb${showSlideGrid ? ' active' : ''}`}
-                    onClick={() => setShowSlideGrid((v) => !v)}
-                    title={tr(lang, 'Сетка слайдов')}
-                  >
-                    <IconLayoutGrid size={14} />
-                  </button>
-                  {data.office.slides.map((sl, i) => (
-                    <button
-                      key={sl.index}
-                      type="button"
-                      className={`devx-fv-slide-thumb${i === slideIdx && !showSlideGrid ? ' active' : ''}`}
-                      onClick={() => {
-                        goSlide(i);
-                        setShowSlideGrid(false);
-                      }}
-                      title={sl.title}
-                    >
-                      <span className="devx-fv-slide-thumb-num">{i + 1}</span>
-                      <span className="devx-fv-slide-thumb-title">{sl.title}</span>
-                    </button>
-                  ))}
+                      <div
+                        key={currentSlide.index}
+                        className={`devx-fv-slide-card dir-${slideDir} trans-${transKind}`}
+                        style={{
+                          animationDuration: `${transDur}ms`,
+                          ...(currentSlide.accent ? ({ '--slide-accent': currentSlide.accent } as React.CSSProperties) : {}),
+                          ...(currentSlide.background ? { boxShadow: `inset 0 0 0 1px ${currentSlide.background}44, 0 24px 64px rgba(0,0,0,0.45)` } : {}),
+                        }}
+                        onClick={stepMode ? advanceSlideOrReveal : undefined}
+                      >
+                        <div className="devx-fv-slide-glow" aria-hidden="true" />
+                        <div className="devx-fv-slide-top-meta">
+                          <span>{file.name}</span>
+                          <span>
+                            {slideIdx + 1} / {slidesCount}
+                          </span>
+                        </div>
+                        <h2 className="devx-fv-slide-title">{currentSlide.title}</h2>
+                        <div className="devx-fv-slide-body">
+                          {currentSlide.blocks.length === 0 &&
+                          !currentSlide.images?.length &&
+                          !currentSlide.tables?.length &&
+                          !currentSlide.charts?.length ? (
+                            <div className="devx-fv-slide-empty">{tr(lang, 'Слайд без текста')}</div>
+                          ) : (
+                            <>
+                              {currentSlide.blocks.map((blk, i) => {
+                                const seq = itemSeq++;
+                                const visible = !stepMode || seq < revealCount;
+                                return (
+                                  <div
+                                    key={i}
+                                    className={`devx-fv-slide-line lvl-${Math.min(3, blk.level)}${blk.isBullet ? ' bullet' : ''}${stepMode ? (visible ? ' revealed' : ' pending') : ''}`}
+                                    style={!stepMode ? { animationDelay: `${Math.min(i * 35, 240)}ms` } : undefined}
+                                  >
+                                    {blk.isBullet && <span className="devx-fv-slide-dot" />}
+                                    <span>{renderDocRuns(blk.runs, blk.text)}</span>
+                                  </div>
+                                );
+                              })}
+
+                              {currentSlide.tables?.map((tbl, ti) => {
+                                const seq = itemSeq++;
+                                const visible = !stepMode || seq < revealCount;
+                                return (
+                                  <div key={`t-${ti}`} className={`devx-fv-doc-table-wrap devx-fv-slide-media${stepMode ? (visible ? ' revealed' : ' pending') : ''}`}>
+                                    <table className="devx-fv-doc-table">
+                                      <tbody>
+                                        {tbl.rows.map((row, rIdx) => (
+                                          <tr key={rIdx}>
+                                            {row.map((cell, cIdx) =>
+                                              rIdx === 0 ? <th key={cIdx}>{cell}</th> : <td key={cIdx}>{cell}</td>,
+                                            )}
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                );
+                              })}
+
+                              {currentSlide.charts?.map((ch, ci) => {
+                                const seq = itemSeq++;
+                                const visible = !stepMode || seq < revealCount;
+                                return (
+                                  <div key={`c-${ci}`} className={`devx-fv-slide-media${stepMode ? (visible ? ' revealed' : ' pending') : ''}`}>
+                                    <OfficeChartView chart={ch} compact />
+                                  </div>
+                                );
+                              })}
+
+                              {currentSlide.images?.map((img, ii) => {
+                                const seq = itemSeq++;
+                                const visible = !stepMode || seq < revealCount;
+                                return (
+                                  <div key={`im-${ii}`} className={`devx-fv-slide-media${stepMode ? (visible ? ' revealed' : ' pending') : ''}`}>
+                                    <img
+                                      src={img.dataUrl}
+                                      alt={img.alt || ''}
+                                      className="devx-fv-doc-img"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setLightboxImg(img.dataUrl);
+                                      }}
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </>
+                          )}
+                        </div>
+                        {stepMode && revealCount < totalReveal && (
+                          <div className="devx-fv-slide-step-hint">
+                            {tr(lang, 'Нажмите или Space — следующий элемент ({0}/{1})', String(revealCount), String(totalReveal))}
+                          </div>
+                        )}
+                        {currentSlide.notes && !slideshowMode && (
+                          <div className="devx-fv-slide-notes-bar" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              className="devx-fv-notes-toggle"
+                              onClick={() => setShowNotes((v) => !v)}
+                            >
+                              <IconNotes size={14} />
+                              <span>{tr(lang, 'Заметки докладчика')}</span>
+                            </button>
+                            {showNotes && <div className="devx-fv-slide-notes-text">{currentSlide.notes}</div>}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="devx-fv-nav-arrow right"
+                        disabled={slideIdx >= slidesCount - 1 && (!stepMode || revealCount >= totalReveal)}
+                        onClick={advanceSlideOrReveal}
+                        aria-label={tr(lang, 'Далее')}
+                      >
+                        <IconChevronRight size={22} />
+                      </button>
+                    </div>
+                  )}
+
+                  {slidesCount > 1 && !slideshowMode && (
+                    <div className="devx-fv-slide-dock">
+                      <button
+                        type="button"
+                        className={`devx-fv-slide-thumb${showSlideGrid ? ' active' : ''}`}
+                        onClick={() => setShowSlideGrid((v) => !v)}
+                        title={tr(lang, 'Сетка слайдов')}
+                      >
+                        <IconLayoutGrid size={14} />
+                      </button>
+                      {data.office.slides.map((sl, i) => (
+                        <button
+                          key={sl.index}
+                          type="button"
+                          className={`devx-fv-slide-thumb${i === slideIdx && !showSlideGrid ? ' active' : ''}`}
+                          onClick={() => {
+                            goSlide(i);
+                            setShowSlideGrid(false);
+                          }}
+                          title={sl.title}
+                        >
+                          <span className="devx-fv-slide-thumb-num">{i + 1}</span>
+                          <span className="devx-fv-slide-thumb-title">{sl.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()
           ) : data?.kind === 'office' && data.office?.format === 'document' && viewMode === 'rendered' ? (
-            <div className="devx-fv-scroll-area">
-              <article className="devx-fv-doc-paper">
-                {data.office.blocks.length === 0 ? (
-                  <p className="devx-fv-doc-p">{tr(lang, '(Пустой документ)')}</p>
-                ) : (
-                  data.office.blocks.map((blk, idx) => {
-                    if (blk.type === 'heading') {
-                      const Tag = (`h${Math.min(4, Math.max(1, blk.level))}` as 'h1' | 'h2' | 'h3' | 'h4');
-                      return (
-                        <Tag key={idx} className={`devx-fv-doc-h devx-fv-doc-h${blk.level}`}>
-                          {blk.text}
-                        </Tag>
-                      );
-                    }
-                    if (blk.type === 'list-item') {
-                      return (
-                        <div key={idx} className="devx-fv-doc-li">
-                          <span className="devx-fv-doc-bullet" />
-                          <span>{blk.text}</span>
+            (() => {
+              const headings = data.office.blocks
+                .map((b, i) => (b.type === 'heading' ? { idx: i, level: b.level, text: b.text } : null))
+                .filter((x): x is { idx: number; level: number; text: string } => Boolean(x));
+
+              return (
+                <div className="devx-fv-scroll-area">
+                  {headings.length >= 2 && (
+                    <div className="devx-fv-doc-outline-wrap" ref={outlineRef}>
+                      <button
+                        type="button"
+                        className={`devx-fv-doc-outline-btn${showOutline ? ' active' : ''}`}
+                        onClick={() => setShowOutline((v) => !v)}
+                      >
+                        <IconList size={14} />
+                        <span>{tr(lang, 'Оглавление')}</span>
+                      </button>
+                      {showOutline && (
+                        <div className="devx-fv-doc-outline-menu">
+                          {headings.map((h) => (
+                            <button
+                              key={h.idx}
+                              type="button"
+                              className={`devx-fv-doc-outline-item lvl-${Math.min(4, h.level)}`}
+                              onClick={() => {
+                                setShowOutline(false);
+                                const el = viewerBodyRef.current?.querySelector(`[data-doc-block="${h.idx}"]`);
+                                el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              }}
+                            >
+                              {h.text}
+                            </button>
+                          ))}
                         </div>
-                      );
-                    }
-                    if (blk.type === 'table') {
-                      return (
-                        <div key={idx} className="devx-fv-doc-table-wrap">
-                          <table className="devx-fv-doc-table">
-                            <tbody>
-                              {blk.rows.map((row, rIdx) => (
-                                <tr key={rIdx}>
-                                  {row.map((cell, cIdx) =>
-                                    rIdx === 0 ? <th key={cIdx}>{cell}</th> : <td key={cIdx}>{cell}</td>,
-                                  )}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      );
-                    }
-                    return (
-                      <p key={idx} className="devx-fv-doc-p">
-                        {blk.text}
-                      </p>
-                    );
-                  })
-                )}
-              </article>
-            </div>
+                      )}
+                    </div>
+                  )}
+                  <article className="devx-fv-doc-paper">
+                    {data.office.blocks.length === 0 ? (
+                      <p className="devx-fv-doc-p">{tr(lang, '(Пустой документ)')}</p>
+                    ) : (
+                      data.office.blocks.map((blk, idx) => {
+                        if (blk.type === 'heading') {
+                          const Tag = (`h${Math.min(4, Math.max(1, blk.level))}` as 'h1' | 'h2' | 'h3' | 'h4');
+                          return (
+                            <Tag
+                              key={idx}
+                              data-doc-block={idx}
+                              className={`devx-fv-doc-h devx-fv-doc-h${blk.level}`}
+                              style={blk.align ? { textAlign: blk.align } : undefined}
+                            >
+                              {renderDocRuns(blk.runs, blk.text)}
+                            </Tag>
+                          );
+                        }
+                        if (blk.type === 'list-item') {
+                          return (
+                            <div
+                              key={idx}
+                              className="devx-fv-doc-li"
+                              style={{
+                                marginLeft: `${(blk.level ?? 0) * 18}px`,
+                                ...(blk.align ? { textAlign: blk.align } : {}),
+                              }}
+                            >
+                              <span className="devx-fv-doc-bullet" />
+                              <span>{renderDocRuns(blk.runs, blk.text)}</span>
+                            </div>
+                          );
+                        }
+                        if (blk.type === 'callout') {
+                          return (
+                            <div
+                              key={idx}
+                              className="devx-fv-doc-callout"
+                              style={blk.accent ? { borderLeftColor: blk.accent } : undefined}
+                            >
+                              {renderDocRuns(blk.runs, blk.text)}
+                            </div>
+                          );
+                        }
+                        if (blk.type === 'image') {
+                          return (
+                            <figure key={idx} className="devx-fv-doc-fig">
+                              <img
+                                src={blk.dataUrl}
+                                alt={blk.alt || ''}
+                                className="devx-fv-doc-img"
+                                onClick={() => setLightboxImg(blk.dataUrl)}
+                              />
+                              {blk.alt && <figcaption className="devx-fv-doc-caption">{blk.alt}</figcaption>}
+                            </figure>
+                          );
+                        }
+                        if (blk.type === 'divider') {
+                          return <hr key={idx} className="devx-fv-doc-divider" />;
+                        }
+                        if (blk.type === 'table') {
+                          return (
+                            <div key={idx} className="devx-fv-doc-table-wrap">
+                              <table className="devx-fv-doc-table">
+                                <tbody>
+                                  {blk.rows.map((row, rIdx) => (
+                                    <tr key={rIdx}>
+                                      {row.map((cell, cIdx) =>
+                                        rIdx === 0 ? <th key={cIdx}>{cell}</th> : <td key={cIdx}>{cell}</td>,
+                                      )}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          );
+                        }
+                        return (
+                          <p
+                            key={idx}
+                            className="devx-fv-doc-p"
+                            style={blk.align ? { textAlign: blk.align } : undefined}
+                          >
+                            {renderDocRuns(blk.runs, blk.text)}
+                          </p>
+                        );
+                      })
+                    )}
+                  </article>
+                </div>
+              );
+            })()
           ) : activeSheets && viewMode === 'rendered' && currentSheet ? (
             (() => {
+              const sheetCharts = (currentSheet as { charts?: OfficeChartData[] }).charts ?? [];
+              const sheetImages = (currentSheet as { images?: Array<{ dataUrl: string; alt?: string }> }).images ?? [];
+              const hasVisuals = sheetCharts.length > 0 || sheetImages.length > 0;
+              const effectiveMode = hasVisuals ? sheetViewMode : 'table';
               const colCount = Math.max(1, ...currentSheet.rows.map((r) => r.length));
               const q = sheetSearch.trim().toLowerCase();
               const indexedRows = currentSheet.rows.map((row, ri) => ({ row, ri }));
@@ -914,6 +1428,24 @@ export function FullscreenFileViewer({
                       </div>
                     )}
                     <div className="devx-fv-sheet-controls">
+                      {hasVisuals && (
+                        <div className="devx-fv-segmented compact">
+                          {(['both', 'table', 'charts'] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              className={`devx-fv-seg-btn${sheetViewMode === m ? ' active' : ''}`}
+                              onClick={() => setSheetViewMode(m)}
+                            >
+                              {m === 'both'
+                                ? tr(lang, 'Всё')
+                                : m === 'table'
+                                  ? tr(lang, 'Таблица')
+                                  : tr(lang, 'Диаграммы')}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <div className="devx-fv-sheet-search">
                         <IconSearch size={14} />
                         <input
@@ -933,7 +1465,7 @@ export function FullscreenFileViewer({
                       </button>
                     </div>
                   </div>
-                  {selectedCell && (
+                  {selectedCell && effectiveMode !== 'charts' && (
                     <div className="devx-fv-sheet-formula-bar">
                       <span className="devx-fv-sheet-ref">
                         {colLetter(selectedCell.col)}{selectedCell.row + 1}
@@ -942,6 +1474,24 @@ export function FullscreenFileViewer({
                       <span className="devx-fv-sheet-fval">{selVal || '—'}</span>
                     </div>
                   )}
+                  {(effectiveMode === 'charts' || effectiveMode === 'both') && hasVisuals && (
+                    <div className={`devx-fv-sheet-charts${effectiveMode === 'charts' ? ' full' : ''}`}>
+                      {sheetCharts.map((ch, ci) => (
+                        <OfficeChartView key={ci} chart={ch} compact={effectiveMode === 'both'} />
+                      ))}
+                      {sheetImages.map((img, ii) => (
+                        <div key={`simg-${ii}`} className="devx-chart-card">
+                          <img
+                            src={img.dataUrl}
+                            alt={img.alt || ''}
+                            className="devx-fv-doc-img"
+                            onClick={() => setLightboxImg(img.dataUrl)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {effectiveMode !== 'charts' && (
                   <div className="devx-fv-sheet-scroll">
                     <table className="devx-fv-sheet-table" key={sheetIdx}>
                       <thead>
@@ -995,6 +1545,7 @@ export function FullscreenFileViewer({
                       </tbody>
                     </table>
                   </div>
+                  )}
                 </div>
               );
             })()
@@ -1197,6 +1748,58 @@ export function FullscreenFileViewer({
             </div>
           )}
         </div>
+
+        {onAskAi && selPop && (
+          <div
+            className="devx-fv-sel-pop"
+            style={{ left: `${selPop.x}px`, top: `${selPop.y}px` }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() =>
+                sendViewerPrompt(
+                  tr(lang, 'Объясни этот фрагмент из файла «{0}»:\n\n> {1}', file.name, selPop.text),
+                )
+              }
+            >
+              <IconBulb size={14} />
+              <span>{tr(lang, 'Объяснить')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                sendViewerPrompt(
+                  tr(
+                    lang,
+                    'Сделай учебную карточку (вопрос → ответ) по этому фрагменту из файла «{0}»:\n\n> {1}',
+                    file.name,
+                    selPop.text,
+                  ),
+                )
+              }
+            >
+              <IconCards size={14} />
+              <span>{tr(lang, 'В карточку')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                sendViewerPrompt(
+                  tr(lang, 'Переведи этот фрагмент из файла «{0}»:\n\n> {1}', file.name, selPop.text),
+                )
+              }
+            >
+              <IconLanguage size={14} />
+              <span>{tr(lang, 'Перевести')}</span>
+            </button>
+          </div>
+        )}
+        {lightboxImg && (
+          <div className="devx-fv-lightbox" onClick={() => setLightboxImg(null)}>
+            <img src={lightboxImg} alt="" className="devx-fv-lightbox-img" onClick={(e) => e.stopPropagation()} />
+          </div>
+        )}
       </div>
     </div>,
     document.body,

@@ -32,6 +32,79 @@ fn read_dropped_file(path: String) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+#[tauri::command]
+fn send_desktop_notification(title: String, body: String) -> Result<(), String> {
+    let safe_title: String = title.trim().chars().take(120).collect();
+    let safe_body: String = body.trim().chars().take(240).collect();
+    if safe_title.is_empty() && safe_body.is_empty() {
+        return Ok(());
+    }
+    let final_title = if safe_title.is_empty() {
+        "DevX Desktop".to_string()
+    } else {
+        safe_title
+    };
+
+    std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        {
+            let icon = dirs::data_dir()
+                .or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))
+                .map(|d| d.join("icons/hicolor/256x256/apps/devx-desktop.png"))
+                .filter(|p| p.exists())
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| "devx-desktop".to_string());
+            let _ = std::process::Command::new("notify-send")
+                .args([
+                    "--app-name=DevX Desktop",
+                    &format!("--icon={icon}"),
+                    "--hint=string:desktop-entry:devx-desktop",
+                    "--",
+                    &final_title,
+                    &safe_body,
+                ])
+                .output();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    "display notification (item 2 of argv) with title (item 1 of argv)",
+                    "-e",
+                    "end run",
+                    "--",
+                    &final_title,
+                    &safe_body,
+                ])
+                .output();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let script = r#"
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text id="1"/><text id="2"/></binding></visual></toast>')
+$nodes = $xml.GetElementsByTagName('text')
+$nodes.Item(0).AppendChild($xml.CreateTextNode($env:DEVX_NOTIFY_TITLE)) | Out-Null
+$nodes.Item(1).AppendChild($xml.CreateTextNode($env:DEVX_NOTIFY_BODY)) | Out-Null
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('dev.apvcode.devx.desktop').Show($toast)
+"#;
+            let _ = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+                .env("DEVX_NOTIFY_TITLE", &final_title)
+                .env("DEVX_NOTIFY_BODY", &safe_body)
+                .output();
+        }
+    });
+
+    Ok(())
+}
+
 fn dispatch_cli_args(app: &tauri::AppHandle, args: &[String]) {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -236,6 +309,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bootstrap_core,
             read_dropped_file,
+            send_desktop_notification,
             asr_model_status,
             asr_download_model,
             asr_cancel_download,

@@ -22,6 +22,7 @@ import {
   IconMessageOff,
   IconMessagePlus,
   IconMessageSearch,
+  IconPalette,
   IconPaperclip,
   IconPin,
   IconPlayerStop,
@@ -32,6 +33,8 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
+import { initNotificationAudioUnlock } from './utils/notify';
+import { useWorkspaceThemeStore } from './stores/workspaceThemeStore';
 import { preloadArtifactImage } from './components/blocks/RichAnswerBlocks';
 import { ComposerAttachmentBar, DropZoneOverlay } from './components/ComposerAttachmentBar';
 import {
@@ -94,7 +97,9 @@ import {
   NotebookListItem,
   useNotebookStore,
 } from './stores/notebookStore';
-import { applyTheme, getSavedTheme, PALETTES, ThemeId } from './styles/themes';
+import { applyWorkspaceTheme, getSavedTheme, PALETTES, ThemeId } from './styles/themes';
+import { WorkspaceBackdrop } from './components/WorkspaceBackdrop';
+import { WorkspaceHudLayer } from './components/WorkspaceHudLayer';
 import {
   ChatAuroraGlow,
   RotatingGreeting,
@@ -816,6 +821,7 @@ export function App() {
   const [sendingHome, setSendingHome] = useState(false);
 
   const clientRef = useRef<DesktopCoreClient | null>(null);
+  const openSessionSeqRef = useRef<number>(0);
   const pendingCwdRef = useRef<string | null>(null);
   const addHomeFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
   const splashStartedAtRef = useRef<number>(performance.now());
@@ -835,6 +841,44 @@ export function App() {
   const loadSnapshot = useAgentStore((s) => s.loadSnapshot);
   const applyEvent = useAgentStore((s) => s.applyEvent);
   const clearSession = useAgentStore((s) => s.clearSession);
+
+  useEffect(() => {
+    initNotificationAudioUnlock();
+  }, []);
+
+  const lastAiThemeChange = useWorkspaceThemeStore((s) => s.lastAiChange);
+  const wsBaseTheme = useWorkspaceThemeStore((s) => s.config.baseTheme);
+  const wsGreetingText = useWorkspaceThemeStore((s) => s.config.layout?.greetingText);
+  const wsGreetingStyle = useWorkspaceThemeStore((s) => s.config.layout?.greetingStyle ?? 'auto');
+  const wsHasHomeWp = useWorkspaceThemeStore((s) =>
+    Boolean(s.config.wallpapers?.home?.asset || s.config.wallpapers?.home?.gradient),
+  );
+  const [toastSaveOpen, setToastSaveOpen] = useState(false);
+  const [toastSaveName, setToastSaveName] = useState('');
+  useEffect(() => {
+    setToastSaveOpen(false);
+    setToastSaveName(lastAiThemeChange?.label?.slice(0, 40) || '');
+  }, [lastAiThemeChange]);
+  useEffect(() => {
+    if (!clientRef.current || connState !== 'connected') return;
+    return useWorkspaceThemeStore.getState().init(clientRef.current);
+  }, [connState]);
+  useEffect(() => {
+    if (wsBaseTheme && (wsBaseTheme === 'system' || wsBaseTheme in PALETTES) && wsBaseTheme !== theme) {
+      setTheme(wsBaseTheme as ThemeId);
+    }
+  }, [wsBaseTheme]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === '0' || e.code === 'Digit0')) {
+        e.preventDefault();
+        void useWorkspaceThemeStore.getState().reset();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const chats = useChatStore((st) => st.chats);
   const projects = useChatStore((st) => st.projects);
@@ -882,10 +926,10 @@ export function App() {
   const s = stringsFor(lang);
 
   useEffect(() => {
-    applyTheme(theme);
+    applyWorkspaceTheme(useWorkspaceThemeStore.getState().config, theme);
     if (theme !== 'system') return;
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
-    const onChange = () => applyTheme('system');
+    const onChange = () => applyWorkspaceTheme(useWorkspaceThemeStore.getState().config, 'system');
     mq?.addEventListener('change', onChange);
     return () => mq?.removeEventListener('change', onChange);
   }, [theme]);
@@ -1164,6 +1208,7 @@ export function App() {
       const isNew = !opts.id;
       const usePlan = isNew ? (opts.plan ?? agentPlanMode) : opts.plan;
       const execFlags = execModeToSessionFlags(agentExecMode);
+      const reqId = ++openSessionSeqRef.current;
 
       setLoadingSession(true);
       setErrorBanner(null);
@@ -1188,6 +1233,7 @@ export function App() {
         if (prevId) {
           await client.call('session.detach', { s: prevId }).catch(() => {});
         }
+        if (openSessionSeqRef.current !== reqId) return;
         const snap = await client.call<any>(
           'session.open',
           {
@@ -1198,6 +1244,7 @@ export function App() {
           },
           120_000,
         );
+        if (openSessionSeqRef.current !== reqId) return;
         const sid = String(snap.s);
         loadSnapshot(sid, snap, Number(snap.seq ?? 0));
         switchWorkspaceMode('agent');
@@ -1248,6 +1295,7 @@ export function App() {
           client.call<any[]>('commands.list', { s: sid }).catch(() => []),
           client.call<{ providers: any[] }>('providers.list').catch(() => ({ providers: [] })),
         ]);
+        if (openSessionSeqRef.current !== reqId) return;
         setCommands(Array.isArray(cmds) ? cmds : []);
         setProviders(Array.isArray(provs?.providers) ? provs.providers : []);
 
@@ -1260,12 +1308,14 @@ export function App() {
               extra: execFlags.extra,
             })
             .catch(() => {});
+          if (openSessionSeqRef.current !== reqId) return;
         }
         if (opts.initialPrompt || (opts.initialFiles && opts.initialFiles.length > 0)) {
           const fileUids =
             opts.initialFiles && opts.initialFiles.length > 0
               ? await uploadFilesToCore(client, opts.initialFiles)
               : [];
+          if (openSessionSeqRef.current !== reqId) return;
           await client.call('session.send', {
             s: sid,
             text: opts.initialPrompt ?? '',
@@ -1274,6 +1324,7 @@ export function App() {
         }
         void refreshListAndStatus(client);
       } catch (err: any) {
+        if (openSessionSeqRef.current !== reqId) return;
         setLoadingSession(false);
         setErrorBanner(err?.message ?? tr(lang, 'Не удалось открыть сессию'));
       }
@@ -2191,6 +2242,14 @@ export function App() {
           </div>
 
           <div className="devx-sidebar-bottom">
+            <WorkspaceHudLayer
+              slot="sidebar-footer"
+              metrics={{
+                mode,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                messageCount: mode === 'agent' ? sessions.length : chats.length,
+              }}
+            />
             {selectMode ? (
               <div className="devx-sidebar-selection-slot" aria-hidden={sidebarCollapsed}>
                 <div className="devx-selection-bar">
@@ -2499,14 +2558,46 @@ export function App() {
             className="devx-home-stage"
             {...homeDropProps}
           >
+            <WorkspaceBackdrop isHome={true} />
+            <WorkspaceHudLayer
+              slot="top-left"
+              metrics={{
+                mode,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                messageCount: 0,
+              }}
+            />
+            <WorkspaceHudLayer
+              slot="top-right"
+              metrics={{
+                mode,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                messageCount: 0,
+              }}
+            />
             <DropZoneOverlay active={homeDragActive} />
             <div className="devx-home-center">
-              <RotatingGreeting
-                lang={lang}
-                name={nickname}
-                mode={mode}
-                paused={(welcomeShown && !irisOpening) || isIdleCosmos}
-              />
+              {(() => {
+                if (wsGreetingStyle === 'hidden') return null;
+                const usePill = wsGreetingStyle === 'pill' || (wsGreetingStyle === 'auto' && wsHasHomeWp);
+                if (wsGreetingText) {
+                  return (
+                    <h2 className={`devx-greeting${usePill ? ' devx-home-greeting-pill' : ''}`}>
+                      {wsGreetingText}
+                    </h2>
+                  );
+                }
+                return (
+                  <div className={usePill ? 'devx-home-greeting-pill' : undefined}>
+                    <RotatingGreeting
+                      lang={lang}
+                      name={nickname}
+                      mode={mode}
+                      paused={(welcomeShown && !irisOpening) || isIdleCosmos}
+                    />
+                  </div>
+                );
+              })()}
 
               {mode === 'chat' && selectedProject && (
                 <div className="devx-home-proj-badge">
@@ -2931,6 +3022,93 @@ export function App() {
       )}
 
       {splashPhase !== 'done' && <SplashOverlay leaving={splashPhase === 'leaving'} />}
+
+      {lastAiThemeChange && (
+        <div className="devx-theme-toast" role="status" aria-live="polite">
+          <span className="devx-theme-toast-icon" aria-hidden="true">
+            <IconPalette size={15} stroke={1.9} />
+          </span>
+          {toastSaveOpen ? (
+            <div className="devx-theme-toast-body">
+              <input
+                type="text"
+                className="devx-theme-toast-input"
+                value={toastSaveName}
+                placeholder={tr(lang, 'Название темы')}
+                autoFocus
+                onChange={(e) => setToastSaveName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && toastSaveName.trim()) {
+                    void useWorkspaceThemeStore.getState().savePreset(toastSaveName.trim());
+                    setToastSaveOpen(false);
+                    useWorkspaceThemeStore.getState().dismissToast();
+                  } else if (e.key === 'Escape') {
+                    setToastSaveOpen(false);
+                  }
+                }}
+              />
+              <div className="devx-theme-toast-actions">
+                <button
+                  type="button"
+                  className="devx-theme-toast-btn"
+                  onClick={() => setToastSaveOpen(false)}
+                >
+                  {tr(lang, 'Отмена')}
+                </button>
+                <button
+                  type="button"
+                  className="devx-theme-toast-btn primary"
+                  disabled={!toastSaveName.trim()}
+                  onClick={() => {
+                    if (!toastSaveName.trim()) return;
+                    void useWorkspaceThemeStore.getState().savePreset(toastSaveName.trim());
+                    setToastSaveOpen(false);
+                    useWorkspaceThemeStore.getState().dismissToast();
+                  }}
+                >
+                  {tr(lang, 'ОК')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="devx-theme-toast-copy">
+                <span className="devx-theme-toast-kicker">{tr(lang, 'Оформление')}</span>
+                <span className="devx-theme-toast-text">{lastAiThemeChange.label}</span>
+              </div>
+              <div className="devx-theme-toast-actions">
+                {lastAiThemeChange.historyId && (
+                  <button
+                    type="button"
+                    className="devx-theme-toast-btn"
+                    onClick={() => void useWorkspaceThemeStore.getState().revertTo(lastAiThemeChange.historyId!, true)}
+                  >
+                    {tr(lang, 'Отменить')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="devx-theme-toast-btn primary"
+                  onClick={() => {
+                    useWorkspaceThemeStore.getState().pauseToastTimer();
+                    setToastSaveOpen(true);
+                  }}
+                >
+                  {tr(lang, 'Сохранить')}
+                </button>
+              </div>
+            </>
+          )}
+          <button
+            type="button"
+            className="devx-theme-toast-close"
+            aria-label={tr(lang, 'Закрыть')}
+            onClick={() => useWorkspaceThemeStore.getState().dismissToast()}
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

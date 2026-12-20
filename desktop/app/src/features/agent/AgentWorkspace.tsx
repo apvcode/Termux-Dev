@@ -25,6 +25,8 @@ import { FeedSkeleton } from '../../components/FeedSkeleton';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { MarkdownView, StreamingMarkdownView } from '../../components/MarkdownView';
 import { isFileEditDiff, ToolCard } from '../../components/ToolCard';
+import { WorkspaceBackdrop } from '../../components/WorkspaceBackdrop';
+import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import { useFileDrop } from '../../hooks/useFileDropAndPaste';
 import { tr, useAppLang } from '../../i18n';
 import { FeedItem, useAgentStore } from '../../stores/agentStore';
@@ -116,7 +118,7 @@ function parseTodoTasks(toolItem: Extract<FeedItem, { k: 'tool' }>): TaskStep[] 
                 : 'pending',
           }));
       }
-    } catch {}
+    } catch { }
     return null;
   };
   return tryParse(toolItem.result) ?? tryParse(toolItem.args);
@@ -1799,17 +1801,42 @@ export function AgentWorkspace({
     void scanAgentRepos();
   }, [scanAgentRepos]);
 
+  const agentHudMetrics = useMemo<WorkspaceHudMetrics>(() => ({
+    mode: 'agent',
+    contextUsed: sessionState?.ctx?.used ?? 0,
+    contextLimit: sessionState?.ctx?.limit ?? 128_000,
+    promptTokens: sessionState?.ctx?.used ?? 0,
+    completionTokens: 0,
+    totalCost: sessionState?.cost ?? 0,
+    modelName: sessionState?.model,
+    streaming: Boolean(sessionState?.running),
+    messageCount: turns.length,
+    attachmentCount: 0,
+  }), [
+    sessionState?.ctx?.used,
+    sessionState?.ctx?.limit,
+    sessionState?.cost,
+    sessionState?.model,
+    sessionState?.running,
+    turns.length,
+  ]);
+
   if (!activeSessionId || !sessionState) return null;
+
+  const isSwitchingSession =
+    loadingSession || Boolean(sessionState.id && sessionState.id !== activeSessionId);
 
   const ctxPct =
     sessionState.ctx?.limit > 0
       ? Math.min(100, Math.round((sessionState.ctx.used / sessionState.ctx.limit) * 100))
       : 0;
-  const folderName =
-    sessionState.cwd.split(/[\\/]/).filter(Boolean).pop() || sessionState.cwd;
+  const folderName = isSwitchingSession
+    ? '…'
+    : sessionState.cwd.split(/[\\/]/).filter(Boolean).pop() || sessionState.cwd;
   const costLabel = `${sessionState.costEstimated ? '~' : ''}$${Number(sessionState.cost ?? 0).toFixed(4)}`;
 
   const sendText = async (raw: string, attachments: DraftAttachment[] = []) => {
+    if (isSwitchingSession) return;
     const trimmed = raw.trim();
     if (!trimmed && attachments.length === 0) return;
     setErrorBanner(null);
@@ -1829,7 +1856,15 @@ export function AgentWorkspace({
           return;
         }
         if (trimmed === '/clear') {
-          await client.call('session.reset', { s: activeSessionId });
+          const prevSid = activeSessionId;
+          const res = await client.call<{ id?: string }>('session.reset', { s: prevSid });
+          if (res?.id && useAgentStore.getState().activeSessionId === prevSid) {
+            useAgentStore.getState().applyEvent(prevSid, 0, {
+              e: 'reset',
+              id: String(res.id),
+              prevId: prevSid,
+            });
+          }
           return;
         }
         if (trimmed === '/plan') {
@@ -2142,10 +2177,17 @@ export function AgentWorkspace({
   const panelStreaming = thinkingModalState?.kind === 'live' && Boolean(sessionState.running);
 
   const visibleLiveToolsCount = liveTools.filter((t) => t.name !== 'todo_list').length;
+  const agentIsHome = turns.length === 0 && !liveText && !liveReasoning && !sessionState.running;
 
   return (
     <div className="devx-chat-layout">
       <div className="devx-workspace devx-chat-workspace" {...dropProps}>
+        <WorkspaceBackdrop isHome={agentIsHome} />
+        <WorkspaceHudLayer slot="top-left" metrics={agentHudMetrics} />
+        <WorkspaceHudLayer slot="top-center" metrics={agentHudMetrics} />
+        <WorkspaceHudLayer slot="top-right" metrics={agentHudMetrics} />
+        <WorkspaceHudLayer slot="bottom-left" metrics={agentHudMetrics} />
+        <WorkspaceHudLayer slot="bottom-right" metrics={agentHudMetrics} />
         <DropZoneOverlay active={dragActive} />
 
         <div className="devx-ag-top-left-widgets">
@@ -2244,232 +2286,232 @@ export function AgentWorkspace({
                   </div>
                 )}
                 {turns.map((turn, turnIdx) => {
-                const isLastTurn = turnIdx === turns.length - 1;
-                const isLiveTurn = isLastTurn && Boolean(sessionState.running);
-                const turnThinking = buildTurnThinkingData(turn.workItems);
-                const hasTurnThinking = Boolean(
-                  turnThinking.reasoning.trim() || turnThinking.steps.length > 0,
-                );
-                const displayAssistantText = isLiveTurn
-                  ? liveText
-                  : (turn.finalAssistant?.item.text ?? '');
+                  const isLastTurn = turnIdx === turns.length - 1;
+                  const isLiveTurn = isLastTurn && Boolean(sessionState.running);
+                  const turnThinking = buildTurnThinkingData(turn.workItems);
+                  const hasTurnThinking = Boolean(
+                    turnThinking.reasoning.trim() || turnThinking.steps.length > 0,
+                  );
+                  const displayAssistantText = isLiveTurn
+                    ? liveText
+                    : (turn.finalAssistant?.item.text ?? '');
 
-                return (
-                  <div key={`${activeSessionId}:${turn.key}`} className="devx-ag-turn">
-                    {turn.userItem && (() => {
-                      const { item, idx } = turn.userItem;
-                      const isLatest = idx === lastUserIdx;
-                      const editingThis = editingTurnKey === turn.key;
-                      const imageUrls = item.imageUrls ?? [];
-                      const hasFiles = Boolean(
-                        (item.files && item.files.length > 0) ||
+                  return (
+                    <div key={`${activeSessionId}:${turn.key}`} className="devx-ag-turn">
+                      {turn.userItem && (() => {
+                        const { item, idx } = turn.userItem;
+                        const isLatest = idx === lastUserIdx;
+                        const editingThis = editingTurnKey === turn.key;
+                        const imageUrls = item.imageUrls ?? [];
+                        const hasFiles = Boolean(
+                          (item.files && item.files.length > 0) ||
                           imageUrls.length > 0 ||
                           (item.images ?? 0) > 0,
-                      );
-                      return (
-                        <div
-                          ref={isLatest ? lastUserRef : undefined}
-                          className="devx-msg-user-wrap"
-                        >
-                          {!editingThis && hasFiles && (
-                            <div className="devx-msg-attachments-col" style={{ alignItems: 'flex-end' }}>
-                              {imageUrls.length > 0 ? (
-                                <div
-                                  className={
-                                    imageUrls.length === 1
-                                      ? 'devx-msg-media-group single'
-                                      : 'devx-msg-media-group grid'
-                                  }
-                                >
-                                  {imageUrls.map((url, imgIdx) => (
-                                    <button
-                                      key={imgIdx}
-                                      type="button"
-                                      className={
-                                        imageUrls.length === 1
-                                          ? 'devx-msg-media-single'
-                                          : 'devx-msg-media-tile'
-                                      }
-                                      onClick={() =>
-                                        setLightboxImg({
-                                          url,
-                                          name: tr(lang, 'Изображение {0}', imgIdx + 1),
-                                        })
-                                      }
-                                      title={tr(lang, 'Открыть изображение')}
-                                    >
-                                      <img
-                                        src={url}
-                                        alt={tr(lang, 'Изображение {0}', imgIdx + 1)}
-                                        loading="lazy"
-                                        decoding="async"
-                                      />
-                                    </button>
-                                  ))}
-                                </div>
-                              ) : (item.images ?? 0) > 0 ? (
-                                <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
-                                  <span className="devx-file-chip">
-                                    {tr(lang, 'Изображений: {0}', item.images ?? 0)}
-                                  </span>
-                                </div>
-                              ) : null}
-                              {item.files && item.files.length > 0 && (
-                                <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
-                                  {item.files.map((f, i) => (
-                                    <span key={i} className="devx-file-chip">
-                                      <FileTypeIcon name={f} size={13} strokeWidth={1.9} className="devx-ag-file-ico" />
-                                      <span>{f}</span>
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                          {(item.text || editingThis) && (
-                            <FlyingUserBubble isLatest={isLatest}>
-                              {editingThis ? (
-                                <div className="devx-user-edit-box">
-                                  <textarea
-                                    className="devx-user-edit-input"
-                                    rows={Math.min(10, Math.max(2, editDraft.split('\n').length))}
-                                    value={editDraft}
-                                    onChange={(e) => setEditDraft(e.target.value)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Escape') {
-                                        e.preventDefault();
-                                        handleCancelEdit();
-                                      } else if (e.key === 'Enter' && !e.shiftKey) {
-                                        e.preventDefault();
-                                        if (editDraft.trim() && !sessionState.running && turn.userTurnIndex !== null) {
-                                          void handleSubmitEdit(turn.userTurnIndex);
+                        );
+                        return (
+                          <div
+                            ref={isLatest ? lastUserRef : undefined}
+                            className="devx-msg-user-wrap"
+                          >
+                            {!editingThis && hasFiles && (
+                              <div className="devx-msg-attachments-col" style={{ alignItems: 'flex-end' }}>
+                                {imageUrls.length > 0 ? (
+                                  <div
+                                    className={
+                                      imageUrls.length === 1
+                                        ? 'devx-msg-media-group single'
+                                        : 'devx-msg-media-group grid'
+                                    }
+                                  >
+                                    {imageUrls.map((url, imgIdx) => (
+                                      <button
+                                        key={imgIdx}
+                                        type="button"
+                                        className={
+                                          imageUrls.length === 1
+                                            ? 'devx-msg-media-single'
+                                            : 'devx-msg-media-tile'
                                         }
-                                      }
-                                    }}
-                                    autoFocus
-                                  />
-                                  <div className="devx-user-edit-actions">
-                                    <button type="button" className="devx-user-edit-cancel" onClick={handleCancelEdit}>
-                                      {tr(lang, 'Отмена')}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="devx-user-edit-submit"
-                                      disabled={!editDraft.trim() || Boolean(sessionState.running) || turn.userTurnIndex === null}
-                                      onClick={() => turn.userTurnIndex !== null && void handleSubmitEdit(turn.userTurnIndex)}
-                                    >
-                                      {tr(lang, 'Сохранить и отправить')}
-                                    </button>
+                                        onClick={() =>
+                                          setLightboxImg({
+                                            url,
+                                            name: tr(lang, 'Изображение {0}', imgIdx + 1),
+                                          })
+                                        }
+                                        title={tr(lang, 'Открыть изображение')}
+                                      >
+                                        <img
+                                          src={url}
+                                          alt={tr(lang, 'Изображение {0}', imgIdx + 1)}
+                                          loading="lazy"
+                                          decoding="async"
+                                        />
+                                      </button>
+                                    ))}
                                   </div>
-                                </div>
-                              ) : (
-                                <FoldedUserText text={item.text} />
-                              )}
-                            </FlyingUserBubble>
-                          )}
-                          {!editingThis && item.text && (
-                            <div className="devx-msg-actions user">
+                                ) : (item.images ?? 0) > 0 ? (
+                                  <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
+                                    <span className="devx-file-chip">
+                                      {tr(lang, 'Изображений: {0}', item.images ?? 0)}
+                                    </span>
+                                  </div>
+                                ) : null}
+                                {item.files && item.files.length > 0 && (
+                                  <div className="devx-msg-attachments" style={{ justifyContent: 'flex-end' }}>
+                                    {item.files.map((f, i) => (
+                                      <span key={i} className="devx-file-chip">
+                                        <FileTypeIcon name={f} size={13} strokeWidth={1.9} className="devx-ag-file-ico" />
+                                        <span>{f}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {(item.text || editingThis) && (
+                              <FlyingUserBubble isLatest={isLatest}>
+                                {editingThis ? (
+                                  <div className="devx-user-edit-box">
+                                    <textarea
+                                      className="devx-user-edit-input"
+                                      rows={Math.min(10, Math.max(2, editDraft.split('\n').length))}
+                                      value={editDraft}
+                                      onChange={(e) => setEditDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Escape') {
+                                          e.preventDefault();
+                                          handleCancelEdit();
+                                        } else if (e.key === 'Enter' && !e.shiftKey) {
+                                          e.preventDefault();
+                                          if (editDraft.trim() && !sessionState.running && turn.userTurnIndex !== null) {
+                                            void handleSubmitEdit(turn.userTurnIndex);
+                                          }
+                                        }
+                                      }}
+                                      autoFocus
+                                    />
+                                    <div className="devx-user-edit-actions">
+                                      <button type="button" className="devx-user-edit-cancel" onClick={handleCancelEdit}>
+                                        {tr(lang, 'Отмена')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="devx-user-edit-submit"
+                                        disabled={!editDraft.trim() || Boolean(sessionState.running) || turn.userTurnIndex === null}
+                                        onClick={() => turn.userTurnIndex !== null && void handleSubmitEdit(turn.userTurnIndex)}
+                                      >
+                                        {tr(lang, 'Сохранить и отправить')}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <FoldedUserText text={item.text} />
+                                )}
+                              </FlyingUserBubble>
+                            )}
+                            {!editingThis && item.text && (
+                              <div className="devx-msg-actions user">
+                                <AnimatedCopyButton
+                                  onCopy={() => handleCopy(`user-${idx}`, item.text)}
+                                  title={tr(lang, 'Копировать')}
+                                />
+                                {turn.userTurnIndex !== null && (
+                                  <button
+                                    type="button"
+                                    className="devx-msg-act-btn"
+                                    disabled={Boolean(sessionState.running)}
+                                    onClick={() => handleStartEdit(turn.key, item.text)}
+                                    title={tr(lang, 'Редактировать')}
+                                  >
+                                    <IconEdit size={14} />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {isLiveTurn ? (
+                        <LiveTurnWork
+                          turn={turn}
+                          liveStatus={liveStatus}
+                          elapsedSec={elapsedSec}
+                          liveReasoning={liveReasoning}
+                          hasTurnThinking={hasTurnThinking}
+                          visibleLiveToolsCount={visibleLiveToolsCount}
+                          onOpenThinking={() => setThinkingModalState({ kind: 'live' })}
+                        />
+                      ) : (
+                        <CollapsibleTurnWork
+                          turn={turn}
+                          isLastTurn={isLastTurn}
+                          onOpenThinking={() =>
+                            setThinkingModalState({
+                              kind: 'settled',
+                              reasoning: turnThinking.reasoning,
+                              steps: turnThinking.steps,
+                              sec: turn.durationSec ? String(turn.durationSec) : undefined,
+                            })
+                          }
+                        />
+                      )}
+
+                      {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
+
+                      {!isLiveTurn && turn.diffs.length > 0 && (
+                        <TurnDiffSummaryCard entries={turn.diffs} />
+                      )}
+
+                      {displayAssistantText && (
+                        <div className="devx-msg-assistant-wrap">
+                          <StreamingMarkdownView
+                            key="asst-stream"
+                            text={displayAssistantText}
+                            streaming={isLiveTurn}
+                            serif
+                          />
+                          {!isLiveTurn && (
+                            <div className="devx-msg-actions">
                               <AnimatedCopyButton
-                                onCopy={() => handleCopy(`user-${idx}`, item.text)}
-                                title={tr(lang, 'Копировать')}
+                                onCopy={() => handleCopy(`asst-${turn.key}`, displayAssistantText)}
+                                title={tr(lang, 'Копировать ответ')}
                               />
                               {turn.userTurnIndex !== null && (
                                 <button
                                   type="button"
                                   className="devx-msg-act-btn"
                                   disabled={Boolean(sessionState.running)}
-                                  onClick={() => handleStartEdit(turn.key, item.text)}
-                                  title={tr(lang, 'Редактировать')}
+                                  onClick={() => void handleRegenerate(turn.userTurnIndex!)}
+                                  title={tr(lang, 'Перегенерировать ответ')}
                                 >
-                                  <IconEdit size={14} />
+                                  <IconRefresh size={14} />
                                 </button>
                               )}
+                              <AssistantOverflowMenu
+                                hasThinking={hasTurnThinking}
+                                hasSources={false}
+                                onOpenThinking={() =>
+                                  setThinkingModalState({
+                                    kind: 'settled',
+                                    reasoning: turnThinking.reasoning,
+                                    steps: turnThinking.steps,
+                                    sec: turn.durationSec ? String(turn.durationSec) : undefined,
+                                  })
+                                }
+                                onOpenSources={() => { }}
+                                onSelectText={() => setSelectModalText(displayAssistantText)}
+                                onCopy={() => handleCopy(`asst-${turn.key}`, displayAssistantText)}
+                              />
                             </div>
                           )}
                         </div>
-                      );
-                    })()}
+                      )}
 
-                    {isLiveTurn ? (
-                      <LiveTurnWork
-                        turn={turn}
-                        liveStatus={liveStatus}
-                        elapsedSec={elapsedSec}
-                        liveReasoning={liveReasoning}
-                        hasTurnThinking={hasTurnThinking}
-                        visibleLiveToolsCount={visibleLiveToolsCount}
-                        onOpenThinking={() => setThinkingModalState({ kind: 'live' })}
-                      />
-                    ) : (
-                      <CollapsibleTurnWork
-                        turn={turn}
-                        isLastTurn={isLastTurn}
-                        onOpenThinking={() =>
-                          setThinkingModalState({
-                            kind: 'settled',
-                            reasoning: turnThinking.reasoning,
-                            steps: turnThinking.steps,
-                            sec: turn.durationSec ? String(turn.durationSec) : undefined,
-                          })
-                        }
-                      />
-                    )}
-
-                    {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
-
-                    {!isLiveTurn && turn.diffs.length > 0 && (
-                      <TurnDiffSummaryCard entries={turn.diffs} />
-                    )}
-
-                    {displayAssistantText && (
-                      <div className="devx-msg-assistant-wrap">
-                        <StreamingMarkdownView
-                          key="asst-stream"
-                          text={displayAssistantText}
-                          streaming={isLiveTurn}
-                          serif
-                        />
-                        {!isLiveTurn && (
-                          <div className="devx-msg-actions">
-                            <AnimatedCopyButton
-                              onCopy={() => handleCopy(`asst-${turn.key}`, displayAssistantText)}
-                              title={tr(lang, 'Копировать ответ')}
-                            />
-                            {turn.userTurnIndex !== null && (
-                              <button
-                                type="button"
-                                className="devx-msg-act-btn"
-                                disabled={Boolean(sessionState.running)}
-                                onClick={() => void handleRegenerate(turn.userTurnIndex!)}
-                                title={tr(lang, 'Перегенерировать ответ')}
-                              >
-                                <IconRefresh size={14} />
-                              </button>
-                            )}
-                            <AssistantOverflowMenu
-                              hasThinking={hasTurnThinking}
-                              hasSources={false}
-                              onOpenThinking={() =>
-                                setThinkingModalState({
-                                  kind: 'settled',
-                                  reasoning: turnThinking.reasoning,
-                                  steps: turnThinking.steps,
-                                  sec: turn.durationSec ? String(turn.durationSec) : undefined,
-                                })
-                              }
-                              onOpenSources={() => {}}
-                              onSelectText={() => setSelectModalText(displayAssistantText)}
-                              onCopy={() => handleCopy(`asst-${turn.key}`, displayAssistantText)}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
-                  </div>
-                );
-              })}
+                      {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -2492,8 +2534,8 @@ export function AgentWorkspace({
                     {liveStatus.label}
                   </span>
                   {elapsedSec !== null && (
-            <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
-          )}
+                    <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+                  )}
                   <IconChevronRight size={14} stroke={1.85} className="devx-ag-live-chev" />
                 </button>
               </div>
@@ -2553,10 +2595,15 @@ export function AgentWorkspace({
 
         <Composer
           client={client}
-          running={sessionState.running}
+          hudMetrics={agentHudMetrics}
+          running={!isSwitchingSession && sessionState.running}
+          disabled={isSwitchingSession}
           commands={commands}
           onSend={(t, atts) => void sendText(t, atts)}
-          onStop={() => void client.call('session.stop', { s: activeSessionId })}
+          onStop={() => {
+            if (isSwitchingSession) return;
+            void client.call('session.stop', { s: activeSessionId });
+          }}
           onNotify={setErrorBanner}
           registerAddFiles={registerAddFiles}
           feedRef={feedRef}

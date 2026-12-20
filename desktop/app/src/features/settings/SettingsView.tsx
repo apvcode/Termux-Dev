@@ -9,11 +9,15 @@ import {
   IconChevronRight,
   IconCloud,
   IconDevices,
+  IconDownload,
   IconInfoCircle,
   IconMicrophone,
   IconMoodSmile,
   IconPalette,
+  IconRotate,
   IconShieldLock,
+  IconTrash,
+  IconUpload,
   IconUser,
   IconVocabulary,
   IconWorld,
@@ -28,8 +32,22 @@ import { DataSecuritySection } from './DataSecuritySection';
 import { MemorySection, PersonaSection, presetTitleFor, SkillsSection } from './PersonalSections';
 import { AvailableProvider, ProvidersSection } from './ProvidersSection';
 import { AndroidSwitch, DevxField, PillButton, SettingsToast } from './SettingsPrimitives';
+import {
+  getNotifySoundTheme,
+  isNotifyEnabled,
+  isNotifyOnlyUnfocused,
+  isNotifySoundEnabled,
+  notifyCompletion,
+  playNotificationSound,
+  setNotifyEnabled,
+  setNotifyOnlyUnfocused,
+  setNotifySoundEnabled,
+  setNotifySoundTheme,
+  SoundTheme,
+} from '../../utils/notify';
 import { SyncSection } from './SyncSection';
 import { VoiceSettingsSection } from './VoiceSettingsSection';
+import { useWorkspaceThemeStore } from '../../stores/workspaceThemeStore';
 
 export type SettingsSectionId =
   | 'profile'
@@ -148,13 +166,10 @@ export function SettingsView({
       return true;
     }
   });
-  const [notifyDone, setNotifyDone] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('devx.notify') !== '0';
-    } catch {
-      return true;
-    }
-  });
+  const [notifyDone, setNotifyDone] = useState<boolean>(() => isNotifyEnabled());
+  const [notifyOnlyUnfocused, setNotifyOnlyUnfocusedState] = useState<boolean>(() => isNotifyOnlyUnfocused());
+  const [notifySound, setNotifySoundState] = useState<boolean>(() => isNotifySoundEnabled());
+  const [soundTheme, setSoundThemeState] = useState<SoundTheme>(() => getNotifySoundTheme());
   const webSearchEnabled = useChatStore((st) => st.webSearchEnabled);
   const setWebSearchEnabled = useChatStore((st) => st.setWebSearchEnabled);
 
@@ -310,16 +325,31 @@ export function SettingsView({
     }
   };
 
+  const customPresets = useWorkspaceThemeStore((st) => st.presets);
+  const activeCustomId = useWorkspaceThemeStore((st) => st.state?.activeCustomId ?? null);
+  const hasCustomOverrides = useWorkspaceThemeStore((st) => {
+    const c = st.config;
+    return Boolean(
+      c.colors || c.wallpapers?.home || c.wallpapers?.chat || c.wallpapers?.chatColumn ||
+      c.typography || c.layout || c.effects || (c.widgets && c.widgets.length > 0),
+    );
+  });
+  const importThemeRef = useRef<HTMLInputElement | null>(null);
+
   const renderThemeTile = (id: ThemeId) => {
     const p = id === 'system' ? PALETTES.black : PALETTES[id];
     const label = id === 'system' ? tr(lang, 'Системная') : tr(lang, p.label);
-    const active = theme === id;
+    const active = !activeCustomId && !hasCustomOverrides && theme === id;
     return (
       <button
         key={id}
         type="button"
+        aria-pressed={active}
         className={`devx-theme-tile ${active ? 'active' : ''}`}
-        onClick={() => selectTheme(id)}
+        onClick={() => {
+          selectTheme(id);
+          void useWorkspaceThemeStore.getState().reset(id);
+        }}
       >
         <div className="devx-theme-swatch" style={{ background: p.bg, borderColor: p.outline }}>
           <span className="devx-swatch-bar" style={{ background: p.drawer }} />
@@ -395,7 +425,14 @@ export function SettingsView({
           id: 'appearance',
           title: s.tabAppearance,
           icon: <IconPalette size={18} stroke={1.65} />,
-          value: theme === 'system' ? tr(lang, 'Системная') : tr(lang, PALETTES[theme].label),
+          value: (() => {
+            if (activeCustomId) {
+              const found = customPresets.find((p) => p.id === activeCustomId);
+              if (found) return found.name;
+            }
+            if (hasCustomOverrides) return tr(lang, 'Кастомная');
+            return theme === 'system' ? tr(lang, 'Системная') : tr(lang, PALETTES[theme].label);
+          })(),
         },
         {
           id: 'language',
@@ -661,6 +698,148 @@ export function SettingsView({
                 <div className="devx-android-sec-label">{s.otherThemes}</div>
                 <div className="devx-theme-grid">{OTHER_THEMES.map(renderThemeTile)}</div>
 
+                <div className="devx-sec-header-row">
+                  <div className="devx-android-sec-label">{tr(lang, 'Мои темы')}</div>
+                  <div className="devx-sec-header-actions">
+                    <button
+                      type="button"
+                      className="devx-sec-mini-btn"
+                      onClick={() => importThemeRef.current?.click()}
+                      title={tr(lang, 'Импорт темы (.devx-theme.json)')}
+                    >
+                      <IconUpload size={13} />
+                      <span>{tr(lang, 'Импорт')}</span>
+                    </button>
+                    <input
+                      ref={importThemeRef}
+                      type="file"
+                      accept=".json,application/json"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          void useWorkspaceThemeStore.getState().importPreset(f).then(() => {
+                            const err = useWorkspaceThemeStore.getState().error;
+                            if (err) showError(err);
+                            else showNotice(tr(lang, 'Тема импортирована.'));
+                          });
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                    {hasCustomOverrides && (
+                      <button
+                        type="button"
+                        className="devx-sec-mini-btn danger"
+                        onClick={() => void useWorkspaceThemeStore.getState().reset(theme)}
+                        title={tr(lang, 'Сбросить кастомные правки (Ctrl+Shift+0)')}
+                      >
+                        <IconRotate size={13} />
+                        <span>{tr(lang, 'Сброс')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {customPresets.length === 0 ? (
+                  <div className="devx-custom-themes-empty">
+                    {tr(lang, 'Попросите ассистента изменить оформление в чате или импортируйте .devx-theme.json')}
+                  </div>
+                ) : (
+                  <div className="devx-theme-grid">
+                    {customPresets.map((p) => {
+                      const active = activeCustomId === p.id;
+                      const thumb =
+                        (p.config.wallpapers?.home?.asset && p.previewAssets?.[p.config.wallpapers.home.asset]) ||
+                        (p.config.wallpapers?.chat?.asset && p.previewAssets?.[p.config.wallpapers.chat.asset]) ||
+                        undefined;
+                      const basePal =
+                        (p.config.baseTheme && p.config.baseTheme in PALETTES
+                          ? PALETTES[p.config.baseTheme as Exclude<ThemeId, 'system'>]
+                          : null) ?? (p.mode === 'light' ? PALETTES.light : PALETTES.midnight);
+                      const bgColor = p.config.colors?.bg || basePal.bg;
+                      const drawerColor = p.config.colors?.drawer || basePal.drawer;
+                      const accentColor = p.config.colors?.accent || basePal.accent;
+                      const outlineColor = p.config.colors?.outline || basePal.outline;
+                      const grad =
+                        p.config.wallpapers?.home?.gradient || p.config.wallpapers?.chat?.gradient || undefined;
+                      return (
+                        <div
+                          key={p.id}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={active}
+                          className={`devx-theme-tile devx-custom-theme-tile${active ? ' active' : ''}`}
+                          onClick={() => void useWorkspaceThemeStore.getState().applyPreset(p.id)}
+                          onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              void useWorkspaceThemeStore.getState().applyPreset(p.id);
+                            }
+                          }}
+                        >
+                          <div
+                            className="devx-theme-swatch"
+                            style={{
+                              backgroundColor: bgColor,
+                              backgroundImage: thumb ? `url("${thumb}")` : grad,
+                              backgroundSize: 'cover',
+                              backgroundPosition: 'center',
+                              borderColor: outlineColor,
+                            }}
+                          >
+                            {!thumb && !grad && (
+                              <>
+                                <span className="devx-swatch-bar" style={{ background: drawerColor }} />
+                                <span className="devx-swatch-dot" style={{ background: accentColor }} />
+                              </>
+                            )}
+                            <div
+                              className="devx-custom-theme-actions"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                title={tr(lang, 'Экспорт темы')}
+                                onClick={() => {
+                                  void useWorkspaceThemeStore.getState().exportPreset(p.id).then(() => {
+                                    const err = useWorkspaceThemeStore.getState().error;
+                                    if (err) showError(err);
+                                    else showNotice(tr(lang, 'Тема экспортирована.'));
+                                  });
+                                }}
+                              >
+                                <IconDownload size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="danger"
+                                title={tr(lang, 'Удалить тему')}
+                                onClick={() => {
+                                  void useWorkspaceThemeStore.getState().deletePreset(p.id).then(() => {
+                                    const err = useWorkspaceThemeStore.getState().error;
+                                    if (err) showError(err);
+                                    else showNotice(tr(lang, 'Тема удалена.'));
+                                  });
+                                }}
+                              >
+                                <IconTrash size={12} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="devx-theme-tile-foot">
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {p.name}
+                            </span>
+                            {active && <IconCheck size={14} className="devx-theme-check" />}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="devx-android-sec-label">{tr(lang, 'Эффекты')}</div>
                 <div className="devx-android-group devx-effects-group">
                   <div className="devx-android-row devx-android-row-glass devx-effects-row" data-effect="glass" data-mode={glassMode}>
@@ -785,25 +964,134 @@ export function SettingsView({
                     onClick={() => {
                       const next = !notifyDone;
                       setNotifyDone(next);
-                      try {
-                        localStorage.setItem('devx.notify', next ? '1' : '0');
-                      } catch {}
+                      setNotifyEnabled(next);
                     }}
                   >
                     <div>
                       <div className="devx-android-row-title">{tr(lang, 'Уведомлять о завершении ответа')}</div>
-                      <div className="devx-session-meta">{tr(lang, 'Когда окно свёрнуто в трей или не в фокусе')}</div>
+                      <div className="devx-session-meta">{tr(lang, 'В обычном чате и режиме агента: название чата и начало ответа')}</div>
                     </div>
                     <AndroidSwitch
                       checked={notifyDone}
                       onChange={(next) => {
                         setNotifyDone(next);
-                        try {
-                          localStorage.setItem('devx.notify', next ? '1' : '0');
-                        } catch {}
+                        setNotifyEnabled(next);
                       }}
                       label={tr(lang, 'Уведомлять о завершении ответа')}
                     />
+                  </div>
+                  {notifyDone && (
+                    <div
+                      className="devx-android-row"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        const next = !notifyOnlyUnfocused;
+                        setNotifyOnlyUnfocusedState(next);
+                        setNotifyOnlyUnfocused(next);
+                      }}
+                    >
+                      <div>
+                        <div className="devx-android-row-title">{tr(lang, 'Только когда окно не в фокусе')}</div>
+                        <div className="devx-session-meta">{tr(lang, 'Не показывать всплывающее уведомление, когда вы уже смотрите на DevX')}</div>
+                      </div>
+                      <AndroidSwitch
+                        checked={notifyOnlyUnfocused}
+                        onChange={(next) => {
+                          setNotifyOnlyUnfocusedState(next);
+                          setNotifyOnlyUnfocused(next);
+                        }}
+                        label={tr(lang, 'Только когда окно не в фокусе')}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="devx-android-group">
+                  <div
+                    className="devx-android-row"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      const next = !notifySound;
+                      setNotifySoundState(next);
+                      setNotifySoundEnabled(next);
+                      if (next) playNotificationSound('chat', soundTheme);
+                    }}
+                  >
+                    <div>
+                      <div className="devx-android-row-title">{tr(lang, 'Звуки уведомлений')}</div>
+                      <div className="devx-session-meta">{tr(lang, 'Мягкий звуковой сигнал по завершении ответа в чате и агенте')}</div>
+                    </div>
+                    <AndroidSwitch
+                      checked={notifySound}
+                      onChange={(next) => {
+                        setNotifySoundState(next);
+                        setNotifySoundEnabled(next);
+                        if (next) playNotificationSound('chat', soundTheme);
+                      }}
+                      label={tr(lang, 'Звуки уведомлений')}
+                    />
+                  </div>
+
+                  {notifySound && (
+                    <div className="devx-android-row" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 10 }}>
+                      <div className="devx-android-row-title">{tr(lang, 'Мелодия')}</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        {(
+                          [
+                            { id: 'crystal', label: tr(lang, 'Хрусталь') },
+                            { id: 'marimba', label: tr(lang, 'Маримба') },
+                            { id: 'aurora', label: tr(lang, 'Аврора') },
+                          ] as Array<{ id: SoundTheme; label: string }>
+                        ).map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={`devx-pill-btn ${soundTheme === preset.id ? 'is-primary' : ''}`}
+                            onClick={() => {
+                              setSoundThemeState(preset.id);
+                              setNotifySoundTheme(preset.id);
+                              playNotificationSound('chat', preset.id);
+                            }}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="devx-android-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <div className="devx-session-meta">{tr(lang, 'Проверить звук и уведомление')}</div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <PillButton
+                        onClick={() => {
+                          playNotificationSound('chat', soundTheme);
+                          notifyCompletion({
+                            mode: 'chat',
+                            title: 'DevX',
+                            text: tr(lang, 'Привет! Это тестовое уведомление о завершении ответа.'),
+                            forcePopup: true,
+                          });
+                        }}
+                      >
+                        {tr(lang, 'Чат')}
+                      </PillButton>
+                      <PillButton
+                        onClick={() => {
+                          playNotificationSound('agent', soundTheme);
+                          notifyCompletion({
+                            mode: 'agent',
+                            title: 'DevX Agent · termux-dev',
+                            text: tr(lang, 'Готово! Все изменения применены и проверены.'),
+                            forcePopup: true,
+                          });
+                        }}
+                      >
+                        {tr(lang, 'Агент')}
+                      </PillButton>
+                    </div>
                   </div>
                 </div>
               </div>

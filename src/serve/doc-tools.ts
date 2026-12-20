@@ -24,7 +24,8 @@ import {
   WidthType,
 } from 'docx';
 import ExcelJS from 'exceljs';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import JSZip from 'jszip';
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import PptxGenJS from 'pptxgenjs';
 import type { ToolDefinition } from '../core/types.js';
 import type { ChatStore } from './chat-store.js';
@@ -514,6 +515,278 @@ function applyStyledSheet(
   }
 }
 
+export interface XlsxChartSpec {
+  type: 'pie' | 'doughnut' | 'bar' | 'line';
+  title?: string;
+  categoriesRange: string;
+  valuesRange?: string;
+  series?: Array<{ name?: string; range: string }>;
+  position?: string;
+}
+
+const CHART_PALETTE = ['3B82F6', '10B981', 'F59E0B', 'EF4444', '8B5CF6', '06B6D4', 'EC4899', 'F97316', '14B8A6', '6366F1'];
+
+function quoteSheetName(name: string): string {
+  const escaped = name.replace(/'/g, "''");
+  return `'${escaped}'`;
+}
+
+function normalizeChartFormula(sheetName: string, rawRange: string): string {
+  const trimmed = String(rawRange || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('!')) return trimmed;
+  const parts = trimmed.replace(/\$/g, '').split(':');
+  const formatRef = (p: string) => {
+    const m = p.trim().match(/^([A-Za-z]{1,3})(\d+)$/);
+    return m ? `$${m[1].toUpperCase()}$${m[2]}` : p.trim();
+  };
+  return `${quoteSheetName(sheetName)}!${parts.map(formatRef).join(':')}`;
+}
+
+function readRangeValuesFromGrid(
+  sheetName: string,
+  grid: Array<Array<string | number | boolean | null>>,
+  evalResults: Map<string, any>,
+  rawRange: string,
+): Array<string | number> {
+  let rangePart = rawRange.trim();
+  if (rangePart.includes('!')) rangePart = rangePart.slice(rangePart.lastIndexOf('!') + 1).trim();
+  rangePart = rangePart.replace(/\$/g, '');
+  const parts = rangePart.split(':');
+  const p1 = parseA1Ref(parts[0] || '');
+  if (!p1) return [];
+  const p2 = parts[1] ? parseA1Ref(parts[1]) ?? p1 : p1;
+  const r1 = Math.min(p1.row, p2.row) - 1;
+  const r2 = Math.max(p1.row, p2.row) - 1;
+  const c1 = Math.min(p1.col, p2.col) - 1;
+  const c2 = Math.max(p1.col, p2.col) - 1;
+  const out: Array<string | number> = [];
+  for (let r = r1; r <= r2; r += 1) {
+    for (let c = c1; c <= c2; c += 1) {
+      const raw = grid[r]?.[c];
+      if (typeof raw === 'string' && raw.startsWith('=')) {
+        const computed = evalResults.get(`${sheetName}!${r}:${c}`);
+        if (typeof computed === 'number' && Number.isFinite(computed)) out.push(computed);
+        else if (computed !== undefined && computed !== null) out.push(String(computed));
+        else out.push(0);
+      } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+        out.push(raw);
+      } else if (raw !== null && raw !== undefined) {
+        out.push(String(raw));
+      } else {
+        out.push('');
+      }
+    }
+  }
+  return out;
+}
+
+function buildStrCacheXml(values: Array<string | number>): string {
+  const pts = values
+    .map((v, i) => `<c:pt idx="${i}"><c:v>${xmlEscape(String(v ?? ''))}</c:v></c:pt>`)
+    .join('');
+  return `<c:strCache><c:ptCount val="${values.length}"/>${pts}</c:strCache>`;
+}
+
+function buildNumCacheXml(values: Array<string | number>): string {
+  const nums = values.map((v) => {
+    const n = typeof v === 'number' ? v : Number(String(v).replace(/\s+/g, '').replace(',', '.'));
+    return Number.isFinite(n) ? n : 0;
+  });
+  const pts = nums.map((n, i) => `<c:pt idx="${i}"><c:v>${n}</c:v></c:pt>`).join('');
+  return `<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="${nums.length}"/>${pts}</c:numCache>`;
+}
+
+function buildChartXml(
+  chart: XlsxChartSpec,
+  sheetName: string,
+  grid: Array<Array<string | number | boolean | null>>,
+  evalResults: Map<string, any>,
+): string {
+  const catFormula = normalizeChartFormula(sheetName, chart.categoriesRange);
+  const catVals = readRangeValuesFromGrid(sheetName, grid, evalResults, chart.categoriesRange);
+  const serList: Array<{ name?: string; range: string }> =
+    Array.isArray(chart.series) && chart.series.length > 0
+      ? chart.series.filter((s) => s && s.range)
+      : chart.valuesRange
+        ? [{ name: chart.title || 'Значения', range: chart.valuesRange }]
+        : [];
+  const type = chart.type || 'pie';
+  const isPieLike = type === 'pie' || type === 'doughnut';
+
+  const seriesXml = serList
+    .map((ser, sIdx) => {
+      const valFormula = normalizeChartFormula(sheetName, ser.range);
+      const valRaw = readRangeValuesFromGrid(sheetName, grid, evalResults, ser.range);
+      const txXml = ser.name
+        ? `<c:tx><c:v>${xmlEscape(String(ser.name))}</c:v></c:tx>`
+        : '';
+      const dPtsXml = isPieLike
+        ? valRaw
+            .map(
+              (_, pi) =>
+                `<c:dPt><c:idx val="${pi}"/><c:spPr><a:solidFill><a:srgbClr val="${CHART_PALETTE[pi % CHART_PALETTE.length]}"/></a:solidFill></c:spPr></c:dPt>`,
+            )
+            .join('')
+        : `<c:spPr><a:solidFill><a:srgbClr val="${CHART_PALETTE[sIdx % CHART_PALETTE.length]}"/></a:solidFill></c:spPr>`;
+      const catXml = catFormula
+        ? `<c:cat><c:strRef><c:f>${xmlEscape(catFormula)}</c:f>${buildStrCacheXml(catVals)}</c:strRef></c:cat>`
+        : '';
+      const valXml = `<c:val><c:numRef><c:f>${xmlEscape(valFormula)}</c:f>${buildNumCacheXml(valRaw)}</c:numRef></c:val>`;
+      return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/>${txXml}${dPtsXml}${catXml}${valXml}</c:ser>`;
+    })
+    .join('');
+
+  const titleXml = chart.title
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr b="1" sz="1200"/></a:pPr><a:r><a:rPr lang="ru-RU" b="1" sz="1200"/><a:t>${xmlEscape(chart.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`
+    : '<c:autoTitleDeleted val="1"/>';
+
+  let plotInner = '';
+  if (type === 'pie') {
+    plotInner = `<c:pieChart><c:varyColors val="1"/>${seriesXml}<c:dLbls><c:showPercent val="1"/><c:showCatName val="0"/><c:showVal val="0"/><c:showSerName val="0"/></c:dLbls><c:firstSliceAng val="0"/></c:pieChart>`;
+  } else if (type === 'doughnut') {
+    plotInner = `<c:doughnutChart><c:varyColors val="1"/>${seriesXml}<c:dLbls><c:showPercent val="1"/><c:showCatName val="0"/><c:showVal val="0"/><c:showSerName val="0"/></c:dLbls><c:firstSliceAng val="0"/><c:holeSize val="55"/></c:doughnutChart>`;
+  } else if (type === 'bar') {
+    plotInner = `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${seriesXml}<c:axId val="111"/><c:axId val="222"/></c:barChart><c:catAx><c:axId val="111"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="222"/></c:catAx><c:valAx><c:axId val="222"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="111"/></c:valAx>`;
+  } else {
+    plotInner = `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${seriesXml}<c:smooth val="1"/><c:axId val="111"/><c:axId val="222"/></c:lineChart><c:catAx><c:axId val="111"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="222"/></c:catAx><c:valAx><c:axId val="222"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="111"/></c:valAx>`;
+  }
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <c:chart>
+    ${titleXml}
+    <c:plotArea>
+      <c:layout/>
+      ${plotInner}
+    </c:plotArea>
+    <c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend>
+    <c:plotVisOnly val="1"/>
+  </c:chart>
+</c:chartSpace>`;
+}
+
+async function injectXlsxCharts(
+  xlsxBuffer: Buffer,
+  sheetCharts: Array<{
+    sheetNumber: number; // 1-based sheet{n}.xml
+    sheetName: string;
+    grid: Array<Array<string | number | boolean | null>>;
+    evalResults: Map<string, any>;
+    charts: XlsxChartSpec[];
+  }>,
+): Promise<Buffer> {
+  const valid = sheetCharts.filter((s) => s.charts && s.charts.length > 0);
+  if (valid.length === 0) return xlsxBuffer;
+
+  const zip = await JSZip.loadAsync(xlsxBuffer);
+  const ctFile = zip.file('[Content_Types].xml');
+  if (!ctFile) return xlsxBuffer;
+  let ctXml = await ctFile.async('string');
+
+  let nextChartNum = 1;
+  while (zip.file(`xl/charts/chart${nextChartNum}.xml`)) nextChartNum += 1;
+  let nextDrawingNum = 1;
+  while (zip.file(`xl/drawings/drawing${nextDrawingNum}.xml`)) nextDrawingNum += 1;
+
+  for (const sc of valid) {
+    const sheetPath = `xl/worksheets/sheet${sc.sheetNumber}.xml`;
+    const sheetFile = zip.file(sheetPath);
+    if (!sheetFile) continue;
+
+    const drawingNum = nextDrawingNum;
+    nextDrawingNum += 1;
+    const drawingPath = `xl/drawings/drawing${drawingNum}.xml`;
+    const drawingRelsPath = `xl/drawings/_rels/drawing${drawingNum}.xml.rels`;
+    const sheetRelsPath = `xl/worksheets/_rels/sheet${sc.sheetNumber}.xml.rels`;
+
+    const drawingRelsEntries: string[] = [];
+    const anchors: string[] = [];
+
+    const dataCols = Math.max(2, ...sc.grid.map((r) => r.length));
+    sc.charts.forEach((ch, ci) => {
+      const chartNum = nextChartNum;
+      nextChartNum += 1;
+      const chartPath = `xl/charts/chart${chartNum}.xml`;
+      const chartXml = buildChartXml(ch, sc.sheetName, sc.grid, sc.evalResults);
+      zip.file(chartPath, chartXml);
+
+      const override = `<Override PartName="/${chartPath}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`;
+      if (!ctXml.includes(`/${chartPath}`)) {
+        ctXml = ctXml.replace('</Types>', `${override}</Types>`);
+      }
+
+      const rid = `rId${ci + 1}`;
+      drawingRelsEntries.push(
+        `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${chartNum}.xml"/>`,
+      );
+
+      let fromCol = dataCols + 1;
+      let fromRow = 1 + ci * 16;
+      if (ch.position) {
+        const parsed = parseA1Ref(ch.position);
+        if (parsed) {
+          fromCol = parsed.col - 1;
+          fromRow = parsed.row - 1;
+        }
+      }
+      const toCol = fromCol + 8;
+      const toRow = fromRow + 15;
+      anchors.push(
+        `<xdr:twoCellAnchor>` +
+          `<xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>` +
+          `<xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
+          `<xdr:graphicFrame macro="">` +
+          `<xdr:nvGraphicFramePr><xdr:cNvPr id="${ci + 2}" name="${xmlEscape(ch.title || `Chart ${ci + 1}`)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>` +
+          `<xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>` +
+          `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">` +
+          `<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${rid}"/>` +
+          `</a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>`,
+      );
+    });
+
+    const drawingXml =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+      anchors.join('') +
+      `</xdr:wsDr>`;
+    zip.file(drawingPath, drawingXml);
+
+    const drawingRelsXml =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+      drawingRelsEntries.join('') +
+      `</Relationships>`;
+    zip.file(drawingRelsPath, drawingRelsXml);
+
+    const dOverride = `<Override PartName="/${drawingPath}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`;
+    if (!ctXml.includes(`/${drawingPath}`)) {
+      ctXml = ctXml.replace('</Types>', `${dOverride}</Types>`);
+    }
+
+    // Link drawing from worksheet rels & worksheet XML
+    const existingRelsFile = zip.file(sheetRelsPath);
+    let sheetRelsXml = existingRelsFile
+      ? await existingRelsFile.async('string')
+      : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`;
+    const dRid = `rIdDraw${drawingNum}`;
+    if (!sheetRelsXml.includes(`drawing${drawingNum}.xml`)) {
+      const relTag = `<Relationship Id="${dRid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${drawingNum}.xml"/>`;
+      sheetRelsXml = sheetRelsXml.replace('</Relationships>', `${relTag}</Relationships>`);
+    }
+    zip.file(sheetRelsPath, sheetRelsXml);
+
+    let sheetXml = await sheetFile.async('string');
+    if (!sheetXml.includes(`r:id="${dRid}"`)) {
+      sheetXml = sheetXml.replace('</worksheet>', `<drawing r:id="${dRid}"/></worksheet>`);
+    }
+    zip.file(sheetPath, sheetXml);
+  }
+
+  zip.file('[Content_Types].xml', ctXml);
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
 export async function createXlsxBuffer(spec: {
   sheets: Array<{
     name?: string;
@@ -525,8 +798,9 @@ export async function createXlsxBuffer(spec: {
     numberFormats?: Record<string, string>;
     columnWidths?: number[];
     boldRows?: number[];
+    charts?: XlsxChartSpec[];
   }>;
-}): Promise<{ buffer: Buffer; formulaCount: number; errors: string[]; sheetNames: string[] }> {
+}): Promise<{ buffer: Buffer; formulaCount: number; errors: string[]; sheetNames: string[]; chartCount: number }> {
   const WorkbookCtor = (ExcelJS as any).Workbook ?? ExcelJS;
   const wb: ExcelJS.Workbook = new WorkbookCtor();
   wb.creator = 'DevX';
@@ -557,12 +831,14 @@ export async function createXlsxBuffer(spec: {
 
   const { results, errors } = evaluateWorkbookFormulas(preparedSheets);
   let formulaCount = 0;
+  let chartCount = 0;
   for (const sh of preparedSheets) {
     for (const r of sh.grid) {
       for (const c of r) {
         if (typeof c === 'string' && c.startsWith('=')) formulaCount += 1;
       }
     }
+    if (Array.isArray(sh.spec.charts)) chartCount += sh.spec.charts.length;
     const ws = wb.addWorksheet(sh.name);
     applyStyledSheet(ws, sh.grid, results, {
       hasHeader: Boolean(sh.spec.columns?.length || sh.grid.length > 1),
@@ -575,11 +851,25 @@ export async function createXlsxBuffer(spec: {
   }
 
   const ab = await wb.xlsx.writeBuffer();
+  let buffer: Buffer = Buffer.from(ab);
+  if (chartCount > 0) {
+    buffer = await injectXlsxCharts(
+      buffer,
+      preparedSheets.map((sh, idx) => ({
+        sheetNumber: idx + 1,
+        sheetName: sh.name,
+        grid: sh.grid,
+        evalResults: results,
+        charts: sh.spec.charts ?? [],
+      })),
+    );
+  }
   return {
-    buffer: Buffer.from(ab),
+    buffer,
     formulaCount,
     errors,
     sheetNames: preparedSheets.map((s) => s.name),
+    chartCount,
   };
 }
 
@@ -589,6 +879,7 @@ export async function editXlsxBuffer(
     setCells?: Array<{ sheet?: string; cell: string; value: any }>;
     appendRows?: Array<{ sheet?: string; rows: any[][] }>;
     addSheets?: Array<{ name: string; columns?: string[]; rows?: any[][] }>;
+    addCharts?: Array<XlsxChartSpec & { sheet?: string }>;
   },
 ): Promise<{ buffer: Buffer; errors: string[]; sheetNames: string[] }> {
   const WorkbookCtor = (ExcelJS as any).Workbook ?? ExcelJS;
@@ -670,8 +961,31 @@ export async function editXlsxBuffer(
   });
 
   const ab = await wb.xlsx.writeBuffer();
+  let buffer: Buffer = Buffer.from(ab);
+  if (Array.isArray(ops.addCharts) && ops.addCharts.length > 0) {
+    const bySheet = new Map<number, XlsxChartSpec[]>();
+    for (const ch of ops.addCharts) {
+      const idx = ch.sheet
+        ? wb.worksheets.findIndex((w) => w.name === ch.sheet)
+        : 0;
+      const targetIdx = idx >= 0 ? idx : 0;
+      const list = bySheet.get(targetIdx) ?? [];
+      list.push(ch);
+      bySheet.set(targetIdx, list);
+    }
+    buffer = await injectXlsxCharts(
+      buffer,
+      Array.from(bySheet.entries()).map(([idx, charts]) => ({
+        sheetNumber: idx + 1,
+        sheetName: wb.worksheets[idx].name,
+        grid: sheetsData[idx]?.grid ?? [],
+        evalResults: results,
+        charts,
+      })),
+    );
+  }
   return {
-    buffer: Buffer.from(ab),
+    buffer,
     errors,
     sheetNames: wb.worksheets.map((w) => w.name),
   };
@@ -1496,6 +1810,834 @@ export async function createPdfBuffer(spec: {
   return { buffer: Buffer.from(bytes), pageCount: pages.length };
 }
 
+function xmlEscape(text: string): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function xmlUnescape(text: string): string {
+  return String(text ?? '')
+    .replace(/&#(\d+);/g, (m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    })
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+export function parsePageRanges(spec: string, totalPages: number): number[] {
+  if (!totalPages || totalPages < 1) return [];
+  const raw = String(spec || '').trim();
+  if (!raw) return Array.from({ length: totalPages }, (_, i) => i + 1);
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (const part of raw.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    const rangeMatch = token.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (rangeMatch) {
+      const a = Math.max(1, Math.min(totalPages, Number(rangeMatch[1])));
+      const b = Math.max(1, Math.min(totalPages, Number(rangeMatch[2])));
+      const step = a <= b ? 1 : -1;
+      for (let i = a; step > 0 ? i <= b : i >= b; i += step) {
+        if (!seen.has(i)) {
+          seen.add(i);
+          out.push(i);
+        }
+      }
+      continue;
+    }
+    const single = Number(token);
+    if (Number.isInteger(single) && single >= 1 && single <= totalPages && !seen.has(single)) {
+      seen.add(single);
+      out.push(single);
+    }
+  }
+  return out;
+}
+
+function replaceInXmlTagParagraphs(
+  xml: string,
+  paragraphTag: string,
+  textTag: string,
+  replacements: Record<string, string>,
+): { xml: string; count: number } {
+  const entries = Object.entries(replacements).filter(([k]) => k.length > 0);
+  if (entries.length === 0) return { xml, count: 0 };
+  let totalCount = 0;
+
+  const pRegex = new RegExp(`<${paragraphTag}(?:\\s[^>]*)?>[\\s\\S]*?<\\/${paragraphTag}>`, 'g');
+  const tRegex = new RegExp(`(<${textTag}(?:\\s[^>]*)?>)([\\s\\S]*?)(<\\/${textTag}>)`, 'g');
+
+  const updated = xml.replace(pRegex, (pBlock) => {
+    const matches: Array<{ start: number; end: number; open: string; text: string; close: string }> = [];
+    let m: RegExpExecArray | null;
+    tRegex.lastIndex = 0;
+    while ((m = tRegex.exec(pBlock)) !== null) {
+      matches.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        open: m[1],
+        text: xmlUnescape(m[2]),
+        close: m[3],
+      });
+    }
+    if (matches.length === 0) return pBlock;
+
+    const fullText = matches.map((x) => x.text).join('');
+    let nextText = fullText;
+    let pReplacements = 0;
+    for (const [find, replaceWith] of entries) {
+      if (nextText.includes(find)) {
+        const parts = nextText.split(find);
+        pReplacements += parts.length - 1;
+        nextText = parts.join(String(replaceWith ?? ''));
+      }
+    }
+    if (pReplacements === 0) return pBlock;
+    totalCount += pReplacements;
+
+    // Fast path: replace inside each text node directly if every replacement happened inside single nodes
+    let directHits = 0;
+    const directCandidate = pBlock.replace(tRegex, (_, open, body, close) => {
+      let nodeText = xmlUnescape(body);
+      for (const [find, replaceWith] of entries) {
+        if (nodeText.includes(find)) {
+          const parts = nodeText.split(find);
+          directHits += parts.length - 1;
+          nodeText = parts.join(String(replaceWith ?? ''));
+        }
+      }
+      return `${open}${xmlEscape(nodeText)}${close}`;
+    });
+    if (directHits === pReplacements) return directCandidate;
+
+    // Split-run path: put collapsed text into the first text node and clear the rest
+    let nodeIdx = 0;
+    return pBlock.replace(tRegex, (_, open, _body, close) => {
+      const idx = nodeIdx++;
+      if (idx === 0) {
+        const preserve = open.includes('xml:space=') ? open : open.replace('>', ' xml:space="preserve">');
+        return `${preserve}${xmlEscape(nextText)}${close}`;
+      }
+      return `${open}${close}`;
+    });
+  });
+
+  return { xml: updated, count: totalCount };
+}
+
+function buildDocxParagraphXml(item: { text: string; heading?: number; bullet?: boolean }): string {
+  const escaped = xmlEscape(item.text);
+  const heading = Number(item.heading) || 0;
+  if (heading >= 1 && heading <= 3) {
+    const size = heading === 1 ? 32 : heading === 2 ? 26 : 22;
+    return `<w:p><w:pPr><w:spacing w:before="200" w:after="100"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr><w:t xml:space="preserve">${escaped}</w:t></w:r></w:p>`;
+  }
+  const prefix = item.bullet ? '• ' : '';
+  const indent = item.bullet ? '<w:ind w:left="360"/>' : '';
+  return `<w:p><w:pPr>${indent}<w:spacing w:after="100"/></w:pPr><w:r><w:t xml:space="preserve">${prefix}${escaped}</w:t></w:r></w:p>`;
+}
+
+function buildDocxTableXml(table: { headers: string[]; rows: string[][] }): string {
+  const headers = Array.isArray(table.headers) ? table.headers : [];
+  const rows = Array.isArray(table.rows) ? table.rows : [];
+  const makeCell = (text: string, isHeader: boolean) => {
+    const shading = isHeader ? '<w:shd w:val="clear" w:color="auto" w:fill="EEF2F7"/>' : '';
+    const b = isHeader ? '<w:b/>' : '';
+    return `<w:tc><w:tcPr>${shading}<w:tcMar><w:top w:w="60" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:rPr>${b}</w:rPr><w:t xml:space="preserve">${xmlEscape(text)}</w:t></w:r></w:p></w:tc>`;
+  };
+  const headerXml = headers.length > 0 ? `<w:tr>${headers.map((h) => makeCell(String(h ?? ''), true)).join('')}</w:tr>` : '';
+  const bodyXml = rows.map((r) => `<w:tr>${(Array.isArray(r) ? r : []).map((c) => makeCell(String(c ?? ''), false)).join('')}</w:tr>`).join('');
+  return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="E2E8F0"/><w:insideV w:val="single" w:sz="4" w:color="E2E8F0"/></w:tblBorders></w:tblPr>${headerXml}${bodyXml}</w:tbl>`;
+}
+
+export async function editDocxBuffer(
+  sourceBuffer: Buffer,
+  ops: {
+    replacements?: Record<string, string>;
+    append_paragraphs?: Array<{ text: string; heading?: number; bullet?: boolean }>;
+    append_table?: { headers: string[]; rows: string[][] };
+  },
+): Promise<{ buffer: Buffer; replacementsCount: number; appendedCount: number }> {
+  const zip = await JSZip.loadAsync(sourceBuffer);
+  let replacementsCount = 0;
+
+  if (ops.replacements && Object.keys(ops.replacements).length > 0) {
+    const xmlFiles = Object.keys(zip.files).filter(
+      (p) =>
+        p === 'word/document.xml' ||
+        /^word\/header\d*\.xml$/.test(p) ||
+        /^word\/footer\d*\.xml$/.test(p),
+    );
+    for (const filePath of xmlFiles) {
+      const f = zip.file(filePath);
+      if (!f) continue;
+      const content = await f.async('string');
+      const res = replaceInXmlTagParagraphs(content, 'w:p', 'w:t', ops.replacements);
+      if (res.count > 0) {
+        replacementsCount += res.count;
+        zip.file(filePath, res.xml);
+      }
+    }
+  }
+
+  let appendedCount = 0;
+  const appendXmlParts: string[] = [];
+  if (Array.isArray(ops.append_paragraphs)) {
+    for (const p of ops.append_paragraphs) {
+      if (p && typeof p.text === 'string') {
+        appendXmlParts.push(buildDocxParagraphXml(p));
+        appendedCount += 1;
+      }
+    }
+  }
+  if (ops.append_table && (ops.append_table.headers?.length || ops.append_table.rows?.length)) {
+    appendXmlParts.push(buildDocxTableXml(ops.append_table));
+    appendedCount += 1;
+  }
+
+  if (appendXmlParts.length > 0) {
+    const docFile = zip.file('word/document.xml');
+    if (docFile) {
+      const docXml = await docFile.async('string');
+      const insertion = appendXmlParts.join('');
+      const sectIdx = docXml.lastIndexOf('<w:sectPr');
+      const bodyCloseIdx = docXml.lastIndexOf('</w:body>');
+      let nextXml = docXml;
+      if (sectIdx > 0 && sectIdx < bodyCloseIdx) {
+        nextXml = `${docXml.slice(0, sectIdx)}${insertion}${docXml.slice(sectIdx)}`;
+      } else if (bodyCloseIdx > 0) {
+        nextXml = `${docXml.slice(0, bodyCloseIdx)}${insertion}${docXml.slice(bodyCloseIdx)}`;
+      }
+      zip.file('word/document.xml', nextXml);
+    }
+  }
+
+  const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  return { buffer: out, replacementsCount, appendedCount };
+}
+
+function extractTextFromSlideXml(xml: string): { title: string; lines: string[] } {
+  const lines: string[] = [];
+  const pRegex = /<a:p(?:\s[^>]*)?>([\s\S]*?)<\/a:p>/g;
+  const tRegex = /<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g;
+  let pm: RegExpExecArray | null;
+  while ((pm = pRegex.exec(xml)) !== null) {
+    const parts: string[] = [];
+    let tm: RegExpExecArray | null;
+    tRegex.lastIndex = 0;
+    while ((tm = tRegex.exec(pm[1])) !== null) {
+      const txt = xmlUnescape(tm[1]);
+      if (txt) parts.push(txt);
+    }
+    const line = parts.join('').trim();
+    if (line) lines.push(line);
+  }
+  return {
+    title: lines[0] || '',
+    lines: lines.slice(1),
+  };
+}
+
+export async function editPptxBuffer(
+  sourceBuffer: Buffer,
+  ops: {
+    replacements?: Record<string, string>;
+    update_notes?: Array<{ slide: number; notes: string }>;
+    delete_slides?: number[];
+    add_slides?: Array<{ title: string; bullets?: string[]; body?: string; notes?: string }>;
+  },
+): Promise<{ buffer: Buffer; slideCount: number; replacementsCount: number; mode: 'in-place' | 'rebuilt' }> {
+  const zip = await JSZip.loadAsync(sourceBuffer);
+  const slidePaths = Object.keys(zip.files)
+    .filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p))
+    .sort((a, b) => {
+      const na = Number(a.match(/slide(\d+)\.xml$/)?.[1] || 0);
+      const nb = Number(b.match(/slide(\d+)\.xml$/)?.[1] || 0);
+      return na - nb;
+    });
+
+  let replacementsCount = 0;
+  if (ops.replacements && Object.keys(ops.replacements).length > 0) {
+    for (const sp of slidePaths) {
+      const f = zip.file(sp);
+      if (!f) continue;
+      const content = await f.async('string');
+      const res = replaceInXmlTagParagraphs(content, 'a:p', 'a:t', ops.replacements);
+      if (res.count > 0) {
+        replacementsCount += res.count;
+        zip.file(sp, res.xml);
+      }
+    }
+  }
+
+  if (Array.isArray(ops.update_notes)) {
+    for (const n of ops.update_notes) {
+      const idx = Math.floor(Number(n?.slide) || 0);
+      if (idx < 1) continue;
+      const notePath = `ppt/notesSlides/notesSlide${idx}.xml`;
+      const nf = zip.file(notePath);
+      if (!nf) continue;
+      const content = await nf.async('string');
+      const escaped = xmlEscape(String(n.notes ?? ''));
+      const updated = content.replace(
+        /(<a:p(?:\s[^>]*)?>)([\s\S]*?)(<\/a:p>)/,
+        `$1<a:r><a:t xml:space="preserve">${escaped}</a:t></a:r>$3`,
+      );
+      zip.file(notePath, updated);
+    }
+  }
+
+  const hasDelete = Array.isArray(ops.delete_slides) && ops.delete_slides.length > 0;
+  const hasAdd = Array.isArray(ops.add_slides) && ops.add_slides.length > 0;
+
+  if (!hasDelete && !hasAdd) {
+    const out = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    return { buffer: out, slideCount: slidePaths.length, replacementsCount, mode: 'in-place' };
+  }
+
+  const deleteSet = new Set((ops.delete_slides ?? []).map((n) => Math.floor(Number(n))));
+  const slidesSpec: Array<{
+    layout: string;
+    title: string;
+    bullets?: string[];
+    notes?: string;
+  }> = [];
+
+  for (let i = 0; i < slidePaths.length; i += 1) {
+    const slideNum = i + 1;
+    if (deleteSet.has(slideNum)) continue;
+    const f = zip.file(slidePaths[i]);
+    if (!f) continue;
+    const xml = await f.async('string');
+    const extracted = extractTextFromSlideXml(xml);
+    const noteUpdate = ops.update_notes?.find((u) => Math.floor(Number(u.slide)) === slideNum);
+    slidesSpec.push({
+      layout: i === 0 ? 'title' : 'bullets',
+      title: extracted.title || `Slide ${slideNum}`,
+      bullets: extracted.lines,
+      notes: noteUpdate?.notes,
+    });
+  }
+
+  if (Array.isArray(ops.add_slides)) {
+    for (const s of ops.add_slides) {
+      if (!s) continue;
+      const bullets = Array.isArray(s.bullets)
+        ? s.bullets.map(String)
+        : s.body
+          ? String(s.body)
+              .split('\n')
+              .map((l) => l.trim())
+              .filter(Boolean)
+          : [];
+      slidesSpec.push({
+        layout: 'bullets',
+        title: String(s.title || 'New slide'),
+        bullets,
+        notes: s.notes ? String(s.notes) : undefined,
+      });
+    }
+  }
+
+  if (slidesSpec.length === 0) {
+    slidesSpec.push({ layout: 'title', title: 'Presentation' });
+  }
+
+  const rebuilt = await createPptxBuffer({
+    theme: 'minimal-light',
+    slides: slidesSpec,
+  });
+  return {
+    buffer: rebuilt.buffer,
+    slideCount: rebuilt.slideCount,
+    replacementsCount,
+    mode: 'rebuilt',
+  };
+}
+
+export async function editPdfBuffer(ops: {
+  action: 'merge' | 'extract' | 'delete' | 'rotate';
+  sourceBuffer?: Buffer;
+  sourceBuffers?: Buffer[];
+  pages?: string;
+  angle?: number;
+}): Promise<{ buffer: Buffer; pageCount: number }> {
+  const action = ops.action;
+
+  if (action === 'merge') {
+    const list = ops.sourceBuffers ?? [];
+    if (list.length < 2) throw new Error('merge requires at least 2 PDF sources');
+    const out = await PDFDocument.create();
+    for (const buf of list) {
+      const src = await PDFDocument.load(buf, { ignoreEncryption: true });
+      const indices = src.getPageIndices();
+      const copied = await out.copyPages(src, indices);
+      for (const p of copied) out.addPage(p);
+    }
+    const bytes = await out.save();
+    return { buffer: Buffer.from(bytes), pageCount: out.getPageCount() };
+  }
+
+  if (!ops.sourceBuffer) throw new Error(`${action} requires a PDF source`);
+  const src = await PDFDocument.load(ops.sourceBuffer, { ignoreEncryption: true });
+  const total = src.getPageCount();
+  const targetPages1Based = parsePageRanges(ops.pages || '', total);
+
+  if (action === 'extract') {
+    if (targetPages1Based.length === 0) throw new Error('No valid pages selected to extract');
+    const out = await PDFDocument.create();
+    const copied = await out.copyPages(
+      src,
+      targetPages1Based.map((p) => p - 1),
+    );
+    for (const p of copied) out.addPage(p);
+    const bytes = await out.save();
+    return { buffer: Buffer.from(bytes), pageCount: out.getPageCount() };
+  }
+
+  if (action === 'delete') {
+    const delSet = new Set(targetPages1Based);
+    const keepIndices: number[] = [];
+    for (let i = 1; i <= total; i += 1) {
+      if (!delSet.has(i)) keepIndices.push(i - 1);
+    }
+    if (keepIndices.length === 0) throw new Error('Cannot delete all pages from a PDF');
+    const out = await PDFDocument.create();
+    const copied = await out.copyPages(src, keepIndices);
+    for (const p of copied) out.addPage(p);
+    const bytes = await out.save();
+    return { buffer: Buffer.from(bytes), pageCount: out.getPageCount() };
+  }
+
+  if (action === 'rotate') {
+    const angle = Number(ops.angle) || 90;
+    const pagesToRotate = targetPages1Based.length > 0 ? targetPages1Based : Array.from({ length: total }, (_, i) => i + 1);
+    for (const p1 of pagesToRotate) {
+      const page = src.getPage(p1 - 1);
+      const current = page.getRotation().angle || 0;
+      page.setRotation(degrees((current + angle) % 360));
+    }
+    const bytes = await src.save();
+    return { buffer: Buffer.from(bytes), pageCount: total };
+  }
+
+  throw new Error(`Unsupported pdf_edit action: ${String(action)}`);
+}
+
+function diffLinesCompact(aLines: string[], bLines: string[], maxLines: number): {
+  lines: string[];
+  added: number;
+  removed: number;
+} {
+  const out: string[] = [];
+  let added = 0;
+  let removed = 0;
+
+  // Bounded LCS for reasonable files, fallback to set-based line diff for huge inputs
+  const m = aLines.length;
+  const n = bLines.length;
+  if (m * n <= 160_000) {
+    const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        dp[i][j] = aLines[i] === bLines[j] ? 1 + dp[i + 1][j + 1] : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m || j < n) {
+      if (i < m && j < n && aLines[i] === bLines[j]) {
+        i += 1;
+        j += 1;
+      } else if (i < m && (j === n || dp[i + 1][j] >= dp[i][j + 1])) {
+        removed += 1;
+        if (out.length < maxLines) out.push(`- ${aLines[i]}`);
+        i += 1;
+      } else if (j < n) {
+        added += 1;
+        if (out.length < maxLines) out.push(`+ ${bLines[j]}`);
+        j += 1;
+      }
+    }
+  } else {
+    const setA = new Set(aLines);
+    const setB = new Set(bLines);
+    for (const line of aLines) {
+      if (!setB.has(line)) {
+        removed += 1;
+        if (out.length < maxLines) out.push(`- ${line}`);
+      }
+    }
+    for (const line of bLines) {
+      if (!setA.has(line)) {
+        added += 1;
+        if (out.length < maxLines) out.push(`+ ${line}`);
+      }
+    }
+  }
+  return { lines: out, added, removed };
+}
+
+export async function diffDocuments(
+  a: { buffer: Buffer; filename: string },
+  b: { buffer: Buffer; filename: string },
+  maxLines = 120,
+): Promise<string> {
+  const extA = path.extname(a.filename).toLowerCase();
+  const extB = path.extname(b.filename).toLowerCase();
+  const limit = Math.max(10, Math.min(500, Number(maxLines) || 120));
+
+  if ((extA === '.xlsx' || extA === '.xlsm') && (extB === '.xlsx' || extB === '.xlsm')) {
+    const wbA = new ExcelJS.Workbook();
+    const wbB = new ExcelJS.Workbook();
+    await wbA.xlsx.load(a.buffer as any);
+    await wbB.xlsx.load(b.buffer as any);
+
+    const sheetNames = Array.from(
+      new Set([...wbA.worksheets.map((s) => s.name), ...wbB.worksheets.map((s) => s.name)]),
+    );
+    const diffs: string[] = [];
+    let totalChanged = 0;
+
+    for (const sName of sheetNames) {
+      const wsA = wbA.getWorksheet(sName);
+      const wsB = wbB.getWorksheet(sName);
+      if (!wsA) {
+        diffs.push(`+ Sheet added: "${sName}"`);
+        totalChanged += 1;
+        continue;
+      }
+      if (!wsB) {
+        diffs.push(`- Sheet removed: "${sName}"`);
+        totalChanged += 1;
+        continue;
+      }
+      const maxRow = Math.max(wsA.rowCount, wsB.rowCount);
+      const maxCol = Math.max(wsA.columnCount, wsB.columnCount);
+      const sheetChanges: string[] = [];
+      for (let r = 1; r <= maxRow; r += 1) {
+        for (let c = 1; c <= maxCol; c += 1) {
+          const valA = wsA.getRow(r).getCell(c).value;
+          const valB = wsB.getRow(r).getCell(c).value;
+          const strA = valA && typeof valA === 'object' && 'formula' in valA
+            ? `=${(valA as any).formula}`
+            : String(valA ?? '');
+          const strB = valB && typeof valB === 'object' && 'formula' in valB
+            ? `=${(valB as any).formula}`
+            : String(valB ?? '');
+          if (strA !== strB) {
+            totalChanged += 1;
+            if (diffs.length + sheetChanges.length < limit) {
+              const ref = `${formatColLetter(c)}${r}`;
+              sheetChanges.push(`  ${ref}: "${strA}" -> "${strB}"`);
+            }
+          }
+        }
+      }
+      if (sheetChanges.length > 0) {
+        diffs.push(`[Sheet: ${sName}]`);
+        diffs.push(...sheetChanges);
+      }
+    }
+
+    if (totalChanged === 0) {
+      return `No differences found between "${a.filename}" and "${b.filename}".`;
+    }
+    const truncated = diffs.length >= limit ? `\n...(showing first ${limit} lines of ${totalChanged} total changes)` : '';
+    return `Excel diff: "${a.filename}" vs "${b.filename}" (${totalChanged} change(s)):\n${diffs.join('\n')}${truncated}`;
+  }
+
+  const textA = await inspectDocumentBuffer(a.buffer, a.filename);
+  const textB = await inspectDocumentBuffer(b.buffer, b.filename);
+  const linesA = textA.split('\n').map((l) => l.trimEnd());
+  const linesB = textB.split('\n').map((l) => l.trimEnd());
+  const res = diffLinesCompact(linesA, linesB, limit);
+  if (res.added === 0 && res.removed === 0) {
+    return `No textual differences found between "${a.filename}" and "${b.filename}".`;
+  }
+  const truncated = res.added + res.removed > limit ? `\n...(truncated to ${limit} diff lines)` : '';
+  return `Diff: "${a.filename}" -> "${b.filename}" (+${res.added} added, -${res.removed} removed):\n${res.lines.join('\n')}${truncated}`;
+}
+
+function parseCsvText(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+  const text = csv.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((c) => c.trim().length > 0));
+}
+
+function markdownToDocBlocks(markdown: string): Array<{
+  type: string;
+  level?: number;
+  text?: string;
+  items?: string[];
+}> {
+  const blocks: Array<{ type: string; level?: number; text?: string; items?: string[] }> = [];
+  let bullets: string[] = [];
+  const flushBullets = () => {
+    if (bullets.length > 0) {
+      blocks.push({ type: 'bullets', items: bullets });
+      bullets = [];
+    }
+  };
+  for (const raw of String(markdown || '').split('\n')) {
+    const line = raw.trim();
+    if (!line) {
+      flushBullets();
+      continue;
+    }
+    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    if (h) {
+      flushBullets();
+      blocks.push({ type: 'heading', level: h[1].length, text: h[2].trim() });
+      continue;
+    }
+    const b = line.match(/^[-*•]\s+(.*)$/);
+    if (b) {
+      bullets.push(b[1].trim());
+      continue;
+    }
+    flushBullets();
+    if (/^---+$/.test(line)) {
+      blocks.push({ type: 'divider' });
+    } else {
+      blocks.push({ type: 'paragraph', text: line.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1') });
+    }
+  }
+  flushBullets();
+  return blocks.length > 0 ? blocks : [{ type: 'paragraph', text: markdown || '' }];
+}
+
+export async function convertDocumentBuffer(
+  source: { buffer: Buffer; filename: string },
+  targetFormat: 'pdf' | 'docx' | 'pptx' | 'csv' | 'xlsx' | 'md' | 'txt',
+): Promise<{ buffer: Buffer; ext: string }> {
+  const ext = path.extname(source.filename).toLowerCase();
+  const target = targetFormat.toLowerCase().replace(/^\./, '') as typeof targetFormat;
+
+  if ((ext === '.xlsx' || ext === '.xlsm') && target === 'csv') {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(source.buffer as any);
+    const ws = wb.worksheets[0];
+    const lines: string[] = [];
+    ws?.eachRow((row) => {
+      const vals = (row.values as any[]).slice(1).map((v) => {
+        const s = v && typeof v === 'object' && 'result' in v ? String((v as any).result ?? '') : String(v ?? '');
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      });
+      lines.push(vals.join(','));
+    });
+    return { buffer: Buffer.from(lines.join('\n'), 'utf8'), ext: 'csv' };
+  }
+
+  if (ext === '.csv' && target === 'xlsx') {
+    const rows = parseCsvText(source.buffer.toString('utf8'));
+    const headers = rows[0] || ['Column 1'];
+    const dataRows = rows.slice(1);
+    const out = await createXlsxBuffer({
+      sheets: [{ name: 'Sheet1', columns: headers, rows: dataRows, freezeHeader: true, autoFilter: true }],
+    });
+    return { buffer: out.buffer, ext: 'xlsx' };
+  }
+
+  const isTextSource = ext === '.md' || ext === '.txt' || ext === '.csv';
+  const extractedText = isTextSource
+    ? source.buffer.toString('utf8')
+    : await inspectDocumentBuffer(source.buffer, source.filename);
+
+  if (target === 'md' || target === 'txt') {
+    return { buffer: Buffer.from(extractedText, 'utf8'), ext: target };
+  }
+
+  const blocks = markdownToDocBlocks(extractedText);
+  const title = path.basename(source.filename, ext);
+
+  if (target === 'docx') {
+    const buffer = await createDocxBuffer({ title, blocks });
+    return { buffer, ext: 'docx' };
+  }
+
+  if (target === 'pdf') {
+    const out = await createPdfBuffer({ title, blocks, pageSize: 'A4' });
+    return { buffer: out.buffer, ext: 'pdf' };
+  }
+
+  if (target === 'pptx') {
+    const slides: Array<{ layout: string; title: string; bullets?: string[] }> = [];
+    let currentTitle = title;
+    let currentBullets: string[] = [];
+    const pushSlide = () => {
+      if (currentBullets.length > 0 || slides.length === 0) {
+        slides.push({
+          layout: slides.length === 0 ? 'title' : 'bullets',
+          title: currentTitle,
+          bullets: currentBullets.slice(0, 8),
+        });
+      }
+      currentBullets = [];
+    };
+    for (const b of blocks) {
+      if (b.type === 'heading' && b.text) {
+        if (currentBullets.length > 0) pushSlide();
+        currentTitle = b.text;
+      } else if (b.type === 'bullets' && b.items) {
+        currentBullets.push(...b.items);
+      } else if (b.text) {
+        currentBullets.push(b.text);
+      }
+    }
+    pushSlide();
+    const out = await createPptxBuffer({ title, theme: 'minimal-light', slides });
+    return { buffer: out.buffer, ext: 'pptx' };
+  }
+
+  throw new Error(`Unsupported conversion: ${ext} -> .${target}`);
+}
+
+export async function createCheatsheetPdfBuffer(
+  title: string,
+  markdown: string,
+): Promise<{ buffer: Buffer; pageCount: number }> {
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(fontkit);
+  const fontPaths = findUnicodeFontPaths();
+  let font: any;
+  let boldFont: any;
+  if (fontPaths.regular) {
+    font = await pdf.embedFont(fs.readFileSync(fontPaths.regular), { subset: true });
+    boldFont = fontPaths.bold
+      ? await pdf.embedFont(fs.readFileSync(fontPaths.bold), { subset: true })
+      : font;
+  } else {
+    font = await pdf.embedFont(StandardFonts.Helvetica);
+    boldFont = await pdf.embedFont(StandardFonts.HelveticaBold);
+  }
+
+  const pageW = 595.28;
+  const pageH = 841.89;
+  const margin = 28;
+  const colGap = 16;
+  const colW = (pageW - margin * 2 - colGap) / 2;
+
+  const page = pdf.addPage([pageW, pageH]);
+  // Crisp header strip
+  page.drawRectangle({ x: 0, y: pageH - 52, width: pageW, height: 52, color: rgb(0.09, 0.12, 0.18) });
+  page.drawText(String(title || 'Шпаргалка').slice(0, 72), {
+    x: margin,
+    y: pageH - 33,
+    size: 16,
+    font: boldFont,
+    color: rgb(0.98, 0.99, 1),
+  });
+  page.drawText('DevX · 1-page Cheatsheet', {
+    x: pageW - margin - 115,
+    y: pageH - 31,
+    size: 8.5,
+    font,
+    color: rgb(0.68, 0.74, 0.84),
+  });
+
+  const bodyLines = String(markdown || '')
+    .split('\n')
+    .map((l) => l.trimEnd());
+
+  let col = 0;
+  let y = pageH - 72;
+  const lineHeight = 10.8;
+  const minY = margin + 12;
+
+  for (const raw of bodyLines) {
+    const line = raw.trim();
+    if (!line) {
+      y -= 4;
+      continue;
+    }
+    const isHeading = /^#{1,3}\s+/.test(line);
+    const clean = line
+      .replace(/^#{1,3}\s+/, '')
+      .replace(/^[-*]\s+/, '• ')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1');
+    const useFont = isHeading ? boldFont : font;
+    const fontSize = isHeading ? 9.5 : 8.2;
+    const wrapped = wrapTextLines(clean, colW, useFont, fontSize);
+
+    for (const wLine of wrapped) {
+      if (y - lineHeight < minY) {
+        if (col === 0) {
+          col = 1;
+          y = pageH - 72;
+          page.drawLine({
+            start: { x: margin + colW + colGap / 2, y: pageH - 64 },
+            end: { x: margin + colW + colGap / 2, y: minY },
+            thickness: 0.6,
+            color: rgb(0.84, 0.87, 0.91),
+          });
+        } else {
+          break;
+        }
+      }
+      const x = margin + col * (colW + colGap);
+      page.drawText(wLine, {
+        x,
+        y,
+        size: fontSize,
+        font: useFont,
+        color: isHeading ? rgb(0.11, 0.24, 0.48) : rgb(0.14, 0.17, 0.22),
+      });
+      y -= isHeading ? lineHeight + 2 : lineHeight;
+    }
+    if (isHeading) y -= 1;
+  }
+
+  const bytes = await pdf.save();
+  return { buffer: Buffer.from(bytes), pageCount: 1 };
+}
+
 export function buildDocTools(): ToolDefinition[] {
   return [
     {
@@ -1531,6 +2673,29 @@ export function buildDocTools(): ToolDefinition[] {
                 boldRows: { type: 'array', items: { type: 'number' }, description: '1-based row numbers to highlight as total/summary rows.' },
                 freezeHeader: { type: 'boolean' },
                 autoFilter: { type: 'boolean' },
+                charts: {
+                  type: 'array',
+                  description: 'Optional embedded native Excel charts (pie, doughnut, bar, line). Example: [{"type":"pie","title":"Costs","categoriesRange":"A4:A10","valuesRange":"C4:C10"}].',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      type: { type: 'string', enum: ['pie', 'doughnut', 'bar', 'line'] },
+                      title: { type: 'string' },
+                      categoriesRange: { type: 'string', description: 'e.g. "A2:A8"' },
+                      valuesRange: { type: 'string', description: 'e.g. "C2:C8"' },
+                      series: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: { name: { type: 'string' }, range: { type: 'string' } },
+                          required: ['range'],
+                        },
+                      },
+                      position: { type: 'string', description: 'Optional top-left anchor cell like "E2".' },
+                    },
+                    required: ['type', 'categoriesRange'],
+                  },
+                },
               },
             },
           },
@@ -1580,6 +2745,30 @@ export function buildDocTools(): ToolDefinition[] {
                 rows: { type: 'array', items: { type: 'array' } },
               },
               required: ['name'],
+            },
+          },
+          addCharts: {
+            type: 'array',
+            description: 'Optional charts (pie, doughnut, bar, line) to embed into sheets.',
+            items: {
+              type: 'object',
+              properties: {
+                sheet: { type: 'string' },
+                type: { type: 'string', enum: ['pie', 'doughnut', 'bar', 'line'] },
+                title: { type: 'string' },
+                categoriesRange: { type: 'string' },
+                valuesRange: { type: 'string' },
+                series: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: { name: { type: 'string' }, range: { type: 'string' } },
+                    required: ['range'],
+                  },
+                },
+                position: { type: 'string' },
+              },
+              required: ['type', 'categoriesRange'],
             },
           },
         },
@@ -1699,6 +2888,123 @@ export function buildDocTools(): ToolDefinition[] {
       },
     },
     {
+      name: 'docx_edit',
+      description:
+        'Edit an existing Word (.docx) document in place: replace {{placeholders}} or text across body/headers/footers, append paragraphs/headings/bullets, or append a table.',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', description: 'Existing .docx attachment name, artifact:<id>, or file path.' },
+          filename: { type: 'string', description: 'Output filename (defaults to original name).' },
+          replacements: { type: 'object', description: 'Map of text/placeholder -> replacement, e.g. {"{{NAME}}": "Иван"}.' },
+          append_paragraphs: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                text: { type: 'string' },
+                heading: { type: 'number' },
+                bullet: { type: 'boolean' },
+              },
+              required: ['text'],
+            },
+          },
+          append_table: {
+            type: 'object',
+            properties: {
+              headers: { type: 'array', items: { type: 'string' } },
+              rows: { type: 'array', items: { type: 'array' } },
+            },
+          },
+        },
+        required: ['source'],
+      },
+    },
+    {
+      name: 'pptx_edit',
+      description:
+        'Edit an existing PowerPoint (.pptx) presentation: replace text across slides, update speaker notes, delete slides by 1-based number, or append new slides.',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', description: 'Existing .pptx attachment name, artifact:<id>, or file path.' },
+          filename: { type: 'string', description: 'Output filename (defaults to original name).' },
+          replacements: { type: 'object', description: 'Map of find -> replace across slide text.' },
+          update_notes: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                slide: { type: 'number' },
+                notes: { type: 'string' },
+              },
+              required: ['slide', 'notes'],
+            },
+          },
+          delete_slides: { type: 'array', items: { type: 'number' }, description: '1-based slide numbers to remove.' },
+          add_slides: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                bullets: { type: 'array', items: { type: 'string' } },
+                body: { type: 'string' },
+                notes: { type: 'string' },
+              },
+              required: ['title'],
+            },
+          },
+        },
+        required: ['source'],
+      },
+    },
+    {
+      name: 'pdf_edit',
+      description:
+        'Manipulate PDF files: merge multiple PDFs, extract selected pages, delete pages, or rotate pages.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['merge', 'extract', 'delete', 'rotate'] },
+          source: { type: 'string', description: 'Single PDF source for extract/delete/rotate.' },
+          sources: { type: 'array', items: { type: 'string' }, description: 'List of PDF sources for merge.' },
+          pages: { type: 'string', description: '1-based page ranges, e.g. "1-3,5".' },
+          angle: { type: 'number', description: 'Rotation angle in degrees (90, 180, 270).' },
+          filename: { type: 'string', description: 'Output PDF filename.' },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'doc_diff',
+      description:
+        'Compare two documents (DOCX, PDF, PPTX, XLSX, TXT, MD) and return a structured diff of added/removed text lines or changed Excel cells/formulas.',
+      parameters: {
+        type: 'object',
+        properties: {
+          source_a: { type: 'string', description: 'First document name, artifact:<id>, or path.' },
+          source_b: { type: 'string', description: 'Second document name, artifact:<id>, or path.' },
+          max_lines: { type: 'number', description: 'Maximum diff lines to return (default 120).' },
+        },
+        required: ['source_a', 'source_b'],
+      },
+    },
+    {
+      name: 'doc_convert',
+      description:
+        'Convert a document between formats (.xlsx <-> .csv, .md/.txt -> .docx/.pdf/.pptx, .docx/.pdf/.pptx -> .md/.txt).',
+      parameters: {
+        type: 'object',
+        properties: {
+          source: { type: 'string', description: 'Source document name, artifact:<id>, or path.' },
+          target_format: { type: 'string', enum: ['pdf', 'docx', 'pptx', 'csv', 'xlsx', 'md', 'txt'] },
+          filename: { type: 'string', description: 'Optional output filename.' },
+        },
+        required: ['source', 'target_format'],
+      },
+    },
+    {
       name: 'doc_render_preview',
       description:
         'Render pages of a PDF (or Office file if LibreOffice is available) into PNG previews to verify layout and page count.',
@@ -1737,7 +3043,7 @@ export async function executeDocTool(
       out.errors.length > 0
         ? `\nWarning: Formula errors detected (fix with xlsx_edit or recreate):\n${out.errors.join('\n')}`
         : '\nAll formulas evaluated cleanly with 0 errors.';
-    return `Created Excel workbook "${filename}" (artifact:${saved.artifactId}, sheets: ${out.sheetNames.join(', ')}, formulas: ${out.formulaCount}) and attached a file card in the chat.${errNote}`;
+    return `Created Excel workbook "${filename}" (artifact:${saved.artifactId}, sheets: ${out.sheetNames.join(', ')}, formulas: ${out.formulaCount}${out.chartCount > 0 ? `, charts: ${out.chartCount}` : ''}) and attached a file card in the chat.${errNote}`;
   }
 
   if (name === 'xlsx_edit') {
@@ -1750,6 +3056,7 @@ export async function executeDocTool(
       setCells: args?.setCells,
       appendRows: args?.appendRows,
       addSheets: args?.addSheets,
+      addCharts: args?.addCharts,
     });
     const saved = saveArtifactAndEmit(out.buffer, filename, 'xlsx', ctx);
     const errNote =
@@ -1803,6 +3110,96 @@ export async function executeDocTool(
     });
     const saved = saveArtifactAndEmit(out.buffer, filename, 'pdf', ctx);
     return `Created PDF document "${filename}" (${out.pageCount} page(s), artifact:${saved.artifactId}) and attached a file card in the chat.`;
+  }
+
+  if (name === 'docx_edit') {
+    const resolved = resolveDocumentBuffer(String(args?.source ?? ''), ctx);
+    if (!resolved) {
+      return `Document not found: "${String(args?.source ?? '')}".`;
+    }
+    const filename = ensureExt(args?.filename || resolved.filename, 'docx');
+    const out = await editDocxBuffer(resolved.buffer, {
+      replacements: args?.replacements,
+      append_paragraphs: args?.append_paragraphs,
+      append_table: args?.append_table,
+    });
+    const saved = saveArtifactAndEmit(out.buffer, filename, 'docx', ctx);
+    return `Updated Word document "${filename}" (artifact:${saved.artifactId}, replacements: ${out.replacementsCount}, appended: ${out.appendedCount}) and attached a file card in the chat.`;
+  }
+
+  if (name === 'pptx_edit') {
+    const resolved = resolveDocumentBuffer(String(args?.source ?? ''), ctx);
+    if (!resolved) {
+      return `Presentation not found: "${String(args?.source ?? '')}".`;
+    }
+    const filename = ensureExt(args?.filename || resolved.filename, 'pptx');
+    const out = await editPptxBuffer(resolved.buffer, {
+      replacements: args?.replacements,
+      update_notes: args?.update_notes,
+      delete_slides: args?.delete_slides,
+      add_slides: args?.add_slides,
+    });
+    const saved = saveArtifactAndEmit(out.buffer, filename, 'pptx', ctx);
+    return `Updated presentation "${filename}" (${out.slideCount} slides, mode: ${out.mode}, replacements: ${out.replacementsCount}, artifact:${saved.artifactId}) and attached a file card in the chat.`;
+  }
+
+  if (name === 'pdf_edit') {
+    const action = String(args?.action || '').toLowerCase() as 'merge' | 'extract' | 'delete' | 'rotate';
+    if (!['merge', 'extract', 'delete', 'rotate'].includes(action)) {
+      throw new Error(`Invalid pdf_edit action: "${action}"`);
+    }
+    let out: { buffer: Buffer; pageCount: number };
+    let defaultName = `edited-${action}.pdf`;
+    if (action === 'merge') {
+      const list = Array.isArray(args?.sources) ? args.sources : [];
+      const buffers: Buffer[] = [];
+      for (const s of list) {
+        const res = resolveDocumentBuffer(String(s ?? ''), ctx);
+        if (!res) return `PDF source not found: "${String(s ?? '')}".`;
+        buffers.push(res.buffer);
+      }
+      out = await editPdfBuffer({ action: 'merge', sourceBuffers: buffers });
+      defaultName = 'merged.pdf';
+    } else {
+      const res = resolveDocumentBuffer(String(args?.source ?? ''), ctx);
+      if (!res) return `PDF not found: "${String(args?.source ?? '')}".`;
+      defaultName = res.filename;
+      out = await editPdfBuffer({
+        action,
+        sourceBuffer: res.buffer,
+        pages: args?.pages,
+        angle: args?.angle,
+      });
+    }
+    const filename = ensureExt(args?.filename || defaultName, 'pdf');
+    const saved = saveArtifactAndEmit(out.buffer, filename, 'pdf', ctx);
+    return `Completed PDF ${action} -> "${filename}" (${out.pageCount} page(s), artifact:${saved.artifactId}) and attached a file card in the chat.`;
+  }
+
+  if (name === 'doc_diff') {
+    const a = resolveDocumentBuffer(String(args?.source_a ?? ''), ctx);
+    if (!a) return `Document A not found: "${String(args?.source_a ?? '')}".`;
+    const b = resolveDocumentBuffer(String(args?.source_b ?? ''), ctx);
+    if (!b) return `Document B not found: "${String(args?.source_b ?? '')}".`;
+    return diffDocuments(a, b, Number(args?.max_lines) || 120);
+  }
+
+  if (name === 'doc_convert') {
+    const resolved = resolveDocumentBuffer(String(args?.source ?? ''), ctx);
+    if (!resolved) return `Document not found: "${String(args?.source ?? '')}".`;
+    const targetFormat = String(args?.target_format || '').toLowerCase() as
+      | 'pdf'
+      | 'docx'
+      | 'pptx'
+      | 'csv'
+      | 'xlsx'
+      | 'md'
+      | 'txt';
+    const out = await convertDocumentBuffer(resolved, targetFormat);
+    const baseName = path.basename(resolved.filename, path.extname(resolved.filename));
+    const filename = ensureExt(args?.filename || `${baseName}.${out.ext}`, out.ext);
+    const saved = saveArtifactAndEmit(out.buffer, filename, out.ext, ctx);
+    return `Converted "${resolved.filename}" -> "${filename}" (artifact:${saved.artifactId}) and attached a file card in the chat.`;
   }
 
   if (name === 'doc_render_preview') {

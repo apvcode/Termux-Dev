@@ -5,6 +5,7 @@
  */
 import { createWorkerApi } from './worker-api.js';
 import { installCapabilities } from '../core/capabilities.js';
+import { registerWorkspaceStudioProxy } from '../tools/workspace-studio.js';
 
 // What each model offers (reasoning levels, wire formats): the stored answers of the endpoints and the catalogue, as in the terminal.
 installCapabilities();
@@ -15,17 +16,46 @@ let rpcCounter = 0;
 const rpcWaiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 const send = (msg: object) => { try { process.send?.(msg); } catch {} };
 
+const callHostRpc = (method: string, params?: any, timeoutMs = 20_000): Promise<any> =>
+  new Promise((resolve, reject) => {
+    const id = ++rpcCounter;
+    const timer = setTimeout(() => {
+      rpcWaiting.delete(id);
+      reject(new Error('no answer'));
+    }, timeoutMs);
+    rpcWaiting.set(id, {
+      resolve: (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      reject: (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    });
+    send({ rpc: id, m: method, p: params });
+  });
+
+let workspaceStudioEnabled = process.env.DEVX_UI_CUSTOMIZE !== '0';
+registerWorkspaceStudioProxy({
+  isEnabled: () => workspaceStudioEnabled,
+  execute: async (tool, args) => {
+    const res = await callHostRpc('workspace.studio.exec', { tool, args }, 180_000);
+    if (res && typeof res.result === 'string') return res.result;
+    return JSON.stringify(res ?? { ok: true });
+  },
+});
+
 const api = createWorkerApi({
   emit: (e) => send({ ev: e }),
-  rpc: (method, params) => new Promise((resolve, reject) => {
-    const id = ++rpcCounter;
-    const timer = setTimeout(() => { rpcWaiting.delete(id); reject(new Error('no answer')); }, 20_000);
-    rpcWaiting.set(id, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
-    send({ rpc: id, m: method, p: params });
-  }),
+  rpc: (method, params) => callHostRpc(method, params, 20_000),
 });
 
 process.on('message', async (msg: any) => {
+  if (msg && typeof msg.studioEnabled === 'boolean') {
+    workspaceStudioEnabled = msg.studioEnabled;
+    return;
+  }
   if (msg && typeof msg.rpcRes === 'number') {
     const w = rpcWaiting.get(msg.rpcRes);
     rpcWaiting.delete(msg.rpcRes);

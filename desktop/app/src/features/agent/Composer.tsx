@@ -21,6 +21,7 @@ import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { ComposerAttachmentBar } from '../../components/ComposerAttachmentBar';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
+import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import {
   ComposerActionCluster,
   useVoiceDictation,
@@ -57,6 +58,7 @@ const BUILTIN_COMMANDS: SlashCommand[] = [
   { cmd: '/export', desc: 'Экспортировать диалог в Markdown (/export json)' },
   { cmd: '/copy', desc: 'Скопировать последний ответ агента в буфер' },
   { cmd: '/plan', desc: 'Режим планирования: /plan <задача>' },
+  { cmd: '/theme', desc: 'Изменить оформление, обои или HUD-виджеты: /theme <описание>' },
   { cmd: '/agent', desc: 'Переключить в режим Agent' },
   { cmd: '/orchestra', desc: 'Включить или выключить режим Оркестр' },
   { cmd: '/swarm', desc: 'Запустить рой субагентов на текущей модели: /swarm <задача>' },
@@ -112,6 +114,7 @@ export function Composer({
   showScrollBottom = false,
   onScrollToBottom,
   draftRestore,
+  hudMetrics,
 }: {
   client: DesktopCoreClient;
   running: boolean;
@@ -126,6 +129,7 @@ export function Composer({
   showScrollBottom?: boolean;
   onScrollToBottom?: () => void;
   draftRestore?: { key: number; text: string } | null;
+  hudMetrics?: WorkspaceHudMetrics;
 }) {
   const lang = useAppLang();
   const sessionState = useAgentStore((s) => s.sessionState);
@@ -440,6 +444,7 @@ export function Composer({
 
   return (
     <div className={`devx-composer-dock${glideIn ? ' devx-composer-glide-in' : ''}`}>
+      {hudMetrics && <WorkspaceHudLayer slot="above-composer" metrics={hudMetrics} />}
       <div className="devx-composer-shell">
         <CommandPlusPopover
           open={plusOpen}
@@ -708,6 +713,7 @@ export function Composer({
           </div>
         </div>
       </div>
+      {hudMetrics && <WorkspaceHudLayer slot="composer-footer" metrics={hudMetrics} />}
     </div>
   );
 }

@@ -29,6 +29,7 @@ import {
   DevxWeatherBlock,
   RawImageItem,
   safeParseBlockJson,
+  WebPhotoCard,
 } from './blocks/RichAnswerBlocks';
 import { HalftoneImageCard } from './HalftoneImageCard';
 import {
@@ -670,6 +671,48 @@ export const MarkdownView = memo(function MarkdownView({
             {props.children}
           </a>
         );
+      },
+      img({ src, alt }: any) {
+        const cleanSrc = typeof src === 'string' ? src.trim() : '';
+        if (/^https?:\/\//i.test(cleanSrc)) {
+          return <WebPhotoCard item={{ src: cleanSrc, caption: alt || undefined }} single />;
+        }
+        return <img src={cleanSrc} alt={alt || ''} loading="lazy" />;
+      },
+      p({ node, children }: any) {
+        const rawChildren = Array.isArray(node?.children) ? node.children : [];
+        const meaningful = rawChildren.filter(
+          (c: any) => !(c?.type === 'text' && typeof c.value === 'string' && !c.value.trim()),
+        );
+        if (meaningful.length === 1) {
+          const only = meaningful[0];
+          if (only?.type === 'element' && only.tagName === 'img') {
+            const src = String(only.properties?.src || '').trim();
+            const alt = String(only.properties?.alt || '').trim();
+            if (/^https?:\/\//i.test(src)) {
+              return <WebPhotoCard item={{ src, caption: alt || undefined }} single />;
+            }
+          }
+          if (only?.type === 'element' && only.tagName === 'a') {
+            const aKids = (Array.isArray(only.children) ? only.children : []).filter(
+              (c: any) => !(c?.type === 'text' && typeof c.value === 'string' && !c.value.trim()),
+            );
+            if (aKids.length === 1 && aKids[0]?.type === 'element' && aKids[0].tagName === 'img') {
+              const src = String(aKids[0].properties?.src || '').trim();
+              const alt = String(aKids[0].properties?.alt || '').trim();
+              const href = String(only.properties?.href || '').trim();
+              if (/^https?:\/\//i.test(src)) {
+                return (
+                  <WebPhotoCard
+                    item={{ src, caption: alt || undefined, sourceUrl: /^https?:\/\//i.test(href) ? href : undefined }}
+                    single
+                  />
+                );
+              }
+            }
+          }
+        }
+        return <p>{children}</p>;
       },
     }),
     [onFormSubmit],

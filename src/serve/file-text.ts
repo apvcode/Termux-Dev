@@ -73,6 +73,14 @@ function readZipEntryBuffer(buf: Buffer, entry: ZipEntryMeta): Buffer | null {
 
 function unescapeXml(s: string): string {
   return s
+    .replace(/&#(\d+);/g, (m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    })
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    })
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -247,29 +255,621 @@ export function listZipEntries(
   }
 }
 
+export type OfficeChartType = 'pie' | 'doughnut' | 'bar' | 'line';
+
+export interface OfficeChartSeries {
+  name: string;
+  values: number[];
+}
+
+export interface OfficeChart {
+  type: OfficeChartType;
+  title?: string;
+  categories: string[];
+  series: OfficeChartSeries[];
+}
+
+export interface DocRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  code?: boolean;
+  color?: string;
+  highlight?: string;
+  href?: string;
+}
+
+export interface SlideTransition {
+  kind: 'fade' | 'push' | 'wipe' | 'zoom' | 'cover' | 'split' | 'none';
+  dir?: 'l' | 'r' | 'u' | 'd';
+  durationMs?: number;
+}
+
 export type OfficePreviewPayload =
   | {
       format: 'slides';
       slides: Array<{
         index: number;
         title: string;
-        blocks: Array<{ text: string; level: number; isBullet: boolean }>;
+        background?: string;
+        accent?: string;
+        transition?: SlideTransition;
+        hasAnimations?: boolean;
+        blocks: Array<{ text: string; runs?: DocRun[]; level: number; isBullet: boolean }>;
+        images?: Array<{ dataUrl: string; alt?: string }>;
+        tables?: Array<{ rows: string[][] }>;
+        charts?: OfficeChart[];
         notes?: string;
       }>;
     }
   | {
       format: 'document';
       blocks: Array<
-        | { type: 'heading'; level: number; text: string }
-        | { type: 'paragraph'; text: string }
-        | { type: 'list-item'; text: string }
+        | { type: 'heading'; level: number; text: string; runs?: DocRun[]; align?: 'left' | 'center' | 'right' | 'justify' }
+        | { type: 'paragraph'; text: string; runs?: DocRun[]; align?: 'left' | 'center' | 'right' | 'justify' }
+        | { type: 'list-item'; text: string; runs?: DocRun[]; level?: number; ordered?: boolean; align?: 'left' | 'center' | 'right' | 'justify' }
+        | { type: 'callout'; text: string; runs?: DocRun[]; accent?: string }
+        | { type: 'image'; dataUrl: string; alt?: string }
+        | { type: 'divider' }
         | { type: 'table'; rows: string[][] }
       >;
     }
   | {
       format: 'sheets';
-      sheets: Array<{ name: string; rows: string[][]; formulas?: Record<string, string> }>;
+      sheets: Array<{
+        name: string;
+        rows: string[][];
+        formulas?: Record<string, string>;
+        charts?: OfficeChart[];
+        images?: Array<{ dataUrl: string; alt?: string }>;
+      }>;
     };
+
+const MAX_PREVIEW_IMAGE_BYTES = 1_500_000;
+const MAX_PREVIEW_IMAGES = 12;
+
+const HIGHLIGHT_COLOR_MAP: Record<string, string> = {
+  yellow: '#fef08a',
+  green: '#bbf7d0',
+  cyan: '#a5f3fc',
+  magenta: '#f5d0fe',
+  blue: '#bfdbfe',
+  red: '#fecaca',
+  darkBlue: '#1e3a8a',
+  darkCyan: '#155e75',
+  darkGreen: '#14532d',
+  darkMagenta: '#701a75',
+  darkRed: '#7f1d1d',
+  darkYellow: '#713f12',
+  darkGray: '#52525b',
+  lightGray: '#e4e4e7',
+};
+
+function normalizeHexColor(val?: string | null): string | undefined {
+  if (!val) return undefined;
+  const cleaned = val.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return undefined;
+  return `#${cleaned.toUpperCase()}`;
+}
+
+function parseRels(xml: string | null): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!xml) return map;
+  for (const m of xml.matchAll(/<Relationship\b([^>]*?)\/?>/g)) {
+    const attrs = m[1];
+    const id = attrs.match(/\bId="([^"]+)"/)?.[1];
+    const target = attrs.match(/\bTarget="([^"]+)"/)?.[1];
+    if (id && target) map.set(id, unescapeXml(target));
+  }
+  return map;
+}
+
+function resolveZipPath(baseDir: string, target: string): string {
+  const raw = target.replace(/\\/g, '/');
+  if (raw.startsWith('/')) return raw.replace(/^\/+/, '');
+  const parts = (baseDir ? `${baseDir}/${raw}` : raw).split('/');
+  const out: string[] = [];
+  for (const p of parts) {
+    if (!p || p === '.') continue;
+    if (p === '..') out.pop();
+    else out.push(p);
+  }
+  return out.join('/');
+}
+
+function imageMimeFromPath(entryPath: string): string | null {
+  const lower = entryPath.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return null;
+}
+
+function readImageDataUrl(
+  buf: Buffer,
+  byName: Map<string, ZipEntryMeta>,
+  entryPath: string,
+  maxBytes = MAX_PREVIEW_IMAGE_BYTES,
+): string | null {
+  const mime = imageMimeFromPath(entryPath);
+  if (!mime) return null;
+  const entry = byName.get(entryPath);
+  if (!entry || entry.uncompressedSize > maxBytes) return null;
+  const data = readZipEntryBuffer(buf, entry);
+  if (!data || data.length === 0 || data.length > maxBytes) return null;
+  return `data:${mime};base64,${data.toString('base64')}`;
+}
+
+function mergeAdjacentRuns(runs: DocRun[]): DocRun[] {
+  const out: DocRun[] = [];
+  for (const r of runs) {
+    if (!r.text) continue;
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      Boolean(prev.bold) === Boolean(r.bold) &&
+      Boolean(prev.italic) === Boolean(r.italic) &&
+      Boolean(prev.underline) === Boolean(r.underline) &&
+      Boolean(prev.strike) === Boolean(r.strike) &&
+      Boolean(prev.code) === Boolean(r.code) &&
+      (prev.color ?? '') === (r.color ?? '') &&
+      (prev.highlight ?? '') === (r.highlight ?? '') &&
+      (prev.href ?? '') === (r.href ?? '')
+    ) {
+      prev.text += r.text;
+    } else {
+      out.push({ ...r });
+    }
+  }
+  return out;
+}
+
+function hasAnyRunFormatting(runs: DocRun[]): boolean {
+  return runs.some(
+    (r) => r.bold || r.italic || r.underline || r.strike || r.code || r.color || r.highlight || r.href,
+  );
+}
+
+function parseWordRuns(pInner: string, rels: Map<string, string>): DocRun[] {
+  const runs: DocRun[] = [];
+  const parseSingleRun = (rXml: string, href?: string) => {
+    const rPr = rXml.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/)?.[1] ?? '';
+    const bold = /<w:b(?:\s+w:val="(?:1|true|on)")?\s*\/>/i.test(rPr) && !/<w:b\s+w:val="(?:0|false|off)"/i.test(rPr);
+    const italic = /<w:i(?:\s+w:val="(?:1|true|on)")?\s*\/>/i.test(rPr) && !/<w:i\s+w:val="(?:0|false|off)"/i.test(rPr);
+    const underline = /<w:u\b(?![^>]*w:val="none")/i.test(rPr);
+    const strike = /<w:strike(?:\s+w:val="(?:1|true|on)")?\s*\/>/i.test(rPr) && !/<w:strike\s+w:val="(?:0|false|off)"/i.test(rPr);
+    const fontMatch = rPr.match(/<w:rFonts\b[^>]*w:ascii="([^"]+)"/i)?.[1] ?? '';
+    const code = /consolas|courier|mono|menlo|fira code|jetbrains/i.test(fontMatch);
+    const colorRaw = rPr.match(/<w:color\b[^>]*w:val="([^"]+)"/i)?.[1];
+    const color = colorRaw && colorRaw.toLowerCase() !== 'auto' ? normalizeHexColor(colorRaw) : undefined;
+    const hlRaw = rPr.match(/<w:highlight\b[^>]*w:val="([^"]+)"/i)?.[1];
+    const shdRaw = rPr.match(/<w:shd\b[^>]*w:fill="([^"]+)"/i)?.[1];
+    const highlight = hlRaw
+      ? HIGHLIGHT_COLOR_MAP[hlRaw] ?? undefined
+      : shdRaw && shdRaw.toLowerCase() !== 'auto' && shdRaw.toUpperCase() !== 'FFFFFF'
+        ? normalizeHexColor(shdRaw)
+        : undefined;
+
+    let text = '';
+    const inner = rXml.replace(/<w:rPr\b[^>]*>[\s\S]*?<\/w:rPr>/g, '');
+    for (const tok of inner.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\/>|<w:br(?:\s[^>]*)?\/>/g)) {
+      if (tok[0].startsWith('<w:tab')) text += '  ';
+      else if (tok[0].startsWith('<w:br')) text += '\n';
+      else if (tok[1] !== undefined) text += unescapeXml(tok[1]);
+    }
+    if (!text) return;
+    runs.push({
+      text,
+      ...(bold ? { bold: true } : {}),
+      ...(italic ? { italic: true } : {}),
+      ...(underline || href ? { underline: true } : {}),
+      ...(strike ? { strike: true } : {}),
+      ...(code ? { code: true } : {}),
+      ...(color ? { color } : {}),
+      ...(highlight ? { highlight } : {}),
+      ...(href ? { href } : {}),
+    });
+  };
+
+  const tokenRe = /(<w:hyperlink\b([^>]*)>([\s\S]*?)<\/w:hyperlink>)|(<w:r\b[^>]*>[\s\S]*?<\/w:r>)/g;
+  for (const m of pInner.matchAll(tokenRe)) {
+    if (m[1]) {
+      const rid = m[2].match(/\br:id="([^"]+)"/)?.[1];
+      const target = rid ? rels.get(rid) : undefined;
+      const href = target && /^https?:\/\//i.test(target) ? target : undefined;
+      for (const rm of m[3].matchAll(/<w:r\b[^>]*>[\s\S]*?<\/w:r>/g)) {
+        parseSingleRun(rm[0], href);
+      }
+    } else if (m[4]) {
+      parseSingleRun(m[4]);
+    }
+  }
+  return mergeAdjacentRuns(runs);
+}
+
+function parseDrawingRuns(pInner: string, rels: Map<string, string>): DocRun[] {
+  const runs: DocRun[] = [];
+  for (const tok of pInner.matchAll(/<a:r\b[^>]*>([\s\S]*?)<\/a:r>|<a:br\b[^>]*\/>/g)) {
+    if (tok[0].startsWith('<a:br')) {
+      runs.push({ text: '\n' });
+      continue;
+    }
+    const rXml = tok[1];
+    const rPrMatch = rXml.match(/<a:rPr\b([^>]*?)(?:\/>|>([\s\S]*?)<\/a:rPr>)/);
+    const rPrAttrs = rPrMatch?.[1] ?? '';
+    const rPrBody = rPrMatch?.[2] ?? '';
+    const bold = /\bb="(?:1|true)"/i.test(rPrAttrs);
+    const italic = /\bi="(?:1|true)"/i.test(rPrAttrs);
+    const underline = /\bu="(?!none")[^"]+"/i.test(rPrAttrs);
+    const strike = /\bstrike="(?!noStrike")[^"]+"/i.test(rPrAttrs);
+    const colorRaw = rPrBody.match(/<a:solidFill\b[^>]*>[\s\S]*?<a:srgbClr\b[^>]*val="([^"]+)"/i)?.[1];
+    const color = normalizeHexColor(colorRaw);
+    const hlinkRid = rPrBody.match(/<a:hlinkClick\b[^>]*r:id="([^"]+)"/)?.[1];
+    const target = hlinkRid ? rels.get(hlinkRid) : undefined;
+    const href = target && /^https?:\/\//i.test(target) ? target : undefined;
+    const tMatch = rXml.match(/<a:t[^>]*>([\s\S]*?)<\/a:t>/);
+    const text = tMatch ? unescapeXml(tMatch[1]) : '';
+    if (!text) continue;
+    runs.push({
+      text,
+      ...(bold ? { bold: true } : {}),
+      ...(italic ? { italic: true } : {}),
+      ...(underline || href ? { underline: true } : {}),
+      ...(strike ? { strike: true } : {}),
+      ...(color ? { color } : {}),
+      ...(href ? { href } : {}),
+    });
+  }
+  return mergeAdjacentRuns(runs);
+}
+
+function parseSlideTransition(slideXml: string): SlideTransition | undefined {
+  const m = slideXml.match(/<p:transition\b([^>]*?)(?:\/>|>([\s\S]*?)<\/p:transition>)/);
+  if (!m) return undefined;
+  const attrs = m[1] ?? '';
+  const body = m[2] ?? '';
+  const durAttr = attrs.match(/\bp14:dur="(\d+)"/)?.[1];
+  const spdAttr = attrs.match(/\bspd="(slow|med|fast)"/)?.[1];
+  const durationMs = durAttr
+    ? Math.max(180, Math.min(2000, Number.parseInt(durAttr, 10)))
+    : spdAttr === 'slow'
+      ? 900
+      : spdAttr === 'fast'
+        ? 260
+        : 480;
+  const dirMatch = body.match(/\bdir="(l|r|u|d)"/)?.[1] as 'l' | 'r' | 'u' | 'd' | undefined;
+  if (/<p:fade\b/.test(body)) return { kind: 'fade', durationMs };
+  if (/<p:push\b/.test(body)) return { kind: 'push', dir: dirMatch ?? 'l', durationMs };
+  if (/<p:wipe\b/.test(body)) return { kind: 'wipe', dir: dirMatch ?? 'l', durationMs };
+  if (/<p:zoom\b/.test(body)) return { kind: 'zoom', durationMs };
+  if (/<p:cover\b/.test(body)) return { kind: 'cover', dir: dirMatch ?? 'l', durationMs };
+  if (/<p:split\b/.test(body)) return { kind: 'split', durationMs };
+  return { kind: 'fade', durationMs };
+}
+
+function formatEvalNumber(n: number): string {
+  if (!Number.isFinite(n)) return '';
+  const rounded = Math.round(n * 1_000_000) / 1_000_000;
+  return String(rounded);
+}
+
+function parseRangeRef(
+  rawRange: string,
+  defaultSheetIdx: number,
+  sheetNames: string[],
+): { sheetIdx: number; r1: number; c1: number; r2: number; c2: number } | null {
+  let text = rawRange.trim();
+  let sheetIdx = defaultSheetIdx;
+  const bangIdx = text.lastIndexOf('!');
+  if (bangIdx >= 0) {
+    const rawName = text.slice(0, bangIdx).trim().replace(/^'+|'+$/g, '').replace(/''/g, "'");
+    text = text.slice(bangIdx + 1).trim();
+    const found = sheetNames.findIndex((s) => s.toLowerCase() === rawName.toLowerCase());
+    if (found >= 0) sheetIdx = found;
+  }
+  const clean = text.replace(/\$/g, '');
+  const parts = clean.split(':');
+  const m1 = parts[0]?.match(/^([A-Za-z]{1,3})(\d+)$/);
+  if (!m1) return null;
+  const c1 = colRefToIndex(m1[1]);
+  const r1 = Number.parseInt(m1[2], 10) - 1;
+  let r2 = r1;
+  let c2 = c1;
+  if (parts[1]) {
+    const m2 = parts[1].match(/^([A-Za-z]{1,3})(\d+)$/);
+    if (!m2) return null;
+    c2 = colRefToIndex(m2[1]);
+    r2 = Number.parseInt(m2[2], 10) - 1;
+  }
+  return {
+    sheetIdx,
+    r1: Math.min(r1, r2),
+    c1: Math.min(c1, c2),
+    r2: Math.max(r1, r2),
+    c2: Math.max(c1, c2),
+  };
+}
+
+function evalSimpleFormulaExpr(
+  expr: string,
+  getCell: (row: number, col: number) => string,
+  getRangeNums: (r1: number, c1: number, r2: number, c2: number) => number[],
+): number | null {
+  const s = expr.replace(/^=/, '').trim();
+  if (!s) return null;
+
+  const replaceRefs = (raw: string): string => {
+    // Functions over ranges: SUM(A1:A5), AVERAGE(A1:A5), MIN, MAX, COUNT, ROUND(expr, n)
+    let out = raw.replace(
+      /\b(SUM|AVERAGE|AVG|MIN|MAX|COUNT)\s*\(\s*\$?([A-Za-z]{1,3})\$?(\d+)\s*:\s*\$?([A-Za-z]{1,3})\$?(\d+)\s*\)/gi,
+      (_m, fn: string, cs1: string, rs1: string, cs2: string, rs2: string) => {
+        const nums = getRangeNums(
+          Number.parseInt(rs1, 10) - 1,
+          colRefToIndex(cs1),
+          Number.parseInt(rs2, 10) - 1,
+          colRefToIndex(cs2),
+        );
+        const f = fn.toUpperCase();
+        if (f === 'COUNT') return String(nums.length);
+        if (nums.length === 0) return '0';
+        if (f === 'SUM') return String(nums.reduce((a, b) => a + b, 0));
+        if (f === 'AVERAGE' || f === 'AVG') return String(nums.reduce((a, b) => a + b, 0) / nums.length);
+        if (f === 'MIN') return String(Math.min(...nums));
+        if (f === 'MAX') return String(Math.max(...nums));
+        return 'NaN';
+      },
+    );
+    // Replace single cell refs like $C$3 or B6
+    out = out.replace(/\$?([A-Za-z]{1,3})\$?(\d+)/g, (_m, cs: string, rs: string) => {
+      const val = getCell(Number.parseInt(rs, 10) - 1, colRefToIndex(cs)).trim();
+      if (!val || val.startsWith('=')) return 'NaN';
+      const cleaned = val.replace(/\s+/g, '').replace(',', '.');
+      const n = Number(cleaned);
+      return Number.isFinite(n) ? String(n) : 'NaN';
+    });
+    return out;
+  };
+
+  // Recursive descent arithmetic evaluator for +, -, *, /, ^, (), ROUND(a,b)
+  const replaced = replaceRefs(s);
+  if (/[^0-9+\-*/().\s,eERroundROUND]/i.test(replaced) && /NaN/i.test(replaced)) return null;
+  let pos = 0;
+  const skipWs = () => {
+    while (pos < replaced.length && /\s/.test(replaced[pos])) pos += 1;
+  };
+  const parseExpr = (): number => {
+    let left = parseTerm();
+    while (true) {
+      skipWs();
+      const ch = replaced[pos];
+      if (ch === '+') {
+        pos += 1;
+        left += parseTerm();
+      } else if (ch === '-') {
+        pos += 1;
+        left -= parseTerm();
+      } else break;
+    }
+    return left;
+  };
+  const parseTerm = (): number => {
+    let left = parseFactor();
+    while (true) {
+      skipWs();
+      const ch = replaced[pos];
+      if (ch === '*') {
+        pos += 1;
+        left *= parseFactor();
+      } else if (ch === '/') {
+        pos += 1;
+        const right = parseFactor();
+        left = right === 0 ? NaN : left / right;
+      } else break;
+    }
+    return left;
+  };
+  const parseFactor = (): number => {
+    skipWs();
+    const ch = replaced[pos];
+    if (ch === '+') {
+      pos += 1;
+      return parseFactor();
+    }
+    if (ch === '-') {
+      pos += 1;
+      return -parseFactor();
+    }
+    if (ch === '(') {
+      pos += 1;
+      const v = parseExpr();
+      skipWs();
+      if (replaced[pos] !== ')') return NaN;
+      pos += 1;
+      return v;
+    }
+    if (replaced.slice(pos, pos + 6).toUpperCase() === 'ROUND(') {
+      pos += 6;
+      const v = parseExpr();
+      skipWs();
+      let digits = 0;
+      if (replaced[pos] === ',') {
+        pos += 1;
+        digits = Math.max(0, Math.min(10, Math.round(parseExpr())));
+      }
+      skipWs();
+      if (replaced[pos] !== ')') return NaN;
+      pos += 1;
+      const f = 10 ** digits;
+      return Math.round(v * f) / f;
+    }
+    const m = replaced.slice(pos).match(/^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i);
+    if (!m) return NaN;
+    pos += m[0].length;
+    return Number(m[0]);
+  };
+
+  try {
+    const val = parseExpr();
+    skipWs();
+    if (pos !== replaced.length || !Number.isFinite(val)) return null;
+    return val;
+  } catch {
+    return null;
+  }
+}
+
+export function evaluateSimpleSheetFormulas(
+  rows: string[][],
+  formulas: Record<string, string>,
+): void {
+  const entries = Object.entries(formulas);
+  if (entries.length === 0) return;
+  const getCell = (r: number, c: number) => rows[r]?.[c] ?? '';
+  const getRangeNums = (r1: number, c1: number, r2: number, c2: number): number[] => {
+    const out: number[] = [];
+    for (let r = Math.min(r1, r2); r <= Math.max(r1, r2); r += 1) {
+      for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c += 1) {
+        const raw = getCell(r, c).trim();
+        if (!raw || raw.startsWith('=')) continue;
+        const n = Number(raw.replace(/\s+/g, '').replace(',', '.'));
+        if (Number.isFinite(n)) out.push(n);
+      }
+    }
+    return out;
+  };
+  for (let pass = 0; pass < 4; pass += 1) {
+    let changed = false;
+    for (const [key, formula] of entries) {
+      const [rs, cs] = key.split(',');
+      const r = Number.parseInt(rs, 10);
+      const c = Number.parseInt(cs, 10);
+      const cur = rows[r]?.[c] ?? '';
+      if (cur && !cur.startsWith('=')) continue;
+      const evaluated = evalSimpleFormulaExpr(formula, getCell, getRangeNums);
+      if (evaluated !== null) {
+        if (!rows[r]) rows[r] = [];
+        rows[r][c] = formatEvalNumber(evaluated);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+}
+
+function parseChartCacheValues(blockXml: string, numeric: boolean): string[] {
+  const pts: Array<{ idx: number; val: string }> = [];
+  for (const pm of blockXml.matchAll(/<c:pt\b[^>]*idx="(\d+)"[^>]*>([\s\S]*?)<\/c:pt>/g)) {
+    const idx = Number.parseInt(pm[1], 10);
+    const vMatch = pm[2].match(/<c:v>([\s\S]*?)<\/c:v>/);
+    const val = vMatch ? unescapeXml(vMatch[1].trim()) : '';
+    if (numeric && !Number.isFinite(Number(val))) continue;
+    pts.push({ idx, val });
+  }
+  pts.sort((a, b) => a.idx - b.idx);
+  return pts.map((p) => p.val);
+}
+
+export function parseOoxmlChart(
+  chartXml: string,
+  resolveRange?: (formula: string) => Array<string | number>,
+): OfficeChart | null {
+  let type: OfficeChartType | null = null;
+  if (/<c:pie(?:3D)?Chart\b/.test(chartXml)) type = 'pie';
+  else if (/<c:doughnutChart\b/.test(chartXml)) type = 'doughnut';
+  else if (/<c:bar(?:3D)?Chart\b/.test(chartXml)) type = 'bar';
+  else if (/<c:line(?:3D)?Chart\b|<c:area(?:3D)?Chart\b/.test(chartXml)) type = 'line';
+  if (!type) return null;
+
+  let title: string | undefined;
+  const titleMatch = chartXml.match(/<c:title\b[^>]*>([\s\S]*?)<\/c:title>/);
+  if (titleMatch) {
+    const aTexts = Array.from(titleMatch[1].matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)).map((m) => unescapeXml(m[1]));
+    const vText = titleMatch[1].match(/<c:v>([\s\S]*?)<\/c:v>/)?.[1];
+    const joined = (aTexts.length > 0 ? aTexts.join('') : vText ? unescapeXml(vText) : '').trim();
+    if (joined) title = joined;
+  }
+
+  let categories: string[] = [];
+  const series: OfficeChartSeries[] = [];
+
+  for (const sm of chartXml.matchAll(/<c:ser\b[^>]*>([\s\S]*?)<\/c:ser>/g)) {
+    const serXml = sm[1];
+    let name = '';
+    const txMatch = serXml.match(/<c:tx\b[^>]*>([\s\S]*?)<\/c:tx>/);
+    if (txMatch) {
+      const cached = parseChartCacheValues(txMatch[1], false);
+      if (cached.length > 0) name = cached[0];
+      else {
+        const vMatch = txMatch[1].match(/<c:v>([\s\S]*?)<\/c:v>/);
+        if (vMatch) name = unescapeXml(vMatch[1].trim());
+        else {
+          const fMatch = txMatch[1].match(/<c:f>([\s\S]*?)<\/c:f>/);
+          if (fMatch && resolveRange) {
+            const vals = resolveRange(unescapeXml(fMatch[1]));
+            if (vals.length > 0) name = String(vals[0]);
+          }
+        }
+      }
+    }
+
+    if (categories.length === 0) {
+      const catMatch = serXml.match(/<c:cat\b[^>]*>([\s\S]*?)<\/c:cat>/);
+      if (catMatch) {
+        let cats = parseChartCacheValues(catMatch[1], false);
+        if (cats.length === 0 && resolveRange) {
+          const fMatch = catMatch[1].match(/<c:f>([\s\S]*?)<\/c:f>/);
+          if (fMatch) cats = resolveRange(unescapeXml(fMatch[1])).map((v) => String(v));
+        }
+        if (cats.length > 0) categories = cats;
+      }
+    }
+
+    const valMatch = serXml.match(/<c:val\b[^>]*>([\s\S]*?)<\/c:val>/);
+    let values: number[] = [];
+    if (valMatch) {
+      const cachedNums = parseChartCacheValues(valMatch[1], true).map((v) => Number(v));
+      if (cachedNums.length > 0) {
+        values = cachedNums;
+      } else if (resolveRange) {
+        const fMatch = valMatch[1].match(/<c:f>([\s\S]*?)<\/c:f>/);
+        if (fMatch) {
+          values = resolveRange(unescapeXml(fMatch[1]))
+            .map((v) => (typeof v === 'number' ? v : Number(String(v).replace(/\s+/g, '').replace(',', '.'))))
+            .map((n) => (Number.isFinite(n) ? n : 0));
+        }
+      }
+    }
+    if (values.length > 0) {
+      series.push({ name: name || `Серия ${series.length + 1}`, values });
+    }
+  }
+
+  if (series.length === 0) return null;
+  if (categories.length === 0) {
+    categories = series[0].values.map((_, i) => String(i + 1));
+  }
+  return { type, ...(title ? { title } : {}), categories, series };
+}
+
+function parseDrawingTable(tblXml: string): string[][] {
+  const rows: string[][] = [];
+  for (const tr of tblXml.matchAll(/<a:tr\b[^>]*>([\s\S]*?)<\/a:tr>/g)) {
+    const row: string[] = [];
+    for (const tc of tr[1].matchAll(/<a:tc\b[^>]*>([\s\S]*?)<\/a:tc>/g)) {
+      const text = Array.from(tc[1].matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g))
+        .map((pm) => extractParagraphText(pm[1]))
+        .filter(Boolean)
+        .join(' ');
+      row.push(text);
+    }
+    if (row.some(Boolean)) rows.push(row);
+  }
+  return rows;
+}
 
 function extractParagraphText(xml: string): string {
   return unescapeXml(xml.replace(/<w:tab\/>/g, '  ').replace(/<w:br\/>|<a:br\/>/g, '\n').replace(/<[^>]+>/g, ''))
@@ -299,11 +899,25 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
     if (ext === 'pptx') {
       const slideNames = matchingNames(/^ppt\/slides\/slide\d+\.xml$/);
       if (slideNames.length === 0) return null;
+      const themeXml = readText('ppt/theme/theme1.xml');
+      const themeAccentRaw = themeXml?.match(/<a:accent1\b[^>]*>[\s\S]*?<a:srgbClr\b[^>]*val="([^"]+)"/i)?.[1];
+      const themeAccent = normalizeHexColor(themeAccentRaw);
+      let imageCount = 0;
+
       const slides = slideNames.map((n) => {
         const index = digitsOf(n);
         const xml = readText(n) ?? '';
+        const rels = parseRels(readText(`ppt/slides/_rels/slide${index}.xml.rels`));
+        const bgRaw = xml.match(/<p:bg\b[^>]*>[\s\S]*?<a:srgbClr\b[^>]*val="([^"]+)"/i)?.[1];
+        const background = normalizeHexColor(bgRaw);
+        const transition = parseSlideTransition(xml);
+        const hasAnimations = /<p:timing\b/.test(xml) && /<p:par\b|<p:set\b|<p:anim/.test(xml);
+
         let title = '';
-        const blocks: Array<{ text: string; level: number; isBullet: boolean }> = [];
+        const blocks: Array<{ text: string; runs?: DocRun[]; level: number; isBullet: boolean }> = [];
+        const images: Array<{ dataUrl: string; alt?: string }> = [];
+        const tables: Array<{ rows: string[][] }> = [];
+        const charts: OfficeChart[] = [];
 
         for (const sp of xml.matchAll(/<p:sp\b[\s\S]*?<\/p:sp>/g)) {
           const shapeXml = sp[0];
@@ -317,16 +931,55 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
               title = text;
               continue;
             }
+            const runs = parseDrawingRuns(pInner, rels);
             const lvlMatch = pInner.match(/<a:pPr\b[^>]*lvl="(\d)"/);
             const level = lvlMatch ? Number.parseInt(lvlMatch[1], 10) : 0;
             const hasNoBullet = /<a:buNone\b/.test(pInner);
             const hasBullet = /<a:buChar\b|<a:buAutoNum\b/.test(pInner);
-            blocks.push({ text, level, isBullet: !isTitleShape && !hasNoBullet && (hasBullet || level > 0 || blocks.length > 0) });
+            blocks.push({
+              text,
+              ...(hasAnyRunFormatting(runs) ? { runs } : {}),
+              level,
+              isBullet: !isTitleShape && !hasNoBullet && (hasBullet || level > 0 || blocks.length > 0),
+            });
           }
         }
         if (!title && blocks.length > 0) {
           title = blocks.shift()!.text;
         }
+
+        // Slide tables (<a:tbl>)
+        for (const tbl of xml.matchAll(/<a:tbl\b[^>]*>[\s\S]*?<\/a:tbl>/g)) {
+          const rows = parseDrawingTable(tbl[0]);
+          if (rows.length > 0) tables.push({ rows });
+        }
+
+        // Slide images (<p:pic>)
+        for (const pic of xml.matchAll(/<p:pic\b[^>]*>([\s\S]*?)<\/p:pic>/g)) {
+          if (imageCount >= MAX_PREVIEW_IMAGES) break;
+          const embedId = pic[1].match(/<a:blip\b[^>]*r:embed="([^"]+)"/)?.[1];
+          const target = embedId ? rels.get(embedId) : undefined;
+          if (!target) continue;
+          const entryPath = resolveZipPath('ppt/slides', target);
+          const dataUrl = readImageDataUrl(buf, byName, entryPath);
+          if (dataUrl) {
+            const alt = pic[1].match(/<p:cNvPr\b[^>]*descr="([^"]+)"/)?.[1];
+            images.push({ dataUrl, ...(alt ? { alt: unescapeXml(alt) } : {}) });
+            imageCount += 1;
+          }
+        }
+
+        // Slide charts (<c:chart r:id="..."/>)
+        for (const ch of xml.matchAll(/<c:chart\b[^>]*r:id="([^"]+)"/g)) {
+          const target = rels.get(ch[1]);
+          if (!target) continue;
+          const chartPath = resolveZipPath('ppt/slides', target);
+          const chartXml = readText(chartPath);
+          if (!chartXml) continue;
+          const parsed = parseOoxmlChart(chartXml);
+          if (parsed) charts.push(parsed);
+        }
+
         const notesXml = readText(`ppt/notesSlides/notesSlide${index}.xml`);
         const notes = notesXml
           ? Array.from(notesXml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g))
@@ -334,7 +987,19 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
               .filter((t) => t && !/^\d+$/.test(t))
               .join('\n')
           : undefined;
-        return { index, title: title || `Слайд ${index}`, blocks, ...(notes ? { notes } : {}) };
+        return {
+          index,
+          title: title || `Слайд ${index}`,
+          ...(background ? { background } : {}),
+          ...(themeAccent ? { accent: themeAccent } : {}),
+          ...(transition ? { transition } : {}),
+          ...(hasAnimations ? { hasAnimations: true } : {}),
+          blocks,
+          ...(images.length > 0 ? { images } : {}),
+          ...(tables.length > 0 ? { tables } : {}),
+          ...(charts.length > 0 ? { charts } : {}),
+          ...(notes ? { notes } : {}),
+        };
       });
       return { format: 'slides', slides };
     }
@@ -342,9 +1007,11 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
     if (ext === 'docx' || ext === 'docm') {
       const xml = readText('word/document.xml');
       if (!xml) return null;
+      const rels = parseRels(readText('word/_rels/document.xml.rels'));
       const bodyMatch = xml.match(/<w:body\b[^>]*>([\s\S]*)<\/w:body>/);
       const body = bodyMatch ? bodyMatch[1] : xml;
       const blocks: Extract<OfficePreviewPayload, { format: 'document' }>['blocks'] = [];
+      let imageCount = 0;
       let pos = 0;
       const tokenRe = /(<w:tbl\b[\s\S]*?<\/w:tbl>)|(<w:p\b[\s\S]*?<\/w:p>)/g;
       for (const m of body.matchAll(tokenRe)) {
@@ -366,21 +1033,80 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
           if (rows.length > 0) blocks.push({ type: 'table', rows });
         } else if (m[2]) {
           const pXml = m[2];
+          // Inline embedded images inside paragraph
+          if (imageCount < MAX_PREVIEW_IMAGES) {
+            for (const bm of pXml.matchAll(/<a:blip\b[^>]*r:embed="([^"]+)"/g)) {
+              if (imageCount >= MAX_PREVIEW_IMAGES) break;
+              const target = rels.get(bm[1]);
+              if (!target) continue;
+              const entryPath = resolveZipPath('word', target);
+              const dataUrl = readImageDataUrl(buf, byName, entryPath);
+              if (dataUrl) {
+                const alt = pXml.match(/<wp:docPr\b[^>]*descr="([^"]+)"/)?.[1];
+                blocks.push({ type: 'image', dataUrl, ...(alt ? { alt: unescapeXml(alt) } : {}) });
+                imageCount += 1;
+              }
+            }
+          }
+          // Page break divider
+          if (/<w:br\b[^>]*w:type="page"/.test(pXml)) {
+            blocks.push({ type: 'divider' });
+          }
+
           const text = extractParagraphText(pXml);
-          if (!text) continue;
+          if (!text) {
+            if (/<w:pBdr\b[^>]*>[\s\S]*?<w:bottom\b/.test(pXml)) {
+              blocks.push({ type: 'divider' });
+            }
+            continue;
+          }
           const styleMatch = pXml.match(/<w:pStyle\b[^>]*w:val="([^"]+)"/i);
           const style = styleMatch?.[1] ?? '';
+          const pPr = pXml.match(/<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/)?.[1] ?? '';
+          const jcRaw = pPr.match(/<w:jc\b[^>]*w:val="([^"]+)"/i)?.[1]?.toLowerCase();
+          const align: 'left' | 'center' | 'right' | 'justify' | undefined =
+            jcRaw === 'center'
+              ? 'center'
+              : jcRaw === 'right' || jcRaw === 'end'
+                ? 'right'
+                : jcRaw === 'both' || jcRaw === 'justify'
+                  ? 'justify'
+                  : undefined;
+          const runs = parseWordRuns(pXml, rels);
+          const runsProp = hasAnyRunFormatting(runs) ? { runs } : {};
+          const alignProp = align ? { align } : {};
           const hMatch = style.match(/(?:Heading|Заголовок)\s*(\d)/i);
+          const leftBorderColor = pPr.match(/<w:left\b[^>]*w:color="([^"]+)"/i)?.[1];
+          const shdFill = pPr.match(/<w:shd\b[^>]*w:fill="([^"]+)"/i)?.[1];
+          const isCallout =
+            (Boolean(leftBorderColor) && leftBorderColor!.toLowerCase() !== 'auto' && !/<w:numPr\b/.test(pPr)) ||
+            (Boolean(shdFill) && shdFill!.toLowerCase() !== 'auto' && shdFill!.toUpperCase() !== 'FFFFFF');
+
           if (hMatch) {
-            blocks.push({ type: 'heading', level: Math.min(4, Math.max(1, Number.parseInt(hMatch[1], 10))), text });
+            blocks.push({
+              type: 'heading',
+              level: Math.min(4, Math.max(1, Number.parseInt(hMatch[1], 10))),
+              text,
+              ...runsProp,
+              ...alignProp,
+            });
           } else if (/^Title$/i.test(style)) {
-            blocks.push({ type: 'heading', level: 1, text });
+            blocks.push({ type: 'heading', level: 1, text, ...runsProp, ...alignProp });
           } else if (/^Subtitle$/i.test(style)) {
-            blocks.push({ type: 'heading', level: 2, text });
+            blocks.push({ type: 'heading', level: 2, text, ...runsProp, ...alignProp });
           } else if (/<w:numPr\b/.test(pXml)) {
-            blocks.push({ type: 'list-item', text });
+            const ilvlRaw = pPr.match(/<w:ilvl\b[^>]*w:val="(\d+)"/)?.[1];
+            const level = ilvlRaw ? Math.min(3, Number.parseInt(ilvlRaw, 10)) : 0;
+            blocks.push({ type: 'list-item', text, level, ...runsProp, ...alignProp });
+          } else if (isCallout) {
+            blocks.push({
+              type: 'callout',
+              text,
+              ...runsProp,
+              ...(normalizeHexColor(leftBorderColor) ? { accent: normalizeHexColor(leftBorderColor) } : {}),
+            });
           } else {
-            blocks.push({ type: 'paragraph', text });
+            blocks.push({ type: 'paragraph', text, ...runsProp, ...alignProp });
           }
         }
       }
@@ -401,7 +1127,7 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
       const sheetTitles = parseWorkbookSheetNames(workbookXml);
       const sheetPaths = matchingNames(/^xl\/worksheets\/sheet\d+\.xml$/);
       if (sheetPaths.length === 0) return null;
-      const sheets = sheetPaths.map((n, idx) => {
+      const sheets: Extract<OfficePreviewPayload, { format: 'sheets' }>['sheets'] = sheetPaths.map((n, idx) => {
         const sheetXml = readText(n) ?? '';
         const rows: string[][] = [];
         const formulas: Record<string, string> = {};
@@ -448,12 +1174,91 @@ export function extractOfficePreview(buf: Buffer, extension: string): OfficePrev
             rows.push(cells);
           }
         }
+        evaluateSimpleSheetFormulas(rows, formulas);
         return {
           name: sheetTitles[idx] || `Sheet ${idx + 1}`,
           rows,
           ...(Object.keys(formulas).length > 0 ? { formulas } : {}),
         };
       });
+
+      // Resolve charts & images referenced by each worksheet's drawing XML
+      const sheetNames = sheets.map((s) => s.name);
+      let imageCount = 0;
+      const makeResolver = (defaultSheetIdx: number) => (formula: string): Array<string | number> => {
+        const parsed = parseRangeRef(formula, defaultSheetIdx, sheetNames);
+        if (!parsed) return [];
+        const target = sheets[parsed.sheetIdx];
+        if (!target) return [];
+        const out: Array<string | number> = [];
+        for (let r = parsed.r1; r <= parsed.r2; r += 1) {
+          for (let c = parsed.c1; c <= parsed.c2; c += 1) {
+            const raw = target.rows[r]?.[c] ?? '';
+            const n = Number(raw.replace(/\s+/g, '').replace(',', '.'));
+            out.push(raw !== '' && Number.isFinite(n) ? n : raw);
+          }
+        }
+        return out;
+      };
+
+      sheetPaths.forEach((sheetPath, idx) => {
+        const fileName = sheetPath.split('/').pop() ?? '';
+        const relsPath = `xl/worksheets/_rels/${fileName}.rels`;
+        const sheetRels = parseRels(readText(relsPath));
+        const charts: OfficeChart[] = [];
+        const images: Array<{ dataUrl: string; alt?: string }> = [];
+        const seenChartPaths = new Set<string>();
+        const seenImagePaths = new Set<string>();
+        const sheetXml = readText(sheetPath) ?? '';
+
+        const drawingRids = Array.from(sheetXml.matchAll(/<drawing\b[^>]*r:id="([^"]+)"/g)).map((m) => m[1]);
+        const drawingPaths = new Set<string>();
+        for (const rid of drawingRids) {
+          const target = sheetRels.get(rid);
+          if (target) drawingPaths.add(resolveZipPath('xl/worksheets', target));
+        }
+        for (const target of sheetRels.values()) {
+          if (/drawing/i.test(target)) drawingPaths.add(resolveZipPath('xl/worksheets', target));
+        }
+
+        const resolveRange = makeResolver(idx);
+        for (const dPath of drawingPaths) {
+          const dName = dPath.split('/').pop() ?? '';
+          const dDir = dPath.slice(0, Math.max(0, dPath.lastIndexOf('/')));
+          const dRels = parseRels(readText(`${dDir}/_rels/${dName}.rels`));
+          const dXml = readText(dPath) ?? '';
+
+          for (const cm of dXml.matchAll(/<c:chart\b[^>]*r:id="([^"]+)"/g)) {
+            const target = dRels.get(cm[1]);
+            if (!target) continue;
+            const cPath = resolveZipPath(dDir, target);
+            if (seenChartPaths.has(cPath)) continue;
+            seenChartPaths.add(cPath);
+            const cXml = readText(cPath);
+            if (!cXml) continue;
+            const parsed = parseOoxmlChart(cXml, resolveRange);
+            if (parsed) charts.push(parsed);
+          }
+
+          for (const bm of dXml.matchAll(/<a:blip\b[^>]*r:embed="([^"]+)"/g)) {
+            if (imageCount >= MAX_PREVIEW_IMAGES) break;
+            const target = dRels.get(bm[1]);
+            if (!target) continue;
+            const imgPath = resolveZipPath(dDir, target);
+            if (seenImagePaths.has(imgPath)) continue;
+            seenImagePaths.add(imgPath);
+            const dataUrl = readImageDataUrl(buf, byName, imgPath);
+            if (dataUrl) {
+              images.push({ dataUrl });
+              imageCount += 1;
+            }
+          }
+        }
+
+        if (charts.length > 0) sheets[idx].charts = charts;
+        if (images.length > 0) sheets[idx].images = images;
+      });
+
       return { format: 'sheets', sheets };
     }
 
@@ -599,6 +1404,8 @@ export async function inspectDocumentBuffer(buf: Buffer, filename: string): Prom
     if (b.type === 'heading') out.push(`${'#'.repeat(b.level)} ${b.text}`);
     else if (b.type === 'table') out.push(`[Table: ${b.rows.length}x${b.rows[0]?.length ?? 0}] ${b.rows[0]?.join(' | ') ?? ''}`);
     else if (b.type === 'list-item') out.push(`- ${b.text.slice(0, 140)}`);
+    else if (b.type === 'image') out.push(`[Image${b.alt ? `: ${b.alt}` : ''}]`);
+    else if (b.type === 'divider') out.push('---');
     else out.push(b.text.slice(0, 160));
   }
   if (preview.blocks.length > 25) out.push(`... (${preview.blocks.length - 25} more blocks)`);

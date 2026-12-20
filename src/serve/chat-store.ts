@@ -43,6 +43,7 @@ export interface ChatRecord {
   summaryCount?: number;
   summarySeconds?: number;
   compactions?: CompactionEntry[];
+  loadedSkills?: string[];
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
@@ -610,7 +611,7 @@ export class ChatStore {
   updateChat(
     id: string,
     patch: Partial<
-      Pick<ChatRecord, 'title' | 'titleFinal' | 'naming' | 'pinned' | 'archived' | 'locked' | 'model' | 'reasoningEffort' | 'spaceId' | 'spaceKind' | 'spaceName'>
+      Pick<ChatRecord, 'title' | 'titleFinal' | 'naming' | 'pinned' | 'archived' | 'locked' | 'model' | 'reasoningEffort' | 'spaceId' | 'spaceKind' | 'spaceName' | 'loadedSkills'>
     > & { projectId?: string | null },
   ): ChatRecord | null {
     const payload = this.readChatFile(id);
@@ -659,8 +660,22 @@ export class ChatStore {
         chat.spaceName = patch.spaceName ?? chat.spaceName;
       }
     }
+    if (patch.loadedSkills !== undefined) {
+      chat.loadedSkills = patch.loadedSkills.slice(-5);
+    }
     this.writeChatFile({ ...payload, chat });
     return chat;
+  }
+
+  recordLoadedSkill(chatId: string, skillKey: string, max = 3): string[] {
+    const key = String(skillKey || '').trim();
+    if (!key) return [];
+    const payload = this.readChatFile(chatId);
+    if (!payload) return [];
+    const prev = Array.isArray(payload.chat.loadedSkills) ? payload.chat.loadedSkills : [];
+    const next = [...prev.filter((s) => s.toLowerCase() !== key.toLowerCase()), key].slice(-max);
+    this.updateChat(chatId, { loadedSkills: next });
+    return next;
   }
 
   recordCompaction(id: string, entry: CompactionEntry): ChatRecord | null {

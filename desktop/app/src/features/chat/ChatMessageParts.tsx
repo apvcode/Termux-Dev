@@ -18,10 +18,12 @@ import {
   IconFileText,
   IconGauge,
   IconKey,
+  IconLayoutGrid,
   IconLoader2,
   IconMinimize,
   IconMoodSmile,
   IconNotebook,
+  IconPalette,
   IconPhoto,
   IconRefresh,
   IconSearch,
@@ -84,10 +86,10 @@ function detectDocKind(text?: string): DetectedDocKind | null {
   if (/\.(docx|doc|docm|dotx|odt|rtf|pages)\b/.test(s) || /\b(python-docx|docx_create|docx_edit|word)\b/.test(s)) {
     return 'word';
   }
-  if (/\.(pptx|ppt|pptm|odp|key)\b/.test(s) || /\b(python-pptx|pptx_create|powerpoint)\b/.test(s)) {
+  if (/\.(pptx|ppt|pptm|odp|key)\b/.test(s) || /\b(python-pptx|pptx_create|pptx_edit|powerpoint)\b/.test(s)) {
     return 'slides';
   }
-  if (/\.pdf\b/.test(s) || /\bpdf_create\b/.test(s)) return 'pdf';
+  if (/\.pdf\b/.test(s) || /\b(pdf_create|pdf_edit)\b/.test(s)) return 'pdf';
   if (/\.(epub|fb2|mobi|azw3|djvu)\b/.test(s)) return 'ebook';
   return null;
 }
@@ -119,6 +121,15 @@ export function classifyToolStep(
   icon: React.ComponentType<{ size?: number; stroke?: number }>;
   isDocBrand?: boolean;
 } {
+  if (name === 'workspace_theme') {
+    return { label: 'Меняю оформление', icon: IconPalette };
+  }
+  if (name === 'workspace_wallpaper') {
+    return { label: 'Обновляю обои', icon: IconPhoto };
+  }
+  if (name === 'workspace_widgets') {
+    return { label: 'Настраиваю виджеты', icon: IconLayoutGrid };
+  }
   if (kind === 'doc_excel') {
     return {
       label: name === 'xlsx_edit' ? 'Редактирую таблицу' : 'Собираю таблицу',
@@ -127,7 +138,11 @@ export function classifyToolStep(
     };
   }
   if (kind === 'doc_slides') {
-    return { label: 'Создаю презентацию', icon: PowerPointBrandIcon, isDocBrand: true };
+    return {
+      label: name === 'pptx_edit' ? 'Редактирую презентацию' : 'Создаю презентацию',
+      icon: PowerPointBrandIcon,
+      isDocBrand: true,
+    };
   }
   if (kind === 'doc_word') {
     return {
@@ -137,9 +152,15 @@ export function classifyToolStep(
     };
   }
   if (kind === 'doc_pdf') {
-    return { label: 'Собираю PDF', icon: PdfBrandIcon, isDocBrand: true };
+    return {
+      label: name === 'pdf_edit' ? 'Редактирую PDF' : 'Собираю PDF',
+      icon: PdfBrandIcon,
+      isDocBrand: true,
+    };
   }
   if (kind === 'doc_inspect') {
+    if (name === 'doc_diff') return { label: 'Сравниваю документы', icon: DocInspectBrandIcon, isDocBrand: true };
+    if (name === 'doc_convert') return { label: 'Конвертирую документ', icon: DocInspectBrandIcon, isDocBrand: true };
     const doc = detectDocKind(detail || rawLabel);
     if (doc === 'excel') return { label: 'Анализирую таблицу', icon: ExcelBrandIcon, isDocBrand: true };
     if (doc === 'csv') return { label: 'Анализирую таблицу', icon: CsvBrandIcon, isDocBrand: true };
@@ -1154,6 +1175,15 @@ function stepDoneTitle(
   if (name === 'guide') {
     return done ? tr(lang, 'Изучил руководство') : tr(lang, 'Читаю руководство');
   }
+  if (name === 'workspace_theme') {
+    return done ? tr(lang, 'Изменил оформление') : tr(lang, 'Меняю оформление');
+  }
+  if (name === 'workspace_wallpaper') {
+    return done ? tr(lang, 'Обновил обои') : tr(lang, 'Обновляю обои');
+  }
+  if (name === 'workspace_widgets') {
+    return done ? tr(lang, 'Настроил виджеты') : tr(lang, 'Настраиваю виджеты');
+  }
   const info = classifyToolStep(rawLabel, kind, detail, name);
   if (!done) return tr(lang, info.label);
   const doc = detectDocKind(detail || rawLabel);
@@ -1184,14 +1214,20 @@ function stepDoneTitle(
         ? tr(lang, 'Отредактировал таблицу')
         : tr(lang, 'Подготовил таблицу');
     case 'doc_slides':
-      return tr(lang, 'Собрал презентацию');
+      return name === 'pptx_edit'
+        ? tr(lang, 'Отредактировал презентацию')
+        : tr(lang, 'Собрал презентацию');
     case 'doc_word':
       return name === 'docx_edit'
         ? tr(lang, 'Отредактировал документ')
         : tr(lang, 'Подготовил документ');
     case 'doc_pdf':
-      return tr(lang, 'Собрал PDF');
+      return name === 'pdf_edit'
+        ? tr(lang, 'Отредактировал PDF')
+        : tr(lang, 'Собрал PDF');
     case 'doc_inspect':
+      if (name === 'doc_diff') return tr(lang, 'Сравнил документы');
+      if (name === 'doc_convert') return tr(lang, 'Конвертировал документ');
       if (doc === 'excel' || doc === 'csv') return tr(lang, 'Проанализировал таблицу');
       if (doc === 'word') return tr(lang, 'Проанализировал документ Word');
       if (doc === 'slides') return tr(lang, 'Проанализировал презентацию');
