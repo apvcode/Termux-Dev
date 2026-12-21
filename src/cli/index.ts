@@ -1502,6 +1502,28 @@ export async function main() {
     })();
   };
   // The plan card of the phone: Go (and Go with the talk shortened) starts the work here, exactly as a yes typed at the keyboard.
+  link.onMirrorAttach = (info) => {
+    if (info.running) {
+      console.log(renderNotice('ok', 'сессия выполняется на сервере — подключён к прямому эфиру', process.stdout.columns || 80));
+    }
+  };
+  link.onMirrorEvent = (ev) => {
+    if (ev.e === 'tool_start') {
+      console.log(pc.dim(`  ◆ ${ev.name}${ev.desc ? ` · ${ev.desc}` : ''}`));
+    } else if (ev.e === 'text' && ev.d) {
+      process.stdout.write(ev.d);
+    } else if (ev.e === 'turn_end') {
+      console.log('\n' + renderNotice('ok', 'ход на сервере завершён — синхронизирую историю', process.stdout.columns || 80));
+      const sid = sessionManager.getSession().id;
+      void SessionManager.loadSession(sid).then((loaded) => {
+        if (!loaded) return;
+        sessionManager.setLoadedSession(loaded);
+        history = new History();
+        for (const m of loaded.messages) history.addMessage(m);
+        history.repairToolCalls();
+      }).catch(() => {});
+    }
+  };
   link.onPlan = (choice) => {
     void (async () => {
       if (choice === 'edit') {
@@ -2530,6 +2552,13 @@ export async function main() {
         }
         continue;
       }
+    }
+
+    // If this session is actively running on the host server in mirror mode, forward the prompt instead of starting a conflicting turn.
+    if (link.isMirroring()) {
+      link.sendMirrorMessage(answer);
+      console.log(pc.dim('  → отправлено в активный ход на сервере'));
+      continue;
     }
 
     // Auto-switch to AGENT mode ONLY when a plan has been presented and user approves it

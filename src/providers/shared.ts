@@ -73,16 +73,24 @@ export class RequestWatchdog {
  */
 export function imagesToSend(messages: Message[]): Set<number> {
   const keep = new Set<number>();
-  let last = -1;
+  const imgIndices: number[] = [];
   messages.forEach((m, i) => {
-    if (m.images && m.images.length > 0) last = i;
+    if (m.images && m.images.length > 0) imgIndices.push(i);
   });
-  if (last === -1) return keep;
-  keep.add(last);
-  if (messages[last].role === 'tool') {
-    for (let j = last - 1; j >= 0 && messages[j].role === 'tool'; j--) {
+  if (imgIndices.length === 0) return keep;
+  // Keep up to the 2 most recent image-bearing messages (e.g. screenshot + zoom, or kb_top + kb_mid),
+  // plus any parallel tool images in the latest turn, capped at 4 messages total.
+  const MAX_KEEP = 4;
+  const latest = imgIndices[imgIndices.length - 1];
+  keep.add(latest);
+  if (messages[latest].role === 'tool') {
+    for (let j = latest - 1; j >= 0 && messages[j].role === 'tool' && keep.size < MAX_KEEP; j--) {
       if (messages[j].images?.length) keep.add(j);
     }
+  }
+  if (keep.size < MAX_KEEP && imgIndices.length >= 2) {
+    const prev = imgIndices[imgIndices.length - 2];
+    keep.add(prev);
   }
   return keep;
 }

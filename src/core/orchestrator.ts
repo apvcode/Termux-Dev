@@ -1,9 +1,11 @@
 import { EventEmitter } from 'events';
 import { execFile } from 'child_process';
+import fsSync from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import { renameSyncRetry } from './atomic-file.js';
 import { Agent } from './loop.js';
 import { History } from './history.js';
 import { getModelContextInfo } from './models.js';
@@ -51,6 +53,8 @@ export type SubagentRuntimeEvent =
 
 export interface SubagentManagerOptions {
   sessionId?: string;
+  persist?: boolean;
+  persistDir?: string;
   getCwd: () => string;
   getConfig: () => AgentConfig & Record<string, any>;
   getGuard: () => PermissionGuard;
@@ -73,6 +77,7 @@ interface InternalSubagent {
   currentAction: string;
   liveSnippet: string;
   liveReasoning: string;
+  partialReply?: string;
   createdAt: number;
   startedAt?: number;
   endedAt?: number;
@@ -91,6 +96,33 @@ interface InternalSubagent {
   lastEmitAt: number;
   pendingEmitTimer: ReturnType<typeof setTimeout> | null;
   reportedNote: boolean;
+}
+
+function buildInterruptedSummary(rec: InternalSubagent, thoughtAcc?: string): string {
+  const parts: string[] = [
+    '[Interrupted — partial progress preserved; resumable via send_to_subagent]',
+  ];
+  const partial = (rec.partialReply || '').trim();
+  if (partial) {
+    parts.push(`Partial output:\n${clipText(partial, 4000)}`);
+  }
+  const thought = (thoughtAcc || rec.liveReasoning || '').trim();
+  if (thought) {
+    parts.push(`Last reasoning:\n${clipText(thought, 800)}`);
+  }
+  if (rec.filesTouched.size > 0) {
+    parts.push(`Files touched: ${Array.from(rec.filesTouched).join(', ')}`);
+  }
+  if (!partial) {
+    const recentTools = rec.logs
+      .filter((l) => l.kind === 'tool_start' || l.kind === 'tool_end')
+      .slice(-6)
+      .map((l) => (l.kind === 'tool_start' ? `→ ${l.text}` : `← ${l.toolName || l.text}${l.result ? `: ${oneLineSnippet(l.result, 120)}` : ''}`));
+    if (recentTools.length > 0) {
+      parts.push(`Recent actions:\n${recentTools.join('\n')}`);
+    }
+  }
+  return parts.join('\n\n');
 }
 
 interface Waiter {
@@ -187,10 +219,135 @@ export class SubagentManager extends EventEmitter {
   private activeWaitIds = new Set<string>();
   private pendingNotes: string[] = [];
   private swarmTurnActive = false;
+  private lastPersistAt = 0;
 
   constructor(opts: SubagentManagerOptions) {
     super();
     this.opts = opts;
+    this.restoreFromDisk();
+  }
+
+  private persistFilePath(): string | null {
+    if (this.opts.persist === false || !this.opts.sessionId) return null;
+    const dir = this.opts.persistDir || path.join(os.homedir(), '.devx', 'subagents');
+    const safeId = this.opts.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return path.join(dir, `${safeId}.json`);
+  }
+
+  private saveSnapshotToDisk(force = false): void {
+    const file = this.persistFilePath();
+    if (!file) return;
+    const now = Date.now();
+    if (!force && now - this.lastPersistAt < 3000) return;
+    this.lastPersistAt = now;
+    try {
+      const records = this.order
+        .map((id) => this.items.get(id))
+        .filter((r): r is InternalSubagent => !!r)
+        .map((r) => ({
+          id: r.id,
+          role: r.role,
+          prompt: r.prompt,
+          mode: r.mode,
+          modelSource: r.modelSource,
+          provider: r.provider,
+          model: r.model,
+          status: r.status,
+          isolation: r.isolation,
+          worktreePath: r.worktreePath,
+          currentAction: r.currentAction,
+          liveSnippet: r.liveSnippet,
+          liveReasoning: r.liveReasoning,
+          partialReply: r.partialReply,
+          createdAt: r.createdAt,
+          startedAt: r.startedAt,
+          endedAt: r.endedAt,
+          toolsCount: r.toolsCount,
+          tokensIn: r.tokensIn,
+          tokensOut: r.tokensOut,
+          cost: r.cost,
+          filesTouched: Array.from(r.filesTouched),
+          summary: r.summary,
+          error: r.error,
+          logs: r.logs.slice(-MAX_LOGS_PER_SUBAGENT),
+          messages: r.history.getMessages(),
+          reportedNote: r.reportedNote,
+        }));
+      fsSync.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.${now}.tmp`;
+      fsSync.writeFileSync(tmp, JSON.stringify({ version: 1, seq: this.seq, records }), 'utf8');
+      renameSyncRetry(tmp, file);
+    } catch {
+      // Never break subagent execution on persistence errors.
+    }
+  }
+
+  private restoreFromDisk(): void {
+    const file = this.persistFilePath();
+    if (!file || !fsSync.existsSync(file)) return;
+    try {
+      const raw = JSON.parse(fsSync.readFileSync(file, 'utf8'));
+      const records = Array.isArray(raw?.records) ? raw.records : [];
+      let maxSeq = typeof raw?.seq === 'number' ? raw.seq : 0;
+      for (const r of records) {
+        if (!r || typeof r.id !== 'string' || !r.role) continue;
+        const m = r.id.match(/(\d+)$/);
+        if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+
+        const history = new History();
+        if (Array.isArray(r.messages)) {
+          for (const msg of r.messages) {
+            if (msg && typeof msg.role === 'string') history.addMessage(msg);
+          }
+          history.repairToolCalls();
+        }
+
+        const wasActive = r.status === 'running' || r.status === 'queued';
+        const rec: InternalSubagent = {
+          id: r.id,
+          role: String(r.role),
+          prompt: String(r.prompt || ''),
+          mode: r.mode === 'full' ? 'full' : 'read_only',
+          modelSource: r.modelSource === 'inherit' ? 'inherit' : 'worker',
+          provider: r.provider,
+          model: String(r.model || 'unknown'),
+          status: wasActive ? 'stopped' : (r.status || 'stopped'),
+          isolation: r.isolation === 'worktree' ? 'worktree' : 'shared',
+          worktreePath: r.worktreePath,
+          currentAction: wasActive ? 'Interrupted (resumable)' : String(r.currentAction || ''),
+          liveSnippet: String(r.liveSnippet || ''),
+          liveReasoning: String(r.liveReasoning || ''),
+          partialReply: typeof r.partialReply === 'string' ? r.partialReply : undefined,
+          createdAt: Number(r.createdAt) || Date.now(),
+          startedAt: typeof r.startedAt === 'number' ? r.startedAt : undefined,
+          endedAt: wasActive ? Date.now() : (typeof r.endedAt === 'number' ? r.endedAt : undefined),
+          toolsCount: Number(r.toolsCount) || 0,
+          tokensIn: Number(r.tokensIn) || 0,
+          tokensOut: Number(r.tokensOut) || 0,
+          cost: Number(r.cost) || 0,
+          filesTouched: new Set(Array.isArray(r.filesTouched) ? r.filesTouched.map(String) : []),
+          summary: typeof r.summary === 'string' ? r.summary : undefined,
+          error: typeof r.error === 'string' ? r.error : undefined,
+          history,
+          logs: Array.isArray(r.logs) ? r.logs : [],
+          abort: null,
+          pendingFollowups: [],
+          activePromise: null,
+          lastEmitAt: 0,
+          pendingEmitTimer: null,
+          reportedNote: Boolean(r.reportedNote),
+        };
+        if (wasActive && !rec.summary) {
+          rec.summary = buildInterruptedSummary(rec);
+          rec.liveSnippet = oneLineSnippet(rec.partialReply || rec.liveSnippet || 'Interrupted (resumable)');
+        }
+        this.items.set(rec.id, rec);
+        this.order.push(rec.id);
+      }
+      this.seq = Math.max(this.seq, maxSeq);
+    } catch {
+      // Ignore corrupt snapshot files.
+    }
   }
 
   setSwarmTurn(active: boolean): void {
@@ -285,6 +442,11 @@ export class SubagentManager extends EventEmitter {
     const ev: SubagentRuntimeEvent = { type, subagent: this.toSummary(rec) } as SubagentRuntimeEvent;
     this.emit('event', ev);
     this.emit('change');
+    if (type === 'subagent_spawned' || type === 'subagent_done') {
+      this.saveSnapshotToDisk(true);
+    } else if (type === 'subagent_update') {
+      this.saveSnapshotToDisk(false);
+    }
   }
 
   private emitThrottled(rec: InternalSubagent): void {
@@ -429,11 +591,13 @@ export class SubagentManager extends EventEmitter {
     rec.status = 'running';
     rec.startedAt = rec.startedAt ?? Date.now();
     rec.currentAction = 'Starting…';
-    rec.abort = new AbortController();
+    const ctrl = new AbortController();
+    rec.abort = ctrl;
     this.emitNow('subagent_update', rec);
 
-    const run = this.executeRecord(rec)
+    const run = this.executeRecord(rec, ctrl.signal)
       .catch((err: any) => {
+        if (rec.abort !== ctrl) return;
         if (rec.status !== 'stopped') {
           rec.status = 'failed';
           rec.error = err?.message || String(err);
@@ -442,6 +606,7 @@ export class SubagentManager extends EventEmitter {
         }
       })
       .finally(() => {
+        if (rec.abort !== ctrl) return;
         rec.activePromise = null;
         rec.abort = null;
         rec.endedAt = Date.now();
@@ -548,9 +713,10 @@ export class SubagentManager extends EventEmitter {
     ].join('\n');
   }
 
-  private async executeRecord(rec: InternalSubagent): Promise<void> {
+  private async executeRecord(rec: InternalSubagent, signal?: AbortSignal): Promise<void> {
     const baseCwd = this.opts.getCwd();
     const wtDir = await this.prepareWorktree(rec, baseCwd);
+    if (signal?.aborted) return;
     const effectiveCwd = wtDir || baseCwd;
     const parentConfig = this.opts.getConfig();
     const workerConfig = resolveSubagentConfig(parentConfig, rec.modelSource, effectiveCwd, this.swarmTurnActive);
@@ -569,7 +735,6 @@ export class SubagentManager extends EventEmitter {
     const guard = this.buildSubagentGuard(rec, workerConfig, effectiveCwd);
 
     const agent = new Agent(workerConfig, provider, tools, rec.history, guard);
-    const signal = rec.abort?.signal;
 
     let finalReply = '';
     let thoughtAcc = '';
@@ -599,11 +764,13 @@ export class SubagentManager extends EventEmitter {
           thoughtAcc = '';
         }
         finalReply += ev.delta;
+        rec.partialReply = clipText(finalReply, 12000);
         rec.currentAction = 'Writing response…';
         rec.liveSnippet = oneLineSnippet(finalReply.slice(-200));
         this.emitThrottled(rec);
       } else if (ev.type === 'text') {
         finalReply = ev.content;
+        rec.partialReply = clipText(finalReply, 12000);
         rec.liveSnippet = oneLineSnippet(finalReply);
         this.emitThrottled(rec);
       } else if (ev.type === 'tool_generating') {
@@ -659,9 +826,20 @@ export class SubagentManager extends EventEmitter {
       this.pushLog(rec, { at: Date.now(), kind: 'thought', text: clipText(thoughtAcc, 4000) });
     }
 
-    if (rec.status === 'stopped' || signal?.aborted) {
-      rec.status = 'stopped';
-      rec.currentAction = 'Stopped';
+    if (signal?.aborted) {
+      if (!rec.abort || rec.abort.signal === signal) {
+        rec.status = 'stopped';
+        rec.currentAction = 'Interrupted (resumable)';
+        if (!rec.summary) {
+          rec.summary = buildInterruptedSummary(rec, thoughtAcc);
+        }
+        rec.liveSnippet = oneLineSnippet(rec.partialReply || rec.liveSnippet || 'Interrupted (resumable)');
+        this.saveSnapshotToDisk(true);
+      }
+      return;
+    }
+
+    if (rec.status === 'stopped') {
       return;
     }
 
@@ -720,10 +898,14 @@ export class SubagentManager extends EventEmitter {
     for (const rec of targets) {
       if (rec.status === 'queued' || rec.status === 'running') {
         rec.status = 'stopped';
-        rec.currentAction = 'Stopped';
+        rec.currentAction = 'Interrupted (resumable)';
+        if (!rec.summary) {
+          rec.summary = buildInterruptedSummary(rec);
+        }
+        rec.liveSnippet = oneLineSnippet(rec.partialReply || rec.liveSnippet || 'Interrupted (resumable)');
         rec.abort?.abort();
         rec.endedAt = Date.now();
-        this.pushLog(rec, { at: Date.now(), kind: 'system', text: 'Stopped by user/orchestrator.' });
+        this.pushLog(rec, { at: Date.now(), kind: 'system', text: 'Interrupted — partial progress preserved; resumable via send_to_subagent.' });
         this.emitNow('subagent_done', rec);
         stopped.push(rec.id);
       }
@@ -825,6 +1007,28 @@ export class SubagentManager extends EventEmitter {
     this.emit('note');
   }
 
+  /**
+   * Gracefully stops running abort controllers and persists partial progress/history to disk
+   * so subagents survive app/worker restarts and can be resumed via send_to_subagent.
+   */
+  shutdown(): void {
+    for (const rec of this.items.values()) {
+      if (rec.pendingEmitTimer) {
+        clearTimeout(rec.pendingEmitTimer);
+        rec.pendingEmitTimer = null;
+      }
+      if (rec.status === 'queued' || rec.status === 'running') {
+        rec.status = 'stopped';
+        rec.currentAction = 'Interrupted (resumable)';
+        rec.summary = buildInterruptedSummary(rec);
+        rec.liveSnippet = oneLineSnippet(rec.partialReply || rec.liveSnippet || 'Interrupted (resumable)');
+        rec.endedAt = Date.now();
+        rec.abort?.abort();
+      }
+    }
+    this.saveSnapshotToDisk(true);
+  }
+
   async clear(): Promise<void> {
     this.stop('all');
     for (const rec of this.items.values()) {
@@ -838,6 +1042,10 @@ export class SubagentManager extends EventEmitter {
     this.items.clear();
     this.order = [];
     this.pendingNotes = [];
+    const file = this.persistFilePath();
+    if (file) {
+      try { fsSync.unlinkSync(file); } catch {}
+    }
     this.emit('event', { type: 'subagent_cleared' } satisfies SubagentRuntimeEvent);
     this.emit('change');
   }

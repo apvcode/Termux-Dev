@@ -5,11 +5,13 @@ function formatSummaryLine(s: ReturnType<SubagentManager['list']>[number]): stri
   const files = s.filesTouched.length > 0 ? ` | files: ${s.filesTouched.join(', ')}` : '';
   const body = s.status === 'completed'
     ? `\nSummary:\n${s.summary || '(empty)'}`
-    : s.status === 'failed'
-      ? `\nError: ${s.error || 'failed'}`
-      : s.currentAction
-        ? ` | ${s.currentAction}`
-        : '';
+    : s.status === 'stopped'
+      ? ` [resumable via send_to_subagent]\nPartial progress:\n${s.summary || s.liveSnippet || '(none)'}`
+      : s.status === 'failed'
+        ? `\nError: ${s.error || 'failed'}`
+        : s.currentAction
+          ? ` | ${s.currentAction}`
+          : '';
   return `- ${s.id} [${s.role}] (${s.status}, ${s.mode}, ${s.model}, tools:${s.toolsCount}${files})${body}`;
 }
 
@@ -151,7 +153,7 @@ export function createSubagentTools(manager: SubagentManager): Tool[] {
     name: 'send_to_subagent',
     definition: {
       name: 'send_to_subagent',
-      description: 'Send a follow-up instruction or correction to an existing subagent, keeping its context.',
+      description: 'Send a follow-up instruction or resume an existing subagent (including stopped/interrupted subagents — their partial progress and conversation history are preserved). Prefer resuming over respawning from zero.',
       parameters: {
         type: 'object',
         properties: {
@@ -175,7 +177,7 @@ export function createSubagentTools(manager: SubagentManager): Tool[] {
     name: 'manage_subagents',
     definition: {
       name: 'manage_subagents',
-      description: 'List subagents, inspect one subagent detail/logs, or stop one/all subagents.',
+      description: 'List subagents, inspect one subagent detail/logs, or stop one/all subagents. Interrupted/stopped subagents keep their partial progress and history and can be resumed with send_to_subagent.',
       parameters: {
         type: 'object',
         properties: {

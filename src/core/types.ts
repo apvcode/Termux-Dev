@@ -286,7 +286,7 @@ export type AgentEvent =
   | { type: 'text'; content: string }
   | { type: 'tool_generating'; name: string; bytes: number; targetHint?: string }
   | { type: 'tool_start'; id: string; name: string; argsRaw: string; actionDesc: string }
-  | { type: 'tool_end'; id: string; name: string; result: string }
+  | { type: 'tool_end'; id: string; name: string; result: string; images?: Array<{ path: string; dataUrl: string }> }
   | { type: 'reconnecting'; attempt: number; maxAttempts: number; delayMs: number; reason: string }
   | { type: 'reconnected'; attempt: number }
   | { type: 'error'; message: string; isFatal: boolean }

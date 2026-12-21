@@ -450,7 +450,13 @@ export class Agent {
             ...(pictures.length > 0 ? { images: pictures } : {}),
           });
           executedToolCallIds.add(call.id);
-          yield { type: 'tool_end', id: call.id, name: call.name, result };
+          yield {
+            type: 'tool_end',
+            id: call.id,
+            name: call.name,
+            result,
+            ...(pictures.length > 0 ? { images: pictures.map(({ path, dataUrl }) => ({ path, dataUrl })) } : {}),
+          };
         }
       } finally {
         // Keep every tool call paired with a response, even if the consumer exits early.

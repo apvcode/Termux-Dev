@@ -12,6 +12,12 @@ import {
   workspaceWallpaperTool,
   workspaceWidgetsTool,
 } from './workspace-studio.js';
+import {
+  COMPUTER_USE_CONTROL_TOOLS,
+  COMPUTER_USE_VISION_TOOLS,
+  isComputerUseControlAvailable,
+  isComputerUseVisionAvailable,
+} from './computer-use.js';
 import { diagnoseCodeTool } from './diagnostics.js';
 import { installPackageTool } from './packages.js';
 import { saveMemoryTool } from '../core/memory.js';
@@ -36,7 +42,10 @@ export interface ToolSourceOptions {
 
 export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
   const studioTools = isWorkspaceStudioAvailable() ? WORKSPACE_STUDIO_TOOLS : [];
-  const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, imageSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, searchSessionHistoryTool, ...studioTools, ...(isPhoneAttached() ? [sendFileTool] : [])];
+  const cuVisionTools = isComputerUseVisionAvailable() || isComputerUseControlAvailable()
+    ? COMPUTER_USE_VISION_TOOLS
+    : [];
+  const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, imageSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, searchSessionHistoryTool, ...studioTools, ...cuVisionTools, ...(isPhoneAttached() ? [sendFileTool] : [])];
   const manager = MCPManager.getInstance();
   // The tools of the big servers are not sent until the agent loads them; `mcp_search` is how it does.
   const mcpTools = [...(manager.hasLazy() ? [createMcpSearchTool(manager)] : []), ...manager.getTools()];
@@ -45,11 +54,12 @@ export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
     return [...baseTools, ...mcpTools];
   }
 
+  const cuControlTools = isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : [];
   const orchestraTools = opts?.subagentManager && opts?.isOrchestraActive?.()
     ? createSubagentTools(opts.subagentManager)
     : [];
 
-  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...orchestraTools, ...mcpTools];
+  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...cuControlTools, ...orchestraTools, ...mcpTools];
 }
 
 /**

@@ -6,6 +6,7 @@ import os from 'os';
 import fsSync from 'fs';
 import { askPermissionDecision } from '../cli/permission.js';
 import { PermissionAnswer, PermissionOffer, PermissionRequest } from '../cli/ui.js';
+import { COMPUTER_USE_CONTROL_TOOL_NAMES } from '../tools/computer-use.js';
 
 // ───────────────────────── path helpers ─────────────────────────
 
@@ -283,6 +284,54 @@ function hasComplexChainingOrRedirection(commandStr?: string): boolean {
 const SHELL_TOOLS = new Set(['bash', 'background', 'exec', 'run_command', 'execute_command']);
 const READ_TOOLS = new Set(['read_file', 'view_file', 'read', 'list_dir', 'list_files', 'ls', 'search', 'grep_search', 'grep', 'diagnose_code', 'send_file']);
 const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'make_dir', 'mkdir', 'create_file', 'write_to_file', 'patch']);
+const COMPUTER_USE_INPUT_TOOLS = new Set(['computer_type', 'computer_key', 'computer_key_hold', 'computer_focus_window']);
+const COMPUTER_USE_BATCH_INPUT_ACTIONS = new Set(['type_text', 'key_press', 'key_hold', 'focus_window']);
+
+function batchHasInputAction(args: any): boolean {
+  if (!Array.isArray(args?.actions)) return true;
+  return args.actions.some((item: any) => {
+    const a = String(item?.action ?? '');
+    return !a || COMPUTER_USE_BATCH_INPUT_ACTIONS.has(a);
+  });
+}
+
+const DANGER_KEY_HOLD_TOKENS = new Set([
+  'ctrl', 'control', 'lctrl',
+  'alt', 'lalt',
+  'shift', 'lshift',
+  'super', 'meta', 'win', 'cmd',
+  'escape', 'esc', 'delete', 'del', 'f4',
+]);
+
+function isEnterKey(key: unknown): boolean {
+  const k = String(key ?? '').trim().toLowerCase();
+  return k === 'return' || k === 'enter';
+}
+
+function isDangerKeyHold(keys: unknown): boolean {
+  if (!Array.isArray(keys)) return false;
+  return keys.some((raw) => {
+    const k = String(raw ?? '').trim().toLowerCase();
+    if (!k) return false;
+    if (DANGER_KEY_HOLD_TOKENS.has(k)) return true;
+    if (k.includes('+')) {
+      return k.split('+').some((part) => DANGER_KEY_HOLD_TOKENS.has(part.trim()));
+    }
+    return false;
+  });
+}
+
+function batchHasDangerAction(args: any): boolean {
+  if (!Array.isArray(args?.actions)) return false;
+  return args.actions.some((item: any) => {
+    const a = String(item?.action ?? '');
+    const p = item?.params && typeof item.params === 'object' ? item.params : item;
+    if (a === 'type_text' && Boolean(p?.press_enter)) return true;
+    if (a === 'key_press' && ((Array.isArray(p?.modifiers) && p.modifiers.length > 0) || isEnterKey(p?.key))) return true;
+    if (a === 'key_hold' && isDangerKeyHold(p?.keys)) return true;
+    return false;
+  });
+}
 
 function pathArg(args: any): string | undefined {
   const v = args?.path ?? args?.dir ?? args?.targetFile ?? args?.filePath ?? args?.file;
@@ -315,6 +364,15 @@ export interface RememberKey {
  */
 export function rememberKeyFor(toolName: string, args: any): RememberKey | null {
   const t = (toolName || '').toLowerCase();
+  if (COMPUTER_USE_CONTROL_TOOL_NAMES.has(t)) {
+    if (t === 'computer_batch') {
+      return batchHasInputAction(args)
+        ? { kind: 'tool', key: 'computer_input' }
+        : { kind: 'tool', key: 'computer_pointer' };
+    }
+    if (COMPUTER_USE_INPUT_TOOLS.has(t)) return { kind: 'tool', key: 'computer_input' };
+    return { kind: 'tool', key: 'computer_pointer' };
+  }
   if (t.startsWith('mcp__')) return { kind: 'tool', key: toolName };
   if (!SHELL_TOOLS.has(t)) return null;
   const cmd = String(args?.command || args?.cmd || '').trim();
@@ -398,6 +456,17 @@ export class CLIConsoleGuard implements PermissionGuard {
     if ((WRITE_TOOLS.has(t) || READ_TOOLS.has(t)) && isPathOutsideCwd(target, this.options.cwd)) return true;
 
     if (t.startsWith('mcp__')) return !this.memory.tools.has(toolName);
+    if (COMPUTER_USE_CONTROL_TOOL_NAMES.has(t)) {
+      if (t === 'computer_batch') {
+        if (batchHasDangerAction(args)) return true;
+        if (batchHasInputAction(args)) {
+          return !this.memory.tools.has('computer_input');
+        }
+        return !this.memory.tools.has('computer_pointer');
+      }
+      const key = COMPUTER_USE_INPUT_TOOLS.has(t) ? 'computer_input' : 'computer_pointer';
+      return !this.memory.tools.has(key);
+    }
 
     return false;
   }
@@ -419,14 +488,17 @@ export class CLIConsoleGuard implements PermissionGuard {
     // Only requests that are safe to remember offer "Session" and "Always". A phone that answers for this chat (remote/) may
     // allow a thing for the chat; "Always" writes it into ~/.devxrc.json for good, and that stays with the person at the computer.
     const remember = request.danger ? null : rememberKeyFor(toolName, args);
-    const offer: PermissionOffer = remember ? { session: true, always: !this.options.remote } : {};
+    const isCuControl = COMPUTER_USE_CONTROL_TOOL_NAMES.has((toolName || '').toLowerCase());
+    const offer: PermissionOffer = remember && !(this.options.remote && isCuControl)
+      ? { session: true, always: !this.options.remote }
+      : {};
     // Risky requests start on "Deny": a stray Enter must not approve them.
     const defaultAnswer: PermissionAnswer = request.danger ? 'deny' : 'allow';
     const answer = this.options.decide
       ? await this.options.decide(request, offer, !!request.danger)
       : await askPermissionDecision(request, defaultAnswer, undefined, offer);
     if (answer === 'deny') return false;
-    if (remember && (answer === 'session' || answer === 'always')) {
+    if (remember && (answer === 'session' || answer === 'always') && !(this.options.remote && isCuControl)) {
       (remember.kind === 'bash' ? this.memory.bash : this.memory.tools).add(remember.key);
       // Asked for straight over the wire (a phone that sends it anyway): it lasts for this chat, it is not written down.
       if (answer === 'always' && !this.options.remote) this.options.onAlways?.(remember);
@@ -483,6 +555,24 @@ export function buildPermissionRequest(toolName: string, args: any): PermissionR
   if (t === 'serve_preview') {
     notes.push('serves the project folder to your local network');
     return { title: 'serve_preview', lines: [`${args?.action ?? 'start'}${args?.port ? ` on port ${args.port}` : ''}`], notes };
+  }
+
+  if (COMPUTER_USE_CONTROL_TOOL_NAMES.has(t)) {
+    const hasModifiers = Array.isArray(args?.modifiers) && args.modifiers.length > 0;
+    const danger =
+      (t === 'computer_type' && Boolean(args?.press_enter)) ||
+      (t === 'computer_key' && (hasModifiers || isEnterKey(args?.key))) ||
+      (t === 'computer_key_hold' && isDangerKeyHold(args?.keys)) ||
+      (t === 'computer_batch' && batchHasDangerAction(args));
+    const lines = args && Object.keys(args).length > 0 ? JSON.stringify(args, null, 2).split('\n') : ['(no arguments)'];
+    return {
+      title: `computer use · ${toolName}`,
+      danger,
+      lines,
+      notes: danger
+        ? ['sends keyboard shortcuts or submits text with Enter']
+        : ['controls your mouse, keyboard, or active window'],
+    };
   }
 
   if (target) {
