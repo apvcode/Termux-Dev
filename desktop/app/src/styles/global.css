@@ -23797,7 +23797,7 @@ html[data-ws-font-mono='1'] pre {
   font-family: var(--devx-font-mono);
 }
 html[data-ws-chat-width='1'] .devx-feed-inner,
-html[data-ws-chat-width='1'] .devx-composer-shell {
+html[data-ws-chat-width='1']:not([data-ws-composer-width='1']) .devx-composer-shell {
   max-width: var(--devx-chat-max-width);
   margin-left: auto;
   margin-right: auto;
@@ -23850,9 +23850,10 @@ html[data-ws-greeting-size='1'] .devx-greeting {
   font-size: var(--devx-greeting-size) !important;
   line-height: 1.25 !important;
 }
-html[data-ws-composer-width='1'] .devx-composer-shell,
-html[data-ws-composer-width='1'] .devx-home-composer-wrap {
-  max-width: var(--devx-composer-max-width);
+html[data-ws-composer-width='1'] .devx-composer-dock,
+html[data-ws-composer-width='1'] .devx-home-center,
+html[data-ws-composer-width='1'] .devx-composer-shell {
+  max-width: min(var(--devx-composer-max-width), 100%);
   margin-left: auto;
   margin-right: auto;
 }

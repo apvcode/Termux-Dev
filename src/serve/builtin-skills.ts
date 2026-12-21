@@ -163,7 +163,7 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
   - \`fontSizePx\` (12–22), \`lineHeight\` (1.2–2.2)
 - **layout:**
   - \`chatMaxWidthPx\` (520–1600), \`bubbleRadiusPx\` (0–32)
-  - \`composerRadiusPx\` (0–36), \`composerMaxWidthPx\` (460–1280; on Home capped by \`.devx-home-center { max-width: 720px }\` unless widened via \`customCss\`), \`composerMinHeightPx\` (44–150; targets the inner \`<textarea>\`, not \`.devx-pill-composer\`, so use \`customCss\` to shrink the outer pill below its default \`min-height\`)
+  - \`composerRadiusPx\` (0–36), \`composerMaxWidthPx\` (460–1280; applies natively to Home, Chat, and Agent), \`composerMinHeightPx\` (44–150; targets the inner \`<textarea>\`, not \`.devx-pill-composer\`, so use \`customCss\` to shrink the outer pill below its default \`min-height\`)
   - \`sidebarWidthPx\` (200–340)
   - \`messageStyle\`: \`"default"\` | \`"glass"\` | \`"minimal"\` | \`"transparent-ai"\`
   - \`greetingText\` (supports \`{name}\`), \`greetingSubtext\`, \`greetingSizePx\` (16–64), \`greetingStyle\` (\`"auto"\` | \`"pill"\` | \`"glass-pill"\` | \`"plain"\` | \`"pixel-box"\` | \`"hidden"\`), \`greetingBg\`, \`greetingColor\`, \`greetingBorder\`, \`greetingRadiusPx\` (0–999)
