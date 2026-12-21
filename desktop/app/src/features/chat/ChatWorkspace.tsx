@@ -1245,7 +1245,7 @@ export function ChatWorkspace({
     showScrollBottomRef.current = false;
     setShowScrollBottom(false);
     const freshSend = consumeFreshSendPin();
-    pinTurnRef.current = freshSend;
+    pinTurnRef.current = Boolean(activeChatId);
     pendingInstantScrollRef.current = Boolean(activeChatId) && !freshSend;
     lastScrollTopRef.current = 0;
     stableMsgKeysRef.current.clear();
