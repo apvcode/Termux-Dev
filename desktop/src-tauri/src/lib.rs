@@ -1,4 +1,5 @@
 mod asr;
+mod computer_use;
 mod sidecar;
 mod tray;
 
@@ -6,6 +7,7 @@ use asr::{
     asr_cancel_download, asr_cancel_listening, asr_delete_model, asr_download_model,
     asr_list_input_devices, asr_model_status, asr_start_listening, asr_stop_listening, AsrState,
 };
+use computer_use::{BridgeInfo, ComputerUseState, ScreenshotResult, WindowInfo};
 use sidecar::{ensure_core_running, CoreConnectionInfo, CoreState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, WindowEvent};
@@ -19,6 +21,60 @@ fn bootstrap_core(
     state: tauri::State<'_, CoreState>,
 ) -> Result<CoreConnectionInfo, String> {
     ensure_core_running(&app, &state)
+}
+
+#[tauri::command]
+fn computer_use_bridge_info(
+    state: tauri::State<'_, ComputerUseState>,
+) -> Result<BridgeInfo, String> {
+    Ok(state.bridge_info())
+}
+
+#[tauri::command]
+async fn computer_use_screenshot(
+    state: tauri::State<'_, ComputerUseState>,
+    window: Option<String>,
+    monitor: Option<i32>,
+    max_dim: Option<u32>,
+    png: Option<bool>,
+    grid: Option<bool>,
+    grid_spacing: Option<u32>,
+    cursor: Option<bool>,
+) -> Result<ScreenshotResult, String> {
+    let cu_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        computer_use::capture_and_store_opts(
+            &cu_state,
+            window.as_deref(),
+            monitor,
+            max_dim,
+            png.unwrap_or(false),
+            grid.unwrap_or(false),
+            grid_spacing.unwrap_or(100),
+            cursor.unwrap_or(true),
+        )
+    })
+    .await
+    .map_err(|e| format!("Screenshot task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn computer_use_list_windows() -> Result<Vec<WindowInfo>, String> {
+    tauri::async_runtime::spawn_blocking(computer_use::list_windows)
+        .await
+        .map_err(|e| format!("List windows task failed: {e}"))?
+}
+
+#[tauri::command]
+fn computer_use_stop(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
+    state.stop(Some(&app));
+    Ok(())
+}
+
+#[tauri::command]
+fn computer_use_resume(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
+    state.resume(Some(&app));
+    Ok(())
 }
 
 #[tauri::command]
@@ -232,6 +288,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(CoreState::new())
         .manage(AsrState::new())
+        .manage(ComputerUseState::new())
         .manage(tray::TrayMenuState::new())
         .manage(TrayActive(AtomicBool::new(false)))
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -260,6 +317,20 @@ pub fn run() {
 
             let has_tray = tray::setup_tray(app.handle());
             app.state::<TrayActive>().0.store(has_tray, Ordering::Relaxed);
+
+            let cu_state = app.state::<ComputerUseState>().inner().clone();
+            if let Err(err) = computer_use::start_bridge_server(app.handle().clone(), cu_state) {
+                eprintln!("[computer-use] bridge server failed: {err}");
+                let _ = app.emit(
+                    "desktop://computer-use-state",
+                    computer_use::UiEventState {
+                        active: false,
+                        paused: true,
+                        action: "bridge_error".to_string(),
+                        detail: err,
+                    },
+                );
+            }
 
             let args: Vec<String> = std::env::args().collect();
             dispatch_cli_args(app.handle(), &args);
@@ -308,6 +379,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap_core,
+            computer_use_bridge_info,
+            computer_use_screenshot,
+            computer_use_list_windows,
+            computer_use_stop,
+            computer_use_resume,
             read_dropped_file,
             send_desktop_notification,
             asr_model_status,
@@ -320,6 +396,12 @@ pub fn run() {
             asr_list_input_devices,
             tray::set_tray_language
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running DevX Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building DevX Desktop")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app_handle.state::<ComputerUseState>();
+                state.release_all();
+            }
+        });
 }
