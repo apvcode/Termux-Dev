@@ -718,7 +718,10 @@ function sanitizeClientCustomCss(raw: string | null | undefined): string {
   const s = raw.trim();
   const byteLen = utf8Encoder ? utf8Encoder.encode(s).length : s.length;
   if (!s || byteLen > 16 * 1024) return '';
-  if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding|<\/style|<script/i.test(s)) {
+  if (/<\/style|<script/i.test(s)) return '';
+  const stripped = s.replace(/\/\*[\s\S]*?\*\//g, '');
+  const withoutFragmentUrls = stripped.replace(/url\s*\(\s*(['"]?)#[a-zA-Z0-9_-]+\1\s*\)/gi, '');
+  if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding/i.test(withoutFragmentUrls)) {
     return '';
   }
   return s;

@@ -144,9 +144,12 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
 
 ## 2. \`workspace_theme\` Reference
 
-- **actions:** \`get\`, \`update\`, \`save_preset\`, \`apply_preset\`, \`list_presets\`, \`delete_preset\`, \`undo\`, \`reset\`
+- **actions:** \`get\`, \`update\`, \`save_preset\`, \`apply_preset\`, \`list_presets\`, \`delete_preset\`, \`rename_preset\`, \`export_preset\`, \`import_preset\`, \`history\`, \`revert\`, \`undo\`, \`reset\`
   - Note: \`apply_preset\` on a **built-in** theme performs a full reset to that theme (clearing custom overrides), whereas \`update({ baseTheme })\` preserves existing overrides.
-  - Always check the returned \`warnings\` array if any field or CSS rule was rejected.
+  - \`save_preset\` with \`presetId\` overwrites an existing custom preset. \`apply_preset\`, \`delete_preset\`, \`rename_preset\`, and \`export_preset\` resolve presets by either ID or display name.
+  - Use \`history\` to inspect saved snapshots (\`id\`, \`label\`, \`timestamp\`), and \`revert({ historyId, selective: true })\` to roll back only the fields changed by that snapshot while preserving later unrelated user edits.
+  - Always check the returned \`warnings\` array if any field, \`baseTheme\`, or CSS rule was rejected.
+  - Pass \`null\` (or \`""\` for strings) to clear individual nested fields in \`colors\`, \`typography\`, \`layout\`, \`effects\`, \`composerDecor\`, or wallpaper layer properties (\`blur\`, \`dim\`, \`rendering\`, \`heightPx\`, \`offsetYPx\`, \`fit\`, \`asset\`, \`gradient\`).
 - **baseTheme:** \`"black"\`, \`"gray"\`, \`"light"\`, \`"midnight"\`, \`"forest"\`, \`"dusk"\`, \`"ember"\`, \`"ocean"\`, \`"paper"\`, \`"sakura"\`, \`"mint"\`, \`"system"\`
 - **mode:** \`"dark"\` | \`"light"\`
 - **colors** (23 keys; pass \`null\` to clear):
@@ -160,7 +163,7 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
   - \`fontSizePx\` (12–22), \`lineHeight\` (1.2–2.2)
 - **layout:**
   - \`chatMaxWidthPx\` (520–1600), \`bubbleRadiusPx\` (0–32)
-  - \`composerRadiusPx\` (0–36), \`composerMaxWidthPx\` (460–1280), \`composerMinHeightPx\` (44–150)
+  - \`composerRadiusPx\` (0–36), \`composerMaxWidthPx\` (460–1280; on Home capped by \`.devx-home-center { max-width: 720px }\` unless widened via \`customCss\`), \`composerMinHeightPx\` (44–150; targets the inner \`<textarea>\`, not \`.devx-pill-composer\`, so use \`customCss\` to shrink the outer pill below its default \`min-height\`)
   - \`sidebarWidthPx\` (200–340)
   - \`messageStyle\`: \`"default"\` | \`"glass"\` | \`"minimal"\` | \`"transparent-ai"\`
   - \`greetingText\` (supports \`{name}\`), \`greetingSubtext\`, \`greetingSizePx\` (16–64), \`greetingStyle\` (\`"auto"\` | \`"pill"\` | \`"glass-pill"\` | \`"plain"\` | \`"pixel-box"\` | \`"hidden"\`), \`greetingBg\`, \`greetingColor\`, \`greetingBorder\`, \`greetingRadiusPx\` (0–999)
@@ -184,14 +187,14 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
 ### Wallpaper layers (\`workspace_wallpaper\`)
 - \`home\` — empty new-chat / home screen background (\`opacity: 0.9–1.0\`, \`dim: 0–0.15\`, \`homeBackdropFade: "none"\` for full art).
 - \`chat\` — full conversation & agent background (\`opacity: 0.35–0.65\`, \`dim: 0.25–0.55\`, \`blur: 0\` for crispness and readability).
-- \`chatColumn\` — full-width decorative layer behind the reading column; ideal for side-gutter art/sprites (keep the center 30%–70% transparent!). Use \`rendering: "pixelated"\` for pixel art.
-- \`composerCap\` — custom SVG/PNG overlay seated along the top rim of \`.devx-pill-composer\` (supports \`heightPx\`: 12–240, \`offsetYPx\`: -160..80).
+- \`chatColumn\` — full-width decorative layer behind the reading column in **Chat & Agent** (hidden on the empty Home screen); ideal for side-gutter art/sprites (keep the center 30%–70% transparent!). Use \`rendering: "pixelated"\` for pixel art.
+- \`composerCap\` — custom SVG/PNG overlay or CSS gradient seated along the top rim of \`.devx-pill-composer\` (supports \`heightPx\`: 12–240, \`offsetYPx\`: -160..80).
 - \`composerSurface\` — texture or gradient inside the composer background.
 
 ### Live HUD Widgets (\`workspace_widgets\`)
-- **kinds:** \`context-meter\`, \`token-counter\`, \`model-pill\`, \`session-stats\`, \`clock-timer\` (\`mode: "clock" | "session" | "pomodoro"\`), \`custom-banner\`
+- **kinds:** \`context-meter\`, \`token-counter\`, \`model-pill\`, \`session-stats\`, \`clock-timer\` (\`mode: "clock" | "session" | "pomodoro"\`, defaults to \`"clock"\`), \`custom-banner\`
 - **slots:** \`top-left\`, \`top-center\`, \`top-right\`, \`above-composer\`, \`composer-footer\`, \`bottom-left\`, \`bottom-right\`, \`sidebar-footer\`
-- **options:** \`scope\` (\`"all"\` | \`"chat"\` | \`"agent"\`), \`style\` (\`"pill"\` | \`"bar"\` | \`"card"\` | \`"minimal"\`), \`accentColor\`, \`bgOpacity\`, \`label\`, \`text\`, \`icon\`, \`showCost\`, \`showPercent\`, \`warnAtPercent\`, \`enabled\`
+- **options:** \`id\` (optional; auto-normalized to lowercase kebab-case ≤48 chars), \`scope\` (\`"all"\` | \`"chat"\` | \`"agent"\`), \`style\` (\`"pill"\` | \`"bar"\` | \`"card"\` | \`"minimal"\`), \`accentColor\`, \`bgOpacity\`, \`label\`, \`text\`, \`icon\`, \`showCost\`, \`showPercent\`, \`warnAtPercent\`, \`enabled\`
 
 ---
 
@@ -535,15 +538,17 @@ Use these exact selectors in \`customCss\` instead of searching the codebase.
 .devx-mode-pill-thumb { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35); }
 \`\`\`
 
-> **\`:root\` non-color variables:** Besides the 23 color tokens, DevX exposes typography and surface vars on \`:root\` — including \`--font-sans\`, \`--font-serif\`, \`--font-mono\`, \`--devx-pill-bg\`, and \`--devx-greeting-radius\`. Override them cleanly via \`typography\`/\`layout\` fields first, or inside \`:root { ... }\` in \`customCss\` when fine-tuning.
+> **\`:root\` non-color variables:** Besides the 23 color tokens, DevX exposes typography and surface vars on \`:root\` — including \`--font-sans\`, \`--font-serif\`, \`--font-mono\`, \`--devx-composer-bg\`, \`--devx-card\`, and \`--devx-greeting-radius\`. Override them cleanly via \`typography\`/\`layout\` fields first, or inside \`:root { ... }\` in \`customCss\` when fine-tuning.
 
 ---
 
-## 8. Performance & 60fps Rules (WebKitGTK)
+## 8. Animated SVG, Contrast & 60fps Rules (WebKitGTK)
 
 DevX Desktop renders on **WebKitGTK**, where expensive compositing effects drop FPS drastically:
+- **Animated SVG craft:** Always include a clean \`viewBox\` and \`preserveAspectRatio\` (\`"xMidYMid slice"\` for full-bleed backgrounds, \`"none"\` for stretched caps). Animate only GPU-composited \`transform\` and \`opacity\` with CSS \`@keyframes\` (or subtle SMIL \`<animate>\`). Avoid \`<filter>\` / \`feGaussianBlur\` and complex \`<mask>\` layers inside animated SVGs. No \`<script>\`, \`<foreignObject>\`, \`<!DOCTYPE>\`, or inline \`on*=\` handlers (rejected by the validator).
+- **Never set \`blur > 0\` on animated SVGs** in \`workspace_wallpaper\` — static SVGs are baked once to a crisp raster bitmap, while animated SVGs stay live blob URLs, so \`blur > 0\` falls back to CSS \`filter: blur(...)\` and tanks FPS.
+- **Contrast rules:** Match \`mode\` (\`"dark"\` / \`"light"\`) with your \`bg\` and \`text\` polarity. Keep body \`text\` clearly legible against \`bg\`/\`card\` (target ≥4.5:1 contrast), set \`onAccent\` for crisp button labels on \`accent\`, and keep \`chat\` wallpapers subtle (\`opacity: 0.35–0.65\`, \`dim: 0.25–0.55\`) so messages remain effortless to read.
 - **Avoid heavy stacked \`backdrop-filter: blur(...)\`** — never put large blur radii on multiple overlapping layers or on large scrolling containers.
-- **Never apply \`filter: blur(...)\` to animated layers** or keyframed elements.
 - **Avoid large \`box-shadow\` animations** — animate \`transform\` and \`opacity\` instead.
 - **Never write \`transition: all\`** on broad selectors (e.g. \`div\`, \`button\`, \`.devx-msg-assistant *\`).
 - **Always preserve readability & safe stacking:** never set \`z-index\` above \`3\` on decorative overlays inside \`.devx-pill-composer\`, and never lower \`.devx-popover-menu\` below \`z-index: 50\`.

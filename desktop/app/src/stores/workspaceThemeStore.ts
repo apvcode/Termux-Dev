@@ -271,6 +271,19 @@ export const useWorkspaceThemeStore = create<WorkspaceThemeStore>((set, get) => 
     const prevConfig = get().config;
     const resolvedAssets = get().resolvedAssets;
 
+    const mergeClean = <T extends Record<string, any>>(
+      prev: T | undefined | null,
+      delta: Record<string, any> | undefined,
+    ): T | undefined => {
+      if (!delta) return prev ?? undefined;
+      const out: Record<string, any> = { ...(prev ?? {}) };
+      for (const [k, v] of Object.entries(delta)) {
+        if (v === null || v === '') delete out[k];
+        else if (v !== undefined) out[k] = v;
+      }
+      return Object.keys(out).length > 0 ? (out as T) : undefined;
+    };
+
     let mergedWallpapers = prevConfig.wallpapers;
     if (patch.wallpapers) {
       mergedWallpapers = { ...(prevConfig.wallpapers ?? {}) };
@@ -282,7 +295,7 @@ export const useWorkspaceThemeStore = create<WorkspaceThemeStore>((set, get) => 
           delete mergedWallpapers[key];
         } else if (patchLayer && typeof patchLayer === 'object') {
           const prevLayer = mergedWallpapers[key];
-          mergedWallpapers[key] = prevLayer ? { ...prevLayer, ...patchLayer } : { ...patchLayer };
+          mergedWallpapers[key] = mergeClean(prevLayer, patchLayer) ?? {};
         }
       }
     }
@@ -291,18 +304,16 @@ export const useWorkspaceThemeStore = create<WorkspaceThemeStore>((set, get) => 
     const optimistic: WorkspaceThemeConfig = {
       ...prevConfig,
       ...patch,
-      colors: patch.colors ? { ...(prevConfig.colors ?? {}), ...patch.colors } : prevConfig.colors,
-      typography: patch.typography
-        ? { ...(prevConfig.typography ?? {}), ...patch.typography }
-        : prevConfig.typography,
-      layout: patch.layout ? { ...(prevConfig.layout ?? {}), ...patch.layout } : prevConfig.layout,
-      effects: patch.effects ? { ...(prevConfig.effects ?? {}), ...patch.effects } : prevConfig.effects,
+      colors: mergeClean(prevConfig.colors, patch.colors),
+      typography: mergeClean(prevConfig.typography, patch.typography),
+      layout: mergeClean(prevConfig.layout, patch.layout),
+      effects: mergeClean(prevConfig.effects, patch.effects),
       wallpapers: mergedWallpapers,
       composerDecor:
         patch.composerDecor === null
           ? null
           : patch.composerDecor
-            ? { ...(prevConfig.composerDecor ?? {}), ...patch.composerDecor }
+            ? (mergeClean(prevConfig.composerDecor, patch.composerDecor) ?? null)
             : prevConfig.composerDecor,
       customCss:
         Object.prototype.hasOwnProperty.call(patch, 'customCss')

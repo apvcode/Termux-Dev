@@ -567,7 +567,12 @@ export function mergeThemeConfig(
   };
 
   if (typeof patch.baseTheme === 'string' && patch.baseTheme.trim()) {
-    next.baseTheme = patch.baseTheme.trim();
+    const candidate = patch.baseTheme.trim().toLowerCase();
+    if (isBuiltinThemeId(candidate)) {
+      next.baseTheme = candidate;
+    } else {
+      warn(`Unknown baseTheme "${patch.baseTheme.trim()}". Valid built-in IDs: ${BUILTIN_THEME_IDS.join(', ')}`);
+    }
   }
   if (patch.mode === 'dark' || patch.mode === 'light') {
     next.mode = patch.mode;
@@ -1318,6 +1323,32 @@ export class ThemeStore {
       },
       historyId,
       meta,
+    };
+  }
+
+  renameCustomTheme(id: string, newName: string, description?: string): CustomThemeMeta {
+    if (isBuiltinThemeId(id)) {
+      throw new Error('Встроенные темы нельзя переименовать.');
+    }
+    if (!SAFE_ID_RE.test(id)) throw new Error('Invalid theme id');
+    const trimmedName = (newName || '').trim().slice(0, 80);
+    if (!trimmedName) throw new Error('Theme name is required');
+    const metaPath = path.join(this.customDir, id, 'theme.json');
+    const prev = readJsonSafe<CustomThemeMeta>(metaPath);
+    if (!prev || typeof prev !== 'object' || !prev.config) {
+      throw new Error(`Theme "${id}" not found`);
+    }
+    const updated: CustomThemeMeta = {
+      ...prev,
+      id,
+      name: trimmedName,
+      ...(typeof description === 'string' ? { description: description.trim().slice(0, 240) || undefined } : {}),
+      updatedAt: Date.now(),
+    };
+    writeJsonAtomic(metaPath, updated);
+    return {
+      ...updated,
+      previewAssets: this.resolveAssetsMapForConfig(updated.config),
     };
   }
 

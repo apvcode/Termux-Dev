@@ -1157,9 +1157,23 @@ export function App() {
   );
   const [toastSaveOpen, setToastSaveOpen] = useState(false);
   const [toastSaveName, setToastSaveName] = useState('');
+  const [renderedToast, setRenderedToast] = useState(lastAiThemeChange);
+  const [toastClosing, setToastClosing] = useState(false);
   useEffect(() => {
     setToastSaveOpen(false);
     setToastSaveName(lastAiThemeChange?.label?.slice(0, 40) || '');
+    if (lastAiThemeChange) {
+      setRenderedToast(lastAiThemeChange);
+      setToastClosing(false);
+      return;
+    }
+    if (!renderedToast) return;
+    setToastClosing(true);
+    const t = window.setTimeout(() => {
+      setRenderedToast(null);
+      setToastClosing(false);
+    }, 240);
+    return () => window.clearTimeout(t);
   }, [lastAiThemeChange]);
   useEffect(() => {
     if (!clientRef.current || connState !== 'connected') return;
@@ -3484,8 +3498,12 @@ export function App() {
         />
       )}
 
-      {lastAiThemeChange && (
-        <div className="devx-theme-toast" role="status" aria-live="polite">
+      {renderedToast && (
+        <div
+          className={`devx-theme-toast${toastClosing ? ' closing' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
           <span className="devx-theme-toast-icon" aria-hidden="true">
             <IconPalette size={15} stroke={1.9} />
           </span>
@@ -3535,14 +3553,14 @@ export function App() {
             <>
               <div className="devx-theme-toast-copy">
                 <span className="devx-theme-toast-kicker">{tr(lang, 'Оформление')}</span>
-                <span className="devx-theme-toast-text">{lastAiThemeChange.label}</span>
+                <span className="devx-theme-toast-text">{renderedToast.label}</span>
               </div>
               <div className="devx-theme-toast-actions">
-                {lastAiThemeChange.historyId && (
+                {renderedToast.historyId && (
                   <button
                     type="button"
                     className="devx-theme-toast-btn"
-                    onClick={() => void useWorkspaceThemeStore.getState().revertTo(lastAiThemeChange.historyId!, true)}
+                    onClick={() => void useWorkspaceThemeStore.getState().revertTo(renderedToast.historyId!, true)}
                   >
                     {tr(lang, 'Отменить')}
                   </button>

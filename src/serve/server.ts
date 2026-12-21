@@ -2130,7 +2130,11 @@ export class CoreServer {
           uiCustomizeEnabled: this.isUiCustomizeEnabled(),
           imageGenEnabled: this.isImageGenEnabledForStudio(),
         };
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { label: 'Откат темы', source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: full };
       }
       case 'theme.revert': {
@@ -2143,7 +2147,11 @@ export class CoreServer {
           uiCustomizeEnabled: this.isUiCustomizeEnabled(),
           imageGenEnabled: this.isImageGenEnabledForStudio(),
         };
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { label: 'Возврат состояния темы', source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: full };
       }
       case 'theme.reset': {
@@ -2156,7 +2164,11 @@ export class CoreServer {
           uiCustomizeEnabled: this.isUiCustomizeEnabled(),
           imageGenEnabled: this.isImageGenEnabledForStudio(),
         };
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { historyId: payload.historyId, label: 'Тема сброшена', source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: full };
       }
       case 'theme.preset.save': {
@@ -2165,21 +2177,46 @@ export class CoreServer {
         const id = typeof params?.id === 'string' ? params.id : undefined;
         const saved = this.themeStore.saveCurrentAsTheme(name, description, id);
         const full = this.readWorkspaceThemePayload();
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { label: `Сохранена тема «${saved.name}»`, source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: { ...full, saved } };
+      }
+      case 'theme.preset.rename': {
+        const id = String(params?.id || '').trim();
+        const name = String(params?.name || '').trim();
+        const description = typeof params?.description === 'string' ? params.description : undefined;
+        const renamed = this.themeStore.renameCustomTheme(id, name, description);
+        const full = this.readWorkspaceThemePayload();
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { label: `Переименована тема «${renamed.name}»`, source: 'user', timestamp: Date.now() },
+        });
+        return { handled: true, result: { ...full, renamed } };
       }
       case 'theme.preset.apply': {
         const id = String(params?.id || '').trim();
-        this.themeStore.applyCustomTheme(id);
+        const { historyId, meta } = this.themeStore.applyCustomTheme(id);
         const full = this.readWorkspaceThemePayload();
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { historyId, label: `Тема «${meta.name}»`, source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: full };
       }
       case 'theme.preset.delete': {
         const id = String(params?.id || '').trim();
         this.themeStore.deleteCustomTheme(id);
         const full = this.readWorkspaceThemePayload();
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { label: 'Удалена кастомная тема', source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: full };
       }
       case 'theme.preset.export': {
@@ -2190,7 +2227,11 @@ export class CoreServer {
       case 'theme.preset.import': {
         const imported = this.themeStore.importThemePackage(params?.package);
         const full = this.readWorkspaceThemePayload();
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { label: `Импортирована тема «${imported.name}»`, source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: { ...full, imported } };
       }
       case 'theme.asset.upload': {
@@ -2210,7 +2251,7 @@ export class CoreServer {
         for (const k of ['blur', 'rendering', 'heightPx', 'offsetYPx'] as const) {
           if (!(k in opts)) resetStale[k] = null;
         }
-        this.themeStore.patchConfig(
+        const { historyId } = this.themeStore.patchConfig(
           {
             wallpapers: {
               [layer]: {
@@ -2227,7 +2268,11 @@ export class CoreServer {
           `Загружены обои (${layer})`,
         );
         const full = this.readWorkspaceThemePayload();
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { historyId, label: `Загружены обои (${layer})`, source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: full };
       }
       case 'theme.wallpaper.generate': {
@@ -2258,7 +2303,7 @@ export class CoreServer {
         const buf = this.chatStore.readBlob(gen.job.blobHash);
         if (!buf) throw new Error('Файл сгенерированных обоев не найден.');
         const asset = this.themeStore.saveAssetBuffer(buf, gen.job.mime || 'image/png', undefined, `gen-${layer}`);
-        this.themeStore.patchConfig(
+        const { historyId } = this.themeStore.patchConfig(
           {
             wallpapers: {
               [layer]: {
@@ -2277,7 +2322,11 @@ export class CoreServer {
           `Сгенерированы обои (${layer})`,
         );
         const full = this.readWorkspaceThemePayload();
-        this.host.broadcastLocal({ e: 'workspace.theme', ...full });
+        this.host.broadcastLocal({
+          e: 'workspace.theme',
+          ...full,
+          lastChange: { historyId, label: `Сгенерированы обои (${layer})`, source: 'user', timestamp: Date.now() },
+        });
         return { handled: true, result: full };
       }
       case 'data.backup.export': {

@@ -87,7 +87,7 @@ export const workspaceThemeTool: Tool = {
         properties: {
           action: {
             type: 'string',
-            enum: ['get', 'update', 'save_preset', 'apply_preset', 'list_presets', 'delete_preset', 'undo', 'reset'],
+            enum: ['get', 'update', 'save_preset', 'apply_preset', 'list_presets', 'delete_preset', 'rename_preset', 'export_preset', 'import_preset', 'history', 'revert', 'undo', 'reset'],
             description: 'Action to perform.',
           },
           baseTheme: {
@@ -137,7 +137,19 @@ export const workspaceThemeTool: Tool = {
           },
           presetId: {
             type: 'string',
-            description: 'For apply_preset / delete_preset / save_preset overwrite: theme ID or display name.',
+            description: 'For apply_preset / delete_preset / rename_preset / export_preset / save_preset overwrite: theme ID or display name.',
+          },
+          historyId: {
+            type: 'string',
+            description: 'For revert: history snapshot ID returned by action "history" or previous update.',
+          },
+          selective: {
+            type: 'boolean',
+            description: 'For revert: if true, reverts only the fields changed by that snapshot while preserving later unrelated edits.',
+          },
+          themePackage: {
+            type: 'object',
+            description: 'For import_preset: a devx-theme-v1 JSON package (returned by export_preset).',
           },
         },
         required: ['action'],
@@ -263,6 +275,60 @@ export const workspaceThemeTool: Tool = {
       const deleted = store.deleteCustomTheme(resolved.id);
       broadcastTheme(bridge, undefined, undefined, 'ai', true);
       return JSON.stringify({ ok: deleted, deletedId: resolved.id, name: resolved.name });
+    }
+
+    if (action === 'history') {
+      const { state } = store.getState();
+      const history = state.history
+        .slice()
+        .reverse()
+        .map((h) => ({ id: h.id, label: h.label, timestamp: h.timestamp }));
+      return JSON.stringify({ ok: true, history, count: history.length });
+    }
+
+    if (action === 'revert') {
+      const historyId = String(args.historyId || '').trim();
+      if (!historyId) throw new Error('revert requires historyId');
+      const selective = args.selective === true;
+      store.revertTo(historyId, { selective });
+      broadcastTheme(bridge, undefined, selective ? 'Выборочный откат темы' : 'Возврат состояния темы', 'ai');
+      return JSON.stringify({ ok: true, revertedTo: historyId, selective });
+    }
+
+    if (action === 'rename_preset') {
+      const raw = String(args.presetId || '').trim();
+      const newName = String(args.presetName || '').trim();
+      if (!raw || !newName) throw new Error('rename_preset requires presetId and presetName');
+      const resolved = store.resolvePresetId(raw);
+      if (!resolved) {
+        return JSON.stringify({ ok: false, error: `Тема «${raw}» не найдена.` });
+      }
+      if (resolved.kind === 'builtin') {
+        return JSON.stringify({ ok: false, error: 'Встроенные темы нельзя переименовать.' });
+      }
+      const renamed = store.renameCustomTheme(resolved.id, newName, args.presetDescription);
+      broadcastTheme(bridge, undefined, `Переименована тема «${renamed.name}»`, 'ai', true);
+      return JSON.stringify({ ok: true, preset: { id: renamed.id, name: renamed.name, mode: renamed.mode } });
+    }
+
+    if (action === 'export_preset') {
+      const raw = String(args.presetId || args.presetName || '').trim();
+      if (!raw) throw new Error('export_preset requires presetId');
+      const resolved = store.resolvePresetId(raw);
+      if (!resolved || resolved.kind !== 'custom') {
+        return JSON.stringify({ ok: false, error: `Кастомная тема «${raw}» не найдена.` });
+      }
+      const pkg = store.exportThemePackage(resolved.id);
+      return JSON.stringify({ ok: true, package: pkg });
+    }
+
+    if (action === 'import_preset') {
+      if (!args.themePackage || typeof args.themePackage !== 'object') {
+        throw new Error('import_preset requires themePackage');
+      }
+      const imported = store.importThemePackage(args.themePackage);
+      broadcastTheme(bridge, undefined, `Импортирована тема «${imported.name}»`, 'ai', true);
+      return JSON.stringify({ ok: true, preset: { id: imported.id, name: imported.name, mode: imported.mode } });
     }
 
     if (action === 'undo') {

@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ThemeStore, mergeThemeConfig, validateSvgContent } from '../src/serve/theme-store.js';
+import { ThemeStore, mergeThemeConfig, sanitizeCustomCss, validateSvgContent } from '../src/serve/theme-store.js';
 import { BUILTIN_SKILLS_DATA } from '../src/serve/builtin-skills.js';
 
 const tmpDirs: string[] = [];
@@ -440,5 +440,37 @@ describe('ThemeStore', () => {
     expect(chat.heightPx).toBeUndefined();
     expect(chat.offsetYPx).toBeUndefined();
     expect(chat.fit).toBeUndefined();
+  });
+
+  it('warns on unknown baseTheme ID and accepts valid built-in IDs case-insensitively', () => {
+    const { store } = makeTempStore();
+    const bad = store.patchConfig({ baseTheme: 'nonexistent-palette' }, 'Bad base');
+    expect(bad.warnings?.some((w) => w.includes('Unknown baseTheme'))).toBe(true);
+    expect(bad.payload.state.config.baseTheme).toBeUndefined();
+
+    const good = store.patchConfig({ baseTheme: 'Midnight' }, 'Good base');
+    expect(good.warnings).toBeUndefined();
+    expect(good.payload.state.config.baseTheme).toBe('midnight');
+  });
+
+  it('renames custom themes and refuses renaming built-in themes', () => {
+    const { store } = makeTempStore();
+    store.patchConfig({ baseTheme: 'ocean' }, 'Ocean');
+    const saved = store.saveCurrentAsTheme('My Theme', 'First desc');
+    const renamed = store.renameCustomTheme(saved.id, 'Ocean Renamed', 'Updated desc');
+    expect(renamed.id).toBe(saved.id);
+    expect(renamed.name).toBe('Ocean Renamed');
+    expect(renamed.description).toBe('Updated desc');
+
+    const listed = store.listCustomThemes({ includePreviewAssets: false });
+    expect(listed.find((p) => p.id === saved.id)?.name).toBe('Ocean Renamed');
+
+    expect(() => store.renameCustomTheme('black', 'Nope')).toThrow();
+  });
+
+  it('accepts CSS comments and in-document url(#id) fragments in sanitizeCustomCss', () => {
+    const css = '/* avoid @import and url() */ .devx-pill-composer { clip-path: url(#myClip); }';
+    expect(sanitizeCustomCss(css)).toBe(css);
+    expect(sanitizeCustomCss('.x { background: url(https://evil.test/a.png); }')).toBeUndefined();
   });
 });

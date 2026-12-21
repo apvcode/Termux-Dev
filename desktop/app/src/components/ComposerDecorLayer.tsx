@@ -59,6 +59,7 @@ export const ComposerDecorLayer = memo(function ComposerDecorLayer() {
     !showSakuraPetals &&
     !showFx &&
     !customCapUrl &&
+    !capLayer?.gradient &&
     !customSurfaceUrl &&
     !surfaceLayer?.gradient
   ) {
@@ -265,7 +266,7 @@ export const ComposerDecorLayer = memo(function ComposerDecorLayer() {
         </div>
       )}
 
-      {customCapUrl && (
+      {(customCapUrl || capLayer?.gradient) && (
         <div
           className="devx-composer-decor-cap devx-composer-custom-cap"
           aria-hidden="true"
@@ -273,19 +274,23 @@ export const ComposerDecorLayer = memo(function ComposerDecorLayer() {
             opacity: typeof capLayer?.opacity === 'number' ? capLayer.opacity : 1,
             height: typeof capLayer?.heightPx === 'number' ? `${capLayer.heightPx}px` : undefined,
             top: typeof capLayer?.offsetYPx === 'number' ? `${capLayer.offsetYPx}px` : undefined,
+            background: !customCapUrl && capLayer?.gradient ? capLayer.gradient : undefined,
+            filter: typeof capLayer?.blur === 'number' && capLayer.blur > 0 ? `blur(${capLayer.blur}px)` : undefined,
           }}
         >
-          <img
-            src={customCapUrl}
-            alt=""
-            className="devx-composer-decor-img"
-            decoding="async"
-            style={{
-              objectFit: capLayer?.fit === 'cover' ? 'cover' : 'contain',
-              imageRendering: capLayer?.rendering === 'pixelated' ? 'pixelated' : undefined,
-            }}
-            draggable={false}
-          />
+          {customCapUrl && (
+            <img
+              src={customCapUrl}
+              alt=""
+              className="devx-composer-decor-img"
+              decoding="async"
+              style={{
+                objectFit: capLayer?.fit === 'cover' ? 'cover' : 'contain',
+                imageRendering: capLayer?.rendering === 'pixelated' ? 'pixelated' : undefined,
+              }}
+              draggable={false}
+            />
+          )}
         </div>
       )}
     </>
