@@ -8,22 +8,68 @@ interface WorkspaceBackdropProps {
 }
 
 const blobUrlCache = new Map<string, string>();
+const blobRefCounts = new Map<string, number>();
+const pendingRevoke = new Set<string>();
 const MAX_CACHE = 10;
 const MAX_BAKE_W = 1920;
 const MAX_BAKE_H = 1080;
 
+function retainBlobUrl(url: string | undefined): void {
+  if (!url || !url.startsWith('blob:')) return;
+  blobRefCounts.set(url, (blobRefCounts.get(url) ?? 0) + 1);
+  pendingRevoke.delete(url);
+}
+
+function releaseBlobUrl(url: string | undefined): void {
+  if (!url || !url.startsWith('blob:')) return;
+  const next = (blobRefCounts.get(url) ?? 1) - 1;
+  if (next <= 0) {
+    blobRefCounts.delete(url);
+    if (pendingRevoke.delete(url)) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+  } else {
+    blobRefCounts.set(url, next);
+  }
+}
+
 function cacheSet(key: string, url: string): void {
-  if (blobUrlCache.size >= MAX_CACHE) {
+  const existing = blobUrlCache.get(key);
+  if (existing && existing !== url) {
+    blobUrlCache.delete(key);
+    if (existing.startsWith('blob:')) {
+      if ((blobRefCounts.get(existing) ?? 0) <= 0) {
+        try { URL.revokeObjectURL(existing); } catch {}
+      } else {
+        pendingRevoke.add(existing);
+      }
+    }
+  }
+  if (blobUrlCache.size >= MAX_CACHE && !blobUrlCache.has(key)) {
     const oldest = blobUrlCache.keys().next().value;
     if (oldest) {
       const oldUrl = blobUrlCache.get(oldest);
-      if (oldUrl && oldUrl.startsWith('blob:')) {
-        try { URL.revokeObjectURL(oldUrl); } catch {}
-      }
       blobUrlCache.delete(oldest);
+      if (oldUrl && oldUrl.startsWith('blob:')) {
+        if ((blobRefCounts.get(oldUrl) ?? 0) <= 0) {
+          try { URL.revokeObjectURL(oldUrl); } catch {}
+        } else {
+          pendingRevoke.add(oldUrl);
+        }
+      }
     }
   }
   blobUrlCache.set(key, url);
+}
+
+function hashString(s: string): string {
+  let h = 0x811c9dc5;
+  const step = s.length > 65536 ? Math.floor(s.length / 16384) : 1;
+  for (let i = 0; i < s.length; i += step) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
 }
 
 /**
@@ -49,21 +95,46 @@ function isAnimatedSvgDataUrl(src: string): boolean {
   }
 }
 
-function useWallpaperObjectUrl(src: string | undefined, blurPx: number): string | undefined {
+function useWallpaperObjectUrl(
+  src: string | undefined,
+  blurPx: number,
+  preserveAlpha = false,
+  fit: WallpaperLayerConfig['fit'] = 'cover',
+): { url: string | undefined; cssBlur: boolean } {
   const isSvg = Boolean(src && src.startsWith('data:image/svg+xml'));
-  const isAnimatedSvg = useMemo(
-    () => (isSvg && blurPx === 0 && src ? isAnimatedSvgDataUrl(src) : false),
-    [isSvg, blurPx, src],
+  const isAlphaRaster = Boolean(
+    src && (src.startsWith('data:image/png') || src.startsWith('data:image/webp')),
   );
-  const needsBake = Boolean(src && ((isSvg && !isAnimatedSvg) || blurPx > 0));
+  const isAnimatedSvg = useMemo(
+    () => Boolean(isSvg && src && isAnimatedSvgDataUrl(src)),
+    [isSvg, src],
+  );
+  // Keep animated SVGs as native blob URLs so @keyframes/SMIL stay alive.
+  // Static SVGs (especially full-viewport <mask>/<pattern> SVGs) are baked ONCE to a crisp PNG bitmap
+  // so WebKitGTK never re-rasterizes vector masks/patterns in software on every scroll/repaint frame.
+  const needsBake = Boolean(src && ((isSvg && !isAnimatedSvg) || (blurPx > 0 && !isAnimatedSvg)));
+  const keepAlpha = isSvg || preserveAlpha || isAlphaRaster;
   const isDataUrl = Boolean(src && src.startsWith('data:'));
-  const cacheKey = src ? `${src.length}:${src.slice(-48)}:${needsBake ? Math.round(blurPx) : 'raw'}` : '';
+  const cacheKey = useMemo(
+    () =>
+      src
+        ? `${src.length}:${hashString(src)}:${src.slice(-32)}:${needsBake ? `bake:${Math.round(blurPx)}:${keepAlpha ? 'png' : 'jpg'}${isSvg ? `:${fit === 'tile' ? 'tile' : 'fit'}` : ''}` : 'raw'}`
+        : '',
+    [src, needsBake, blurPx, keepAlpha, isSvg, fit],
+  );
 
   const [resolved, setResolved] = useState<string | undefined>(() => {
     if (!src) return undefined;
     if (!isDataUrl) return src;
     return blobUrlCache.get(cacheKey);
   });
+
+  useEffect(() => {
+    retainBlobUrl(resolved);
+    return () => {
+      releaseBlobUrl(resolved);
+    };
+  }, [resolved]);
 
   useEffect(() => {
     if (!src) {
@@ -87,8 +158,10 @@ function useWallpaperObjectUrl(src: string | undefined, blurPx: number): string 
         .then((blob) => {
           if (cancelled) return;
           const blobUrl = URL.createObjectURL(blob);
+          retainBlobUrl(blobUrl);
           cacheSet(cacheKey, blobUrl);
           setResolved(blobUrl);
+          releaseBlobUrl(blobUrl);
         })
         .catch(() => {
           if (!cancelled) setResolved(src);
@@ -104,8 +177,13 @@ function useWallpaperObjectUrl(src: string | undefined, blurPx: number): string 
     img.onload = () => {
       if (cancelled) return;
       try {
-        const nw = img.naturalWidth || MAX_BAKE_W;
-        const nh = img.naturalHeight || MAX_BAKE_H;
+        const rawW = img.naturalWidth || 0;
+        const rawH = img.naturalHeight || 0;
+        // Static SVGs with no intrinsic dimensions (0x0) are baked at viewport resolution
+        // (capped at 1920x1080), while repeating tiles and sized banners keep their natural aspect/scale.
+        const useViewport = isSvg && fit !== 'tile' && (rawW === 0 || rawH === 0);
+        const nw = useViewport ? Math.max(window.innerWidth || 1280, MAX_BAKE_W) : rawW || MAX_BAKE_W;
+        const nh = useViewport ? Math.max(window.innerHeight || 720, MAX_BAKE_H) : rawH || MAX_BAKE_H;
         const scale = Math.min(1, MAX_BAKE_W / Math.max(1, nw), MAX_BAKE_H / Math.max(1, nh));
         const w = Math.max(64, Math.round(nw * scale));
         const h = Math.max(64, Math.round(nh * scale));
@@ -133,11 +211,13 @@ function useWallpaperObjectUrl(src: string | undefined, blurPx: number): string 
               return;
             }
             const blobUrl = URL.createObjectURL(blob);
+            retainBlobUrl(blobUrl);
             cacheSet(cacheKey, blobUrl);
             setResolved(blobUrl);
+            releaseBlobUrl(blobUrl);
           },
-          'image/jpeg',
-          0.94,
+          keepAlpha ? 'image/png' : 'image/jpeg',
+          keepAlpha ? undefined : 0.94,
         );
       } catch {
         setResolved(src);
@@ -151,9 +231,9 @@ function useWallpaperObjectUrl(src: string | undefined, blurPx: number): string 
     return () => {
       cancelled = true;
     };
-  }, [src, isDataUrl, needsBake, cacheKey, blurPx]);
+  }, [src, isDataUrl, isSvg, needsBake, keepAlpha, cacheKey, blurPx, fit]);
 
-  return resolved;
+  return { url: resolved, cssBlur: blurPx > 0 && isAnimatedSvg };
 }
 
 const BakedLayer = memo(function BakedLayer({
@@ -171,7 +251,7 @@ const BakedLayer = memo(function BakedLayer({
   const fit = layer.fit ?? 'cover';
   const pixelated = layer.rendering === 'pixelated';
 
-  const displayUrl = useWallpaperObjectUrl(rawDataUrl, blur);
+  const { url: displayUrl, cssBlur } = useWallpaperObjectUrl(rawDataUrl, blur, layerKey === 'chatColumn', fit);
   const hasGradient = Boolean(layer.gradient);
 
   if (!displayUrl && !hasGradient) return null;
@@ -180,6 +260,7 @@ const BakedLayer = memo(function BakedLayer({
     opacity,
     imageRendering: pixelated ? 'pixelated' : undefined,
     objectFit: fit === 'tile' ? undefined : fit,
+    filter: cssBlur ? `blur(${Math.min(28, blur)}px)` : undefined,
   };
 
   return (
@@ -195,6 +276,7 @@ const BakedLayer = memo(function BakedLayer({
               backgroundImage: `url("${displayUrl}")`,
               opacity,
               imageRendering: pixelated ? 'pixelated' : undefined,
+              filter: cssBlur ? `blur(${Math.min(28, blur)}px)` : undefined,
             }}
           />
         ) : (
@@ -203,7 +285,7 @@ const BakedLayer = memo(function BakedLayer({
             alt=""
             className="devx-backdrop-img"
             style={imgStyle}
-            decoding="async"
+            decoding="sync"
             loading="eager"
             draggable={false}
           />
@@ -230,12 +312,78 @@ const BUBBLE_SPECS = [
   { left: '89%', size: 38, dur: 17, delay: -11 },
 ];
 
+const SNOW_SPECS = [
+  { left: '6%', size: 4, dur: 11, delay: -2, drift: 18 },
+  { left: '14%', size: 3, dur: 15, delay: -7, drift: -14 },
+  { left: '22%', size: 5, dur: 10, delay: -4, drift: 22 },
+  { left: '31%', size: 3, dur: 14, delay: -11, drift: -18 },
+  { left: '39%', size: 4.5, dur: 12, delay: -8, drift: -20 },
+  { left: '47%', size: 3.5, dur: 13, delay: -12, drift: -15 },
+  { left: '55%', size: 5, dur: 9.5, delay: -3, drift: 20 },
+  { left: '64%', size: 3, dur: 15.5, delay: -13, drift: 14 },
+  { left: '72%', size: 4.5, dur: 10.5, delay: -2.5, drift: -22 },
+  { left: '80%', size: 3, dur: 16.5, delay: -10, drift: 18 },
+  { left: '88%', size: 4, dur: 12, delay: -1.5, drift: -18 },
+  { left: '95%', size: 2.5, dur: 15, delay: -6.5, drift: 10 },
+];
+
+const PIXEL_MOTE_SPECS = [
+  { left: '7%', top: '18%', size: 8, dur: 4.2, delay: -1 },
+  { left: '14%', top: '62%', size: 6, dur: 5.4, delay: -2.4 },
+  { left: '22%', top: '34%', size: 10, dur: 6.1, delay: -0.5 },
+  { left: '78%', top: '24%', size: 8, dur: 4.8, delay: -3.1 },
+  { left: '86%', top: '54%', size: 10, dur: 5.6, delay: -1.7 },
+  { left: '91%', top: '76%', size: 6, dur: 4.0, delay: -2.9 },
+  { left: '11%', top: '82%', size: 8, dur: 5.0, delay: -0.8 },
+  { left: '83%', top: '12%', size: 6, dur: 6.3, delay: -3.8 },
+];
+
+const RAIN_SPECS = [
+  { left: '6%', dur: 0.9, delay: -0.2 },
+  { left: '14%', dur: 1.1, delay: -0.7 },
+  { left: '23%', dur: 0.85, delay: -0.4 },
+  { left: '31%', dur: 1.05, delay: -0.1 },
+  { left: '41%', dur: 0.95, delay: -0.6 },
+  { left: '50%', dur: 1.15, delay: -0.3 },
+  { left: '59%', dur: 0.88, delay: -0.8 },
+  { left: '68%', dur: 1.08, delay: -0.5 },
+  { left: '77%', dur: 0.92, delay: -0.15 },
+  { left: '85%', dur: 1.12, delay: -0.65 },
+  { left: '93%', dur: 0.96, delay: -0.35 },
+];
+
+const SAKURA_SPECS = [
+  { left: '8%', size: 10, dur: 13, delay: -2 },
+  { left: '20%', size: 8, dur: 16, delay: -7 },
+  { left: '34%', size: 11, dur: 12, delay: -4 },
+  { left: '49%', size: 9, dur: 15, delay: -9 },
+  { left: '63%', size: 10, dur: 14, delay: -3 },
+  { left: '76%', size: 8, dur: 17, delay: -11 },
+  { left: '88%', size: 11, dur: 13.5, delay: -6 },
+  { left: '94%', size: 9, dur: 15.5, delay: -1 },
+];
+
+const FIREFLY_SPECS = [
+  { left: '12%', top: '28%', dur: 6.5, delay: -1 },
+  { left: '26%', top: '68%', dur: 7.8, delay: -3.2 },
+  { left: '42%', top: '22%', dur: 8.4, delay: -5.1 },
+  { left: '58%', top: '74%', dur: 7.2, delay: -2.4 },
+  { left: '71%', top: '38%', dur: 6.8, delay: -4.6 },
+  { left: '84%', top: '60%', dur: 8.1, delay: -0.8 },
+  { left: '90%', top: '20%', dur: 7.4, delay: -6.0 },
+  { left: '18%', top: '52%', dur: 9.0, delay: -2.9 },
+];
+
 export const WorkspaceBackdrop = memo(function WorkspaceBackdrop({ isHome }: WorkspaceBackdropProps) {
   const config = useWorkspaceThemeStore((s) => s.config);
   const resolvedAssets = useWorkspaceThemeStore((s) => s.resolvedAssets);
 
   const fx = config.effects?.ambientFx ?? 'none';
   const fxOpacity = typeof config.effects?.ambientOpacity === 'number' ? config.effects.ambientOpacity : 0.55;
+  const fxColor = config.effects?.ambientColor;
+  const fxStyle: React.CSSProperties = fxColor
+    ? ({ opacity: fxOpacity, '--devx-ambient-color': fxColor } as React.CSSProperties)
+    : { opacity: fxOpacity };
 
   const homeLayer = isHome ? config.wallpapers?.home : null;
   const hasHomeLayer = Boolean(
@@ -243,6 +391,20 @@ export const WorkspaceBackdrop = memo(function WorkspaceBackdrop({ isHome }: Wor
   );
   const chatLayer = isHome && hasHomeLayer ? null : config.wallpapers?.chat;
   const columnLayer = !isHome ? config.wallpapers?.chatColumn : null;
+
+  const hasResolvedChatWp = useMemo(() => {
+    const check = (l: WallpaperLayerConfig | null | undefined) =>
+      Boolean(l && ((l.asset && resolvedAssets[l.asset]) || l.gradient));
+    return check(config.wallpapers?.chat) || check(config.wallpapers?.chatColumn);
+  }, [config.wallpapers?.chat, config.wallpapers?.chatColumn, resolvedAssets]);
+
+  useEffect(() => {
+    if (hasResolvedChatWp) {
+      document.documentElement.setAttribute('data-has-chat-wallpaper', '1');
+    } else {
+      document.documentElement.removeAttribute('data-has-chat-wallpaper');
+    }
+  }, [hasResolvedChatWp]);
 
   const hasAny = useMemo(() => {
     const check = (l: WallpaperLayerConfig | null | undefined) =>
@@ -280,7 +442,7 @@ export const WorkspaceBackdrop = memo(function WorkspaceBackdrop({ isHome }: Wor
       )}
 
       {fx === 'bubbles' && (
-        <div className="devx-ambient-fx devx-ambient-bubbles" style={{ opacity: fxOpacity }}>
+        <div className="devx-ambient-fx devx-ambient-bubbles" style={fxStyle}>
           {BUBBLE_SPECS.map((b, i) => (
             <span
               key={i}
@@ -296,14 +458,104 @@ export const WorkspaceBackdrop = memo(function WorkspaceBackdrop({ isHome }: Wor
           ))}
         </div>
       )}
+      {(fx === 'snow' || fx === 'pixel-snow') && (
+        <div
+          className={`devx-ambient-fx ${fx === 'pixel-snow' ? 'devx-ambient-pixel-snow' : 'devx-ambient-snow'}`}
+          style={fxStyle}
+        >
+          {SNOW_SPECS.map((f, i) => (
+            <span
+              key={i}
+              className={fx === 'pixel-snow' ? 'devx-ambient-px-flake' : 'devx-ambient-flake'}
+              style={
+                {
+                  left: f.left,
+                  width: fx === 'pixel-snow' ? Math.max(3, Math.round(f.size * 1.4)) : f.size,
+                  height: fx === 'pixel-snow' ? Math.max(3, Math.round(f.size * 1.4)) : f.size,
+                  animationDuration: `${f.dur}s`,
+                  animationDelay: `${f.delay}s`,
+                  '--devx-snow-drift': `${f.drift}px`,
+                } as React.CSSProperties
+              }
+            />
+          ))}
+        </div>
+      )}
+      {fx === 'pixels' && (
+        <div className="devx-ambient-fx devx-ambient-pixels" style={fxStyle}>
+          <div className="devx-ambient-pixel-grid" />
+          {PIXEL_MOTE_SPECS.map((p, i) => (
+            <span
+              key={i}
+              className="devx-ambient-pixel-mote"
+              style={{
+                left: p.left,
+                top: p.top,
+                width: p.size,
+                height: p.size,
+                animationDuration: `${p.dur}s`,
+                animationDelay: `${p.delay}s`,
+              }}
+            />
+          ))}
+        </div>
+      )}
+      {fx === 'rain' && (
+        <div className="devx-ambient-fx devx-ambient-rain" style={fxStyle}>
+          {RAIN_SPECS.map((r, i) => (
+            <span
+              key={i}
+              className="devx-ambient-rain-drop"
+              style={{
+                left: r.left,
+                animationDuration: `${r.dur}s`,
+                animationDelay: `${r.delay}s`,
+              }}
+            />
+          ))}
+        </div>
+      )}
+      {fx === 'sakura' && (
+        <div className="devx-ambient-fx devx-ambient-sakura" style={fxStyle}>
+          {SAKURA_SPECS.map((p, i) => (
+            <span
+              key={i}
+              className="devx-ambient-petal"
+              style={{
+                left: p.left,
+                width: p.size,
+                height: Math.round(p.size * 0.65),
+                animationDuration: `${p.dur}s`,
+                animationDelay: `${p.delay}s`,
+              }}
+            />
+          ))}
+        </div>
+      )}
+      {fx === 'fireflies' && (
+        <div className="devx-ambient-fx devx-ambient-fireflies" style={fxStyle}>
+          {FIREFLY_SPECS.map((f, i) => (
+            <span
+              key={i}
+              className="devx-ambient-firefly"
+              style={{
+                left: f.left,
+                top: f.top,
+                animationDuration: `${f.dur}s`,
+                animationDelay: `${f.delay}s`,
+              }}
+            />
+          ))}
+        </div>
+      )}
       {fx === 'grid' && (
-        <div className="devx-ambient-fx devx-ambient-grid" style={{ opacity: fxOpacity }} />
+        <div className="devx-ambient-fx devx-ambient-grid" style={fxStyle} />
       )}
       {fx === 'stars' && (
-        <div className="devx-ambient-fx devx-ambient-stars" style={{ opacity: fxOpacity }} />
+        <div className="devx-ambient-fx devx-ambient-stars" style={fxStyle} />
       )}
       {fx === 'grain' && (
-        <div className="devx-ambient-fx devx-ambient-grain" style={{ opacity: fxOpacity * 0.45 }} />
+        <div className="devx-ambient-fx devx-ambient-grain" style={{ ...fxStyle, opacity: fxOpacity * 0.45 }} />
       )}
     </div>
   );

@@ -76,8 +76,8 @@ interface WorkspaceThemeStore {
   deletePreset: (id: string) => Promise<void>;
   exportPreset: (id: string) => Promise<void>;
   importPreset: (file: File) => Promise<void>;
-  uploadWallpaper: (layer: 'home' | 'chat' | 'chatColumn', file: File) => Promise<void>;
-  generateWallpaper: (layer: 'home' | 'chat' | 'chatColumn', prompt: string) => Promise<void>;
+  uploadWallpaper: (layer: 'home' | 'chat' | 'chatColumn' | 'composerCap' | 'composerSurface', file: File) => Promise<void>;
+  generateWallpaper: (layer: 'home' | 'chat' | 'chatColumn' | 'composerCap' | 'composerSurface', prompt: string) => Promise<void>;
 }
 
 const LOCAL_CACHE_KEY = 'devx.workspaceTheme.cache';
@@ -93,14 +93,40 @@ function readCachedConfig(): WorkspaceThemeConfig {
   }
 }
 
-function writeCachedConfig(config: WorkspaceThemeConfig): void {
+let cacheWriteTimer: number | null = null;
+let pendingCacheConfig: WorkspaceThemeConfig | null = null;
+
+function flushCachedConfig(): void {
+  if (!pendingCacheConfig) return;
+  const cfg = pendingCacheConfig;
+  pendingCacheConfig = null;
   try {
     const lite: WorkspaceThemeConfig = {
-      ...config,
+      ...cfg,
       wallpapers: undefined, // avoid exceeding localStorage quota with large images
     };
     localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(lite));
   } catch {}
+}
+
+function writeCachedConfig(config: WorkspaceThemeConfig): void {
+  pendingCacheConfig = config;
+  if (cacheWriteTimer !== null) window.clearTimeout(cacheWriteTimer);
+  cacheWriteTimer = window.setTimeout(() => {
+    cacheWriteTimer = null;
+    flushCachedConfig();
+  }, 300);
+}
+
+function sameAssetMap(a: Record<string, string>, b: Record<string, string>): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i++) {
+    const k = aKeys[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -163,11 +189,37 @@ export const useWorkspaceThemeStore = create<WorkspaceThemeStore>((set, get) => 
   },
 
   applyPayload: (payload) => {
+    const prevState = get().state;
+    const prevAiChange = get().lastAiChange;
+    const incomingUpdatedAt = payload.state?.updatedAt;
+    const sameChange =
+      (!payload.lastChange && !prevAiChange) ||
+      (payload.lastChange?.timestamp === prevAiChange?.timestamp &&
+        payload.lastChange?.historyId === prevAiChange?.historyId);
+    const sameAssets =
+      !payload.resolvedAssets || sameAssetMap(get().resolvedAssets, payload.resolvedAssets);
+    const sameConfig =
+      prevState !== null &&
+      JSON.stringify(get().config) === JSON.stringify(payload.state?.config ?? {});
+    if (
+      prevState &&
+      incomingUpdatedAt !== undefined &&
+      prevState.updatedAt === incomingUpdatedAt &&
+      sameChange &&
+      sameAssets &&
+      sameConfig
+    ) {
+      return;
+    }
+
     const config = payload.state?.config ?? {};
+    const prevAssets = get().resolvedAssets;
     const resolvedAssets = payload.resolvedAssets
-      ? { ...payload.resolvedAssets }
-      : get().resolvedAssets;
-    applyWorkspaceTheme(config, getSavedTheme());
+      ? sameAssetMap(prevAssets, payload.resolvedAssets)
+        ? prevAssets
+        : { ...payload.resolvedAssets }
+      : prevAssets;
+    applyWorkspaceTheme(config, getSavedTheme(), resolvedAssets);
     writeCachedConfig(config);
 
     let nextAiChange = get().lastAiChange;
@@ -216,22 +268,49 @@ export const useWorkspaceThemeStore = create<WorkspaceThemeStore>((set, get) => 
 
   patch: async (patch, label) => {
     const client = get().client;
+    const prevConfig = get().config;
+    const resolvedAssets = get().resolvedAssets;
+
+    let mergedWallpapers = prevConfig.wallpapers;
+    if (patch.wallpapers) {
+      mergedWallpapers = { ...(prevConfig.wallpapers ?? {}) };
+      for (const key of Object.keys(patch.wallpapers) as Array<
+        'home' | 'chat' | 'chatColumn' | 'composerCap' | 'composerSurface'
+      >) {
+        const patchLayer = patch.wallpapers[key];
+        if (patchLayer === null || (patchLayer as unknown) === '') {
+          delete mergedWallpapers[key];
+        } else if (patchLayer && typeof patchLayer === 'object') {
+          const prevLayer = mergedWallpapers[key];
+          mergedWallpapers[key] = prevLayer ? { ...prevLayer, ...patchLayer } : { ...patchLayer };
+        }
+      }
+    }
+
     // Optimistic local merge so sliders feel 60fps instant
     const optimistic: WorkspaceThemeConfig = {
-      ...get().config,
+      ...prevConfig,
       ...patch,
-      colors: patch.colors ? { ...(get().config.colors ?? {}), ...patch.colors } : get().config.colors,
+      colors: patch.colors ? { ...(prevConfig.colors ?? {}), ...patch.colors } : prevConfig.colors,
       typography: patch.typography
-        ? { ...(get().config.typography ?? {}), ...patch.typography }
-        : get().config.typography,
-      layout: patch.layout ? { ...(get().config.layout ?? {}), ...patch.layout } : get().config.layout,
-      effects: patch.effects ? { ...(get().config.effects ?? {}), ...patch.effects } : get().config.effects,
-      wallpapers: patch.wallpapers
-        ? { ...(get().config.wallpapers ?? {}), ...patch.wallpapers }
-        : get().config.wallpapers,
+        ? { ...(prevConfig.typography ?? {}), ...patch.typography }
+        : prevConfig.typography,
+      layout: patch.layout ? { ...(prevConfig.layout ?? {}), ...patch.layout } : prevConfig.layout,
+      effects: patch.effects ? { ...(prevConfig.effects ?? {}), ...patch.effects } : prevConfig.effects,
+      wallpapers: mergedWallpapers,
+      composerDecor:
+        patch.composerDecor === null
+          ? null
+          : patch.composerDecor
+            ? { ...(prevConfig.composerDecor ?? {}), ...patch.composerDecor }
+            : prevConfig.composerDecor,
+      customCss:
+        Object.prototype.hasOwnProperty.call(patch, 'customCss')
+          ? patch.customCss
+          : prevConfig.customCss,
     };
     set({ config: optimistic });
-    applyWorkspaceTheme(optimistic, getSavedTheme());
+    applyWorkspaceTheme(optimistic, getSavedTheme(), resolvedAssets);
     writeCachedConfig(optimistic);
 
     if (!client) return;
@@ -239,7 +318,9 @@ export const useWorkspaceThemeStore = create<WorkspaceThemeStore>((set, get) => 
       const res = await client.call<ServerThemePayload>('theme.patch', { patch, label });
       if (res?.state) get().applyPayload(res);
     } catch (e: any) {
-      set({ error: e?.message || String(e) });
+      set({ config: prevConfig, error: e?.message || String(e) });
+      applyWorkspaceTheme(prevConfig, getSavedTheme(), resolvedAssets);
+      writeCachedConfig(prevConfig);
     }
   },
 

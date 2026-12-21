@@ -59,7 +59,66 @@ export type WidgetKind =
   | 'clock-timer'
   | 'custom-banner';
 
-export type WallpaperLayerKey = 'home' | 'chat' | 'chatColumn';
+export type WallpaperLayerKey =
+  | 'home'
+  | 'chat'
+  | 'chatColumn'
+  | 'composerCap'
+  | 'composerSurface';
+
+export const WALLPAPER_LAYER_KEYS: readonly WallpaperLayerKey[] = [
+  'home',
+  'chat',
+  'chatColumn',
+  'composerCap',
+  'composerSurface',
+] as const;
+
+export type ComposerDecorPreset =
+  | 'none'
+  | 'snow-cap'
+  | 'frost-glass'
+  | 'snow-and-frost'
+  | 'pixel-frame'
+  | 'neon-edge'
+  | 'sakura-petals';
+
+export type AmbientFxKind =
+  | 'none'
+  | 'snow'
+  | 'pixel-snow'
+  | 'pixels'
+  | 'bubbles'
+  | 'grid'
+  | 'stars'
+  | 'rain'
+  | 'sakura'
+  | 'fireflies'
+  | 'grain';
+
+export type GreetingStyleKind =
+  | 'auto'
+  | 'pill'
+  | 'glass-pill'
+  | 'plain'
+  | 'pixel-box'
+  | 'hidden';
+
+export type ComposerDecorFx =
+  | 'none'
+  | 'snowfall'
+  | 'pixel-snowfall'
+  | 'sparkles'
+  | 'petals'
+  | 'embers';
+
+export interface WorkspaceComposerDecor {
+  preset?: ComposerDecorPreset;
+  opacity?: number;
+  tint?: string;
+  fx?: ComposerDecorFx;
+  fxOpacity?: number;
+}
 
 export interface WallpaperLayer {
   asset?: string;
@@ -69,6 +128,8 @@ export interface WallpaperLayer {
   dim?: number;
   fit?: 'cover' | 'contain' | 'tile';
   rendering?: 'auto' | 'pixelated';
+  heightPx?: number;
+  offsetYPx?: number;
 }
 
 export interface WorkspaceColorOverrides {
@@ -101,6 +162,8 @@ export interface WorkspaceTypography {
   uiFont?: string;
   chatFont?: string;
   monoFont?: string;
+  greetingFont?: string;
+  googleFonts?: string[];
   fontSizePx?: number;
   lineHeight?: number;
 }
@@ -114,16 +177,23 @@ export interface WorkspaceLayout {
   sidebarWidthPx?: number;
   messageStyle?: 'default' | 'glass' | 'minimal' | 'transparent-ai';
   greetingText?: string;
+  greetingSubtext?: string;
   greetingSizePx?: number;
-  greetingStyle?: 'auto' | 'pill' | 'plain' | 'hidden';
+  greetingStyle?: GreetingStyleKind;
+  greetingBg?: string;
+  greetingColor?: string;
+  greetingBorder?: string;
+  greetingRadiusPx?: number;
+  homeBackdropFade?: 'none' | 'soft' | 'strong';
 }
 
 export interface WorkspaceEffects {
   glassMode?: 'off' | 'blur' | 'liquid';
   thinkingGlow?: boolean;
   idleCosmos?: boolean;
-  ambientFx?: 'none' | 'bubbles' | 'grid' | 'stars' | 'grain';
+  ambientFx?: AmbientFxKind;
   ambientOpacity?: number;
+  ambientColor?: string;
 }
 
 export interface WorkspaceWidget {
@@ -152,12 +222,21 @@ export interface WorkspaceThemeConfig {
     home?: WallpaperLayer | null;
     chat?: WallpaperLayer | null;
     chatColumn?: WallpaperLayer | null;
+    composerCap?: WallpaperLayer | null;
+    composerSurface?: WallpaperLayer | null;
   };
+  composerDecor?: WorkspaceComposerDecor;
+  customCss?: string;
   typography?: WorkspaceTypography;
   layout?: WorkspaceLayout;
   effects?: WorkspaceEffects;
   widgets?: WorkspaceWidget[];
 }
+
+export type WorkspaceThemePatch = Partial<Omit<WorkspaceThemeConfig, 'composerDecor' | 'customCss'>> & {
+  composerDecor?: WorkspaceComposerDecor | null;
+  customCss?: string | null;
+};
 
 export interface ThemeHistoryEntry {
   id: string;
@@ -321,13 +400,14 @@ function sanitizeColor(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
   const s = v.trim();
   if (!s) return undefined;
-  if (s.length > 120) return undefined;
-  // Allow hex, rgb/rgba, hsl/hsla, css vars, transparent
+  if (s.length > 160) return undefined;
+  if (/[;{}<>]|url\s*\(/i.test(s)) return undefined;
+  // Allow hex, rgb/rgba, hsl/hsla, oklch/oklab, color-mix, css vars, and basic keywords
   if (
     /^#[0-9a-fA-F]{3,8}$/.test(s) ||
-    /^(rgba?|hsla?)\([^;{}<>]+\)$/i.test(s) ||
+    /^(rgba?|hsla?|oklch|oklab|color-mix)\([^;{}<>]+\)$/i.test(s) ||
     /^var\(--[a-z0-9-]+\)$/i.test(s) ||
-    s === 'transparent'
+    /^(transparent|white|black)$/i.test(s)
   ) {
     return s;
   }
@@ -343,11 +423,84 @@ const VALID_COLOR_KEYS = new Set([
   'glowChatA', 'glowChatB', 'glowAgentA', 'glowAgentB', 'glowRim',
 ]);
 
-function sanitizeGradient(v: unknown): string | undefined {
+export function sanitizeGradient(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
   const s = v.trim();
   if (!s || s.length > 800) return undefined;
   if (/[;{}<>]|url\s*\(|expression\s*\(/i.test(s)) return undefined;
+  return s;
+}
+
+const VALID_COMPOSER_DECOR_PRESETS = new Set<ComposerDecorPreset>([
+  'none',
+  'snow-cap',
+  'frost-glass',
+  'snow-and-frost',
+  'pixel-frame',
+  'neon-edge',
+  'sakura-petals',
+]);
+
+const VALID_COMPOSER_DECOR_FX = new Set<ComposerDecorFx>([
+  'none',
+  'snowfall',
+  'pixel-snowfall',
+  'sparkles',
+  'petals',
+  'embers',
+]);
+
+const VALID_AMBIENT_FX = new Set<AmbientFxKind>([
+  'none',
+  'snow',
+  'pixel-snow',
+  'pixels',
+  'bubbles',
+  'grid',
+  'stars',
+  'rain',
+  'sakura',
+  'fireflies',
+  'grain',
+]);
+
+const VALID_GREETING_STYLES = new Set<GreetingStyleKind>([
+  'auto',
+  'pill',
+  'glass-pill',
+  'plain',
+  'pixel-box',
+  'hidden',
+]);
+
+const GOOGLE_FONT_RE = /^[a-zA-Z0-9][a-zA-Z0-9\s\-]{0,47}$/;
+const MAX_CUSTOM_CSS_BYTES = 16 * 1024; // 16 KiB
+
+export function sanitizeGoogleFonts(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const clean = entry.trim().replace(/\s+/g, ' ');
+    if (GOOGLE_FONT_RE.test(clean) && !out.includes(clean)) {
+      out.push(clean);
+      if (out.length >= 4) break;
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function sanitizeCustomCss(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  if (Buffer.byteLength(s, 'utf8') > MAX_CUSTOM_CSS_BYTES) return undefined;
+  if (/<\/style|<script/i.test(s)) return undefined;
+  const stripped = s.replace(/\/\*[\s\S]*?\*\//g, '');
+  const withoutFragmentUrls = stripped.replace(/url\s*\(\s*(['"]?)#[a-zA-Z0-9_-]+\1\s*\)/gi, '');
+  if (/@import\b|url\s*\(|expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding/i.test(withoutFragmentUrls)) {
+    return undefined;
+  }
   return s;
 }
 
@@ -372,6 +525,8 @@ function sanitizeLayer(raw: unknown): WallpaperLayer | null | undefined {
   if (typeof obj.dim === 'number') out.dim = clamp(obj.dim, 0, 0.92);
   if (obj.fit === 'cover' || obj.fit === 'contain' || obj.fit === 'tile') out.fit = obj.fit;
   if (obj.rendering === 'auto' || obj.rendering === 'pixelated') out.rendering = obj.rendering;
+  if (typeof obj.heightPx === 'number') out.heightPx = clamp(obj.heightPx, 12, 240);
+  if (typeof obj.offsetYPx === 'number') out.offsetYPx = clamp(obj.offsetYPx, -160, 80);
   return out;
 }
 
@@ -403,9 +558,13 @@ function sanitizeWidget(raw: unknown): WorkspaceWidget | null {
 
 export function mergeThemeConfig(
   base: WorkspaceThemeConfig,
-  patch: Partial<WorkspaceThemeConfig>,
+  patch: WorkspaceThemePatch,
+  warningsOut?: string[],
 ): WorkspaceThemeConfig {
   const next: WorkspaceThemeConfig = { ...base };
+  const warn = (msg: string) => {
+    if (warningsOut) warningsOut.push(msg);
+  };
 
   if (typeof patch.baseTheme === 'string' && patch.baseTheme.trim()) {
     next.baseTheme = patch.baseTheme.trim();
@@ -423,6 +582,7 @@ export function mergeThemeConfig(
       } else {
         const clean = sanitizeColor(v);
         if (clean) (merged as any)[k] = clean;
+        else warn(`Rejected invalid color for "${k}": ${String(v).slice(0, 60)}`);
       }
     }
     next.colors = Object.keys(merged).length > 0 ? merged : undefined;
@@ -430,22 +590,25 @@ export function mergeThemeConfig(
 
   if (patch.wallpapers && typeof patch.wallpapers === 'object') {
     const merged: NonNullable<WorkspaceThemeConfig['wallpapers']> = { ...(base.wallpapers ?? {}) };
-    for (const layerKey of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+    for (const layerKey of WALLPAPER_LAYER_KEYS) {
       if (Object.prototype.hasOwnProperty.call(patch.wallpapers, layerKey)) {
         const rawLayer = patch.wallpapers[layerKey];
         if (rawLayer === null) {
           merged[layerKey] = null;
         } else if (rawLayer && typeof rawLayer === 'object') {
           const prevLayer = merged[layerKey] && typeof merged[layerKey] === 'object' ? merged[layerKey]! : {};
+          const rawObj = rawLayer as Record<string, any>;
+          if (typeof rawObj.gradient === 'string' && rawObj.gradient.trim() && !sanitizeGradient(rawObj.gradient)) {
+            warn(`Rejected invalid gradient for wallpaper layer "${layerKey}"`);
+          }
           const cleanPatch = sanitizeLayer(rawLayer);
           if (cleanPatch && typeof cleanPatch === 'object') {
             const combined: WallpaperLayer = { ...prevLayer, ...cleanPatch };
-            // If explicitly setting a new gradient without asset, clear asset if requested
-            if ((rawLayer as any).asset === null || (rawLayer as any).asset === '') {
-              delete combined.asset;
-            }
-            if ((rawLayer as any).gradient === null || (rawLayer as any).gradient === '') {
-              delete combined.gradient;
+            // Clear individual wallpaper layer properties when explicitly passed null (or empty string for asset/gradient)
+            if (rawObj.asset === null || rawObj.asset === '') delete combined.asset;
+            if (rawObj.gradient === null || rawObj.gradient === '') delete combined.gradient;
+            for (const prop of ['opacity', 'blur', 'dim', 'fit', 'rendering', 'heightPx', 'offsetYPx'] as const) {
+              if (rawObj[prop] === null) delete (combined as any)[prop];
             }
             merged[layerKey] = combined;
           }
@@ -455,15 +618,85 @@ export function mergeThemeConfig(
     next.wallpapers = merged;
   }
 
+  if (patch.composerDecor === null) {
+    delete next.composerDecor;
+  } else if (patch.composerDecor && typeof patch.composerDecor === 'object') {
+    const d: WorkspaceComposerDecor = { ...(base.composerDecor ?? {}) };
+    const pd = patch.composerDecor;
+    if (typeof pd.preset === 'string' && VALID_COMPOSER_DECOR_PRESETS.has(pd.preset as ComposerDecorPreset)) {
+      d.preset = pd.preset as ComposerDecorPreset;
+    } else if ((pd as any).preset === null) {
+      delete d.preset;
+    } else if (pd.preset !== undefined && (pd as any).preset !== '') {
+      warn(`Rejected invalid enum value for "composerDecor.preset": ${String(pd.preset).slice(0, 60)}`);
+    }
+    if (typeof pd.opacity === 'number') d.opacity = clamp(pd.opacity, 0, 1);
+    else if ((pd as any).opacity === null) delete d.opacity;
+    if (typeof pd.fx === 'string' && VALID_COMPOSER_DECOR_FX.has(pd.fx as ComposerDecorFx)) {
+      d.fx = pd.fx as ComposerDecorFx;
+    } else if ((pd as any).fx === null) {
+      delete d.fx;
+    } else if (pd.fx !== undefined && (pd as any).fx !== '') {
+      warn(`Rejected invalid enum value for "composerDecor.fx": ${String(pd.fx).slice(0, 60)}`);
+    }
+    if (typeof pd.fxOpacity === 'number') d.fxOpacity = clamp(pd.fxOpacity, 0, 1);
+    else if ((pd as any).fxOpacity === null) delete d.fxOpacity;
+    if ((pd as any).tint === null || (pd as any).tint === '') delete d.tint;
+    else if (pd.tint !== undefined) {
+      const tint = sanitizeColor(pd.tint);
+      if (tint) d.tint = tint;
+      else warn(`Rejected invalid color for "composerDecor.tint": ${String(pd.tint).slice(0, 60)}`);
+    }
+    next.composerDecor = Object.keys(d).length > 0 ? d : undefined;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(patch, 'customCss')) {
+    if (patch.customCss === null || patch.customCss === '') {
+      delete next.customCss;
+    } else {
+      const css = sanitizeCustomCss(patch.customCss);
+      if (css) next.customCss = css;
+      else warn('Rejected customCss (exceeds 16 KiB or contains forbidden token like @import, external url(), expression(), javascript:, behavior:, -moz-binding, </style, or <script)');
+    }
+  }
+
   if (patch.typography && typeof patch.typography === 'object') {
     const t: WorkspaceTypography = { ...(base.typography ?? {}) };
     const pt = patch.typography;
     if (pt.uiFont === null || pt.uiFont === '') delete t.uiFont;
-    else { const f = sanitizeFont(pt.uiFont); if (f) t.uiFont = f; }
+    else if (pt.uiFont !== undefined) {
+      const f = sanitizeFont(pt.uiFont);
+      if (f) t.uiFont = f;
+      else warn(`Rejected invalid font for "typography.uiFont": ${String(pt.uiFont).slice(0, 60)}`);
+    }
     if (pt.chatFont === null || pt.chatFont === '') delete t.chatFont;
-    else { const f = sanitizeFont(pt.chatFont); if (f) t.chatFont = f; }
+    else if (pt.chatFont !== undefined) {
+      const f = sanitizeFont(pt.chatFont);
+      if (f) t.chatFont = f;
+      else warn(`Rejected invalid font for "typography.chatFont": ${String(pt.chatFont).slice(0, 60)}`);
+    }
     if (pt.monoFont === null || pt.monoFont === '') delete t.monoFont;
-    else { const f = sanitizeFont(pt.monoFont); if (f) t.monoFont = f; }
+    else if (pt.monoFont !== undefined) {
+      const f = sanitizeFont(pt.monoFont);
+      if (f) t.monoFont = f;
+      else warn(`Rejected invalid font for "typography.monoFont": ${String(pt.monoFont).slice(0, 60)}`);
+    }
+    if ((pt as any).greetingFont === null || (pt as any).greetingFont === '') delete t.greetingFont;
+    else if (pt.greetingFont !== undefined) {
+      const f = sanitizeFont(pt.greetingFont);
+      if (f) t.greetingFont = f;
+      else warn(`Rejected invalid font for "typography.greetingFont": ${String(pt.greetingFont).slice(0, 60)}`);
+    }
+    if ((pt as any).googleFonts === null) {
+      delete t.googleFonts;
+    } else if (Array.isArray(pt.googleFonts)) {
+      const gf = sanitizeGoogleFonts(pt.googleFonts);
+      if (pt.googleFonts.length > 0 && (!gf || gf.length < pt.googleFonts.length)) {
+        warn('Some typography.googleFonts entries were rejected (allowed: alphanumeric, spaces, hyphens; max 4)');
+      }
+      if (gf) t.googleFonts = gf;
+      else delete t.googleFonts;
+    }
     if (typeof pt.fontSizePx === 'number') t.fontSizePx = clamp(pt.fontSizePx, 12, 22);
     else if ((pt as any).fontSizePx === null) delete t.fontSizePx;
     if (typeof pt.lineHeight === 'number') t.lineHeight = clamp(pt.lineHeight, 1.2, 2.2);
@@ -490,15 +723,48 @@ export function mergeThemeConfig(
       l.messageStyle = pl.messageStyle;
     } else if ((pl as any).messageStyle === null) {
       delete l.messageStyle;
+    } else if (pl.messageStyle !== undefined && (pl as any).messageStyle !== '') {
+      warn(`Rejected invalid enum value for "layout.messageStyle": ${String(pl.messageStyle).slice(0, 60)}`);
     }
     if (typeof pl.greetingText === 'string') l.greetingText = pl.greetingText.slice(0, 120);
     else if ((pl as any).greetingText === null) delete l.greetingText;
-    if (typeof pl.greetingSizePx === 'number') l.greetingSizePx = clamp(pl.greetingSizePx, 16, 52);
+    if (typeof pl.greetingSubtext === 'string') l.greetingSubtext = pl.greetingSubtext.slice(0, 160);
+    else if ((pl as any).greetingSubtext === null) delete l.greetingSubtext;
+    if (typeof pl.greetingSizePx === 'number') l.greetingSizePx = clamp(pl.greetingSizePx, 16, 64);
     else if ((pl as any).greetingSizePx === null) delete l.greetingSizePx;
-    if (pl.greetingStyle === 'auto' || pl.greetingStyle === 'pill' || pl.greetingStyle === 'plain' || pl.greetingStyle === 'hidden') {
-      l.greetingStyle = pl.greetingStyle;
+    if (typeof pl.greetingStyle === 'string' && VALID_GREETING_STYLES.has(pl.greetingStyle as GreetingStyleKind)) {
+      l.greetingStyle = pl.greetingStyle as GreetingStyleKind;
     } else if ((pl as any).greetingStyle === null) {
       delete l.greetingStyle;
+    } else if (pl.greetingStyle !== undefined && (pl as any).greetingStyle !== '') {
+      warn(`Rejected invalid enum value for "layout.greetingStyle": ${String(pl.greetingStyle).slice(0, 60)}`);
+    }
+    if ((pl as any).greetingBg === null || (pl as any).greetingBg === '') delete l.greetingBg;
+    else if (pl.greetingBg !== undefined) {
+      const c = sanitizeColor(pl.greetingBg);
+      if (c) l.greetingBg = c;
+      else warn(`Rejected invalid color for "layout.greetingBg": ${String(pl.greetingBg).slice(0, 60)}`);
+    }
+    if ((pl as any).greetingColor === null || (pl as any).greetingColor === '') delete l.greetingColor;
+    else if (pl.greetingColor !== undefined) {
+      const c = sanitizeColor(pl.greetingColor);
+      if (c) l.greetingColor = c;
+      else warn(`Rejected invalid color for "layout.greetingColor": ${String(pl.greetingColor).slice(0, 60)}`);
+    }
+    if ((pl as any).greetingBorder === null || (pl as any).greetingBorder === '') delete l.greetingBorder;
+    else if (pl.greetingBorder !== undefined) {
+      const c = sanitizeColor(pl.greetingBorder);
+      if (c) l.greetingBorder = c;
+      else warn(`Rejected invalid color for "layout.greetingBorder": ${String(pl.greetingBorder).slice(0, 60)}`);
+    }
+    if (typeof pl.greetingRadiusPx === 'number') l.greetingRadiusPx = clamp(pl.greetingRadiusPx, 0, 999);
+    else if ((pl as any).greetingRadiusPx === null) delete l.greetingRadiusPx;
+    if (pl.homeBackdropFade === 'none' || pl.homeBackdropFade === 'soft' || pl.homeBackdropFade === 'strong') {
+      l.homeBackdropFade = pl.homeBackdropFade;
+    } else if ((pl as any).homeBackdropFade === null) {
+      delete l.homeBackdropFade;
+    } else if (pl.homeBackdropFade !== undefined && (pl as any).homeBackdropFade !== '') {
+      warn(`Rejected invalid enum value for "layout.homeBackdropFade": ${String(pl.homeBackdropFade).slice(0, 60)}`);
     }
     next.layout = Object.keys(l).length > 0 ? l : undefined;
   }
@@ -512,13 +778,21 @@ export function mergeThemeConfig(
     else if ((pe as any).thinkingGlow === null) delete e.thinkingGlow;
     if (typeof pe.idleCosmos === 'boolean') e.idleCosmos = pe.idleCosmos;
     else if ((pe as any).idleCosmos === null) delete e.idleCosmos;
-    if (pe.ambientFx === 'none' || pe.ambientFx === 'bubbles' || pe.ambientFx === 'grid' || pe.ambientFx === 'stars' || pe.ambientFx === 'grain') {
-      e.ambientFx = pe.ambientFx;
+    if (typeof pe.ambientFx === 'string' && VALID_AMBIENT_FX.has(pe.ambientFx as AmbientFxKind)) {
+      e.ambientFx = pe.ambientFx as AmbientFxKind;
     } else if ((pe as any).ambientFx === null) {
       delete e.ambientFx;
+    } else if (pe.ambientFx !== undefined && (pe as any).ambientFx !== '') {
+      warn(`Rejected invalid enum value for "effects.ambientFx": ${String(pe.ambientFx).slice(0, 60)}`);
     }
     if (typeof pe.ambientOpacity === 'number') e.ambientOpacity = clamp(pe.ambientOpacity, 0, 1);
     else if ((pe as any).ambientOpacity === null) delete e.ambientOpacity;
+    if ((pe as any).ambientColor === null || (pe as any).ambientColor === '') delete e.ambientColor;
+    else if (pe.ambientColor !== undefined) {
+      const ac = sanitizeColor(pe.ambientColor);
+      if (ac) e.ambientColor = ac;
+      else warn(`Rejected invalid color for "effects.ambientColor": ${String(pe.ambientColor).slice(0, 60)}`);
+    }
     next.effects = Object.keys(e).length > 0 ? e : undefined;
   }
 
@@ -600,7 +874,7 @@ export class ThemeStore {
     const collect = (cfg?: WorkspaceThemeConfig) => {
       const wp = cfg?.wallpapers;
       if (!wp) return;
-      for (const k of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+      for (const k of WALLPAPER_LAYER_KEYS) {
         const asset = wp[k]?.asset;
         if (asset && asset.startsWith('active/')) {
           keep.add(asset.slice('active/'.length));
@@ -665,7 +939,7 @@ export class ThemeStore {
     const map: Record<string, string> = {};
     const wp = config.wallpapers;
     if (!wp) return map;
-    for (const key of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+    for (const key of WALLPAPER_LAYER_KEYS) {
       const layer = wp[key];
       if (layer && typeof layer === 'object' && layer.asset) {
         const dataUrl = this.readAssetDataUrl(layer.asset);
@@ -684,9 +958,9 @@ export class ThemeStore {
   }
 
   patchConfig(
-    patch: Partial<WorkspaceThemeConfig>,
+    patch: WorkspaceThemePatch,
     historyLabel = 'Изменение оформления',
-  ): { payload: ResolvedThemeStatePayload; historyId: string } {
+  ): { payload: ResolvedThemeStatePayload; historyId: string; warnings?: string[] } {
     const state = this.readRawState();
     const historyId = `hist-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     state.history.push({
@@ -697,9 +971,14 @@ export class ThemeStore {
       activePresetId: state.activePresetId,
       activeCustomId: state.activeCustomId,
     });
-    state.config = mergeThemeConfig(state.config, patch);
+    const warnings: string[] = [];
+    state.config = mergeThemeConfig(state.config, patch, warnings);
     if (typeof patch.baseTheme === 'string' && patch.baseTheme.trim()) {
-      state.activePresetId = patch.baseTheme.trim();
+      const nextBase = patch.baseTheme.trim();
+      state.activePresetId = nextBase;
+      if (isBuiltinThemeId(nextBase)) {
+        state.activeCustomId = null;
+      }
     }
     this.saveRawState(state);
     return {
@@ -708,6 +987,7 @@ export class ThemeStore {
         resolvedAssets: this.resolveAssetsMapForConfig(state.config),
       },
       historyId,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
 
@@ -818,10 +1098,11 @@ export class ThemeStore {
     };
   }
 
-  reset(baseTheme?: string): ResolvedThemeStatePayload {
+  reset(baseTheme?: string): ResolvedThemeStatePayload & { historyId?: string } {
     const state = this.readRawState();
     const historyId = `hist-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const cleanBase = typeof baseTheme === 'string' && baseTheme.trim() ? baseTheme.trim() : null;
+    let pushedHistoryId: string | undefined;
     if (Object.keys(state.config).length > 0) {
       state.history.push({
         id: historyId,
@@ -831,6 +1112,7 @@ export class ThemeStore {
         activePresetId: state.activePresetId,
         activeCustomId: state.activeCustomId,
       });
+      pushedHistoryId = historyId;
     }
     state.activeCustomId = null;
     state.activePresetId = cleanBase;
@@ -839,6 +1121,7 @@ export class ThemeStore {
     return {
       state,
       resolvedAssets: {},
+      ...(pushedHistoryId ? { historyId: pushedHistoryId } : {}),
     };
   }
 
@@ -852,6 +1135,12 @@ export class ThemeStore {
     if (buf.length > maxBytes) {
       throw new Error(`Wallpaper exceeds size limit (${Math.round(maxBytes / 1024)} KiB)`);
     }
+    let dataToWrite = buf;
+    if (ext === '.svg') {
+      const check = validateSvgContent(buf.toString('utf8'));
+      if (!check.ok) throw new Error(check.error);
+      dataToWrite = Buffer.from(check.svg, 'utf8');
+    }
     const baseHint = path
       .basename(nameHint, path.extname(nameHint))
       .toLowerCase()
@@ -864,12 +1153,12 @@ export class ThemeStore {
       const id = sanitizeId(scopeCustomId, 'theme');
       const dir = path.join(this.customDir, id, 'assets');
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, fileName), buf);
+      fs.writeFileSync(path.join(dir, fileName), dataToWrite);
       return `custom/${id}/${fileName}`;
     }
 
     fs.mkdirSync(this.activeAssetsDir, { recursive: true });
-    fs.writeFileSync(path.join(this.activeAssetsDir, fileName), buf);
+    fs.writeFileSync(path.join(this.activeAssetsDir, fileName), dataToWrite);
     return `active/${fileName}`;
   }
 
@@ -947,7 +1236,7 @@ export class ThemeStore {
     const keptFiles = new Set<string>();
     // Copy active wallpaper assets into custom theme folder so theme is self-contained
     if (clonedConfig.wallpapers) {
-      for (const layerKey of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+      for (const layerKey of WALLPAPER_LAYER_KEYS) {
         const layer = clonedConfig.wallpapers[layerKey];
         if (!layer || !layer.asset) continue;
         const src = this.resolveAssetPath(layer.asset);
@@ -966,7 +1255,7 @@ export class ThemeStore {
     for (const h of state.history) {
       const wp = h.config?.wallpapers;
       if (!wp) continue;
-      for (const layerKey of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+      for (const layerKey of WALLPAPER_LAYER_KEYS) {
         const asset = wp[layerKey]?.asset;
         if (asset && asset.startsWith(customPrefix)) {
           keptFiles.add(asset.slice(customPrefix.length));
@@ -1048,7 +1337,7 @@ export class ThemeStore {
     const migrateConfigAssets = (cfg?: WorkspaceThemeConfig) => {
       const wp = cfg?.wallpapers;
       if (!wp) return;
-      for (const layerKey of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+      for (const layerKey of WALLPAPER_LAYER_KEYS) {
         const layer = wp[layerKey];
         if (!layer?.asset || !layer.asset.startsWith(prefix)) continue;
         const oldToken = layer.asset;
@@ -1090,7 +1379,7 @@ export class ThemeStore {
     if (!meta || !meta.config) throw new Error(`Theme "${id}" not found`);
     const assets: Record<string, { mime: string; base64: string }> = {};
     if (meta.config.wallpapers) {
-      for (const layerKey of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+      for (const layerKey of WALLPAPER_LAYER_KEYS) {
         const layer = meta.config.wallpapers[layerKey];
         if (!layer?.asset) continue;
         const abs = this.resolveAssetPath(layer.asset);
@@ -1150,7 +1439,7 @@ export class ThemeStore {
     const config = mergeThemeConfig({}, pkg.config);
     const keptFiles = new Set<string>();
     if (config.wallpapers) {
-      for (const layerKey of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+      for (const layerKey of WALLPAPER_LAYER_KEYS) {
         const layer = config.wallpapers[layerKey];
         if (!layer?.asset) continue;
         const baseName = path.basename(layer.asset);
@@ -1163,6 +1452,21 @@ export class ThemeStore {
         }
       }
     }
+    // Preserve custom/${id}/... files referenced by active config or undo history
+    const state = this.readRawState();
+    const customPrefix = `custom/${id}/`;
+    const collectRefs = (cfg?: WorkspaceThemeConfig) => {
+      const wp = cfg?.wallpapers;
+      if (!wp) return;
+      for (const layerKey of WALLPAPER_LAYER_KEYS) {
+        const asset = wp[layerKey]?.asset;
+        if (asset && asset.startsWith(customPrefix)) {
+          keptFiles.add(asset.slice(customPrefix.length));
+        }
+      }
+    };
+    collectRefs(state.config);
+    for (const h of state.history) collectRefs(h.config);
     try {
       for (const f of fs.readdirSync(assetsDir)) {
         if (!keptFiles.has(f)) {
@@ -1211,7 +1515,8 @@ export class ThemeStore {
 
   importAllFromBackup(bundle: any): void {
     if (!bundle || typeof bundle !== 'object' || bundle.version !== 1) return;
-    if (bundle.activeAssets && typeof bundle.activeAssets === 'object') {
+    const hasState = Boolean(bundle.state && typeof bundle.state === 'object' && bundle.state.config);
+    if (hasState && bundle.activeAssets && typeof bundle.activeAssets === 'object') {
       fs.mkdirSync(this.activeAssetsDir, { recursive: true });
       for (const [f, entry] of Object.entries<any>(bundle.activeAssets)) {
         if (!SAFE_FILENAME_RE.test(f) || !entry?.base64 || !entry?.mime) continue;
@@ -1238,7 +1543,7 @@ export class ThemeStore {
     const remapConfig = (rawCfg: any): WorkspaceThemeConfig => {
       const cfg = mergeThemeConfig({}, rawCfg || {});
       if (cfg.wallpapers) {
-        for (const k of ['home', 'chat', 'chatColumn'] as WallpaperLayerKey[]) {
+        for (const k of WALLPAPER_LAYER_KEYS) {
           const layer = cfg.wallpapers[k];
           if (layer?.asset && tokenRemap[layer.asset]) {
             layer.asset = tokenRemap[layer.asset];
@@ -1247,7 +1552,7 @@ export class ThemeStore {
       }
       return cfg;
     };
-    if (bundle.state && typeof bundle.state === 'object' && bundle.state.config) {
+    if (hasState) {
       const history: ThemeHistoryEntry[] = Array.isArray(bundle.state.history)
         ? bundle.state.history.slice(-MAX_HISTORY).map((h: any) => ({
             id: typeof h?.id === 'string' ? h.id : `hist-${crypto.randomBytes(3).toString('hex')}`,

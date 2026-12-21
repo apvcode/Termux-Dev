@@ -4,11 +4,11 @@ import type { Tool } from '../core/types.js';
 import {
   BUILTIN_THEME_IDS,
   BUILTIN_THEME_LABELS,
-  isBuiltinThemeId,
+  sanitizeGradient,
   type ThemeStore,
   type WallpaperLayer,
   type WallpaperLayerKey,
-  type WorkspaceThemeConfig,
+  type WorkspaceThemePatch,
   type WorkspaceWidget,
 } from '../serve/theme-store.js';
 
@@ -105,15 +105,23 @@ export const workspaceThemeTool: Tool = {
           },
           typography: {
             type: 'object',
-            description: 'Keys: uiFont, chatFont, monoFont, fontSizePx (12-22), lineHeight (1.2-2.2).',
+            description: 'Keys: uiFont, chatFont, monoFont, greetingFont, googleFonts (array of up to 4 Google Font names e.g. ["Pixelify Sans", "Outfit"]), fontSizePx (12-22), lineHeight (1.2-2.2).',
           },
           layout: {
             type: 'object',
-            description: 'Keys: chatMaxWidthPx (520-1600), bubbleRadiusPx (0-32), composerRadiusPx (0-36), composerMaxWidthPx (460-1280), composerMinHeightPx (44-150), sidebarWidthPx (200-340), messageStyle ("default" | "glass" | "minimal" | "transparent-ai"), greetingText, greetingSizePx (16-52), greetingStyle ("auto" | "pill" | "plain" | "hidden").',
+            description: 'Keys: chatMaxWidthPx (520-1600), bubbleRadiusPx (0-32), composerRadiusPx (0-36), composerMaxWidthPx (460-1280), composerMinHeightPx (44-150), sidebarWidthPx (200-340), messageStyle ("default" | "glass" | "minimal" | "transparent-ai"), greetingText (supports {name}), greetingSubtext, greetingSizePx (16-64), greetingStyle ("auto" | "pill" | "glass-pill" | "plain" | "pixel-box" | "hidden"), greetingBg, greetingColor, greetingBorder, greetingRadiusPx (0-999), homeBackdropFade ("none" | "soft" | "strong").',
           },
           effects: {
             type: 'object',
-            description: 'Keys: glassMode ("off" | "blur" | "liquid"), thinkingGlow (bool), idleCosmos (bool), ambientFx ("none" | "bubbles" | "grid" | "stars" | "grain"), ambientOpacity (0-1).',
+            description: 'Keys: glassMode ("off" | "blur" | "liquid"), thinkingGlow (bool), idleCosmos (bool), ambientFx ("none" | "snow" | "pixel-snow" | "pixels" | "bubbles" | "grid" | "stars" | "rain" | "sakura" | "fireflies" | "grain"), ambientOpacity (0-1), ambientColor (hex/rgba).',
+          },
+          composerDecor: {
+            type: ['object', 'null'],
+            description: 'Built-in decorative layer directly on the prompt composer itself (never inflates composer height). Pass null to clear the entire composerDecor block. Keys: preset ("none" | "snow-cap" | "frost-glass" | "snow-and-frost" | "pixel-frame" | "neon-edge" | "sakura-petals"), opacity (0-1), tint (color), fx ("none" | "snowfall" | "pixel-snowfall" | "sparkles" | "petals" | "embers" — transparent falling/ambient particles right above the composer top edge), fxOpacity (0-1).',
+          },
+          customCss: {
+            type: ['string', 'null'],
+            description: 'Optional safe global <style> CSS (not shadow-scoped; max 16 KiB, no @import / external url() / expression() / javascript: / behavior: / -moz-binding; in-document url(#id) fragments and CSS comments are allowed) targeting DevX classes (.devx-pill-composer, .devx-home-greeting-pill, .devx-greeting, .devx-msg-user-bg, .devx-msg-assistant, .devx-sidebar, .devx-top-pill). Pass "" or null to clear.',
           },
           historyLabel: {
             type: 'string',
@@ -129,7 +137,7 @@ export const workspaceThemeTool: Tool = {
           },
           presetId: {
             type: 'string',
-            description: 'For apply_preset / delete_preset / save_preset overwrite: theme ID.',
+            description: 'For apply_preset / delete_preset / save_preset overwrite: theme ID or display name.',
           },
         },
         required: ['action'],
@@ -183,19 +191,25 @@ export const workspaceThemeTool: Tool = {
     }
 
     if (action === 'update') {
-      const patch: Partial<WorkspaceThemeConfig> = {};
+      const patch: WorkspaceThemePatch = {};
       if (typeof args.baseTheme === 'string') patch.baseTheme = args.baseTheme;
       if (args.mode === 'dark' || args.mode === 'light') patch.mode = args.mode;
       if (args.colors && typeof args.colors === 'object') patch.colors = args.colors;
       if (args.typography && typeof args.typography === 'object') patch.typography = args.typography;
       if (args.layout && typeof args.layout === 'object') patch.layout = args.layout;
       if (args.effects && typeof args.effects === 'object') patch.effects = args.effects;
+      if (args.composerDecor === null || (args.composerDecor && typeof args.composerDecor === 'object')) {
+        patch.composerDecor = args.composerDecor;
+      }
+      if (args.customCss === null || typeof args.customCss === 'string') {
+        patch.customCss = args.customCss;
+      }
 
       const label = typeof args.historyLabel === 'string' && args.historyLabel.trim()
         ? args.historyLabel.trim()
         : 'ИИ обновил тему';
 
-      const { payload, historyId } = store.patchConfig(patch, label);
+      const { payload, historyId, warnings } = store.patchConfig(patch, label);
       broadcastTheme(bridge, historyId, label, 'ai');
       return JSON.stringify({
         ok: true,
@@ -204,6 +218,7 @@ export const workspaceThemeTool: Tool = {
         label,
         imageGenAvailable: bridge.isImageGenEnabled(),
         config: payload.state.config,
+        ...(warnings?.length ? { warnings } : {}),
       });
     }
 
@@ -223,9 +238,9 @@ export const workspaceThemeTool: Tool = {
         return JSON.stringify({ ok: false, error: `Тема «${raw}» не найдена. Вызови list_presets, чтобы увидеть доступные темы.` });
       }
       if (resolved.kind === 'builtin') {
-        store.reset(resolved.id);
-        broadcastTheme(bridge, undefined, `Тема «${resolved.name}»`, 'ai', false);
-        return JSON.stringify({ ok: true, appliedBuiltinId: resolved.id, label: resolved.name });
+        const { historyId } = store.reset(resolved.id);
+        broadcastTheme(bridge, historyId, `Тема «${resolved.name}»`, 'ai', false);
+        return JSON.stringify({ ok: true, appliedBuiltinId: resolved.id, label: resolved.name, historyId });
       }
       const { historyId, meta } = store.applyCustomTheme(resolved.id);
       broadcastTheme(bridge, historyId, `Тема «${meta.name}»`, 'ai', true);
@@ -257,9 +272,9 @@ export const workspaceThemeTool: Tool = {
     }
 
     if (action === 'reset') {
-      store.reset(typeof args.baseTheme === 'string' ? args.baseTheme : undefined);
-      broadcastTheme(bridge, undefined, 'Тема сброшена', 'ai');
-      return JSON.stringify({ ok: true, reset: true });
+      const { historyId } = store.reset(typeof args.baseTheme === 'string' ? args.baseTheme : undefined);
+      broadcastTheme(bridge, historyId, 'Тема сброшена', 'ai');
+      return JSON.stringify({ ok: true, reset: true, historyId });
     }
 
     throw new Error(`Unknown workspace_theme action: ${action}`);
@@ -271,7 +286,7 @@ export const workspaceWallpaperTool: Tool = {
   definition: {
     name: 'workspace_wallpaper',
     description:
-      'Set or update live wallpaper layers in DevX Desktop ("home" for empty new-chat screen, "chat" for full conversation/agent background, "chatColumn" for decorative art framing the reading column). Supports crafted animated SVGs (CSS @keyframes allowed, no JS), AI image generation (when enabled in settings), CSS gradients, or local image files. Applies live across the whole app immediately.',
+      'Set or update live wallpaper layers in DevX Desktop ("home" for empty new-chat screen, "chat" for full conversation/agent background, "chatColumn" for full-width decorative art framing left/right side gutters, "composerCap" for an overlay along the top rim of the input composer, "composerSurface" for texture inside the composer background/corners). Supports crafted SVGs (no JS), AI image generation (when enabled in settings), CSS gradients, or local image files. Applies live across the whole app immediately.',
     parameters: {
         type: 'object',
         properties: {
@@ -281,7 +296,7 @@ export const workspaceWallpaperTool: Tool = {
           },
           layer: {
             type: 'string',
-            enum: ['home', 'chat', 'chatColumn'],
+            enum: ['home', 'chat', 'chatColumn', 'composerCap', 'composerSurface'],
             description: 'Target wallpaper layer.',
           },
           svg: {
@@ -309,6 +324,8 @@ export const workspaceWallpaperTool: Tool = {
           dim: { type: 'number', description: 'Dark/contrast veil overlay (0 to 0.92).' },
           fit: { type: 'string', enum: ['cover', 'contain', 'tile'] },
           rendering: { type: 'string', enum: ['auto', 'pixelated'] },
+          heightPx: { type: 'number', description: 'For composerCap only: overlay height in px (12 to 240, default 36).' },
+          offsetYPx: { type: 'number', description: 'For composerCap only: vertical offset in px relative to composer top edge (-160 to 80, default -20).' },
           historyLabel: { type: 'string', description: 'Short summary for the Undo toast.' },
         },
         required: ['action', 'layer'],
@@ -318,8 +335,8 @@ export const workspaceWallpaperTool: Tool = {
     if (!args || !args.action || !args.layer) {
       throw new Error('workspace_wallpaper requires "action" and "layer"');
     }
-    if (!['home', 'chat', 'chatColumn'].includes(args.layer)) {
-      throw new Error('layer must be "home", "chat", or "chatColumn"');
+    if (!['home', 'chat', 'chatColumn', 'composerCap', 'composerSurface'].includes(args.layer)) {
+      throw new Error('layer must be "home", "chat", "chatColumn", "composerCap", or "composerSurface"');
     }
   },
   async execute(args: any) {
@@ -340,6 +357,14 @@ export const workspaceWallpaperTool: Tool = {
     if (typeof args.dim === 'number') layerOpts.dim = args.dim;
     if (args.fit === 'cover' || args.fit === 'contain' || args.fit === 'tile') layerOpts.fit = args.fit;
     if (args.rendering === 'auto' || args.rendering === 'pixelated') layerOpts.rendering = args.rendering;
+    if (typeof args.heightPx === 'number') layerOpts.heightPx = args.heightPx;
+    if (typeof args.offsetYPx === 'number') layerOpts.offsetYPx = args.offsetYPx;
+
+    // When replacing a wallpaper source, clear stale visual props unless explicitly passed
+    const resetStaleLayerProps: Record<string, null> = {};
+    for (const k of ['blur', 'dim', 'rendering', 'heightPx', 'offsetYPx'] as const) {
+      if (!(k in layerOpts)) resetStaleLayerProps[k] = null;
+    }
 
     if (action === 'clear') {
       const label = args.historyLabel || `Убраны обои (${layer})`;
@@ -356,8 +381,8 @@ export const workspaceWallpaperTool: Tool = {
     }
 
     if (action === 'set_gradient') {
-      const grad = String(args.gradient || '').trim();
-      if (!grad || grad.length > 800 || /[;{}<>]|url\s*\(|expression\s*\(/i.test(grad)) {
+      const grad = sanitizeGradient(args.gradient);
+      if (!grad) {
         throw new Error('Invalid CSS gradient (no ";", "{}", "<>", "url()", or "expression()")');
       }
       const label = args.historyLabel || `Градиент на слой ${layer}`;
@@ -365,6 +390,7 @@ export const workspaceWallpaperTool: Tool = {
         {
           wallpapers: {
             [layer]: {
+              ...resetStaleLayerProps,
               ...layerOpts,
               gradient: grad,
               asset: '' as any,
@@ -387,6 +413,7 @@ export const workspaceWallpaperTool: Tool = {
         {
           wallpapers: {
             [layer]: {
+              ...resetStaleLayerProps,
               fit: 'cover',
               opacity: 1,
               ...layerOpts,
@@ -425,6 +452,7 @@ export const workspaceWallpaperTool: Tool = {
         {
           wallpapers: {
             [layer]: {
+              ...resetStaleLayerProps,
               fit: 'cover',
               opacity: 1,
               ...layerOpts,
@@ -458,6 +486,7 @@ export const workspaceWallpaperTool: Tool = {
         {
           wallpapers: {
             [layer]: {
+              ...resetStaleLayerProps,
               fit: 'cover',
               opacity: layer === 'chat' ? 0.6 : 1,
               dim: layer === 'chat' ? 0.35 : 0,
@@ -536,18 +565,22 @@ export const workspaceWidgetsTool: Tool = {
 
     const VALID_KINDS = ['context-meter', 'token-counter', 'model-pill', 'session-stats', 'clock-timer', 'custom-banner'];
     const VALID_SLOTS = ['top-left', 'top-center', 'top-right', 'above-composer', 'composer-footer', 'bottom-left', 'bottom-right', 'sidebar-footer'];
+    const normalizeWidgetId = (raw: string): string =>
+      raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
 
     if (action === 'remove') {
       const id = String(args.id || args.widget?.id || '').trim();
       if (!id) throw new Error('remove requires widget id');
-      const next = currentWidgets.filter((w) => w.id !== id);
-      if (next.length === currentWidgets.length) {
+      const normId = normalizeWidgetId(id);
+      const target = currentWidgets.find((w) => w.id === id) || currentWidgets.find((w) => normId && w.id === normId);
+      if (!target) {
         return JSON.stringify({ ok: false, error: `Widget "${id}" not found` });
       }
-      const label = args.historyLabel || `Удалён виджет ${id}`;
+      const next = currentWidgets.filter((w) => w.id !== target.id);
+      const label = args.historyLabel || `Удалён виджет ${target.id}`;
       const { historyId } = store.patchConfig({ widgets: next }, label);
       broadcastTheme(bridge, historyId, label, 'ai');
-      return JSON.stringify({ ok: true, removedId: id, remaining: next.length, historyId });
+      return JSON.stringify({ ok: true, removedId: target.id, remaining: next.length, historyId });
     }
 
     if (action === 'add') {
@@ -560,7 +593,10 @@ export const workspaceWidgetsTool: Tool = {
         throw new Error(`Invalid widget slot "${w.slot}". Allowed: ${VALID_SLOTS.join(', ')}`);
       }
       const rawId = String(w.id || `w-${w.kind}-${Date.now().toString(36).slice(-4)}`);
-      const cleanId = rawId.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || `w-${w.kind}`;
+      let cleanId = normalizeWidgetId(rawId);
+      if (!cleanId || !/^[a-z0-9]/.test(cleanId)) {
+        cleanId = `w-${w.kind}-${Date.now().toString(36).slice(-4)}`.slice(0, 48);
+      }
       const nextWidget: WorkspaceWidget = {
         ...w,
         id: cleanId,
@@ -576,8 +612,11 @@ export const workspaceWidgetsTool: Tool = {
     if (action === 'update') {
       const id = String(args.id || args.widget?.id || '').trim();
       if (!id) throw new Error('update requires widget id');
-      const idx = currentWidgets.findIndex((w) => w.id === id);
+      const normId = normalizeWidgetId(id);
+      let idx = currentWidgets.findIndex((w) => w.id === id);
+      if (idx === -1 && normId) idx = currentWidgets.findIndex((w) => w.id === normId);
       if (idx === -1) throw new Error(`Widget "${id}" not found`);
+      const resolvedId = currentWidgets[idx].id;
       if (args.widget?.kind && !VALID_KINDS.includes(args.widget.kind)) {
         throw new Error(`Invalid widget kind "${args.widget.kind}". Allowed: ${VALID_KINDS.join(', ')}`);
       }
@@ -585,8 +624,8 @@ export const workspaceWidgetsTool: Tool = {
         throw new Error(`Invalid widget slot "${args.widget.slot}". Allowed: ${VALID_SLOTS.join(', ')}`);
       }
       const next = [...currentWidgets];
-      next[idx] = { ...next[idx], ...(args.widget || {}), id };
-      const label = args.historyLabel || `Обновлён виджет ${id}`;
+      next[idx] = { ...next[idx], ...(args.widget || {}), id: resolvedId };
+      const label = args.historyLabel || `Обновлён виджет ${resolvedId}`;
       const { payload, historyId } = store.patchConfig({ widgets: next }, label);
       broadcastTheme(bridge, historyId, label, 'ai');
       return JSON.stringify({ ok: true, widgets: payload.state.config.widgets, historyId });

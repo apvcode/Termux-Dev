@@ -29,6 +29,12 @@ import {
   workspaceWallpaperTool,
   workspaceWidgetsTool,
 } from '../tools/workspace-studio.js';
+import {
+  type ComputerUseBridgeConfig,
+  createHttpComputerUseBridge,
+  executeComputerUseTool,
+  registerComputerUseBridge,
+} from '../tools/computer-use.js';
 import { SyncEngine } from '../sync/engine.js';
 import { plainLine } from '../core/plain-text.js';
 import { effectiveReasoning } from '../core/reasoning.js';
@@ -71,7 +77,7 @@ export interface CoreServerOptions {
 
 const DEFAULT_PORT = 47820;
 const HELLO_TIMEOUT_MS = 2000;
-const DEFAULT_IDLE_GRACE_MS = 30_000;
+const DEFAULT_IDLE_GRACE_MS = 5 * 60_000;
 
 const LIVE_SYNC_MUTATING_METHODS = new Set<string>([
   'chat.create',
@@ -186,6 +192,7 @@ export class CoreServer {
   private liveSyncTimer: NodeJS.Timeout | null = null;
   private liveSyncRunning = false;
   private liveSyncPending = false;
+  private computerUseBridgeConfig: ComputerUseBridgeConfig | null = null;
 
   constructor(opts: CoreServerOptions = {}) {
     this.devxDir = opts.devxDir ? path.resolve(opts.devxDir) : defaultDevxDir();
@@ -208,8 +215,9 @@ export class CoreServer {
       log: this.log,
       onLocalRpc: (ctx, method, params) => this.handleLocalRpc(ctx, method, params),
       onPeerRpc: (ctx, method, params) => this.handlePeerRpc(ctx, method, params),
-      onWorkerRpc: (method, params) => this.handleWorkerRpc(method, params),
+      onWorkerRpc: (method, params, sessionCtx) => this.handleWorkerRpc(method, params, sessionCtx),
       getStudioEnabled: () => this.isUiCustomizeEnabled(),
+      getComputerUseState: () => this.getComputerUseStateSnapshot(),
     });
     this.host.onChange = () => {
       this.broadcastRemoteDevices();
@@ -224,6 +232,13 @@ export class CoreServer {
     this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
     this.imageJobStore = new ImageJobStore(this.devxDir);
     this.themeStore = new ThemeStore(this.devxDir);
+    registerComputerUseBridge(
+      createHttpComputerUseBridge({
+        getConfig: () => this.computerUseBridgeConfig,
+        isControlEnabled: () => this.isComputerUseEnabled(),
+        isChatVisionEnabled: () => this.isComputerUseChatVisionEnabled(),
+      }),
+    );
     registerWorkspaceStudioBridge({
       themeStore: this.themeStore,
       broadcast: (ev) => this.host.broadcastLocal(ev),
@@ -766,6 +781,19 @@ export class CoreServer {
           if (typeof patch.language === 'string') c.language = patch.language;
           if (typeof patch.theme === 'string') c.theme = patch.theme;
           if (typeof patch.uiCustomize === 'boolean') c.uiCustomize = patch.uiCustomize;
+          if (patch.computerUse && typeof patch.computerUse === 'object') {
+            const prev = c.computerUse && typeof c.computerUse === 'object' ? c.computerUse : {};
+            c.computerUse = {
+              enabled:
+                typeof patch.computerUse.enabled === 'boolean'
+                  ? patch.computerUse.enabled
+                  : Boolean(prev.enabled),
+              chatVisionEnabled:
+                typeof patch.computerUse.chatVisionEnabled === 'boolean'
+                  ? patch.computerUse.chatVisionEnabled
+                  : prev.chatVisionEnabled !== false,
+            };
+          }
           if (typeof patch.model === 'string') c.model = patch.model;
           if (typeof patch.maxIterations === 'number' && Number.isFinite(patch.maxIterations) && patch.maxIterations >= 1) {
             c.maxIterations = Math.round(patch.maxIterations);
@@ -828,6 +856,15 @@ export class CoreServer {
         if (patch.uiCustomize !== undefined) {
           this.host.broadcastStudioEnabled(this.isUiCustomizeEnabled());
         }
+        if (patch.computerUse !== undefined) {
+          const cuState = this.getComputerUseStateSnapshot();
+          this.host.broadcastComputerUseState(cuState);
+          this.host.broadcastLocal({
+            e: 'desktop.computerUse.updated',
+            ...cuState,
+            capabilities: this.computerUseBridgeConfig?.capabilities,
+          });
+        }
         if (
           patch.uiCustomize !== undefined ||
           patch.imageGen !== undefined ||
@@ -836,6 +873,77 @@ export class CoreServer {
           this.host.broadcastLocal({ e: 'workspace.theme', ...this.readWorkspaceThemePayload() });
         }
         return { handled: true, result: { settings } };
+      }
+      case 'desktop.computerUse.register': {
+        const url = typeof params?.url === 'string' ? params.url.trim() : '';
+        const token = typeof params?.token === 'string' ? params.token.trim() : '';
+        if (!url || !token) {
+          throw new Error('desktop.computerUse.register requires url and token.');
+        }
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          throw new Error('desktop.computerUse.register url is invalid.');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new Error('desktop.computerUse.register url must use http or https.');
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+          throw new Error('desktop.computerUse.register url must point to a loopback address.');
+        }
+        this.computerUseBridgeConfig = {
+          url: parsed.origin,
+          token,
+          capabilities: params?.capabilities && typeof params.capabilities === 'object' ? params.capabilities : undefined,
+        };
+        const cuState = this.getComputerUseStateSnapshot();
+        this.host.broadcastComputerUseState(cuState);
+        this.host.broadcastLocal({
+          e: 'desktop.computerUse.updated',
+          ...cuState,
+          capabilities: this.computerUseBridgeConfig.capabilities,
+        });
+        return { handled: true, result: { ok: true, ...cuState, capabilities: this.computerUseBridgeConfig.capabilities } };
+      }
+      case 'desktop.computerUse.status': {
+        const cuState = this.getComputerUseStateSnapshot();
+        return {
+          handled: true,
+          result: {
+            ...cuState,
+            capabilities: this.computerUseBridgeConfig?.capabilities,
+          },
+        };
+      }
+      case 'desktop.computerUse.stop': {
+        if (this.computerUseBridgeConfig) {
+          await fetch(`${this.computerUseBridgeConfig.url.replace(/\/+$/, '')}/rpc`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${this.computerUseBridgeConfig.token}`,
+            },
+            body: JSON.stringify({ action: 'stop', params: {} }),
+            signal: AbortSignal.timeout(5_000),
+          }).catch(() => {});
+        }
+        return { handled: true, result: { ok: true } };
+      }
+      case 'desktop.computerUse.resume': {
+        if (this.computerUseBridgeConfig) {
+          await fetch(`${this.computerUseBridgeConfig.url.replace(/\/+$/, '')}/rpc`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${this.computerUseBridgeConfig.token}`,
+            },
+            body: JSON.stringify({ action: 'resume', params: {} }),
+            signal: AbortSignal.timeout(5_000),
+          }).catch(() => {});
+        }
+        return { handled: true, result: { ok: true } };
       }
       case 'settings.autostart.get':
         return { handled: true, result: { supported: !!autostartPlan(), enabled: autostartOn() } };
@@ -1998,10 +2106,11 @@ export class CoreServer {
       case 'theme.patch': {
         const patch = params?.patch && typeof params.patch === 'object' ? params.patch : {};
         const label = typeof params?.label === 'string' && params.label.trim() ? params.label.trim() : 'Настройки пользователя';
-        const { payload, historyId } = this.themeStore.patchConfig(patch, label);
+        const { payload, historyId, warnings } = this.themeStore.patchConfig(patch, label);
         const full = {
           state: payload.state,
           resolvedAssets: payload.resolvedAssets,
+          presets: this.themeStore.listCustomThemes(),
           uiCustomizeEnabled: this.isUiCustomizeEnabled(),
           imageGenEnabled: this.isImageGenEnabledForStudio(),
         };
@@ -2010,13 +2119,14 @@ export class CoreServer {
           ...full,
           lastChange: { historyId, label, source: 'user', timestamp: Date.now() },
         });
-        return { handled: true, result: full };
+        return { handled: true, result: warnings?.length ? { ...full, warnings } : full };
       }
       case 'theme.undo': {
         const payload = this.themeStore.undo();
         const full = {
           state: payload.state,
           resolvedAssets: payload.resolvedAssets,
+          presets: this.themeStore.listCustomThemes(),
           uiCustomizeEnabled: this.isUiCustomizeEnabled(),
           imageGenEnabled: this.isImageGenEnabledForStudio(),
         };
@@ -2029,6 +2139,7 @@ export class CoreServer {
         const full = {
           state: payload.state,
           resolvedAssets: payload.resolvedAssets,
+          presets: this.themeStore.listCustomThemes(),
           uiCustomizeEnabled: this.isUiCustomizeEnabled(),
           imageGenEnabled: this.isImageGenEnabledForStudio(),
         };
@@ -2041,6 +2152,7 @@ export class CoreServer {
         const full = {
           state: payload.state,
           resolvedAssets: payload.resolvedAssets,
+          presets: this.themeStore.listCustomThemes(),
           uiCustomizeEnabled: this.isUiCustomizeEnabled(),
           imageGenEnabled: this.isImageGenEnabledForStudio(),
         };
@@ -2082,22 +2194,27 @@ export class CoreServer {
         return { handled: true, result: { ...full, imported } };
       }
       case 'theme.asset.upload': {
-        const layer = params?.layer as 'home' | 'chat' | 'chatColumn';
-        if (!['home', 'chat', 'chatColumn'].includes(layer)) {
+        const layer = params?.layer as 'home' | 'chat' | 'chatColumn' | 'composerCap' | 'composerSurface';
+        if (!['home', 'chat', 'chatColumn', 'composerCap', 'composerSurface'].includes(layer)) {
           throw new Error('Invalid wallpaper layer');
         }
         const name = String(params?.name || 'wallpaper.png');
-        const mime = String(params?.mime || '');
+        const cleanMime = String(params?.mime || '').toLowerCase().split(';')[0].trim();
         const b64 = String(params?.base64 || '').replace(/^data:[^;]+;base64,/i, '');
         const buf = Buffer.from(b64, 'base64');
-        const asset = mime === 'image/svg+xml' || name.toLowerCase().endsWith('.svg')
+        const asset = cleanMime === 'image/svg+xml' || name.toLowerCase().endsWith('.svg')
           ? this.themeStore.saveSvgAsset(buf.toString('utf8'), path.basename(name, path.extname(name)))
-          : this.themeStore.saveAssetBuffer(buf, mime || path.extname(name), undefined, name);
+          : this.themeStore.saveAssetBuffer(buf, cleanMime || path.extname(name), undefined, name);
         const opts = params?.options && typeof params.options === 'object' ? params.options : {};
+        const resetStale: Record<string, null> = {};
+        for (const k of ['blur', 'rendering', 'heightPx', 'offsetYPx'] as const) {
+          if (!(k in opts)) resetStale[k] = null;
+        }
         this.themeStore.patchConfig(
           {
             wallpapers: {
               [layer]: {
+                ...resetStale,
                 fit: 'cover',
                 opacity: layer === 'chat' ? 0.55 : 1,
                 dim: layer === 'chat' ? 0.35 : 0,
@@ -2114,8 +2231,8 @@ export class CoreServer {
         return { handled: true, result: full };
       }
       case 'theme.wallpaper.generate': {
-        const layer = params?.layer as 'home' | 'chat' | 'chatColumn';
-        if (!['home', 'chat', 'chatColumn'].includes(layer)) {
+        const layer = params?.layer as 'home' | 'chat' | 'chatColumn' | 'composerCap' | 'composerSurface';
+        if (!['home', 'chat', 'chatColumn', 'composerCap', 'composerSurface'].includes(layer)) {
           throw new Error('Invalid wallpaper layer');
         }
         const prompt = String(params?.prompt || '').trim();
@@ -2145,6 +2262,10 @@ export class CoreServer {
           {
             wallpapers: {
               [layer]: {
+                blur: null as any,
+                rendering: null as any,
+                heightPx: null as any,
+                offsetYPx: null as any,
                 fit: 'cover',
                 opacity: layer === 'chat' ? 0.55 : 1,
                 dim: layer === 'chat' ? 0.35 : 0,
@@ -2979,11 +3100,15 @@ export class CoreServer {
   private async handleWorkerRpc(
     method: string,
     params: any,
+    sessionCtx?: { hasUntrustedPeer?: boolean },
   ): Promise<{ handled: boolean; result?: any }> {
     if (method === 'workspace.studio.available') {
       return { handled: true, result: { enabled: this.isUiCustomizeEnabled() } };
     }
     if (method === 'workspace.studio.exec') {
+      if (sessionCtx?.hasUntrustedPeer) {
+        throw new Error('Workspace studio is not allowed while a remote phone client is attached.');
+      }
       const toolName = String(params?.tool || '');
       const args = params?.args ?? {};
       const tool =
@@ -2999,7 +3124,42 @@ export class CoreServer {
       const result = await tool.execute(args);
       return { handled: true, result: { result } };
     }
+    if (method === 'computer.use.exec') {
+      if (sessionCtx?.hasUntrustedPeer) {
+        throw new Error('Computer use is not allowed while a remote phone client is attached.');
+      }
+      const toolName = String(params?.tool || '');
+      const args = params?.args ?? {};
+      const res = await executeComputerUseTool(toolName, args, { allowControl: this.isComputerUseEnabled() });
+      return { handled: true, result: res };
+    }
     return { handled: false };
+  }
+
+  private isComputerUseEnabled(): boolean {
+    try {
+      const cfg = JSON.parse(fsSync.readFileSync(this.configPath || CONFIG_PATH(), 'utf8'));
+      return Boolean(cfg?.computerUse?.enabled);
+    } catch {
+      return false;
+    }
+  }
+
+  private isComputerUseChatVisionEnabled(): boolean {
+    try {
+      const cfg = JSON.parse(fsSync.readFileSync(this.configPath || CONFIG_PATH(), 'utf8'));
+      return cfg?.computerUse?.chatVisionEnabled !== false;
+    } catch {
+      return true;
+    }
+  }
+
+  private getComputerUseStateSnapshot() {
+    return {
+      connected: Boolean(this.computerUseBridgeConfig?.url && this.computerUseBridgeConfig?.token),
+      enabled: this.isComputerUseEnabled(),
+      chatVisionEnabled: this.isComputerUseChatVisionEnabled(),
+    };
   }
 
   private isUiCustomizeEnabled(): boolean {
@@ -3033,11 +3193,15 @@ export class CoreServer {
 
   private readSanitizedSettings() {
     let cfg: any = {};
-    try { cfg = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')); } catch {}
+    try { cfg = JSON.parse(fsSync.readFileSync(this.configPath || CONFIG_PATH(), 'utf8')); } catch {}
     return {
       language: typeof cfg.language === 'string' ? cfg.language : 'en',
       theme: typeof cfg.theme === 'string' ? cfg.theme : 'black',
       uiCustomize: cfg.uiCustomize !== false,
+      computerUse: {
+        enabled: Boolean(cfg?.computerUse?.enabled),
+        chatVisionEnabled: cfg?.computerUse?.chatVisionEnabled !== false,
+      },
       provider: typeof cfg.provider === 'string' ? cfg.provider : '',
       model: typeof cfg.model === 'string' ? cfg.model : '',
       maxIterations: Number(cfg.maxIterations) || 50,

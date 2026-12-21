@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ThemeStore, validateSvgContent } from '../src/serve/theme-store.js';
+import { ThemeStore, mergeThemeConfig, validateSvgContent } from '../src/serve/theme-store.js';
 import { BUILTIN_SKILLS_DATA } from '../src/serve/builtin-skills.js';
 
 const tmpDirs: string[] = [];
@@ -142,7 +142,7 @@ describe('ThemeStore', () => {
       },
     }, 'Sizing test');
     const l = store.getState().state.config.layout!;
-    expect(l.greetingSizePx).toBe(52);
+    expect(l.greetingSizePx).toBe(64);
     expect(l.greetingStyle).toBe('pill');
     expect(l.composerMaxWidthPx).toBe(460);
     expect(l.composerMinHeightPx).toBe(150);
@@ -219,5 +219,226 @@ describe('ThemeStore', () => {
     const restoredAsset = reverted.state.config.wallpapers?.chat?.asset;
     expect(restoredAsset).toMatch(/^active\//);
     expect(reverted.resolvedAssets[restoredAsset!]).toContain('data:image/svg+xml;base64,');
+  });
+
+  it('supports composerDecor, googleFonts, greeting customization, ambientFx, and composer wallpaper layers', () => {
+    const { store } = makeTempStore();
+    const capAsset = store.saveSvgAsset(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 20"><rect width="800" height="20" fill="#fff"/></svg>',
+      'cap',
+    );
+    const surfaceAsset = store.saveSvgAsset(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"><rect width="400" height="100" fill="#eef"/></svg>',
+      'surface',
+    );
+
+    const { payload } = store.patchConfig({
+      composerDecor: { preset: 'snow-and-frost', opacity: 0.9, tint: '#e8f6ff' },
+      typography: {
+        googleFonts: ['Pixelify Sans', 'bad;font{}', 'Outfit'],
+        greetingFont: "'Pixelify Sans', monospace",
+      },
+      layout: {
+        greetingText: 'Доброе утро, {name}!',
+        greetingSubtext: 'Не спится?',
+        greetingStyle: 'pixel-box',
+        greetingBg: 'rgba(10, 15, 28, 0.85)',
+        greetingColor: '#ffffff',
+        greetingBorder: '#ff6b9d',
+        greetingRadiusPx: 8,
+        homeBackdropFade: 'none',
+      },
+      effects: {
+        ambientFx: 'snow',
+        ambientOpacity: 0.8,
+        ambientColor: '#dff4ff',
+      },
+      wallpapers: {
+        composerCap: { asset: capAsset, opacity: 1 },
+        composerSurface: { asset: surfaceAsset, opacity: 0.5 },
+      },
+    });
+
+    const cfg = payload.state.config;
+    expect(cfg.composerDecor).toEqual({ preset: 'snow-and-frost', opacity: 0.9, tint: '#e8f6ff' });
+    expect(cfg.typography?.googleFonts).toEqual(['Pixelify Sans', 'Outfit']);
+    expect(cfg.typography?.greetingFont).toBe("'Pixelify Sans', monospace");
+    expect(cfg.layout?.greetingStyle).toBe('pixel-box');
+    expect(cfg.layout?.homeBackdropFade).toBe('none');
+    expect(cfg.effects?.ambientFx).toBe('snow');
+    expect(cfg.effects?.ambientColor).toBe('#dff4ff');
+    expect(payload.resolvedAssets[capAsset]).toContain('data:image/svg+xml;base64,');
+    expect(payload.resolvedAssets[surfaceAsset]).toContain('data:image/svg+xml;base64,');
+
+    const saved = store.saveCurrentAsTheme('Winter Pixel');
+    expect(saved.config.wallpapers?.composerCap?.asset).toMatch(/^custom\/winter-pixel\//);
+    expect(saved.config.wallpapers?.composerSurface?.asset).toMatch(/^custom\/winter-pixel\//);
+  });
+
+  it('sanitizes customCss safely', () => {
+    const { store } = makeTempStore();
+    const valid = '.devx-pill-composer { box-shadow: 0 0 24px rgba(120, 200, 255, 0.4); }';
+    const { payload } = store.patchConfig({ customCss: valid });
+    expect(payload.state.config.customCss).toBe(valid);
+
+    const dangerous = [
+      '@import url(https://evil.test/x.css);',
+      'body { background: url(https://evil.test/a.png); }',
+      'div { width: expression(alert(1)); }',
+      'a { color: javascript:alert(1); }',
+      '</style><script>alert(1)</script>',
+    ];
+    for (const bad of dangerous) {
+      const res = store.patchConfig({ customCss: bad });
+      expect(res.payload.state.config.customCss).toBe(valid);
+    }
+
+    const cleared = store.patchConfig({ customCss: '' });
+    expect(cleared.payload.state.config.customCss).toBeUndefined();
+  });
+
+  it('preserves active and history assets when importThemePackage overwrites an existing custom theme ID', () => {
+    const { store } = makeTempStore();
+    const asset1 = store.saveSvgAsset('<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4" fill="#111"/></svg>', 'orig');
+    store.patchConfig({ wallpapers: { chat: { asset: asset1 } } }, 'Use orig');
+    const saved = store.saveCurrentAsTheme('Overwrite Target');
+    store.applyCustomTheme(saved.id);
+    const activeToken = store.getState().state.config.wallpapers?.chat?.asset!;
+    expect(activeToken).toMatch(/^custom\/overwrite-target\//);
+
+    const pkg = store.exportThemePackage(saved.id);
+    // Change the package wallpaper so importing creates a new asset file under the same ID
+    pkg.config.wallpapers = { chat: { asset: 'replacement.svg' } };
+    pkg.assets = {
+      'replacement.svg': {
+        mime: 'image/svg+xml',
+        base64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4" fill="#999"/></svg>').toString('base64'),
+      },
+    };
+
+    store.importThemePackage(pkg);
+    // Active asset referenced by state.config / history must still be readable
+    expect(store.readAssetDataUrl(activeToken)).toContain('data:image/svg+xml;base64,');
+  });
+
+  it('clears activeCustomId when patchConfig sets baseTheme to a built-in theme ID', () => {
+    const { store } = makeTempStore();
+    store.patchConfig({ colors: { accent: '#123456' } }, 'Custom');
+    const saved = store.saveCurrentAsTheme('My Custom');
+    expect(store.getState().state.activeCustomId).toBe(saved.id);
+
+    const res = store.patchConfig({ baseTheme: 'midnight' }, 'Switch to builtin');
+    expect(res.payload.state.activePresetId).toBe('midnight');
+    expect(res.payload.state.activeCustomId).toBeNull();
+  });
+
+  it('rejects malicious SVG directly in saveAssetBuffer', () => {
+    const { store } = makeTempStore();
+    const badSvg = Buffer.from('<svg><script>alert(1)</script></svg>', 'utf8');
+    expect(() => store.saveAssetBuffer(badSvg, 'image/svg+xml; charset=utf-8', undefined, 'evil.svg')).toThrow();
+    expect(() => store.saveAssetBuffer(badSvg, '.svg', undefined, 'evil.svg')).toThrow();
+
+    const okSvg = Buffer.from('<svg viewBox="0 0 4 4"><rect width="4" height="4" fill="#0f0"/></svg>', 'utf8');
+    const token = store.saveAssetBuffer(okSvg, 'image/svg+xml; charset=utf-8', undefined, 'good.svg');
+    expect(store.readAssetDataUrl(token)).toContain('data:image/svg+xml;base64,');
+  });
+
+  it('surfaces sanitization warnings and allows comment-safe customCss, url(#id), oklch, and transparent', () => {
+    const warnings: string[] = [];
+    const merged = mergeThemeConfig(
+      {},
+      {
+        colors: {
+          accent: 'oklch(0.75 0.15 240)',
+          bg: 'Transparent',
+          card: 'black',
+          text: 'white',
+          outline: 'color-mix(in srgb, white 20%, transparent)',
+          danger: 'url(https://evil.test/x)',
+        },
+        typography: {
+          uiFont: 'Inter; color: red',
+          googleFonts: ['Outfit', 'bad;font{}'],
+        },
+        customCss: '/* mention url(https://example.com) safely in comment */ .devx-pill-composer { filter: url(#soft-glow); }',
+      },
+      warnings,
+    );
+
+    expect(merged.colors?.accent).toBe('oklch(0.75 0.15 240)');
+    expect(merged.colors?.bg).toBe('Transparent');
+    expect(merged.colors?.card).toBe('black');
+    expect(merged.colors?.text).toBe('white');
+    expect(merged.colors?.outline).toBe('color-mix(in srgb, white 20%, transparent)');
+    expect(merged.colors?.danger).toBeUndefined();
+    expect(merged.typography?.googleFonts).toEqual(['Outfit']);
+    expect(merged.customCss).toContain('filter: url(#soft-glow);');
+    expect(warnings.some((w) => w.includes('danger'))).toBe(true);
+    expect(warnings.some((w) => w.includes('uiFont'))).toBe(true);
+    expect(warnings.some((w) => w.includes('googleFonts'))).toBe(true);
+
+    const cssWarnings: string[] = [];
+    mergeThemeConfig({}, { customCss: 'body { background: url(https://evil.test/a.png); }' }, cssWarnings);
+    expect(cssWarnings.some((w) => w.includes('customCss'))).toBe(true);
+
+    const enumWarnings: string[] = [];
+    mergeThemeConfig(
+      {},
+      {
+        composerDecor: { preset: 'bad-preset' as any, fx: 'bad-fx' as any },
+        effects: { ambientFx: 'bad-ambient' as any },
+        layout: {
+          greetingStyle: 'bad-greeting' as any,
+          homeBackdropFade: 'bad-fade' as any,
+          messageStyle: 'bad-msg' as any,
+        },
+      },
+      enumWarnings,
+    );
+    expect(enumWarnings.some((w) => w.includes('composerDecor.preset'))).toBe(true);
+    expect(enumWarnings.some((w) => w.includes('composerDecor.fx'))).toBe(true);
+    expect(enumWarnings.some((w) => w.includes('effects.ambientFx'))).toBe(true);
+    expect(enumWarnings.some((w) => w.includes('layout.greetingStyle'))).toBe(true);
+    expect(enumWarnings.some((w) => w.includes('layout.homeBackdropFade'))).toBe(true);
+    expect(enumWarnings.some((w) => w.includes('layout.messageStyle'))).toBe(true);
+  });
+
+  it('clears individual wallpaper layer properties when explicitly passed null', () => {
+    const { store } = makeTempStore();
+    store.patchConfig({
+      wallpapers: {
+        chat: {
+          gradient: 'linear-gradient(135deg, #111, #333)',
+          blur: 18,
+          dim: 0.4,
+          rendering: 'pixelated',
+          heightPx: 60,
+          offsetYPx: -16,
+          fit: 'contain',
+        },
+      },
+    }, 'Initial layer');
+
+    const { payload } = store.patchConfig({
+      wallpapers: {
+        chat: {
+          blur: null as any,
+          dim: null as any,
+          rendering: null as any,
+          heightPx: null as any,
+          offsetYPx: null as any,
+          fit: null as any,
+        },
+      },
+    }, 'Clear props');
+
+    const chat = payload.state.config.wallpapers?.chat!;
+    expect(chat.gradient).toBe('linear-gradient(135deg, #111, #333)');
+    expect(chat.blur).toBeUndefined();
+    expect(chat.dim).toBeUndefined();
+    expect(chat.rendering).toBeUndefined();
+    expect(chat.heightPx).toBeUndefined();
+    expect(chat.offsetYPx).toBeUndefined();
+    expect(chat.fit).toBeUndefined();
   });
 });

@@ -19,6 +19,12 @@ import {
   resolveTurnAttachedImages,
 } from './image-gen.js';
 import { buildDocTools, executeDocTool } from './doc-tools.js';
+import {
+  COMPUTER_USE_VISION_TOOLS,
+  COMPUTER_USE_VISION_TOOL_NAMES,
+  executeComputerUseTool,
+  isComputerUseVisionAvailable,
+} from '../tools/computer-use.js';
 
 export interface ChatToolContext {
   chatId: string;
@@ -34,6 +40,7 @@ export interface ChatToolContext {
   imageGenSettings?: ImageGenSettings;
   onGeneratedImageBlock?: (blockMarkdown: string) => void;
   onGeneratedFileBlock?: (blockMarkdown: string) => void;
+  attachImage?: (image: { path: string; dataUrl: string }) => void;
   signal?: AbortSignal;
   alreadyLoadedSkills?: Set<string>;
   broadcast: (event: any) => void;
@@ -498,6 +505,10 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
     },
   });
 
+  if (isComputerUseVisionAvailable()) {
+    defs.push(...COMPUTER_USE_VISION_TOOLS.map((t) => t.definition));
+  }
+
   return defs;
 }
 
@@ -508,6 +519,16 @@ export async function executeChatTool(
 ): Promise<string | null> {
   const nbStore = ctx.notebookStore;
   const pStore = ctx.personalStore;
+
+  if (COMPUTER_USE_VISION_TOOL_NAMES.has(name)) {
+    const res = await executeComputerUseTool(name, args, { allowControl: false });
+    if (res.images && ctx.attachImage) {
+      for (const img of res.images) {
+        ctx.attachImage(img);
+      }
+    }
+    return res.text;
+  }
 
   if (name === 'guide') {
     return getGuideTopicText(String(args?.topic ?? ''));
