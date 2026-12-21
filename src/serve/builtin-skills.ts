@@ -163,7 +163,7 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
   - \`fontSizePx\` (12–22), \`lineHeight\` (1.2–2.2)
 - **layout:**
   - \`chatMaxWidthPx\` (520–1600), \`bubbleRadiusPx\` (0–32)
-  - \`composerRadiusPx\` (0–36), \`composerMaxWidthPx\` (460–1280; applies natively to Home, Chat, and Agent), \`composerMinHeightPx\` (44–150; targets the inner \`<textarea>\`, not \`.devx-pill-composer\`, so use \`customCss\` to shrink the outer pill below its default \`min-height\`)
+  - \`composerRadiusPx\` (0–36), \`composerMaxWidthPx\` (460–1280; applies natively to Chat & Agent, and Home unless \`homeComposerMaxWidthPx\` is set), \`homeComposerMaxWidthPx\` (460–1280; independent width for the New chat / Home composer; pass \`null\` to follow \`composerMaxWidthPx\`), \`composerMinHeightPx\` (44–150)
   - \`sidebarWidthPx\` (200–340)
   - \`messageStyle\`: \`"default"\` | \`"glass"\` | \`"minimal"\` | \`"transparent-ai"\`
   - \`greetingText\` (supports \`{name}\`), \`greetingSubtext\`, \`greetingSizePx\` (16–64), \`greetingStyle\` (\`"auto"\` | \`"pill"\` | \`"glass-pill"\` | \`"plain"\` | \`"pixel-box"\` | \`"hidden"\`), \`greetingBg\`, \`greetingColor\`, \`greetingBorder\`, \`greetingRadiusPx\` (0–999)
@@ -204,7 +204,7 @@ Use these exact selectors in \`customCss\` instead of searching the codebase.
 
 ### Exact DOM Nesting Difference (Home vs Chat vs Agent)
 - **Home:** **NO** \`.devx-composer-dock\`.
-  \`.devx-home-stage\` → \`.devx-home-center\` (\`max-width: 720px\`) → \`.devx-composer-shell.home\` (adds \`.has-topbar\` in Agent mode) → \`.devx-composer-topbar-slot\` + \`.devx-pill-composer\` (no \`.compact\`).
+  \`.devx-home-stage\` → \`.devx-home-center\` (default \`max-width: 720px\`, overridden by \`layout.homeComposerMaxWidthPx\` or \`layout.composerMaxWidthPx\`) → \`.devx-composer-shell.home\` (adds \`.has-topbar\` in Agent mode) → \`.devx-composer-topbar-slot\` + \`.devx-pill-composer\` (no \`.compact\`).
 - **Chat:**
   \`.devx-chat-layout\` → \`.devx-chat-workspace\` → \`.devx-feed\` + \`.devx-composer-dock\` (\`abs; bottom: 0; max-width: 940px\`) → \`[optional .devx-hud-slot-above-composer]\` → \`.devx-composer-shell\` → \`.devx-scroll-bottom-btn\` + \`.devx-pill-composer.compact\`.
 - **Agent:**

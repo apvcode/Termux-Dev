@@ -473,4 +473,23 @@ describe('ThemeStore', () => {
     expect(sanitizeCustomCss(css)).toBe(css);
     expect(sanitizeCustomCss('.x { background: url(https://evil.test/a.png); }')).toBeUndefined();
   });
+
+  it('supports independent homeComposerMaxWidthPx, emits warnings for invalid fields, and keeps updatedAt monotonic', () => {
+    const { store } = makeTempStore();
+    const first = store.patchConfig({
+      mode: 'sepia' as any,
+      colors: { bogusKey: '#fff' } as any,
+      effects: { glassMode: 'shiny' as any },
+      layout: { composerMaxWidthPx: 1000, homeComposerMaxWidthPx: 860 },
+    }, 'Independent widths');
+    expect(first.payload.state.config.layout?.composerMaxWidthPx).toBe(1000);
+    expect(first.payload.state.config.layout?.homeComposerMaxWidthPx).toBe(860);
+    expect(first.warnings?.some((w) => w.includes('mode'))).toBe(true);
+    expect(first.warnings?.some((w) => w.includes('bogusKey'))).toBe(true);
+    expect(first.warnings?.some((w) => w.includes('glassMode'))).toBe(true);
+
+    const second = store.patchConfig({ layout: { homeComposerMaxWidthPx: null as any } }, 'Clear home width');
+    expect(second.payload.state.config.layout?.homeComposerMaxWidthPx).toBeUndefined();
+    expect(second.payload.state.updatedAt).toBeGreaterThan(first.payload.state.updatedAt);
+  });
 });

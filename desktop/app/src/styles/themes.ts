@@ -535,6 +535,7 @@ export interface WorkspaceThemeConfig {
     bubbleRadiusPx?: number;
     composerRadiusPx?: number;
     composerMaxWidthPx?: number;
+    homeComposerMaxWidthPx?: number;
     composerMinHeightPx?: number;
     sidebarWidthPx?: number;
     messageStyle?: 'default' | 'glass' | 'minimal' | 'transparent-ai';
@@ -575,6 +576,7 @@ const OPTIONAL_CSS_VARS: Array<string> = [
   '--devx-bubble-radius',
   '--devx-composer-radius',
   '--devx-composer-max-width',
+  '--devx-home-composer-max-width',
   '--devx-composer-min-height',
   '--devx-sidebar-width',
   '--devx-greeting-size',
@@ -641,6 +643,7 @@ const WS_FLAG_ATTRS = [
   'data-ws-greeting-border',
   'data-ws-greeting-radius',
   'data-ws-composer-width',
+  'data-ws-home-composer-width',
   'data-ws-composer-height',
   'data-ws-sidebar-width',
 ];
@@ -737,6 +740,10 @@ function syncCustomCssStyle(css: string | null | undefined): void {
   }
   if (existing) {
     if (existing.textContent !== safe) existing.textContent = safe;
+    // Keep custom CSS last in cascade order so it never loses to later-injected styles
+    if (existing !== document.head.lastElementChild) {
+      document.head.appendChild(existing);
+    }
     return;
   }
   const style = document.createElement('style');
@@ -845,6 +852,7 @@ export function applyWorkspaceTheme(
   setOrRemove(root, '--devx-bubble-radius', typeof l.bubbleRadiusPx === 'number' ? `${l.bubbleRadiusPx}px` : undefined);
   setOrRemove(root, '--devx-composer-radius', typeof l.composerRadiusPx === 'number' ? `${l.composerRadiusPx}px` : undefined);
   setOrRemove(root, '--devx-composer-max-width', typeof l.composerMaxWidthPx === 'number' ? `${l.composerMaxWidthPx}px` : undefined);
+  setOrRemove(root, '--devx-home-composer-max-width', typeof l.homeComposerMaxWidthPx === 'number' ? `${l.homeComposerMaxWidthPx}px` : undefined);
   setOrRemove(root, '--devx-composer-min-height', typeof l.composerMinHeightPx === 'number' ? `${l.composerMinHeightPx}px` : undefined);
   setOrRemove(root, '--devx-sidebar-width', typeof l.sidebarWidthPx === 'number' ? `${l.sidebarWidthPx}px` : undefined);
   setOrRemove(root, '--devx-greeting-size', typeof l.greetingSizePx === 'number' ? `${l.greetingSizePx}px` : undefined);
@@ -857,6 +865,7 @@ export function applyWorkspaceTheme(
   toggleAttr(root, 'data-ws-bubble-radius', typeof l.bubbleRadiusPx === 'number');
   toggleAttr(root, 'data-ws-composer-radius', typeof l.composerRadiusPx === 'number');
   toggleAttr(root, 'data-ws-composer-width', typeof l.composerMaxWidthPx === 'number');
+  toggleAttr(root, 'data-ws-home-composer-width', typeof l.homeComposerMaxWidthPx === 'number');
   toggleAttr(root, 'data-ws-composer-height', typeof l.composerMinHeightPx === 'number');
   toggleAttr(root, 'data-ws-sidebar-width', typeof l.sidebarWidthPx === 'number');
   toggleAttr(root, 'data-ws-greeting-size', typeof l.greetingSizePx === 'number');

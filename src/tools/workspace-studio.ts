@@ -109,7 +109,7 @@ export const workspaceThemeTool: Tool = {
           },
           layout: {
             type: 'object',
-            description: 'Keys: chatMaxWidthPx (520-1600), bubbleRadiusPx (0-32), composerRadiusPx (0-36), composerMaxWidthPx (460-1280), composerMinHeightPx (44-150), sidebarWidthPx (200-340), messageStyle ("default" | "glass" | "minimal" | "transparent-ai"), greetingText (supports {name}), greetingSubtext, greetingSizePx (16-64), greetingStyle ("auto" | "pill" | "glass-pill" | "plain" | "pixel-box" | "hidden"), greetingBg, greetingColor, greetingBorder, greetingRadiusPx (0-999), homeBackdropFade ("none" | "soft" | "strong").',
+            description: 'Keys: chatMaxWidthPx (520-1600), bubbleRadiusPx (0-32), composerRadiusPx (0-36), composerMaxWidthPx (460-1280; applies to Chat & Agent, and Home if homeComposerMaxWidthPx is unset), homeComposerMaxWidthPx (460-1280; independent width for the New chat / Home composer; pass null to follow composerMaxWidthPx), composerMinHeightPx (44-150), sidebarWidthPx (200-340), messageStyle ("default" | "glass" | "minimal" | "transparent-ai"), greetingText (supports {name}), greetingSubtext, greetingSizePx (16-64), greetingStyle ("auto" | "pill" | "glass-pill" | "plain" | "pixel-box" | "hidden"), greetingBg, greetingColor, greetingBorder, greetingRadiusPx (0-999), homeBackdropFade ("none" | "soft" | "strong").',
           },
           effects: {
             type: 'object',
@@ -221,11 +221,14 @@ export const workspaceThemeTool: Tool = {
         ? args.historyLabel.trim()
         : 'ИИ обновил тему';
 
+      const prevConfigJson = JSON.stringify(store.getState().state.config);
       const { payload, historyId, warnings } = store.patchConfig(patch, label);
+      const changed = JSON.stringify(payload.state.config) !== prevConfigJson;
       broadcastTheme(bridge, historyId, label, 'ai');
       return JSON.stringify({
         ok: true,
-        applied: true,
+        applied: changed,
+        ...(warnings?.length && !changed ? { note: 'No fields changed because the patch was rejected or identical to current config.' } : {}),
         historyId,
         label,
         imageGenAvailable: bridge.isImageGenEnabled(),
@@ -475,7 +478,7 @@ export const workspaceWallpaperTool: Tool = {
       if (!svg.trim()) throw new Error('set_svg requires svg markup');
       const asset = store.saveSvgAsset(svg, `ai-${layer}`);
       const label = args.historyLabel || `SVG-обои (${layer})`;
-      const { historyId } = store.patchConfig(
+      const { payload, historyId, warnings } = store.patchConfig(
         {
           wallpapers: {
             [layer]: {
@@ -491,7 +494,15 @@ export const workspaceWallpaperTool: Tool = {
         label,
       );
       broadcastTheme(bridge, historyId, label, 'ai');
-      return JSON.stringify({ ok: true, layer, kind: 'svg', asset, historyId });
+      return JSON.stringify({
+        ok: true,
+        layer,
+        kind: 'svg',
+        asset,
+        layerConfig: payload.state.config.wallpapers?.[layer],
+        historyId,
+        ...(warnings?.length ? { warnings } : {}),
+      });
     }
 
     if (action === 'set_file') {
@@ -670,9 +681,14 @@ export const workspaceWidgetsTool: Tool = {
       };
       const next = [...currentWidgets.filter((x) => x.id !== cleanId), nextWidget];
       const label = args.historyLabel || `Добавлен виджет ${w.kind}`;
-      const { payload, historyId } = store.patchConfig({ widgets: next }, label);
+      const { payload, historyId, warnings } = store.patchConfig({ widgets: next }, label);
       broadcastTheme(bridge, historyId, label, 'ai');
-      return JSON.stringify({ ok: true, widgets: payload.state.config.widgets, historyId });
+      return JSON.stringify({
+        ok: true,
+        widgets: payload.state.config.widgets,
+        historyId,
+        ...(warnings?.length ? { warnings } : {}),
+      });
     }
 
     if (action === 'update') {
@@ -692,9 +708,14 @@ export const workspaceWidgetsTool: Tool = {
       const next = [...currentWidgets];
       next[idx] = { ...next[idx], ...(args.widget || {}), id: resolvedId };
       const label = args.historyLabel || `Обновлён виджет ${resolvedId}`;
-      const { payload, historyId } = store.patchConfig({ widgets: next }, label);
+      const { payload, historyId, warnings } = store.patchConfig({ widgets: next }, label);
       broadcastTheme(bridge, historyId, label, 'ai');
-      return JSON.stringify({ ok: true, widgets: payload.state.config.widgets, historyId });
+      return JSON.stringify({
+        ok: true,
+        widgets: payload.state.config.widgets,
+        historyId,
+        ...(warnings?.length ? { warnings } : {}),
+      });
     }
 
     throw new Error(`Unknown workspace_widgets action: ${action}`);

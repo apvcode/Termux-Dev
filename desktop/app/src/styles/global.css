@@ -196,8 +196,8 @@ body,
 
 .devx-sidebar-inner {
   position: relative;
-  width: 260px;
-  min-width: 260px;
+  width: var(--devx-sidebar-width, 260px);
+  min-width: var(--devx-sidebar-width, 260px);
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -249,7 +249,7 @@ body,
   left: 0;
   width: 40px;
   height: 40px;
-  transform: translate3d(202px, 0, 0);
+  transform: translate3d(calc(var(--devx-sidebar-width, 260px) - 58px), 0, 0);
   transition: transform var(--sb-dur) var(--sb-ease);
   will-change: transform;
 }
@@ -379,7 +379,7 @@ body,
 }
 
 .devx-nav-row {
-  width: 242px;
+  width: calc(var(--devx-sidebar-width, 260px) - 18px);
   height: 40px;
   display: flex;
   align-items: center;
@@ -758,7 +758,7 @@ body,
   z-index: 2;
   width: 40px;
   height: 40px;
-  transform: translate3d(202px, 0, 0);
+  transform: translate3d(calc(var(--devx-sidebar-width, 260px) - 58px), 0, 0);
   opacity: 1;
   transition:
     transform var(--sb-dur) var(--sb-ease),
@@ -23786,10 +23786,14 @@ html[data-has-chat-wallpaper='1'] .devx-chat-workspace::after {
 }
 
 /* Optional CSS variable hooks via fast exact data-attributes (never slow style*= substring selectors) */
+html[data-ws-font-ui='1'] {
+  --font-sans: var(--devx-font-ui);
+}
 html[data-ws-font-ui='1'] body {
   font-family: var(--devx-font-ui);
 }
-html[data-ws-font-chat='1'] .devx-feed-inner {
+html[data-ws-font-chat='1'] .devx-feed-inner,
+html[data-ws-font-chat='1'] .devx-feed-inner .devx-md-serif {
   font-family: var(--devx-font-chat);
 }
 html[data-ws-font-mono='1'] code,
@@ -23850,12 +23854,22 @@ html[data-ws-greeting-size='1'] .devx-greeting {
   font-size: var(--devx-greeting-size) !important;
   line-height: 1.25 !important;
 }
-html[data-ws-composer-width='1'] .devx-composer-dock,
-html[data-ws-composer-width='1'] .devx-home-center,
-html[data-ws-composer-width='1'] .devx-composer-shell {
+:where(html[data-ws-composer-width='1']) .devx-composer-dock,
+:where(html[data-ws-composer-width='1']) .devx-home-center,
+:where(html[data-ws-composer-width='1']) .devx-composer-shell {
   max-width: min(var(--devx-composer-max-width), 100%);
   margin-left: auto;
   margin-right: auto;
+}
+:where(html[data-ws-home-composer-width='1']) .devx-home-center,
+:where(html[data-ws-home-composer-width='1']) .devx-home-center .devx-composer-shell {
+  max-width: min(var(--devx-home-composer-max-width), 100%);
+  margin-left: auto;
+  margin-right: auto;
+}
+html[data-ws-composer-height='1'] .devx-pill-composer,
+html[data-ws-composer-height='1'] .devx-pill-composer.compact {
+  min-height: var(--devx-composer-min-height);
 }
 html[data-ws-composer-height='1'] .devx-pill-composer textarea {
   min-height: var(--devx-composer-min-height);

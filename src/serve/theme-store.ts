@@ -173,6 +173,7 @@ export interface WorkspaceLayout {
   bubbleRadiusPx?: number;
   composerRadiusPx?: number;
   composerMaxWidthPx?: number;
+  homeComposerMaxWidthPx?: number;
   composerMinHeightPx?: number;
   sidebarWidthPx?: number;
   messageStyle?: 'default' | 'glass' | 'minimal' | 'transparent-ai';
@@ -334,7 +335,7 @@ const SAFE_FILENAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
 function writeJsonAtomic(filePath: string, data: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(2).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   renameSyncRetry(tmp, filePath);
 }
@@ -576,12 +577,17 @@ export function mergeThemeConfig(
   }
   if (patch.mode === 'dark' || patch.mode === 'light') {
     next.mode = patch.mode;
+  } else if (patch.mode !== undefined && (patch.mode as any) !== null && (patch.mode as any) !== '') {
+    warn(`Rejected invalid mode "${String(patch.mode).slice(0, 40)}". Valid: dark, light`);
   }
 
   if (patch.colors && typeof patch.colors === 'object') {
     const merged: WorkspaceColorOverrides = { ...(base.colors ?? {}) };
     for (const [k, v] of Object.entries(patch.colors)) {
-      if (!VALID_COLOR_KEYS.has(k)) continue;
+      if (!VALID_COLOR_KEYS.has(k)) {
+        warn(`Unknown color key "${k}". Valid keys: ${Array.from(VALID_COLOR_KEYS).join(', ')}`);
+        continue;
+      }
       if (v === null || v === '') {
         delete (merged as any)[k];
       } else {
@@ -720,6 +726,8 @@ export function mergeThemeConfig(
     else if ((pl as any).composerRadiusPx === null) delete l.composerRadiusPx;
     if (typeof pl.composerMaxWidthPx === 'number') l.composerMaxWidthPx = clamp(pl.composerMaxWidthPx, 460, 1280);
     else if ((pl as any).composerMaxWidthPx === null) delete l.composerMaxWidthPx;
+    if (typeof pl.homeComposerMaxWidthPx === 'number') l.homeComposerMaxWidthPx = clamp(pl.homeComposerMaxWidthPx, 460, 1280);
+    else if ((pl as any).homeComposerMaxWidthPx === null) delete l.homeComposerMaxWidthPx;
     if (typeof pl.composerMinHeightPx === 'number') l.composerMinHeightPx = clamp(pl.composerMinHeightPx, 44, 150);
     else if ((pl as any).composerMinHeightPx === null) delete l.composerMinHeightPx;
     if (typeof pl.sidebarWidthPx === 'number') l.sidebarWidthPx = clamp(pl.sidebarWidthPx, 200, 340);
@@ -779,6 +787,9 @@ export function mergeThemeConfig(
     const pe = patch.effects;
     if (pe.glassMode === 'off' || pe.glassMode === 'blur' || pe.glassMode === 'liquid') e.glassMode = pe.glassMode;
     else if ((pe as any).glassMode === null) delete e.glassMode;
+    else if (pe.glassMode !== undefined && (pe as any).glassMode !== '') {
+      warn(`Rejected invalid enum value for "effects.glassMode": ${String(pe.glassMode).slice(0, 60)} (valid: off, blur, liquid)`);
+    }
     if (typeof pe.thinkingGlow === 'boolean') e.thinkingGlow = pe.thinkingGlow;
     else if ((pe as any).thinkingGlow === null) delete e.thinkingGlow;
     if (typeof pe.idleCosmos === 'boolean') e.idleCosmos = pe.idleCosmos;
@@ -802,7 +813,13 @@ export function mergeThemeConfig(
   }
 
   if (Array.isArray(patch.widgets)) {
-    next.widgets = patch.widgets.map(sanitizeWidget).filter((w): w is WorkspaceWidget => Boolean(w));
+    const validWidgets: WorkspaceWidget[] = [];
+    for (const rawW of patch.widgets) {
+      const sanitized = sanitizeWidget(rawW);
+      if (sanitized) validWidgets.push(sanitized);
+      else warn(`Rejected invalid widget entry: ${String((rawW as any)?.kind ?? (rawW as any)?.id ?? 'unknown').slice(0, 40)}`);
+    }
+    next.widgets = validWidgets;
   }
 
   return next;
@@ -865,8 +882,13 @@ export class ThemeStore {
     };
   }
 
+  private lastUpdatedAt = 0;
+
   private saveRawState(state: WorkspaceThemeState): void {
-    state.updatedAt = Date.now();
+    const prev = Math.max(this.lastUpdatedAt, typeof state.updatedAt === 'number' ? state.updatedAt : 0);
+    const nextTs = Math.max(Date.now(), prev + 1);
+    this.lastUpdatedAt = nextTs;
+    state.updatedAt = nextTs;
     if (state.history.length > MAX_HISTORY) {
       state.history = state.history.slice(-MAX_HISTORY);
     }
