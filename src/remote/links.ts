@@ -36,16 +36,26 @@ export function listenDirect(port: number, onLink: (link: Link, remote: string) 
     const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
     // A new connection costs the host a key agreement: a flood from one address is cut off.
     const recent = new Map<string, number[]>();
+    const pruneRecent = (now: number) => {
+      for (const [k, h] of recent) {
+        if (h.every((t) => now - t >= 10_000)) recent.delete(k);
+      }
+    };
     server.on('upgrade', (req, socket, head) => {
       const ip = req.socket.remoteAddress ?? '?';
       const now = Date.now();
+      if (recent.size > 500) pruneRecent(now);
+      if (recent.size > 1000 && !recent.has(ip)) {
+        const oldest = recent.keys().next().value;
+        if (oldest !== undefined) recent.delete(oldest);
+      }
       const hits = (recent.get(ip) ?? []).filter((t) => now - t < 10_000);
       hits.push(now);
       recent.set(ip, hits);
       if (hits.length > 30) { socket.destroy(); return; }
       wss.handleUpgrade(req, socket, head, (ws) => onLink(wsLink(ws), ip));
     });
-    const sweep = setInterval(() => { const now = Date.now(); for (const [ip, h] of recent) if (h.every((t) => now - t > 10_000)) recent.delete(ip); }, 30_000);
+    const sweep = setInterval(() => pruneRecent(Date.now()), 30_000);
     sweep.unref();
     server.once('error', reject);
     server.listen(port, host, () => {

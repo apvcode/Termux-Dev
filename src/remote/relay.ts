@@ -20,6 +20,7 @@ const PKT_CHUNK = 0x01;
 const PKT_BYE = 0x02;
 const CHUNK = 12 * 1024;
 const HEADER = 1 + 8 + 4 + 2 + 2;
+const MAX_PARTIAL_ENTRIES = 64;
 
 export const upTopic = (hostId: string) => `devx/v1/${hostId}/up`;
 export const downTopic = (hostId: string, conn: string) => `devx/v1/${hostId}/dn/${conn}`;
@@ -60,7 +61,14 @@ export class Chunker {
     for (const [k, v] of this.partial) if (now - v.at > 30_000) this.partial.delete(k);
     const key = String(id);
     let p = this.partial.get(key);
-    if (!p) this.partial.set(key, (p = { parts: new Array(total), got: 0, at: now }));
+    if (!p) {
+      while (this.partial.size >= MAX_PARTIAL_ENTRIES) {
+        const oldest = this.partial.keys().next().value;
+        if (oldest === undefined) break;
+        this.partial.delete(oldest);
+      }
+      this.partial.set(key, (p = { parts: new Array(total), got: 0, at: now }));
+    }
     if (p.parts.length !== total) return null;
     if (!p.parts[idx]) { p.parts[idx] = body; p.got++; }
     if (p.got < total) return null;

@@ -129,7 +129,8 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
         // A new hello on the same line means the terminal moved to another chat.
         if (terminal) host.detachTerminal(terminal);
         terminal = new TerminalWorker((m) => write(socket, m as Line), { id: String(msg.id), cwd: String(msg.cwd ?? ''), title: String(msg.title ?? '') });
-        host.attachTerminal(terminal);
+        const res = host.attachTerminal(terminal);
+        write(socket, { t: 'hello_ack', id: msg.id, mode: res.mode, running: res.running });
         terminals.add(socket);
         return;
       }
@@ -188,7 +189,7 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
 
 export class ControlClient {
   private next = 0;
-  private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   onEvent: (l: Line) => void = () => {};
   onClose: () => void = () => {};
 
@@ -196,10 +197,21 @@ export class ControlClient {
     lines(socket, (l) => {
       if (typeof l.id === 'number') {
         const w = this.waiting.get(l.id);
-        if (w) { this.waiting.delete(l.id); l.ok ? w.resolve(l.r) : w.reject(new Error(l.err || 'failed')); }
+        if (w) {
+          this.waiting.delete(l.id);
+          clearTimeout(w.timer);
+          l.ok ? w.resolve(l.r) : w.reject(new Error(l.err || 'failed'));
+        }
       } else if (l.ev) this.onEvent(l);
     });
-    socket.on('close', () => { for (const w of this.waiting.values()) w.reject(new Error('closed')); this.onClose(); });
+    socket.on('close', () => {
+      for (const w of this.waiting.values()) {
+        clearTimeout(w.timer);
+        w.reject(new Error('closed'));
+      }
+      this.waiting.clear();
+      this.onClose();
+    });
   }
 
   /** Connects to the running host, or null when none is running. */
@@ -211,10 +223,15 @@ export class ControlClient {
     });
   }
 
-  call(cmd: string, args: object = {}): Promise<any> {
+  call(cmd: string, args: object = {}, timeoutMs = 15_000): Promise<any> {
     return new Promise((resolve, reject) => {
       const id = ++this.next;
-      this.waiting.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (!this.waiting.delete(id)) return;
+        reject(new Error(`control command "${cmd}" timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.waiting.set(id, { resolve, reject, timer });
       write(this.socket, { id, cmd, ...args });
     });
   }

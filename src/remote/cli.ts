@@ -10,6 +10,7 @@ import { ControlClient } from './control.js';
 import { RemoteStore, remoteDir } from './store.js';
 import { autostartOn, autostartPlan, disableAutostart, enableAutostart } from './autostart.js';
 import { plainLine } from '../core/plain-text.js';
+import { DEVX_VERSION } from '../core/types.js';
 
 const HELP = `
 ${pc.bold('devx remote')}: control devx on this computer from the devx app on your phone
@@ -47,7 +48,13 @@ function ask(question: string): Promise<string> {
 /** Starts the host in the background and waits until it answers. */
 export async function ensureHost(): Promise<ControlClient> {
   const running = await ControlClient.connect();
-  if (running) return running;
+  if (running) {
+    const st = await running.call('status').catch(() => null);
+    if (st?.version && st.version !== DEVX_VERSION) {
+      console.warn(pc.yellow(`\n  Warning: running host is devx ${st.version}, CLI is ${DEVX_VERSION}. Restart with: devx remote stop && devx remote start`));
+    }
+    return running;
+  }
   const entry = fileURLToPath(new URL('../../bin/devx.js', import.meta.url));
   const child = spawn(process.execPath, [entry, 'remote', 'daemon'], { detached: true, stdio: 'ignore', env: process.env });
   child.unref();
@@ -61,6 +68,9 @@ export async function ensureHost(): Promise<ControlClient> {
 
 function printStatus(s: any): void {
   console.log(`\n  ${pc.bold('devx remote')} ${pc.green('running')}  ${pc.dim(`pid ${s.pid} · up ${dur(s.uptime)} · devx ${s.version}`)}`);
+  if (s.version && s.version !== DEVX_VERSION) {
+    console.log(`  ${pc.yellow(`warning    running host is devx ${s.version}, CLI is ${DEVX_VERSION} (restart: devx remote stop && devx remote start)`)}`);
+  }
   console.log(`  ${pc.dim('name')}       ${s.name}`);
   console.log(`  ${pc.dim('direct')}     ${s.port ? s.addresses.map((a: string) => a).join(', ') || `port ${s.port}` : pc.yellow('off (port in use)')}`);
   const relay = s.relay as Array<{ url: string; connected: boolean }>;

@@ -60,6 +60,7 @@ export interface HostHooks {
 
 const IDLE_MS = 180_000;
 const PING_MS = 15_000;
+const PONG_TIMEOUT_MS = 45_000;
 const HANDSHAKE_MS = 20_000;
 const pkt = (type: number, body: Buffer | string) => Buffer.concat([Buffer.from([type]), Buffer.isBuffer(body) ? body : Buffer.from(body)]);
 
@@ -74,6 +75,7 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
   let peer: Peer | null = null;
   let idle: NodeJS.Timeout | null = null;
   let pinger: NodeJS.Timeout | null = null;
+  let lastPongAt = Date.now();
   let authing = false;
   const timer = setTimeout(() => { if (state !== 'open') die('handshake too slow'); }, HANDSHAKE_MS);
 
@@ -117,7 +119,7 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
         touch();
         const msg = JSON.parse(plain.toString('utf8'));
         if (msg.k === 'ping') return sendEnc({ k: 'pong', t: msg.t });
-        if (msg.k === 'pong') return;
+        if (msg.k === 'pong') { lastPongAt = Date.now(); return; }
         peer!.onMessage(msg);
       }
     } catch (err: any) {
@@ -188,7 +190,16 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
     };
     sendEnc({ k: 'ready', paired: isNew, host: hooks.hostInfo() });
     touch();
-    pinger = setInterval(() => { if (state === 'open') sendEnc({ k: 'ping', t: Date.now() }); }, PING_MS);
+    lastPongAt = Date.now();
+    pinger = setInterval(() => {
+      if (state !== 'open') return;
+      if (Date.now() - lastPongAt > PONG_TIMEOUT_MS) return die('no pong for 45 s');
+      try {
+        sendEnc({ k: 'ping', t: Date.now() });
+      } catch (err: any) {
+        die(`ping failed: ${err?.message ?? err}`);
+      }
+    }, PING_MS);
     hooks.onPeer(peer);
   }
 }
@@ -225,6 +236,7 @@ export function connectLink(link: Link, o: ClientOptions): Promise<ClientChannel
     let sas = '';
     let idle: NodeJS.Timeout | null = null;
     let pinger: NodeJS.Timeout | null = null;
+    let lastPongAt = Date.now();
     const channel: ClientChannel = {
       send: (msg) => { if (state === 'open') link.send(pkt(PKT_DATA, sealer!.seal(Buffer.from(JSON.stringify(msg))))); },
       onMessage: () => {}, onClose: () => {}, close: () => end(), ready: null, sas: '',
@@ -282,12 +294,21 @@ export function connectLink(link: Link, o: ClientOptions): Promise<ClientChannel
           clearTimeout(timer);
           channel.ready = msg;
           touch();
-          pinger = setInterval(() => channel.send({ k: 'ping', t: Date.now() }), PING_MS);
+          lastPongAt = Date.now();
+          pinger = setInterval(() => {
+            if (state !== 'open') return;
+            if (Date.now() - lastPongAt > PONG_TIMEOUT_MS) return end(new Error('no pong for 45 s'));
+            try {
+              channel.send({ k: 'ping', t: Date.now() });
+            } catch (err: any) {
+              end(new Error(`ping failed: ${err?.message ?? err}`));
+            }
+          }, PING_MS);
           return resolve(channel);
         }
         touch();
         if (msg.k === 'ping') return channel.send({ k: 'pong', t: msg.t });
-        if (msg.k === 'pong') return;
+        if (msg.k === 'pong') { lastPongAt = Date.now(); return; }
         channel.onMessage(msg);
       } catch (err: any) {
         end(new Error(err?.message ?? String(err)));

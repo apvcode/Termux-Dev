@@ -79,7 +79,7 @@ export function createWorkerApi(io: {
       case 'doctor': return rt.doctor();
       case 'export': return rt.exportChat(p?.format ? String(p.format) : 'markdown');
       case 'files': return rt.filesList(p?.query ? String(p.query) : '');
-      case 'busy': return { running: rt.isRunning(), background: rt.hasBackgroundWork(), planWaiting: rt.planWaiting() };
+      case 'busy': return { running: rt.isRunning(), background: rt.hasBackgroundWork(), planWaiting: rt.planWaiting(), subagents: rt.hasActiveSubagents() };
       case 'close': await rt.close(); return {};
       default: throw new Error(`unknown call ${m}`);
     }

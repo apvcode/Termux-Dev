@@ -6,6 +6,7 @@
 import { createWorkerApi } from './worker-api.js';
 import { installCapabilities } from '../core/capabilities.js';
 import { registerWorkspaceStudioProxy } from '../tools/workspace-studio.js';
+import { registerComputerUseProxy } from '../tools/computer-use.js';
 
 // What each model offers (reasoning levels, wire formats): the stored answers of the endpoints and the catalogue, as in the terminal.
 installCapabilities();
@@ -46,6 +47,19 @@ registerWorkspaceStudioProxy({
   },
 });
 
+let computerUseState = { connected: false, enabled: false, chatVisionEnabled: true };
+registerComputerUseProxy({
+  isVisionAvailable: () => computerUseState.connected && computerUseState.chatVisionEnabled,
+  isControlAvailable: () => computerUseState.connected && computerUseState.enabled,
+  execute: async (tool, args) => {
+    const res = await callHostRpc('computer.use.exec', { tool, args }, 95_000);
+    return {
+      text: typeof res?.text === 'string' ? res.text : JSON.stringify(res ?? { ok: true }),
+      images: Array.isArray(res?.images) ? res.images : undefined,
+    };
+  },
+});
+
 const api = createWorkerApi({
   emit: (e) => send({ ev: e }),
   rpc: (method, params) => callHostRpc(method, params, 20_000),
@@ -54,6 +68,14 @@ const api = createWorkerApi({
 process.on('message', async (msg: any) => {
   if (msg && typeof msg.studioEnabled === 'boolean') {
     workspaceStudioEnabled = msg.studioEnabled;
+    return;
+  }
+  if (msg && msg.computerUseState && typeof msg.computerUseState === 'object') {
+    computerUseState = {
+      connected: Boolean(msg.computerUseState.connected),
+      enabled: Boolean(msg.computerUseState.enabled),
+      chatVisionEnabled: msg.computerUseState.chatVisionEnabled !== false,
+    };
     return;
   }
   if (msg && typeof msg.rpcRes === 'number') {
@@ -74,7 +96,10 @@ process.on('message', async (msg: any) => {
 });
 
 process.on('SIGHUP', () => {});
-process.on('uncaughtException', (err: any) => send({ ev: { e: 'error', text: `internal error: ${err?.message ?? err}`, fatal: false } }));
+process.on('uncaughtException', (err: any) => {
+  send({ ev: { e: 'error', text: `internal error: ${err?.message ?? err}`, fatal: true } });
+  setTimeout(() => process.exit(1), 50).unref();
+});
 process.on('unhandledRejection', (err: any) => send({ ev: { e: 'error', text: `internal error: ${err?.message ?? err}`, fatal: false } }));
 process.on('disconnect', () => process.exit(0));
 send({ ready: true });

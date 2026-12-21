@@ -10,8 +10,13 @@ export async function runDaemon(): Promise<void> {
   // One host per user: a second one would fight over the port and the sockets.
   const existing = await ControlClient.connect();
   if (existing) {
+    const st = await existing.call('status').catch(() => null);
     existing.close();
-    console.error('devx remote is already running.');
+    if (st?.version && st.version !== DEVX_VERSION) {
+      console.error(`devx remote is already running (host version ${st.version}, CLI version ${DEVX_VERSION}). Restart it to update.`);
+    } else {
+      console.error('devx remote is already running.');
+    }
     process.exit(0);
   }
 

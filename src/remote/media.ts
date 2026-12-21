@@ -24,6 +24,9 @@ export const MAX_MEDIA_BYTES = 5 * 1024 * 1024 * 1024;
 /** A piece of a file on the wire: a megabyte, which is about 1.4 MB as base64 — well inside the 4 MB a WebSocket message takes. */
 export const MEDIA_CHUNK_BYTES = 1024 * 1024;
 
+/** Smaller chunk size for the public MQTT relay (about 340 KB base64 / ~29 chunks of 12 KB, well under the 400-chunk cap). */
+export const RELAY_MEDIA_CHUNK_BYTES = 256 * 1024;
+
 const MIMES: Record<string, string> = {
   '.pdf': 'application/pdf', '.zip': 'application/zip', '.gz': 'application/gzip', '.tgz': 'application/gzip', '.tar': 'application/x-tar',
   '.7z': 'application/x-7z-compressed', '.rar': 'application/vnd.rar', '.apk': 'application/vnd.android.package-archive',
@@ -40,8 +43,8 @@ export function mimeFor(file: string): string {
   return imageMimeForPath(file) ?? MIMES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
 }
 
-export function mediaId(abs: string, size: number): string {
-  return crypto.createHash('sha1').update(`${abs}:${size}`).digest('hex').slice(0, 12);
+export function mediaId(abs: string, size: number, mtimeMs = 0): string {
+  return crypto.createHash('sha1').update(`${abs}:${size}:${Math.floor(mtimeMs)}`).digest('hex').slice(0, 12);
 }
 
 const LOOKED = /^\[Image (.+?) \((image\/[a-z0-9.+-]+), [\d.]+ KB\) is attached to this result/;
@@ -60,12 +63,14 @@ export function mediaFromResult(toolName: string, result: string, cwd: string): 
   else return null;
   const abs = path.resolve(cwd, file);
   let size: number;
+  let mtimeMs: number;
   try {
     const st = fs.statSync(abs);
     if (!st.isFile() || st.size > MAX_MEDIA_BYTES) return null;
     size = st.size;
+    mtimeMs = st.mtimeMs;
   } catch { return null; }
-  return { id: mediaId(abs, size), name: path.basename(abs), mime: mime ?? mimeFor(abs), size, path: abs, by };
+  return { id: mediaId(abs, size, mtimeMs), name: path.basename(abs), mime: mime ?? mimeFor(abs), size, path: abs, by };
 }
 
 /** A file by its path (an agent's picture in an answer): the same reference as a tool result gives, or null when it is not a file that can go. */
@@ -74,7 +79,7 @@ export function mediaForPath(file: string, cwd: string, by: MediaRef['by'] = 'lo
   try {
     const st = fs.statSync(abs);
     if (!st.isFile() || st.size === 0 || st.size > MAX_MEDIA_BYTES) return null;
-    return { id: mediaId(abs, st.size), name: path.basename(abs), mime: mimeFor(abs), size: st.size, path: abs, by };
+    return { id: mediaId(abs, st.size, st.mtimeMs), name: path.basename(abs), mime: mimeFor(abs), size: st.size, path: abs, by };
   } catch { return null; }
 }
 

@@ -20,6 +20,7 @@ import { RelayHost } from './relay.js';
 import { RemoteStore } from './store.js';
 import { CONFIG_PATH, patchGlobalConfig } from './config.js';
 import type { RtEvent } from './runtime.js';
+import { RELAY_MEDIA_CHUNK_BYTES } from './media.js';
 import { createWorkerApi } from './worker-api.js';
 import { plainLine } from '../core/plain-text.js';
 import * as gitBrowser from './git-browser.js';
@@ -119,6 +120,8 @@ interface OpenSession {
   pending: Set<string>;
   /** The chat runs in a terminal; the host only passes things along. */
   terminal?: boolean;
+  /** Terminal CLI viewers attached in live mirror mode while a host worker is actively running. */
+  mirrors?: Set<TerminalWorker>;
   /** Deltas waiting to be sent: many small pieces of text become one message every few milliseconds. */
   batch: { e: 'text' | 'reasoning'; d: string } | null;
   flush: NodeJS.Timeout | null;
@@ -190,9 +193,10 @@ export interface HostOptions {
   /** Optional handler for peer RPCs from paired phones (e.g. `sync.peer.*`). */
   onPeerRpc?: (ctx: PeerCtx, method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
   /** Optional handler for RPCs initiated by session child workers (e.g. `workspace.studio.*`). */
-  onWorkerRpc?: (method: string, params: any) => Promise<{ handled: boolean; result?: any }>;
+  onWorkerRpc?: (method: string, params: any, sessionCtx?: { hasUntrustedPeer?: boolean }) => Promise<{ handled: boolean; result?: any }>;
   /** Optional getter returning whether Workspace Studio is enabled for new/running workers. */
   getStudioEnabled?: () => boolean;
+  getComputerUseState?: () => { connected: boolean; enabled: boolean; chatVisionEnabled: boolean };
 }
 
 export interface PairInfo {
@@ -295,12 +299,22 @@ export class RemoteHost {
   // ───────────────────────── life ─────────────────────────
 
   async start(): Promise<{ port: number }> {
+    await this.cleanupOrphanedUploads();
     if (this.opts.remote !== false) {
       await this.enableRemote();
     }
     this.reaper = setInterval(() => void this.reapIdle(), 60_000);
     this.reaper.unref();
     return { port: this.direct?.port ?? 0 };
+  }
+
+  private async cleanupOrphanedUploads(): Promise<void> {
+    const uploadsRoot = path.join(this.store.dir, 'uploads');
+    const entries = await fs.readdir(uploadsRoot).catch(() => [] as string[]);
+    for (const name of entries) {
+      if (this.uploads.has(name)) continue;
+      await fs.rm(path.join(uploadsRoot, name), { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   /** Starts the remote phone listeners (direct WS + MQTT relay) if they are not running yet. */
@@ -507,8 +521,8 @@ export class RemoteHost {
       if (s.terminal || s.state?.running || s.pending.size > 0) return true;
       const busy = await s.worker
         .call('busy', {}, 5000)
-        .catch(() => ({ running: false, background: false, planWaiting: false }));
-      if (busy.running || busy.background || busy.planWaiting) return true;
+        .catch(() => ({ running: false, background: false, planWaiting: false, subagents: false }));
+      if (busy.running || busy.background || busy.planWaiting || busy.subagents) return true;
     }
     return false;
   }
@@ -745,11 +759,11 @@ export class RemoteHost {
       }
       case 'fs.list': {
         const root = await this.assertRoot(ctx, p.root);
-        return gitBrowser.listDir(root, typeof p.rel === 'string' ? p.rel : '');
+        return gitBrowser.listDir(root, typeof p.rel === 'string' ? p.rel : '', { trusted: ctx.trusted });
       }
       case 'fs.read': {
         const root = await this.assertRoot(ctx, p.root);
-        return gitBrowser.readFile(root, String(p.rel ?? ''));
+        return gitBrowser.readFile(root, String(p.rel ?? ''), { trusted: ctx.trusted });
       }
     }
     // Everything else belongs to a session the phone has open.
@@ -824,8 +838,15 @@ export class RemoteHost {
       }
       case 'session.reset': { const r = await s.worker.call('reset'); return r; }
       case 'media.resolve': return s.worker.call('mediaResolve', { paths: Array.isArray(p.paths) ? p.paths : [] });
-      case 'file.get': return s.worker.call('file', { id: String(p.id ?? ''), offset: Number(p.offset ?? 0), len: Number(p.len ?? 1024 * 1024) }, 120_000);
-      case 'session.snapshot': return { ...(await s.worker.call('snapshot', { limit: p.limit })), seq: s.seq };
+      case 'file.get': {
+        const rawLen = Number(p.len ?? 1024 * 1024);
+        const len = ctx.peer.link?.kind === 'relay' ? Math.min(rawLen, RELAY_MEDIA_CHUNK_BYTES) : rawLen;
+        return s.worker.call('file', { id: String(p.id ?? ''), offset: Number(p.offset ?? 0), len }, 120_000);
+      }
+      case 'session.snapshot': {
+        const snap = await s.worker.call('snapshot', { limit: p.limit });
+        return { ...this.stripUntrustedSnapshotImages(ctx, snap), seq: s.seq };
+      }
       case 'session.replay': {
         const fromSeq = Number(p.fromSeq ?? 0);
         if (!Number.isFinite(fromSeq) || fromSeq < 0) return { events: [], resetRequired: true, currentSeq: s.seq };
@@ -952,44 +973,115 @@ export class RemoteHost {
     void s.worker.call('profile', this.profileFor(s)).catch(() => null);
     const snap = await s.worker.call('snapshot', ctx.clientType === 'desktop' ? { limit: 2000 } : {});
     s.state = snap.state;
-    return { s: s.id, ...snap, seq: s.seq };
+    return { s: s.id, ...this.stripUntrustedSnapshotImages(ctx, snap), seq: s.seq };
+  }
+
+  private stripUntrustedSnapshotImages(ctx: PeerCtx, snap: any): any {
+    if (ctx.trusted || !snap || !Array.isArray(snap.items)) return snap;
+    return {
+      ...snap,
+      items: snap.items.map((item: any) => {
+        if (item && item.k === 'tool' && 'images' in item) {
+          const { images: _omit, ...rest } = item;
+          return rest;
+        }
+        return item;
+      }),
+    };
   }
 
   /**
-   * A terminal tells the host it is working in a chat. If a background worker of the host has that chat open, the terminal
-   * takes over (the phones that look at it keep looking, now at the terminal's chat): two copies of one chat would drift apart.
+   * A terminal tells the host it is working in a chat.
+   * - If a background worker of the host is actively running or waiting for approval, the terminal attaches as a live
+   *   mirror instead of killing the worker, so neither CLI nor Desktop loses the active turn.
+   * - If the background worker is idle, the terminal takes over and peers silently reload (never showing a fake /undo).
    */
-  attachTerminal(worker: TerminalWorker): void {
-    const { id, cwd, title } = worker.meta;
+  attachTerminal(worker: TerminalWorker): { mode: 'takeover' | 'mirror'; running: boolean } {
+    const { id, cwd } = worker.meta;
     const old = this.byId(id);
-    const s: OpenSession = { worker, id, cwd, seq: old?.seq ?? 0, history: old?.history ?? [], peers: old?.peers ?? new Set(), lastActive: Date.now(), used: true, pending: new Set(), terminal: true, batch: null, flush: null, state: null };
+
+    if (old && !old.terminal && (old.state?.running || old.pending.size > 0)) {
+      if (!old.mirrors) old.mirrors = new Set();
+      old.mirrors.add(worker);
+      worker.onMirrorSend = (text: string) => {
+        void old.worker.call('send', { text }).catch(() => null);
+      };
+      worker.onMirrorStop = () => {
+        void old.worker.call('stop').catch(() => null);
+      };
+      worker.onExit = () => {
+        old.mirrors?.delete(worker);
+      };
+      return { mode: 'mirror', running: !!old.state?.running };
+    }
+
+    const s: OpenSession = { worker, id, cwd, seq: old?.seq ?? 0, history: old?.history ?? [], peers: old?.peers ?? new Set(), lastActive: Date.now(), used: true, pending: new Set(), terminal: true, mirrors: old?.mirrors, batch: null, flush: null, state: null };
     if (old) { this.sessions.delete(old); old.worker.onExit = () => {}; void old.worker.call('close').catch(() => null); setTimeout(() => old.worker.kill(), 500).unref(); }
     worker.onEvent = (e) => this.onSessionEvent(s, e);
     worker.onExit = () => {
       this.sessions.delete(s);
-      for (const ctx of s.peers) { ctx.attached.delete(s); ctx.peer.send({ k: 'ev', s: s.id, n: ++s.seq, e: { e: 'gone' } }); }
+      if (s.peers.size > 0) {
+        // Keep Desktop / phones connected by handing the chat back to a background host worker.
+        const carriedPeers = new Set(s.peers);
+        for (const ctx of carriedPeers) ctx.attached.delete(s);
+        void this.spawn(s.cwd, s.id).then(
+          (bg) => {
+            for (const ctx of carriedPeers) {
+              bg.peers.add(ctx);
+              ctx.attached.add(bg);
+            }
+            this.send(bg, { e: 'reload', id: bg.id, prevId: s.id }, s.id);
+            this.onChange();
+            this.broadcastGlobal({ e: 'sessions' });
+          },
+          () => {
+            for (const ctx of carriedPeers) {
+              ctx.peer.send({ k: 'ev', s: s.id, n: ++s.seq, e: { e: 'gone' } });
+            }
+            this.onChange();
+            this.broadcastGlobal({ e: 'sessions' });
+          },
+        );
+        return;
+      }
       this.onChange();
       this.broadcastGlobal({ e: 'sessions' });
     };
     this.sessions.add(s);
     for (const ctx of s.peers) ctx.attached.add(s);
-    // The phones that were looking at the old copy read the chat again, now from the terminal.
-    if (old && s.peers.size > 0) this.send(s, { e: 'undone' });
+    // The peers that were looking at the old copy silently refresh from the terminal.
+    if (old && s.peers.size > 0) this.send(s, { e: 'reload', id: s.id, prevId: old.id }, old.id);
     this.onChange();
     clearChatIndexCache();
     this.broadcastGlobal({ e: 'sessions' });
+    return { mode: 'takeover', running: false };
   }
 
   /** The terminal closed or moved to another chat. */
   detachTerminal(worker: TerminalWorker): void {
-    const s = [...this.sessions].find((x) => x.worker === worker);
-    if (s) worker.onExit();
+    for (const s of this.sessions) {
+      if (s.worker === worker) {
+        worker.onExit();
+        return;
+      }
+      if (s.mirrors?.has(worker)) {
+        s.mirrors.delete(worker);
+        return;
+      }
+    }
   }
 
   /** Push live Workspace Studio enable/disable state to all running child workers. */
   broadcastStudioEnabled(enabled: boolean): void {
     for (const s of this.sessions) {
       try { s.worker.notify?.({ studioEnabled: enabled }); } catch {}
+    }
+  }
+
+  /** Push live Computer Use availability state to all running child workers. */
+  broadcastComputerUseState(state: { connected: boolean; enabled: boolean; chatVisionEnabled: boolean }): void {
+    for (const s of this.sessions) {
+      try { s.worker.notify?.({ computerUseState: state }); } catch {}
     }
   }
 
@@ -1000,6 +1092,9 @@ export class RemoteHost {
     worker.onRpc = (method, params) => this.onWorkerRpc(s, method, params);
     if (this.opts.getStudioEnabled) {
       try { worker.notify?.({ studioEnabled: this.opts.getStudioEnabled() }); } catch {}
+    }
+    if (this.opts.getComputerUseState) {
+      try { worker.notify?.({ computerUseState: this.opts.getComputerUseState() }); } catch {}
     }
     worker.onExit = () => {
       this.sessions.delete(s);
@@ -1048,7 +1143,14 @@ export class RemoteHost {
       const changedTitle = s.state?.title !== e.title;
       const changedRunning = s.state?.running !== e.running;
       s.state = e;
-      if (e.id && e.id !== s.id) s.id = e.id;
+      if (e.id && e.id !== s.id) {
+        const prevId = s.id;
+        s.id = e.id;
+        clearChatIndexCache();
+        this.broadcastGlobal({ e: 'sessions' });
+        this.send(s, { ...e, prevId }, prevId);
+        return;
+      }
       if (changedTitle || changedRunning) { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
     }
     if (e.e === 'reset' && e.id) {
@@ -1056,9 +1158,11 @@ export class RemoteHost {
       s.id = e.id;
       s.seq = 0;
       s.history = [];
+      s.pending.clear();
+      s.state = s.state ? { ...s.state, id: e.id, running: false } : null;
       clearChatIndexCache();
       this.broadcastGlobal({ e: 'sessions' });
-      this.send(s, { ...e, prevId }, prevId);
+      this.send(s, { ...e, id: e.id, prevId }, prevId);
       return;
     }
     if (e.e === 'turn_end') { clearChatIndexCache(); this.broadcastGlobal({ e: 'sessions' }); }
@@ -1075,10 +1179,26 @@ export class RemoteHost {
 
   private send(s: OpenSession, e: RtEvent, overrideSessionId?: string): void {
     const n = ++s.seq;
-    s.history.push({ n, e });
+    // Never retain heavy base64 tool images inside the 500-event replay buffer.
+    const storedEvent: RtEvent =
+      e.e === 'tool_end' && (e as any).images
+        ? (({ images: _omit, ...rest }) => rest)(e as any) as RtEvent
+        : e;
+    s.history.push({ n, e: storedEvent });
     if (s.history.length > EVENT_HISTORY_MAX) s.history.shift();
     const targetId = overrideSessionId ?? s.id;
-    for (const ctx of s.peers) ctx.peer.send({ k: 'ev', s: targetId, n, e });
+    for (const ctx of s.peers) {
+      const payload =
+        e.e === 'tool_end' && (e as any).images && !ctx.trusted
+          ? storedEvent
+          : e;
+      ctx.peer.send({ k: 'ev', s: targetId, n, e: payload });
+    }
+    if (s.mirrors && s.mirrors.size > 0) {
+      for (const m of s.mirrors) {
+        try { m.sendRaw({ t: 'mirror_ev', e }); } catch {}
+      }
+    }
   }
 
   private broadcastGlobal(e: RtEvent): void {
@@ -1123,7 +1243,8 @@ export class RemoteHost {
   private async onWorkerRpc(s: OpenSession, method: string, params: any): Promise<any> {
     if (method !== 'phone_memory') {
       if (this.opts.onWorkerRpc) {
-        const res = await this.opts.onWorkerRpc(method, params);
+        const hasUntrustedPeer = [...s.peers].some((p) => !p.trusted);
+        const res = await this.opts.onWorkerRpc(method, params, { hasUntrustedPeer });
         if (res?.handled) return res.result;
       }
       throw new Error('unknown');
@@ -1169,8 +1290,8 @@ export class RemoteHost {
       if (s.pending.size > 0) { s.lastActive = Date.now(); continue; }
       const busy = await s.worker
         .call('busy', {}, 5000)
-        .catch(() => ({ running: true, background: false, planWaiting: false }));
-      if (busy.running || busy.background || busy.planWaiting) { s.lastActive = Date.now(); continue; }
+        .catch(() => ({ running: true, background: false, planWaiting: false, subagents: false }));
+      if (busy.running || busy.background || busy.planWaiting || busy.subagents) { s.lastActive = Date.now(); continue; }
       void s.worker.call('close').catch(() => null);
       setTimeout(() => s.worker.kill(), 500).unref();
       this.sessions.delete(s);
@@ -1200,8 +1321,10 @@ export class RemoteHost {
     for (const e of indexed) {
       if (e.cwd) knownCwds.add(path.resolve(e.cwd));
     }
+    const realResolved = await fs.realpath(resolved).catch(() => resolved);
     for (const c of knownCwds) {
-      if (gitBrowser.isInside(c, resolved) || gitBrowser.isInside(resolved, c)) {
+      const realC = await fs.realpath(c).catch(() => c);
+      if (gitBrowser.isInside(realC, realResolved)) {
         return resolved;
       }
     }
@@ -1389,7 +1512,15 @@ export class RemoteHost {
       if (!u || u.owner !== ctx.did || u.got !== u.size) throw new Error('A file is not fully uploaded.');
       let target = path.join(dest, u.name);
       for (let n = 2; fsSync.existsSync(target); n++) target = path.join(dest, `${path.parse(u.name).name}-${n}${path.extname(u.name)}`);
-      await fs.copyFile(u.file, target);
+      try {
+        await fs.rename(u.file, target);
+      } catch (err: any) {
+        if (err?.code === 'EXDEV') {
+          await fs.copyFile(u.file, target);
+        } else {
+          throw err;
+        }
+      }
       await fs.rm(path.dirname(u.file), { recursive: true, force: true });
       this.uploads.delete(uid);
       out.push({ name: path.basename(target), mime: u.mime, path: target });

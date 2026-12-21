@@ -133,6 +133,7 @@ export class SessionRuntime {
   private closed = false;
   private bgChangeListener: (() => void) | null = null;
   private subagents!: SubagentManager;
+  private userStopped = false;
   private activeGuard: PermissionGuard | null = null;
   private compactAbort: AbortController | null = null;
   private liveCompact: { text: string; startedAt: number; count: number; tokens: number } | null = null;
@@ -405,6 +406,7 @@ export class SessionRuntime {
   private initSubagentManager(): void {
     this.subagents = new SubagentManager({
       sessionId: this.sessions.getSession().id,
+      persist: !this.opts.providerFactory,
       getCwd: () => this.opts.cwd,
       getConfig: () => this.config,
       getGuard: () => this.activeGuard ?? new CLIConsoleGuard(this.config.autoApprove, [...(this.config.bashAllowlist || [])], {
@@ -427,7 +429,7 @@ export class SessionRuntime {
       }
     });
     this.subagents.on('note', () => {
-      if (!this.running && !this.closed && this.subagents.hasNotes()) {
+      if (!this.running && !this.closed && !this.userStopped && this.subagents.hasNotes()) {
         void this.turn({ role: 'user', content: this.subagents.takeNotes(), at: Date.now() });
       }
     });
@@ -588,12 +590,12 @@ export class SessionRuntime {
     this.emit({ e: 'queue', items: this.queuePreview() });
   }
 
-  private buildFeedItems(onMedia?: (ref: MediaRef) => void): any[] {
+  private buildFeedItems(onMedia?: (ref: MediaRef) => void, includeToolImages = true): any[] {
     const archive = this.sessions.getCompactedArchive();
     const items: any[] = [];
     if (archive.length > 0) {
       for (const seg of archive) {
-        const segItems = snapshotItems(seg.messages, this.opts.cwd, onMedia).map((it) => ({
+        const segItems = snapshotItems(seg.messages, this.opts.cwd, onMedia, includeToolImages).map((it) => ({
           ...it,
           archived: true,
         }));
@@ -608,7 +610,7 @@ export class SessionRuntime {
           originals: extractCompactOriginals(seg.messages),
         });
       }
-      const tailItems = snapshotItems(this.history.getMessages(), this.opts.cwd, onMedia);
+      const tailItems = snapshotItems(this.history.getMessages(), this.opts.cwd, onMedia, includeToolImages);
       // The latest archived segment already emitted its full metadata compact card.
       if (tailItems.length > 0 && tailItems[0]?.k === 'compact') {
         items.push(...tailItems.slice(1));
@@ -617,12 +619,13 @@ export class SessionRuntime {
       }
       return items;
     }
-    return snapshotItems(this.history.getMessages(), this.opts.cwd, onMedia);
+    return snapshotItems(this.history.getMessages(), this.opts.cwd, onMedia, includeToolImages);
   }
 
   /** The conversation so far, shaped for the phone, with what is going on right now. */
-  snapshot(limit = 120): RtEvent {
-    const items = this.buildFeedItems((ref) => this.media.set(ref.id, ref));
+  snapshot(limit = 120, opts?: { includeToolImages?: boolean }): RtEvent {
+    const includeToolImages = opts?.includeToolImages ?? true;
+    const items = this.buildFeedItems((ref) => this.media.set(ref.id, ref), includeToolImages);
     const ordered = items;
     const effectiveLimit = limit > 0 ? limit : ordered.length;
     const more = Math.max(0, ordered.length - effectiveLimit);
@@ -811,6 +814,15 @@ export class SessionRuntime {
     const rawFirst = first.content.split('\n\n--- Attached Files ---')[0];
     const isBgNote = rawFirst.startsWith(BG_NOTE_MARK);
     const isSubagentNote = rawFirst.startsWith(SUBAGENT_NOTE_MARK);
+    if (!isBgNote && !isSubagentNote) {
+      this.userStopped = false;
+      if (this.subagents.hasNotes()) {
+        const notes = this.subagents.takeNotes();
+        if (notes) {
+          first = { ...first, content: `${notes}\n\n${first.content}` };
+        }
+      }
+    }
     const swarmMatch = !isBgNote && !isSubagentNote ? rawFirst.match(/^\/swarm(?:\s+([\s\S]*))?$/i) : null;
     const isSwarmCommand = !!swarmMatch;
     if (isSwarmCommand) {
@@ -937,7 +949,16 @@ export class SessionRuntime {
           }
           case 'tool_end':
             this.live.tools.delete(event.id);
-            this.emit({ e: 'tool_end', id: event.id, name: event.name, result: clip(event.result, TOOL_RESULT_CAP), size: event.result.length });
+            this.emit({
+              e: 'tool_end',
+              id: event.id,
+              name: event.name,
+              result: clip(event.result, TOOL_RESULT_CAP),
+              size: event.result.length,
+              ...(event.images && event.images.length > 0
+                ? { images: event.images.slice(0, 6).map(({ path, dataUrl }) => ({ path, dataUrl })) }
+                : {}),
+            });
             {
               // A picture the agent looked at, or a file it sent: the phone shows a card and fetches the bytes when it wants them.
               const ref = mediaFromResult(event.name, event.result, this.opts.cwd);
@@ -1172,6 +1193,7 @@ export class SessionRuntime {
   planWaiting(): boolean { return this.planWaiters.size > 0; }
 
   stop(): void {
+    this.userStopped = true;
     this.abort?.abort();
     this.pending.length = 0;
     this.urgentNext = null;
@@ -1861,6 +1883,15 @@ export class SessionRuntime {
     try { return getBackgroundManager().list().some((t: any) => t.status === 'running'); } catch { return false; }
   }
 
+  hasActiveSubagents(): boolean {
+    try {
+      const c = this.subagents?.counts();
+      return !!c && (c.running > 0 || c.queued > 0);
+    } catch {
+      return false;
+    }
+  }
+
   async close(): Promise<void> {
     this.stop();
     this.closed = true;
@@ -1870,7 +1901,7 @@ export class SessionRuntime {
       this.bgChangeListener = null;
     }
     await getBackgroundManager().stopAll().catch(() => 0);
-    await this.subagents?.clear().catch(() => undefined);
+    this.subagents?.shutdown();
     MCPManager.getInstance().stopAll();
   }
 }
@@ -1900,10 +1931,20 @@ function isTextual(mime: string, name: string): boolean {
 }
 
 /** The chat as the phone draws it: user messages, thoughts, answers and tools with what they returned. Also used for a chat that runs in a terminal. */
-export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref: MediaRef) => void): any[] {
+export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref: MediaRef) => void, includeToolImages = true): any[] {
   const items: any[] = [];
   const toolsById = new Map<string, any>();
-  for (const m of messages) {
+  const toolImgIndices: number[] = [];
+  if (includeToolImages) {
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m.role === 'tool' && m.images && m.images.length > 0) toolImgIndices.push(i);
+    }
+  }
+  const keepSnapshotImgs = new Set(toolImgIndices.slice(-12));
+
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
     if (m.role === 'system') continue;
     if (m.role === 'user') {
       const text = m.content.split('\n\n--- Attached Files ---')[0];
@@ -1930,7 +1971,12 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
       }
     } else if (m.role === 'tool' && m.tool_call_id) {
       const t = toolsById.get(m.tool_call_id);
-      if (t) t.result = clip(m.content, TOOL_RESULT_CAP);
+      if (t) {
+        t.result = clip(m.content, TOOL_RESULT_CAP);
+        if (includeToolImages && keepSnapshotImgs.has(i) && m.images && m.images.length > 0) {
+          t.images = m.images.slice(0, 6).map(({ path, dataUrl }) => ({ path, dataUrl }));
+        }
+      }
       // The chat of a phone shows the pictures that were looked at and the files that were sent, right after the tool.
       const ref = cwd ? mediaFromResult(m.name ?? t?.name ?? '', m.content, cwd) : null;
       if (ref) { onMedia?.(ref); items.push({ k: 'media', ...publicMedia(ref) }); }

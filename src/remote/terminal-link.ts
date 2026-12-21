@@ -75,6 +75,7 @@ export class TerminalLink {
   private closed = false;
   private registered: { id: string; title: string } | null = null;
   private running = false;
+  private mirroring = false;
   private live = { text: '', reasoning: '', tools: new Map<string, RtEvent>(), startedAt: 0 };
   /** The pictures and files this chat handed to the phone (by id), so that it can fetch their bytes piece by piece. */
   private media = new Map<string, MediaRef>();
@@ -89,7 +90,23 @@ export class TerminalLink {
   onConfirm: (() => void) | null = null;
   /** The phone changes how this chat works (plan or agent mode, approvals, the model, the reasoning effort): done here, on this screen. */
   onControl: ((what: string, value: any, reply: (ok: boolean, err?: string) => void) => void) | null = null;
+  /** Fired when this CLI attached to an already-running host session in live mirror mode. */
+  onMirrorAttach: ((info: { id: string; running: boolean }) => void) | null = null;
+  /** Fired for each live event coming from the mirrored host worker. */
+  onMirrorEvent: ((e: RtEvent) => void) | null = null;
   private confirms: ConfirmQuestion[] = [];
+
+  isMirroring(): boolean { return this.mirroring; }
+
+  sendMirrorMessage(text: string): void {
+    if (!this.mirroring) return;
+    this.write({ t: 'mirror_send', text });
+  }
+
+  stopMirror(): void {
+    if (!this.mirroring) return;
+    this.write({ t: 'mirror_stop' });
+  }
 
   constructor(private opts: TerminalLinkOptions) {}
 
@@ -147,6 +164,7 @@ export class TerminalLink {
   }
 
   private hello(id: string, title: string): void {
+    this.mirroring = false;
     const s = this.opts.state();
     this.write({ t: 'hello', id, cwd: s.cwd, title });
     this.pushState();
@@ -163,6 +181,7 @@ export class TerminalLink {
   }
 
   pushState(): void {
+    if (this.mirroring) return;
     const s = this.opts.state();
     this.event({
       e: 'state', id: s.id, title: s.title, cwd: s.cwd, running: this.running, plan: s.plan, yolo: s.yolo, extra: s.extra,
@@ -172,6 +191,23 @@ export class TerminalLink {
   }
 
   private onHost(msg: any): void {
+    if (msg.t === 'hello_ack') {
+      this.mirroring = msg.mode === 'mirror';
+      if (this.mirroring) {
+        this.running = !!msg.running;
+        this.onMirrorAttach?.({ id: String(msg.id ?? ''), running: !!msg.running });
+      }
+      return;
+    }
+    if (msg.t === 'mirror_ev' && msg.e) {
+      if (msg.e.e === 'turn_start') this.running = true;
+      if (msg.e.e === 'turn_end') {
+        this.running = false;
+        this.mirroring = false;
+      }
+      this.onMirrorEvent?.(msg.e);
+      return;
+    }
     if (msg.t === 'send') {
       // The words are a phone's: a terminal would read an escape sequence in them as a command (a cleared screen, a card that
       // looks like devx's own), so they arrive as plain text, line breaks and all (see core/plain-text.ts).
@@ -290,6 +326,7 @@ export class TerminalLink {
   // ───────────────────────── what the agent does ─────────────────────────
 
   event(e: RtEvent): void {
+    if (this.mirroring) return;
     this.write({ t: 'event', e });
   }
 

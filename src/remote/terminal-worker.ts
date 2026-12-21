@@ -10,8 +10,15 @@ export class TerminalWorker implements Worker {
   onEvent: (e: RtEvent) => void = () => {};
   onRpc: (method: string, params: any) => Promise<any> = async () => ({});
   onExit: () => void = () => {};
+  onMirrorSend: (text: string) => void = () => {};
+  onMirrorStop: () => void = () => {};
   /** The terminal says whether its agent is working: the phone's messages join the turn or start one. */
   running = false;
+
+  /** Writes a raw control/event message straight to this terminal socket (used in mirror mode). */
+  sendRaw(msg: object): void {
+    this.send(msg);
+  }
 
   private next = 0;
   private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
@@ -29,6 +36,11 @@ export class TerminalWorker implements Worker {
     } else if (msg.t === 'reply' && typeof msg.id === 'number') {
       const w = this.waiting.get(msg.id);
       if (w) { this.waiting.delete(msg.id); clearTimeout(w.timer); msg.ok ? w.resolve(msg.r) : w.reject(new Error(msg.err || 'failed')); }
+    } else if (msg.t === 'mirror_send') {
+      const text = String(msg.text ?? '').trim();
+      if (text) this.onMirrorSend(text);
+    } else if (msg.t === 'mirror_stop') {
+      this.onMirrorStop();
     }
   }
 

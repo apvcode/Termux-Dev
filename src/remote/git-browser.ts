@@ -1,7 +1,9 @@
 import { execFile } from 'child_process';
 import fs from 'fs/promises';
+import fsSync from 'fs';
 import path from 'path';
 import { promisify } from 'util';
+import { isCredentialStore, isSecretFile } from '../permissions/guard.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -152,6 +154,15 @@ export function inside(root: string, rel: string): string {
     throw new Error(`Path escapes root: ${rel}`);
   }
   return absTarget;
+}
+
+function assertRealInside(root: string, target: string): string {
+  const realRoot = fsSync.realpathSync(root);
+  const realTarget = fsSync.realpathSync(target);
+  if (!isInside(realRoot, realTarget)) {
+    throw new Error(`Path escapes root: ${target}`);
+  }
+  return realTarget;
 }
 
 async function runGit(
@@ -772,12 +783,16 @@ export async function init(dir: string): Promise<{ path: string }> {
   return { path: absDir };
 }
 
-export async function listDir(root: string, rel = ''): Promise<ListDirResult> {
+export async function listDir(root: string, rel = '', opts?: { trusted?: boolean }): Promise<ListDirResult> {
   const absRoot = path.resolve(root);
   const absDir = inside(absRoot, rel);
+  const realDir = assertRealInside(absRoot, absDir);
+  if (!opts?.trusted && isCredentialStore(realDir)) {
+    throw new Error('Access to credential store is not allowed.');
+  }
   const normRel = path.relative(absRoot, absDir).split(path.sep).join('/');
 
-  const dirents = await fs.readdir(absDir, { withFileTypes: true });
+  const dirents = await fs.readdir(realDir, { withFileTypes: true });
   const visible = dirents.filter((d) => d.name !== '.git');
 
   const entries: DirEntry[] = [];
@@ -788,11 +803,16 @@ export async function listDir(root: string, rel = ''): Promise<ListDirResult> {
       truncated = true;
       break;
     }
+    const entryPath = path.join(realDir, d.name);
+    if (!opts?.trusted) {
+      const realEntry = (() => { try { return fsSync.realpathSync(entryPath); } catch { return entryPath; } })();
+      if (isCredentialStore(realEntry) || isSecretFile(realEntry)) continue;
+    }
     const entryRel = normRel ? `${normRel}/${d.name}` : d.name;
     let isDir = d.isDirectory();
     let size = 0;
     try {
-      const st = await fs.stat(path.join(absDir, d.name));
+      const st = await fs.stat(entryPath);
       isDir = st.isDirectory();
       size = isDir ? 0 : st.size;
     } catch {
@@ -814,18 +834,22 @@ export async function listDir(root: string, rel = ''): Promise<ListDirResult> {
   return { rel: normRel, entries, truncated };
 }
 
-export async function readFile(root: string, rel: string): Promise<ReadFileResult> {
+export async function readFile(root: string, rel: string, opts?: { trusted?: boolean }): Promise<ReadFileResult> {
   const absFile = inside(root, rel);
-  const stat = await fs.stat(absFile);
+  const realFile = assertRealInside(root, absFile);
+  if (!opts?.trusted && (isCredentialStore(realFile) || isSecretFile(realFile))) {
+    throw new Error('A secret file cannot be read remotely.');
+  }
+  const stat = await fs.stat(realFile);
   if (!stat.isFile()) {
     throw new Error(`Not a file: ${rel}`);
   }
 
-  const ext = path.extname(absFile).toLowerCase();
+  const ext = path.extname(realFile).toLowerCase();
   const mime = IMAGE_MIMES[ext];
   if (mime && stat.size <= MAX_IMAGE_READ_BYTES) {
     // Allow svg only if not huge; serve as base64 image too
-    const buf = await fs.readFile(absFile);
+    const buf = await fs.readFile(realFile);
     return {
       kind: 'image',
       mime,
@@ -835,7 +859,7 @@ export async function readFile(root: string, rel: string): Promise<ReadFileResul
   }
 
   if (stat.size <= MAX_TEXT_READ_BYTES) {
-    const buf = await fs.readFile(absFile);
+    const buf = await fs.readFile(realFile);
     if (isBinaryBuffer(buf)) {
       return { kind: 'binary', size: stat.size };
     }
@@ -843,7 +867,7 @@ export async function readFile(root: string, rel: string): Promise<ReadFileResul
   }
 
   // Larger file: read preview slice to check if text or binary
-  const fd = await fs.open(absFile, 'r');
+  const fd = await fs.open(realFile, 'r');
   try {
     const previewLen = Math.min(stat.size, MAX_LARGE_PREVIEW_BYTES);
     const buf = Buffer.alloc(previewLen);
