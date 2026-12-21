@@ -36,7 +36,6 @@ import { CompressingCardSlot } from '../../components/ContextCompactionCard';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FullscreenFileViewer, type PreviewFileTarget } from '../../components/FullscreenFileViewer';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
-import { WorkspaceBackdrop } from '../../components/WorkspaceBackdrop';
 import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import { useWorkspaceThemeStore } from '../../stores/workspaceThemeStore';
 import { CiteOpenContext } from '../../components/blocks/InlineRichText';
@@ -1219,6 +1218,7 @@ export function ChatWorkspace({
   const lastScrollTopRef = useRef(0);
   const lastUserScrollInputRef = useRef(0);
   const programmaticScrollRef = useRef(false);
+  const programmaticScrollUntilRef = useRef(0);
   const autoScrollRafRef = useRef(0);
   const requestedHashesRef = useRef<Set<string>>(new Set());
 
@@ -1337,28 +1337,29 @@ export function ChatWorkspace({
     const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
     const desired = Math.max(0, Math.round(feed.clientHeight - 68 - contentBelowUser));
     if (!pinTurnRef.current) {
-      if (stickBottomRef.current && curSpacer > 0) {
-        spacer.style.height = '0px';
-        lastScrollTopRef.current = feed.scrollTop;
-      } else if (desired < curSpacer) {
-        // Shrink stale below-viewport spacer as content grows so scrolling down never reveals a blank void
+      // Never slam the spacer to 0px mid-turn while user is reading; only shrink as real content grows.
+      if (desired < curSpacer) {
         spacer.style.height = `${desired}px`;
         lastScrollTopRef.current = feed.scrollTop;
       }
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-      return { pinned: false, target: maxScroll };
+      return { pinned: desired > 0, target: maxScroll };
     }
     if (desired !== curSpacer) {
       spacer.style.height = `${desired}px`;
       lastScrollTopRef.current = feed.scrollTop;
     }
+    const markProgrammaticScroll = (el: HTMLElement, nextTop: number) => {
+      programmaticScrollRef.current = true;
+      programmaticScrollUntilRef.current = performance.now() + 120;
+      el.scrollTop = nextTop;
+      lastScrollTopRef.current = el.scrollTop;
+      programmaticScrollRef.current = false;
+    };
     const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
     const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 68)) : maxScroll;
     if (desired > 0 && stickBottomRef.current && !pendingInstantScrollRef.current && Math.abs(target - feed.scrollTop) > 1) {
-      programmaticScrollRef.current = true;
-      feed.scrollTop = target;
-      lastScrollTopRef.current = feed.scrollTop;
-      programmaticScrollRef.current = false;
+      markProgrammaticScroll(feed, target);
     }
     return { pinned: desired > 0, target };
   }, []);
@@ -1400,6 +1401,7 @@ export function ChatWorkspace({
     stopAutoScroll();
     const { target } = syncPinSpacer();
     programmaticScrollRef.current = true;
+    programmaticScrollUntilRef.current = performance.now() + 120;
     feed.scrollTop = target;
     lastScrollTopRef.current = feed.scrollTop;
     programmaticScrollRef.current = false;
@@ -1771,8 +1773,7 @@ export function ChatWorkspace({
         showScrollBottomRef.current = nextShow;
         setShowScrollBottom(nextShow);
       }
-      if (!programmaticScrollRef.current && !stickBottomRef.current && distFromBottom <= 14) {
-        pinTurnRef.current = false;
+      if (!programmaticScrollRef.current && performance.now() > programmaticScrollUntilRef.current && !stickBottomRef.current && distFromBottom <= 14) {
         stickBottomRef.current = true;
       }
     };
@@ -1780,7 +1781,7 @@ export function ChatWorkspace({
     const onScroll = () => {
       const curTop = el.scrollTop;
 
-      if (programmaticScrollRef.current) {
+      if (programmaticScrollRef.current || performance.now() <= programmaticScrollUntilRef.current) {
         lastScrollTopRef.current = curTop;
       } else {
         const prevTop = lastScrollTopRef.current;
@@ -1788,7 +1789,6 @@ export function ChatWorkspace({
         const userDriven = performance.now() - lastUserScrollInputRef.current < 450;
 
         if (curTop < prevTop - 2 && userDriven) {
-          pinTurnRef.current = false;
           stickBottomRef.current = false;
           stopAutoScroll();
         }
@@ -1804,7 +1804,6 @@ export function ChatWorkspace({
         lastUserScrollInputRef.current = performance.now();
       }
       if (e.deltaY < 0) {
-        pinTurnRef.current = false;
         stickBottomRef.current = false;
         stopAutoScroll();
       }
@@ -1812,7 +1811,6 @@ export function ChatWorkspace({
 
     const onTouchStart = () => {
       lastUserScrollInputRef.current = performance.now();
-      pinTurnRef.current = false;
       stopAutoScroll();
     };
 
@@ -1832,6 +1830,7 @@ export function ChatWorkspace({
             const { pinned, target } = syncPinSpacer();
             if (pinned && stickBottomRef.current && Math.abs(target - el.scrollTop) > 1) {
               programmaticScrollRef.current = true;
+              programmaticScrollUntilRef.current = performance.now() + 120;
               el.scrollTop = target;
               lastScrollTopRef.current = el.scrollTop;
               programmaticScrollRef.current = false;
@@ -2015,6 +2014,7 @@ export function ChatWorkspace({
     (msg: MessageRecord, kind: RegenerateKind = 'retry') => {
       if (isStreaming || !activeChatId) return;
       setErrorBanner(null);
+      pinTurnRef.current = true;
       stickBottomRef.current = true;
       const modifier = REGENERATE_MODIFIERS[kind];
       void (async () => {
@@ -2159,7 +2159,6 @@ export function ChatWorkspace({
         className="devx-workspace devx-chat-workspace"
         {...chatDropProps}
       >
-      <WorkspaceBackdrop isHome={activePath.length === 0} />
       <WorkspaceHudLayer slot="top-left" metrics={chatHudMetrics} />
       <WorkspaceHudLayer slot="top-center" metrics={chatHudMetrics} />
       <WorkspaceHudLayer slot="top-right" metrics={chatHudMetrics} />
