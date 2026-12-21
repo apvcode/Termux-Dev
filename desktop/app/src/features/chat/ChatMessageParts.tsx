@@ -40,6 +40,7 @@ import {
 } from '@tabler/icons-react';
 import { tr, useAppLang } from '../../i18n';
 import { ThinkingSparkle } from '../../components/Ceremony';
+import { orbKindForChatTool, useOrbPrefs } from '../../lib/orbPrefs';
 import {
   AnimatedTerminalIcon,
   CsvBrandIcon,
@@ -732,6 +733,7 @@ export function LiveAssistantStatus({
   const lang = useAppLang();
   const heldStep = useHeldStep(steps, reasoning.length, hasContent, streaming);
   const headline = useThinkingHeadline(reasoning, streaming);
+  const orbPrefs = useOrbPrefs();
   const hasReasoning = Boolean(reasoning.trim());
   const hasSteps = steps.length > 0;
   const hasAnyThinking = hasReasoning || hasSteps;
@@ -741,7 +743,12 @@ export function LiveAssistantStatus({
     : null;
   const isImageGenStep =
     heldStep?.kind === 'image_gen' || heldStep?.name === 'generate_image';
-  const StepIcon = activeInfo && !isImageGenStep ? activeInfo.icon : undefined;
+  const keepDocBrand = Boolean(activeInfo?.isDocBrand);
+  const useOrb = orbPrefs.mode !== 'classic' && !keepDocBrand;
+  const activeOrbKind = heldStep
+    ? orbKindForChatTool(heldStep.kind, heldStep.label)
+    : 'thinking';
+  const StepIcon = activeInfo && !isImageGenStep && !useOrb ? activeInfo.icon : undefined;
   const statusText = activeInfo
     ? `${tr(lang, activeInfo.label)}${heldStep?.detail ? ` · ${heldStep.detail}` : ''}`
     : (headline ?? '');
@@ -749,7 +756,9 @@ export function LiveAssistantStatus({
   const currentDocKind = heldStep ? detectDocKind(heldStep.detail || heldStep.label) : null;
   const liveIconKey = StepIcon
     ? `step-${heldStep?.kind || heldStep?.name}-${currentDocKind || activeInfo?.label || ''}`
-    : 'sparkle';
+    : useOrb
+      ? 'orb'
+      : 'sparkle';
 
   const lastLabelRef = useRef<{
     key: string;
@@ -854,11 +863,11 @@ export function LiveAssistantStatus({
           <span className="devx-live-icon-stage" aria-hidden="true">
             {iconTransition.exiting && (
               <span key={`exit-${iconTransition.exiting.key}`} className="devx-live-icon-layer exiting">
-                {ExitingIcon ? <ExitingIcon size={18} stroke={1.85} /> : <ThinkingSparkle size={19} />}
+                {ExitingIcon ? <ExitingIcon size={18} stroke={1.85} /> : <ThinkingSparkle size={28} orbKind={activeOrbKind} />}
               </span>
             )}
             <span key={`cur-${iconTransition.current.key}`} className="devx-live-icon-layer entering">
-              {CurrentIcon ? <CurrentIcon size={18} stroke={1.85} /> : <ThinkingSparkle size={19} />}
+              {CurrentIcon ? <CurrentIcon size={18} stroke={1.85} /> : <ThinkingSparkle size={28} orbKind={activeOrbKind} />}
             </span>
           </span>
 
@@ -873,7 +882,7 @@ export function LiveAssistantStatus({
             )}
             {labelTransition.current.text ? (
               <span key={`cur-${labelTransition.current.key}`} className="devx-live-label-layer entering">
-                <span className="devx-live-status-label active">{labelTransition.current.text}</span>
+                <span className={`devx-live-status-label active${useOrb ? ' devx-orb-shimmer-text' : ''}`}>{labelTransition.current.text}</span>
                 {tappable && (
                   <IconChevronRight size={15} stroke={1.8} className="devx-live-status-chev" />
                 )}
@@ -1520,9 +1529,9 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
                         {running ? (
                           <IconLoader2 size={12} className="devx-spin" />
                         ) : st.status === 'error' ? (
-                          <IconX size={11} stroke={2.5} />
+                          <IconX size={10} stroke={2.5} />
                         ) : (
-                          <IconCheck size={11} stroke={2.6} />
+                          <IconCheck size={10} stroke={2.6} />
                         )}
                       </span>
                       {!isLast && <span className="devx-qwen-line" />}

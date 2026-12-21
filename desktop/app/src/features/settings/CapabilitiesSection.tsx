@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { IconChevronRight, IconPlus, IconRefresh, IconServer, IconTrash } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import type { ProviderInfo } from '../../stores/agentStore';
@@ -110,6 +110,20 @@ export function CapabilitiesSection({
   const lang = useAppLang();
   const [workTools, setWorkTools] = useState(() => readPrefBool('devx.cap.workTools', true));
   const [uiCustomize, setUiCustomize] = useState(() => readPrefBool('devx.cap.uiCustomize', true));
+  const [cuEnabled, setCuEnabled] = useState(() => readPrefBool('devx.cap.computerUse.enabled', false));
+  const [cuChatVision, setCuChatVision] = useState(() => readPrefBool('devx.cap.computerUse.chatVision', true));
+  const [cuStatus, setCuStatus] = useState<{
+    connected?: boolean;
+    capabilities?: {
+      os?: string;
+      displayServer?: string;
+      screenshotBackend?: string;
+      inputBackend?: string;
+      canScreenshot?: boolean;
+      canControlInput?: boolean;
+      missingTools?: string[];
+    };
+  } | null>(null);
   const [terminal, setTerminal] = useState(() => readPrefBool('devx.cap.terminal', true));
   const [shopTools, setShopTools] = useState(() => readPrefBool('devx.cap.shopTools', true));
   const [twoGis, setTwoGis] = useState(() => readPrefBool('devx.cap.twoGis', true));
@@ -173,6 +187,14 @@ export function CapabilitiesSection({
         if (s && typeof s.uiCustomize === 'boolean') {
           setUiCustomize(s.uiCustomize);
           writePref('devx.cap.uiCustomize', s.uiCustomize ? '1' : '0');
+        }
+        if (s?.computerUse && typeof s.computerUse === 'object') {
+          const en = Boolean(s.computerUse.enabled);
+          const cv = s.computerUse.chatVisionEnabled !== false;
+          setCuEnabled(en);
+          setCuChatVision(cv);
+          writePref('devx.cap.computerUse.enabled', en ? '1' : '0');
+          writePref('devx.cap.computerUse.chatVision', cv ? '1' : '0');
         }
         if (!s?.imageGen) return;
         const ig = s.imageGen;
@@ -328,6 +350,115 @@ export function CapabilitiesSection({
   const prefixWarn =
     activeService.prefix && searchKeyDraft.trim() && !searchKeyDraft.trim().startsWith(activeService.prefix);
 
+  const cuEnabledSeqRef = useRef(0);
+  const cuChatVisionSeqRef = useRef(0);
+  const uiCustomizeSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!client || !connected) {
+      setCuStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .call<{
+        connected?: boolean;
+        enabled?: boolean;
+        chatVisionEnabled?: boolean;
+        capabilities?: any;
+      }>('desktop.computerUse.status')
+      .then((res) => {
+        if (cancelled) return;
+        setCuStatus({ connected: res?.connected, capabilities: res?.capabilities });
+        if (typeof res?.enabled === 'boolean') {
+          setCuEnabled(res.enabled);
+          writePref('devx.cap.computerUse.enabled', res.enabled ? '1' : '0');
+        }
+        if (typeof res?.chatVisionEnabled === 'boolean') {
+          setCuChatVision(res.chatVisionEnabled);
+          writePref('devx.cap.computerUse.chatVision', res.chatVisionEnabled ? '1' : '0');
+        }
+      })
+      .catch(() => {});
+    const unsubscribe = client.addGlobalListener((ev: any) => {
+      if (ev?.e === 'desktop.computerUse.updated') {
+        setCuStatus({ connected: Boolean(ev.connected), capabilities: ev.capabilities });
+        if (typeof ev.enabled === 'boolean') {
+          setCuEnabled(ev.enabled);
+          writePref('devx.cap.computerUse.enabled', ev.enabled ? '1' : '0');
+        }
+        if (typeof ev.chatVisionEnabled === 'boolean') {
+          setCuChatVision(ev.chatVisionEnabled);
+          writePref('devx.cap.computerUse.chatVision', ev.chatVisionEnabled ? '1' : '0');
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [client, connected]);
+
+  const patchComputerUse = (next: { enabled?: boolean; chatVisionEnabled?: boolean }) => {
+    if (!client || !connected) {
+      onError(tr(lang, 'Нет подключения к ядру DevX.'));
+      return;
+    }
+    const prevEnabled = cuEnabled;
+    const prevChatVision = cuChatVision;
+    const patchBody: { enabled?: boolean; chatVisionEnabled?: boolean } = {};
+    let enabledSeq: number | null = null;
+    let chatVisionSeq: number | null = null;
+
+    if (next.enabled !== undefined) {
+      enabledSeq = ++cuEnabledSeqRef.current;
+      patchBody.enabled = next.enabled;
+      setCuEnabled(next.enabled);
+      writePref('devx.cap.computerUse.enabled', next.enabled ? '1' : '0');
+    }
+    if (next.chatVisionEnabled !== undefined) {
+      chatVisionSeq = ++cuChatVisionSeqRef.current;
+      patchBody.chatVisionEnabled = next.chatVisionEnabled;
+      setCuChatVision(next.chatVisionEnabled);
+      writePref('devx.cap.computerUse.chatVision', next.chatVisionEnabled ? '1' : '0');
+    }
+
+    if (Object.keys(patchBody).length === 0) return;
+    void client
+      .call('settings.patch', { patch: { computerUse: patchBody } })
+      .catch((err: any) => {
+        if (enabledSeq !== null && cuEnabledSeqRef.current === enabledSeq) {
+          setCuEnabled(prevEnabled);
+          writePref('devx.cap.computerUse.enabled', prevEnabled ? '1' : '0');
+        }
+        if (chatVisionSeq !== null && cuChatVisionSeqRef.current === chatVisionSeq) {
+          setCuChatVision(prevChatVision);
+          writePref('devx.cap.computerUse.chatVision', prevChatVision ? '1' : '0');
+        }
+        onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
+      });
+  };
+
+  const patchUiCustomize = (next: boolean) => {
+    if (!client || !connected) {
+      onError(tr(lang, 'Нет подключения к ядру DevX.'));
+      return;
+    }
+    const prev = uiCustomize;
+    const seq = ++uiCustomizeSeqRef.current;
+    setUiCustomize(next);
+    writePref('devx.cap.uiCustomize', next ? '1' : '0');
+    useWorkspaceThemeStore.setState({ uiCustomizeEnabled: next });
+    void client.call('settings.patch', { patch: { uiCustomize: next } }).catch((err: any) => {
+      if (uiCustomizeSeqRef.current === seq) {
+        setUiCustomize(prev);
+        writePref('devx.cap.uiCustomize', prev ? '1' : '0');
+        useWorkspaceThemeStore.setState({ uiCustomizeEnabled: prev });
+      }
+      onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
+    });
+  };
+
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
       <h2 className="devx-settings-page-title">{tr(lang, 'Возможности и MCP')}</h2>
@@ -361,29 +492,11 @@ export function CapabilitiesSection({
           className="devx-android-row"
           role="button"
           tabIndex={0}
-          onClick={() => {
-            const next = !uiCustomize;
-            setUiCustomize(next);
-            writePref('devx.cap.uiCustomize', next ? '1' : '0');
-            useWorkspaceThemeStore.setState({ uiCustomizeEnabled: next });
-            if (client && connected) {
-              void client.call('settings.patch', { patch: { uiCustomize: next } }).catch((err: any) => {
-                onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
-              });
-            }
-          }}
+          onClick={() => patchUiCustomize(!uiCustomize)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              const next = !uiCustomize;
-              setUiCustomize(next);
-              writePref('devx.cap.uiCustomize', next ? '1' : '0');
-              useWorkspaceThemeStore.setState({ uiCustomizeEnabled: next });
-              if (client && connected) {
-                void client.call('settings.patch', { patch: { uiCustomize: next } }).catch((err: any) => {
-                  onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
-                });
-              }
+              patchUiCustomize(!uiCustomize);
             }
           }}
         >
@@ -395,17 +508,72 @@ export function CapabilitiesSection({
           </div>
           <AndroidSwitch
             checked={uiCustomize}
-            onChange={(next) => {
-              setUiCustomize(next);
-              writePref('devx.cap.uiCustomize', next ? '1' : '0');
-              useWorkspaceThemeStore.setState({ uiCustomizeEnabled: next });
-              if (client && connected) {
-                void client.call('settings.patch', { patch: { uiCustomize: next } }).catch((err: any) => {
-                  onError(err?.message || tr(lang, 'Не удалось сохранить настройку.'));
-                });
-              }
-            }}
+            onChange={patchUiCustomize}
             label={tr(lang, 'Кастомизация рабочей области')}
+          />
+        </div>
+
+        <div className="devx-android-divider" />
+
+        {/* Computer Use: Просмотр экрана в чате */}
+        <div
+          className="devx-android-row"
+          role="button"
+          tabIndex={0}
+          onClick={() => patchComputerUse({ chatVisionEnabled: !cuChatVision })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              patchComputerUse({ chatVisionEnabled: !cuChatVision });
+            }
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="devx-android-row-title">{tr(lang, 'Просмотр экрана в чате (только чтение)')}</div>
+            <div className="devx-session-meta">
+              {tr(lang, 'Разрешает модели делать скриншоты, приближать область (zoom) и смотреть список окон в обычном чате без управления мышью и клавиатурой.')}
+            </div>
+          </div>
+          <AndroidSwitch
+            checked={cuChatVision}
+            onChange={(next) => patchComputerUse({ chatVisionEnabled: next })}
+            label={tr(lang, 'Просмотр экрана в чате (только чтение)')}
+          />
+        </div>
+
+        <div className="devx-android-divider" />
+
+        {/* Computer Use: Управление ПК в режиме Агента */}
+        <div
+          className="devx-android-row"
+          role="button"
+          tabIndex={0}
+          onClick={() => patchComputerUse({ enabled: !cuEnabled })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              patchComputerUse({ enabled: !cuEnabled });
+            }
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="devx-android-row-title">{tr(lang, 'Computer Use — управление ПК (только Агент)')}</div>
+            <div className="devx-session-meta">
+              {tr(lang, 'Клики, ввод текста (Unicode), хоткеи, скролл, перетаскивание и плавное рисование траекториями. Автопауза при движении физической мыши.')}
+              {cuStatus?.capabilities ? (
+                <div style={{ marginTop: 4, opacity: 0.85 }}>
+                  {`${cuStatus.connected ? '● Подключено' : '○ Не подключено'} · ${cuStatus.capabilities.os || ''} / ${cuStatus.capabilities.displayServer || ''} · ${cuStatus.capabilities.screenshotBackend || 'none'} / ${cuStatus.capabilities.inputBackend || 'none'}`}
+                  {Array.isArray(cuStatus.capabilities.missingTools) && cuStatus.capabilities.missingTools.length > 0
+                    ? ` · не хватает: ${cuStatus.capabilities.missingTools.join(', ')}`
+                    : ''}
+                </div>
+              ) : null}
+            </div>
+          </div>
+          <AndroidSwitch
+            checked={cuEnabled}
+            onChange={(next) => patchComputerUse({ enabled: next })}
+            label={tr(lang, 'Computer Use — управление ПК (только Агент)')}
           />
         </div>
 

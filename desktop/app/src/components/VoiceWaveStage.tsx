@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { IconMicrophone, IconPlayerStop, IconX } from '@tabler/icons-react';
 import type { VoiceWaveStyle } from '../api/localAsr';
 import { tr, useAppLang } from '../i18n';
+import { ThinkingOrb } from './ThinkingOrb';
+import { useOrbPrefs } from '../lib/orbPrefs';
 
 export type VoiceStagePhase = 'idle' | 'listening' | 'finishing' | 'settling';
 
@@ -763,6 +765,11 @@ export function VoiceWaveStage({
         <div className="devx-voice-stage-meta">
           {phase !== 'idle' && (
             <div className={`devx-voice-status-pill${phase === 'finishing' ? ' thinking' : ''}`}>
+              <ThinkingOrb
+                kind={phase === 'finishing' ? 'thinking' : 'listening'}
+                size={22}
+                respectPrefs
+              />
               <span className="devx-voice-status-dot" />
               <span className="devx-voice-status-label">
                 {phase === 'finishing'

@@ -10,11 +10,17 @@ import {
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { type BackgroundTaskItem, useAgentStore } from '../../stores/agentStore';
+import { ThinkingOrb } from '../../components/ThinkingOrb';
+import { useOrbPrefs } from '../../lib/orbPrefs';
 
 const DONE_AUTO_CLEAR_MS = 12_000;
 const FAILED_AUTO_CLEAR_MS = 35_000;
 
 function OrbitalSpinner({ size = 14 }: { size?: number }) {
+  const orbPrefs = useOrbPrefs();
+  if (orbPrefs.mode !== 'classic') {
+    return <ThinkingOrb kind="working" size={Math.max(18, size)} respectPrefs />;
+  }
   return (
     <svg
       width={size}

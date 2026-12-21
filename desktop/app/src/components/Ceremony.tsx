@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { IconArrowRight } from '@tabler/icons-react';
 import { LangId } from '../i18n';
+import { OrbKind, resolveActiveOrbKind, useOrbPrefs } from '../lib/orbPrefs';
+import { ThinkingOrb } from './ThinkingOrb';
 
 export interface CeremonyStrings {
   welcomeQuestion: string;
@@ -450,9 +452,14 @@ export const ChatAuroraGlow = memo(function ChatAuroraGlow({
 });
 
 /**
- * Three-dot morphing sparkle (Gemini / Android ThinkingSparkle).
+ * Three-dot morphing sparkle (Gemini / Android ThinkingSparkle), or Kinetic Orb when enabled.
  */
-export function ThinkingSparkle({ size = 20 }: { size?: number }) {
+export function ThinkingSparkle({ size = 26, orbKind = 'thinking' }: { size?: number; orbKind?: OrbKind }) {
+  const orbPrefs = useOrbPrefs();
+  const activeOrb = resolveActiveOrbKind(orbKind, orbPrefs);
+  if (activeOrb) {
+    return <ThinkingOrb kind={activeOrb} size={Math.max(22, size)} gravity={orbPrefs.cursorGravity} />;
+  }
   return (
     <svg
       className="devx-sparkle-svg"

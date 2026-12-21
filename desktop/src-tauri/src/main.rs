@@ -22,22 +22,20 @@ fn configure_linux_webkit_env() {
         || Path::new("/sys/module/nvidia").exists()
         || Path::new("/dev/nvidia0").exists();
 
-    let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some()
-        || std::env::var("XDG_SESSION_TYPE")
-            .map(|v| v.eq_ignore_ascii_case("wayland"))
-            .unwrap_or(false);
-
-    // WebKitGTK 2.54 + Wayland (Hyprland) DMA-BUF presents out-of-order / replayed
-    // frame buffers, causing severe flicker and frame snapback. Disable DMA-BUF on
-    // Wayland / NVIDIA while keeping WEBKIT_FORCE_VBLANK_TIMER=1 for smooth pacing.
-    if (has_nvidia || is_wayland) && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+    // Disable DMA-BUF on NVIDIA where explicit-sync/driver issues cause corruption.
+    // On AMD/Intel Wayland (e.g. Hyprland + RX 7600), keeping DMA-BUF enabled avoids
+    // severe CPU/SHM scroll and panel-toggle lag, while leaving WEBKIT_FORCE_VBLANK_TIMER
+    // unset avoids synthetic timer races that flash black frames on WebKitGTK 2.54.
+    if has_nvidia && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
-    // WebKitGTK 2.54 DRM CRTC vblank polling can halve frame pacing (<30fps feel)
-    // when displayLinkFired misses a deadline on high-refresh Wayland displays;
-    // keep GPU Skia/DMA-BUF compositing intact and use the display refresh timer.
-    if std::env::var_os("WEBKIT_FORCE_VBLANK_TIMER").is_none() {
+    let dmabuf_disabled = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    // Only force the synthetic vblank timer when DMA-BUF is disabled (SHM fallback).
+    if dmabuf_disabled && std::env::var_os("WEBKIT_FORCE_VBLANK_TIMER").is_none() {
         std::env::set_var("WEBKIT_FORCE_VBLANK_TIMER", "1");
     }
 }

@@ -6,6 +6,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconCpu,
+  IconDeviceDesktop,
   IconDownload,
   IconEdit,
   IconMinimize,
@@ -17,7 +18,9 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { captureDesktopScreen, isComputerUseSupported } from '../../api/computerUse';
 import { ComposerAttachmentBar, DropZoneOverlay } from '../../components/ComposerAttachmentBar';
+import { ComposerDecorLayer } from '../../components/ComposerDecorLayer';
 import {
   CommandPlusPopover,
   CommandPopoverSection,
@@ -587,6 +590,7 @@ interface ChatComposerDockProps {
   sending: boolean;
   onSend: (text: string, attachments: DraftAttachment[]) => Promise<boolean>;
   onStop: () => void;
+  onError?: (msg: string) => void;
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
   registerAddDraft: (fn: ((draft: DraftInput) => void) | null) => void;
   feedRef?: React.RefObject<HTMLDivElement | null>;
@@ -610,6 +614,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   sending,
   onSend,
   onStop,
+  onError,
   registerAddFiles,
   registerAddDraft,
   feedRef,
@@ -679,6 +684,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [sendPulse, setSendPulse] = useState(false);
+  const [capturingScreen, setCapturingScreen] = useState(false);
   const [glideIn] = useState(() => consumeComposerGlide());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -823,6 +829,54 @@ const ChatComposerDock = memo(function ChatComposerDock({
             icon: <IconPaperclip size={15} />,
             onSelect: () => fileInputRef.current?.click(),
           },
+          ...(isComputerUseSupported()
+            ? [
+                {
+                  id: 'screenshot',
+                  label: tr(lang, 'Скриншот экрана'),
+                  desc: capturingScreen
+                    ? tr(lang, 'Захват экрана…')
+                    : tr(lang, 'Сделать снимок экрана и прикрепить к сообщению'),
+                  icon: <IconDeviceDesktop size={15} />,
+                  onSelect: () => {
+                    if (capturingScreen) return;
+                    setCapturingScreen(true);
+                    window.setTimeout(() => {
+                      void captureDesktopScreen({ maxDim: 1280, png: false })
+                        .then((shot) => {
+                          const comma = shot.dataUrl.indexOf(',');
+                          if (comma < 0) {
+                            onError?.(tr(lang, 'Не удалось обработать снимок экрана.'));
+                            return;
+                          }
+                          const base64 = shot.dataUrl.slice(comma + 1);
+                          const mime = shot.mime || 'image/jpeg';
+                          const ext = mime === 'image/png' ? 'png' : 'jpg';
+                          const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+                          const approxBytes = Math.max(0, Math.floor((base64.length * 3) / 4) - padding);
+                          const attachment: DraftAttachment = {
+                            id: `screen-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                            name: `screen-${Date.now()}.${ext}`,
+                            mime,
+                            size: approxBytes,
+                            dataBase64: base64,
+                            isImage: true,
+                            previewUrl: shot.dataUrl,
+                          };
+                          setDraftFiles((prev) => [...prev, attachment]);
+                        })
+                        .catch((err: any) => {
+                          const msg = err?.message || String(err);
+                          onError?.(`${tr(lang, 'Не удалось сделать скриншот')}: ${msg}`);
+                        })
+                        .finally(() => {
+                          setCapturingScreen(false);
+                        });
+                    }, 180);
+                  },
+                },
+              ]
+            : []),
           ...(notebooks.length + projects.length > 0
             ? [
                 {
@@ -925,6 +979,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
           {feedRef && (
             <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
           )}
+          <ComposerDecorLayer />
           <ComposerAttachmentBar
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}
@@ -2046,10 +2101,26 @@ export function ChatWorkspace({
     const hit = list?.find((m) => m.id === activeChatModelId) ?? s.models.find((m) => m.id === activeChatModelId);
     return hit?.context && hit.context > 0 ? hit.context : null;
   });
-  const hasHudWidgets = useWorkspaceThemeStore((s) => Boolean(s.config.widgets && s.config.widgets.length > 0));
+  const hasHudWidgets = useWorkspaceThemeStore((s) =>
+    Boolean(
+      s.config.widgets?.some(
+        (w) => w.enabled !== false && (!w.scope || w.scope === 'all' || w.scope === 'chat'),
+      ),
+    ),
+  );
+  const hasTokenHudWidgets = useWorkspaceThemeStore((s) =>
+    Boolean(
+      s.config.widgets?.some(
+        (w) =>
+          w.enabled !== false &&
+          (!w.scope || w.scope === 'all' || w.scope === 'chat') &&
+          (w.kind === 'context-meter' || w.kind === 'token-counter'),
+      ),
+    ),
+  );
   const attachmentCount = useMemo(() => (hasHudWidgets ? Object.keys(attachmentsById).length : 0), [hasHudWidgets, attachmentsById]);
   const chatTokenTotals = useMemo(() => {
-    if (!hasHudWidgets) return { prompt: 0, completion: 0 };
+    if (!hasTokenHudWidgets) return { prompt: 0, completion: 0 };
     let prompt = 0;
     let completion = 0;
     for (const m of activePath) {
@@ -2058,7 +2129,7 @@ export function ChatWorkspace({
       else if (m.role === 'assistant') completion += Math.ceil(len / 3.2);
     }
     return { prompt, completion };
-  }, [hasHudWidgets, activePath]);
+  }, [hasTokenHudWidgets, activePath]);
   const chatHudMetrics = useMemo<WorkspaceHudMetrics>(() => {
     const mLower = (activeChatModelId || '').toLowerCase();
     const guessLimit = mLower.includes('gemini')
@@ -2334,6 +2405,7 @@ export function ChatWorkspace({
         isStreaming={isStreaming}
         sending={sending}
         onSend={sendMessage}
+        onError={setErrorBanner}
         onStop={() => void stopGeneration()}
         registerAddFiles={registerAddFiles}
         registerAddDraft={registerAddDraft}

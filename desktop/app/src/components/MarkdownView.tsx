@@ -50,7 +50,37 @@ import {
 } from './blocks/StudyBlocks';
 
 const REMARK_PLUGINS: any[] = [remarkGfm, remarkMath, remarkDevxInline];
-const REHYPE_PLUGINS: any[] = [rehypeKatex];
+const REHYPE_PLUGINS: any[] = [[rehypeKatex, { strict: false, throwOnError: false }]];
+
+/**
+ * Balances unclosed `{` or stray unmatched `}` inside a LaTeX math span
+ * (ignoring escaped `\{` and `\}`), matching Android's `MathClean.balanceBraces`.
+ */
+function balanceLatexBraces(tex: string): string {
+  let depth = 0;
+  let out = '';
+  for (let i = 0; i < tex.length; i++) {
+    const ch = tex[i];
+    if (ch === '\\' && i + 1 < tex.length) {
+      out += ch + tex[i + 1];
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      out += ch;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth--;
+        out += ch;
+      }
+    } else {
+      out += ch;
+    }
+  }
+  if (depth > 0) out += '}'.repeat(depth);
+  return out;
+}
 
 function looksLikeMath(inner: string): boolean {
   const s = inner.trim();
@@ -95,6 +125,17 @@ export function preprocessDevxMarkdown(source: string): string {
     /(?<![\\$\d])\$\s+([^$\n]+?)\s+\$(?![\d$])/g,
     (match, inner) => (looksLikeMath(inner) ? `$${String(inner).trim()}$` : match),
   );
+
+  // Repair unbalanced braces inside $$...$$ and $...$ (e.g. LLM typo `$8\ \text{Н$` -> `$8\ \text{Н}$`)
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (match, inner) => {
+    const fixed = balanceLatexBraces(String(inner));
+    return fixed === inner ? match : `$$${fixed}$$`;
+  });
+  text = text.replace(/(?<![\\$\d])\$([^$\n]+?)\$(?![\d$])/g, (match, inner) => {
+    if (!looksLikeMath(inner)) return match;
+    const fixed = balanceLatexBraces(String(inner));
+    return fixed === inner ? match : `$${fixed}$`;
+  });
 
   return text.replace(/\uE000(\d+)\uE001/g, (_m, idx) => codeChunks[Number(idx)] ?? '');
 }

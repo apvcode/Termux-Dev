@@ -20,6 +20,7 @@ import { useWindowPasteFiles } from '../../hooks/useFileDropAndPaste';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { ComposerAttachmentBar } from '../../components/ComposerAttachmentBar';
+import { ComposerDecorLayer } from '../../components/ComposerDecorLayer';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import {
@@ -528,6 +529,7 @@ export function Composer({
           {feedRef && (
             <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
           )}
+          <ComposerDecorLayer />
           <ComposerAttachmentBar
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   IconChevronRight,
   IconFileCode,
@@ -8,6 +8,7 @@ import {
 } from '@tabler/icons-react';
 import { DiffBlock, looksLikeDiff } from './DiffBlock';
 import { FileTypeIcon } from './FileTypeIcon';
+import { FullscreenFileViewer, type PreviewFileTarget } from './FullscreenFileViewer';
 import { tr, useAppLang } from '../i18n';
 
 interface ToolCardProps {
@@ -15,6 +16,7 @@ interface ToolCardProps {
   desc?: string;
   args: string;
   result: string | null;
+  images?: Array<{ path: string; dataUrl: string }>;
 }
 
 export function isFileEditDiff(toolName: string, result: string | null): boolean {
@@ -118,11 +120,18 @@ function countDiffStats(diff: string): { added: number; removed: number } {
   return { added, removed };
 }
 
-export function ToolCard({ name, desc, args, result }: ToolCardProps) {
+export function ToolCard({ name, desc, args, result, images }: ToolCardProps) {
   const lang = useAppLang();
   const isDiff = useMemo(() => isFileEditDiff(name, result), [name, result]);
   const [open, setOpen] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<PreviewFileTarget | null>(null);
+  const [failedImgs, setFailedImgs] = useState<Set<string>>(() => new Set());
   const running = result === null;
+  const hasImages = Array.isArray(images) && images.length > 0;
+
+  useEffect(() => {
+    setFailedImgs(new Set());
+  }, [images]);
 
   const targetFile = useMemo(() => extractTargetFile(name, desc, args), [name, desc, args]);
   const diffStats = useMemo(() => (isDiff && result ? countDiffStats(result) : null), [isDiff, result]);
@@ -197,6 +206,113 @@ export function ToolCard({ name, desc, args, result }: ToolCardProps) {
           </div>
         </div>
       </div>
+      {hasImages && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: 6,
+            padding: '4px 10px 8px',
+          }}
+        >
+          {(open ? images! : images!.slice(0, 3)).map((img, idx) => {
+            const label = img.path.split(/[\\/]/).pop() || img.path;
+            const imgKey = `${img.path}#${idx}`;
+            const mimeMatch = img.dataUrl.match(/^data:([^;,]+)/);
+            const mime = mimeMatch ? mimeMatch[1] : /\.png$/i.test(label) ? 'image/png' : 'image/jpeg';
+            if (failedImgs.has(img.path)) {
+              return (
+                <div
+                  key={imgKey}
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-muted, #a1a1aa)',
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border, rgba(255,255,255,0.12))',
+                    background: 'var(--bg-elevated, rgba(255,255,255,0.04))',
+                  }}
+                >
+                  {label}
+                </div>
+              );
+            }
+            return (
+              <button
+                key={imgKey}
+                type="button"
+                title={img.path}
+                onClick={() =>
+                  setPreviewTarget({
+                    name: label,
+                    mime,
+                    url: img.dataUrl,
+                  })
+                }
+                style={{
+                  padding: 0,
+                  border: '1px solid var(--border, rgba(255,255,255,0.14))',
+                  borderRadius: 6,
+                  overflow: 'hidden',
+                  background: '#0d0f14',
+                  cursor: 'zoom-in',
+                  height: open ? 112 : 52,
+                  maxWidth: open ? 196 : 92,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={label}
+                  loading="lazy"
+                  decoding="async"
+                  onError={() =>
+                    setFailedImgs((prev) => {
+                      const next = new Set(prev);
+                      next.add(img.path);
+                      return next;
+                    })
+                  }
+                  style={{
+                    display: 'block',
+                    height: '100%',
+                    width: 'auto',
+                    maxWidth: '100%',
+                    objectFit: 'cover',
+                  }}
+                />
+              </button>
+            );
+          })}
+          {!open && images!.length > 3 && (
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              style={{
+                height: 52,
+                padding: '0 10px',
+                borderRadius: 6,
+                border: '1px solid var(--border, rgba(255,255,255,0.14))',
+                background: 'var(--bg-elevated, rgba(255,255,255,0.06))',
+                color: 'var(--text, #e4e4e7)',
+                fontSize: 11,
+                cursor: 'pointer',
+              }}
+            >
+              +{images!.length - 3}
+            </button>
+          )}
+        </div>
+      )}
+      {previewTarget && (
+        <FullscreenFileViewer
+          file={previewTarget}
+          client={null}
+          onClose={() => setPreviewTarget(null)}
+        />
+      )}
     </div>
   );
 }

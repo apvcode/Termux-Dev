@@ -300,8 +300,8 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
 
     const mainRs = fs.readFileSync(path.join(DESKTOP_ROOT, 'src-tauri/src/main.rs'), 'utf8');
     expect(mainRs).toContain('WEBKIT_DISABLE_DMABUF_RENDERER');
-    expect(mainRs).toContain('WAYLAND_DISPLAY');
-    expect(mainRs).toContain('is_wayland');
+    expect(mainRs).toContain('has_nvidia');
+    expect(mainRs).toContain('dmabuf_disabled');
     expect(mainRs).toContain('WEBKIT_FORCE_VBLANK_TIMER');
     expect(mainRs).not.toContain('WEBKIT_USE_SKIA_FOR_COMPOSITION');
 

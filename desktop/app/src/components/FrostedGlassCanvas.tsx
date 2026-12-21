@@ -342,11 +342,30 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     let dh = 16;
     let lastDrawnSy = Number.NaN;
 
+    let lastThemeKey = '';
+    let isHidden = false;
     let scrollRaf = 0;
     let rebuildRaf = 0;
+    let liquidSettleTimer = 0;
 
-    const drawViewport = (force = false) => {
+    const themeKeyOf = (t: ThemeSnapshot) =>
+      `${t.isLight ? 1 : 0}|${t.glassMode}|${t.bgRgb.join(',')}|${t.cardRgb.join(',')}|${t.drawerRgb.join(',')}|${t.textRgb.join(',')}`;
+
+    const isPillHidden = () => {
+      const rect = pill.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return true;
+      const cs = getComputedStyle(pill);
+      return cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.01;
+    };
+
+    const drawViewport = (force = false, allowLiquidPass = true) => {
       const feed = feedRef.current;
+      if (isHidden) {
+        if (isPillHidden()) return;
+        isHidden = false;
+        scheduleRebuild(false);
+        return;
+      }
       if (!theme.blurEnabled || !feed || !cachedEntry) return;
 
       const isLiquid = theme.glassMode === 'liquid';
@@ -370,10 +389,11 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       const dCtx = display.getContext('2d');
       if (!dCtx) return;
 
-      if (!isLiquid || !lensMap || !workRef.current) {
+      // Fast GPU-only blit for blur mode AND during active scrolling in liquid mode
+      // (deferring the synchronous getImageData/putImageData refraction pass until scroll settles).
+      if (!isLiquid || !allowLiquidPass || !lensMap || !workRef.current) {
         dCtx.clearRect(0, 0, dw, dh);
         dCtx.imageSmoothingEnabled = true;
-        dCtx.imageSmoothingQuality = 'low';
         dCtx.drawImage(stripCanvas, srcX, srcY, srcW, srcH, 0, 0, dw, dh);
         lastDrawnSy = sy;
         return;
@@ -395,7 +415,6 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
 
       wCtx.clearRect(0, 0, dw, dh);
       wCtx.imageSmoothingEnabled = true;
-      wCtx.imageSmoothingQuality = 'high';
       wCtx.drawImage(stripCanvas, sX, sY, sW, sH, 0, 0, dw, dh);
 
       const srcData = wCtx.getImageData(0, 0, dw, dh).data;
@@ -474,6 +493,12 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       pillW = Math.max(1, pillRect.width);
       pillH = Math.max(1, pillRect.height);
 
+      if (isPillHidden()) {
+        isHidden = true;
+        return;
+      }
+      isHidden = false;
+
       if (!theme.blurEnabled || !feed || !feedInner) {
         cachedEntry = null;
         lastDrawnSy = Number.NaN;
@@ -534,7 +559,8 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       display.style.height = '100%';
       display.style.transform = 'translate3d(0, 0, 0)';
 
-      const themeKey = `${theme.isLight ? 1 : 0}|${theme.glassMode}|${theme.bgRgb.join(',')}|${theme.cardRgb.join(',')}|${theme.textRgb.join(',')}`;
+      const themeKey = themeKeyOf(theme);
+      lastThemeKey = themeKey;
       const cacheKey = `${String(contentKey ?? '')}|${Math.round(feedWidth)}|${Math.round(feedHeight)}|${themeKey}`;
       const existing = feedStripCache.get(feed);
 
@@ -548,7 +574,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
 
       const collectTextMeta = (el: HTMLElement) => {
         if (!isLiquid) return undefined;
-        const raw = (el.innerText || el.textContent || '').trim();
+        const raw = (el.textContent || '').trim();
         if (!raw) return undefined;
         const cs = getComputedStyle(el);
         const fontSize = parseFloat(cs.fontSize) || 14;
@@ -719,7 +745,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       const stripW = isLiquid ? 640 : 128;
       const sx = stripW / feedWidth;
       const stripH = isLiquid
-        ? Math.max(32, Math.min(4096, Math.round(feedHeight * sx)))
+        ? Math.max(32, Math.min(2048, Math.round(feedHeight * sx)))
         : Math.max(16, Math.min(1600, Math.round(feedHeight * 0.18)));
       const syScale = stripH / feedHeight;
 
@@ -887,11 +913,26 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     };
 
     const scheduleDraw = () => {
-      if (!theme.blurEnabled || scrollRaf) return;
-      scrollRaf = window.requestAnimationFrame(() => {
-        scrollRaf = 0;
-        drawViewport(false);
-      });
+      if (!theme.blurEnabled) return;
+      if (isHidden) {
+        if (isPillHidden()) return;
+        isHidden = false;
+        scheduleRebuild(false);
+        return;
+      }
+      if (!scrollRaf) {
+        scrollRaf = window.requestAnimationFrame(() => {
+          scrollRaf = 0;
+          drawViewport(false, false);
+        });
+      }
+      if (theme.glassMode === 'liquid') {
+        if (liquidSettleTimer) window.clearTimeout(liquidSettleTimer);
+        liquidSettleTimer = window.setTimeout(() => {
+          liquidSettleTimer = 0;
+          drawViewport(true, true);
+        }, 120);
+      }
     };
 
     let pendingInvalidate = false;
@@ -925,7 +966,11 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     ro.observe(pill);
 
     const mo = new MutationObserver(() => {
-      theme = readThemeSnapshot();
+      const next = readThemeSnapshot();
+      const nextKey = themeKeyOf(next);
+      if (nextKey === lastThemeKey) return;
+      theme = next;
+      lastThemeKey = nextKey;
       scheduleRebuild(true);
     });
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-blur'] });
@@ -933,6 +978,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     return () => {
       if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
       if (rebuildRaf) window.cancelAnimationFrame(rebuildRaf);
+      if (liquidSettleTimer) window.clearTimeout(liquidSettleTimer);
       feedEl?.removeEventListener('scroll', scheduleDraw);
       feedEl?.removeEventListener('load', scheduleInvalidateRebuild, true);
       dockEl?.removeEventListener('animationend', scheduleRebuildNoInvalidate);

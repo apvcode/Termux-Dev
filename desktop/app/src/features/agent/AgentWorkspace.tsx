@@ -4,6 +4,7 @@ import {
   IconCheck,
   IconChevronRight,
   IconCircle,
+  IconDownload,
   IconEdit,
   IconFileDiff,
   IconFolderOpen,
@@ -17,6 +18,7 @@ import {
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { ThinkingSparkle } from '../../components/Ceremony';
+import { orbKindForAgentTool, OrbKind, useOrbPrefs } from '../../lib/orbPrefs';
 import { saveRememberedAgentExecMode } from '../../components/ComposerControls';
 import { CompressedContextCard, CompressingCardSlot } from '../../components/ContextCompactionCard';
 import { DropZoneOverlay } from '../../components/ComposerAttachmentBar';
@@ -232,48 +234,49 @@ function getLiveStatusInfo(
   lang: ReturnType<typeof useAppLang>,
   liveTools: Array<{ id: string; name: string; args: string; desc?: string }>,
   liveReasoning: string,
-): { icon: 'tool' | 'sparkle'; label: string } {
+): { icon: 'tool' | 'sparkle'; label: string; orbKind: OrbKind } {
   const visibleTools = liveTools.filter((t) => t.name !== 'todo_list');
   const activeTool = visibleTools[visibleTools.length - 1];
   if (activeTool) {
     const n = activeTool.name.toLowerCase();
+    const orbKind = orbKindForAgentTool(activeTool.name, Boolean(liveReasoning.trim()));
     if (n === 'spawn_subagent') {
-      return { icon: 'sparkle', label: tr(lang, 'Запускаю субагента…') };
+      return { icon: 'sparkle', label: tr(lang, 'Запускаю субагента…'), orbKind };
     }
     if (n === 'spawn_swarm') {
-      return { icon: 'sparkle', label: tr(lang, 'Запускаю субагентов…') };
+      return { icon: 'sparkle', label: tr(lang, 'Запускаю субагентов…'), orbKind };
     }
     if (n === 'wait_subagents') {
-      return { icon: 'sparkle', label: tr(lang, 'Ожидаю субагентов…') };
+      return { icon: 'sparkle', label: tr(lang, 'Ожидаю субагентов…'), orbKind };
     }
     if (n === 'send_to_subagent') {
-      return { icon: 'sparkle', label: tr(lang, 'Отправляю задачу субагенту…') };
+      return { icon: 'sparkle', label: tr(lang, 'Отправляю задачу субагенту…'), orbKind };
     }
     if (n.includes('bash') || n.includes('exec') || n.includes('run') || n.includes('shell')) {
-      return { icon: 'tool', label: tr(lang, 'Выполняю команду') };
+      return { icon: 'tool', label: tr(lang, 'Выполняю команду'), orbKind };
     }
     if (n.includes('edit') || n.includes('write') || n.includes('patch') || n.includes('replace')) {
-      return { icon: 'tool', label: tr(lang, 'Изменяю файл') };
+      return { icon: 'tool', label: tr(lang, 'Изменяю файл'), orbKind };
     }
     if (n.includes('read') || n.includes('view') || n.includes('list')) {
-      return { icon: 'tool', label: tr(lang, 'Читаю файл') };
+      return { icon: 'tool', label: tr(lang, 'Читаю файл'), orbKind };
     }
     if (n.includes('search') || n.includes('grep') || n.includes('find') || n.includes('web')) {
-      return { icon: 'tool', label: tr(lang, 'Ищу…') };
+      return { icon: 'tool', label: tr(lang, 'Ищу…'), orbKind };
     }
-    return { icon: 'tool', label: activeTool.desc || activeTool.name };
+    return { icon: 'tool', label: activeTool.desc || activeTool.name, orbKind };
   }
 
   const heading = extractReasoningHeading(liveReasoning);
-  if (heading) return { icon: 'sparkle', label: heading };
-  if (liveReasoning.trim()) return { icon: 'sparkle', label: tr(lang, 'Думаю…') };
-  return { icon: 'sparkle', label: tr(lang, 'Работаю…') };
+  if (heading) return { icon: 'sparkle', label: heading, orbKind: 'thinking' };
+  if (liveReasoning.trim()) return { icon: 'sparkle', label: tr(lang, 'Думаю…'), orbKind: 'thinking' };
+  return { icon: 'sparkle', label: tr(lang, 'Работаю…'), orbKind: 'working' };
 }
 
 function useSmoothedLiveStatus(
-  raw: { icon: 'sparkle' | 'tool'; label: string },
+  raw: { icon: 'sparkle' | 'tool'; label: string; orbKind: OrbKind },
   running: boolean,
-): { icon: 'sparkle' | 'tool'; label: string } {
+): { icon: 'sparkle' | 'tool'; label: string; orbKind: OrbKind } {
   const [shown, setShown] = useState(raw);
   const lastChangedRef = useRef<number>(0);
 
@@ -338,10 +341,11 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
     rawBody: IndexedItem[];
   } | null = null;
 
+  let userTurnOrdinal = 0;
   items.forEach((item, idx) => {
     if (item.k === 'user') {
       cur = {
-        key: `turn-${idx}`,
+        key: `turn-u-${userTurnOrdinal++}`,
         userItem: { item, idx },
         rawBody: [],
       };
@@ -620,6 +624,7 @@ function ScrollableToolList({
     desc?: string;
     args: string;
     result: string | null;
+    images?: Array<{ path: string; dataUrl: string }>;
   }>;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -678,6 +683,7 @@ function ScrollableToolList({
               desc={t.desc}
               args={t.args}
               result={t.result}
+              images={t.images}
             />
           </div>
         ))}
@@ -815,6 +821,7 @@ function CollapsibleTurnWork({
                           desc: t.desc,
                           args: t.args,
                           result: t.result,
+                          images: t.images,
                         }))}
                       />
                     </div>
@@ -856,7 +863,7 @@ function LiveTurnWork({
   onOpenThinking,
 }: {
   turn: AgentTurnGroup;
-  liveStatus: { label: string; icon: 'sparkle' | 'tool' };
+  liveStatus: { label: string; icon: 'sparkle' | 'tool'; orbKind: OrbKind };
   elapsedSec: number | null;
   liveReasoning: string;
   hasTurnThinking: boolean;
@@ -953,14 +960,10 @@ function LiveTurnWork({
           aria-expanded={activityOpen}
           title={tr(lang, 'Открыть ход работы и размышлений')}
         >
-          <span key={liveStatus.icon} className="devx-ag-live-icon devx-ag-status-swap">
-            {liveStatus.icon === 'tool' ? (
-              <IconTerminal2 size={15} stroke={1.85} />
-            ) : (
-              <ThinkingSparkle size={18} />
-            )}
+          <span className="devx-ag-live-icon">
+            <ThinkingSparkle size={28} orbKind={liveStatus.orbKind} />
           </span>
-          <span key={liveStatus.label} className="devx-ag-live-label devx-ag-status-swap">
+          <span key={liveStatus.label} className="devx-ag-live-label devx-ag-status-swap devx-orb-shimmer-text">
             {liveStatus.label}
           </span>
           {elapsedSec !== null && (
@@ -997,6 +1000,7 @@ function LiveTurnWork({
                       desc: entry.item.desc,
                       args: entry.item.args,
                       result: entry.item.result,
+                      images: entry.item.images,
                     }))}
                   />
                 )}
@@ -1124,6 +1128,7 @@ function renderSpecialFeedItem(
   entry: IndexedItem<Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>>,
   lang: ReturnType<typeof useAppLang>,
   onCompactSeen?: () => void,
+  onDismissError?: (idx: number) => void,
 ) {
   const { item, idx } = entry;
   switch (item.k) {
@@ -1161,7 +1166,23 @@ function renderSpecialFeedItem(
     case 'error':
       return (
         <div key={`err-${idx}`} className="devx-error-banner">
-          {item.text}
+          <span className="devx-error-banner-text">
+            {item.text}
+            {item.count && item.count > 1 && (
+              <span className="devx-error-count">×{item.count}</span>
+            )}
+          </span>
+          {onDismissError && (
+            <button
+              type="button"
+              className="devx-error-dismiss"
+              aria-label="Close"
+              title={tr(lang, 'Закрыть')}
+              onClick={() => onDismissError(idx)}
+            >
+              ×
+            </button>
+          )}
         </div>
       );
     default:
@@ -1195,6 +1216,7 @@ export function AgentWorkspace({
   const loadingSession = useAgentStore((s) => s.loadingSession);
   const errorBanner = useAgentStore((s) => s.errorBanner);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
+  const dismissErrorItem = useAgentStore((s) => s.dismissErrorItem);
   const setBgTasks = useAgentStore((s) => s.setBgTasks);
   const appendSystemNotice = useAgentStore((s) => s.appendSystemNotice);
   const enqueueOptimisticUser = useAgentStore((s) => s.enqueueOptimisticUser);
@@ -1223,6 +1245,18 @@ export function AgentWorkspace({
   const [bgTasksOpenSignal, setBgTasksOpenSignal] = useState(0);
   const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
 
+  useEffect(() => {
+    if (!lightboxImg) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setLightboxImg(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxImg]);
+
   const feedRef = useRef<HTMLDivElement | null>(null);
   const feedInnerRef = useRef<HTMLDivElement | null>(null);
   const lastUserRef = useRef<HTMLDivElement | null>(null);
@@ -1234,7 +1268,7 @@ export function AgentWorkspace({
   const prevSessionIdRef = useRef<string | null>(null);
   const prevLastUserIdxRef = useRef(-1);
   const lastScrollTopRef = useRef(0);
-  const programmaticScrollRef = useRef(false);
+  const programmaticUntilRef = useRef(0);
   const userInteractingRef = useRef(false);
   const userInteractTimerRef = useRef<number | null>(null);
   const autoScrollRafRef = useRef(0);
@@ -1257,20 +1291,29 @@ export function AgentWorkspace({
   const runningRef = useRef(false);
   runningRef.current = Boolean(sessionState?.running);
 
+  const markProgrammaticScroll = useCallback((ms = 140) => {
+    const until = performance.now() + ms;
+    if (until > programmaticUntilRef.current) programmaticUntilRef.current = until;
+  }, []);
+
   const syncPinnedSpacerAndScroll = useCallback((instant: boolean) => {
     const feed = feedRef.current;
     const spacer = spacerRef.current;
     if (!feed || !spacer) return;
     const userEl = lastUserRef.current;
 
-    if (!pinTurnRef.current || !userEl) {
-      if (spacer.style.height !== '0px') spacer.style.height = '0px';
+    if (!userEl) {
+      // Do not slam-collapse the spacer during a transient null ref while pinned.
+      if (pinTurnRef.current) return;
+      if (spacer.style.height !== '0px') {
+        markProgrammaticScroll(120);
+        spacer.style.height = '0px';
+      }
       if (instant && stickBottomRef.current) {
         const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
-        programmaticScrollRef.current = true;
+        markProgrammaticScroll(180);
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
-        programmaticScrollRef.current = false;
         showScrollBottomRef.current = false;
         setShowScrollBottom(false);
       }
@@ -1280,13 +1323,15 @@ export function AgentWorkspace({
     const userTop =
       userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
     if (userTop <= 96) {
-      if (spacer.style.height !== '0px') spacer.style.height = '0px';
+      if (spacer.style.height !== '0px') {
+        markProgrammaticScroll(120);
+        spacer.style.height = '0px';
+      }
       if (instant && stickBottomRef.current) {
         const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
-        programmaticScrollRef.current = true;
+        markProgrammaticScroll(180);
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
-        programmaticScrollRef.current = false;
         showScrollBottomRef.current = false;
         setShowScrollBottom(false);
       }
@@ -1294,30 +1339,48 @@ export function AgentWorkspace({
     }
 
     const curSpacer = spacer.offsetHeight;
-    const contentBottom = feed.scrollHeight - curSpacer - 146;
-    const turnHeight = Math.max(0, contentBottom - userTop);
-    const desired = Math.max(0, Math.round(feed.clientHeight - turnHeight - 208));
+    const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
+    const desired = Math.max(0, Math.round(feed.clientHeight - 64 - contentBelowUser));
+
+    if (!pinTurnRef.current) {
+      if (stickBottomRef.current && curSpacer > 0) {
+        markProgrammaticScroll(120);
+        spacer.style.height = '0px';
+      } else if (desired < curSpacer) {
+        // Only shrink stale spacer as real content grows so viewport never jumps.
+        markProgrammaticScroll(120);
+        spacer.style.height = `${desired}px`;
+      }
+      if (instant && stickBottomRef.current) {
+        const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
+        markProgrammaticScroll(180);
+        feed.scrollTop = target;
+        lastScrollTopRef.current = feed.scrollTop;
+        showScrollBottomRef.current = false;
+        setShowScrollBottom(false);
+      }
+      return;
+    }
+
     const spacerChanged = desired === 0 ? curSpacer > 0 : Math.abs(desired - curSpacer) > 1;
     if (spacerChanged) {
-      programmaticScrollRef.current = true;
+      markProgrammaticScroll(160);
       spacer.style.height = `${desired}px`;
-      programmaticScrollRef.current = false;
     }
 
     if (stickBottomRef.current && (desired > 0 || instant)) {
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-      const keepUserPinned = desired > 0 || (!instant && !runningRef.current);
+      const keepUserPinned = desired > 0 || instant || !runningRef.current;
       const target = keepUserPinned ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
       if (Math.abs(feed.scrollTop - target) > 0.5) {
-        programmaticScrollRef.current = true;
+        markProgrammaticScroll(180);
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
-        programmaticScrollRef.current = false;
       }
       showScrollBottomRef.current = false;
       setShowScrollBottom(false);
     }
-  }, []);
+  }, [markProgrammaticScroll]);
 
   useEffect(() => {
     if (!sessionState?.running || !workStartedAt) {
@@ -1380,7 +1443,7 @@ export function AgentWorkspace({
   useLayoutEffect(() => {
     const feed = feedRef.current;
     if (!feed || !activeSessionId || !pendingInstantScrollRef.current) return;
-    if (loadingSession && items.length === 0) return;
+    if (loadingSession) return;
 
     pendingInstantScrollRef.current = false;
     stopAutoScroll();
@@ -1402,7 +1465,7 @@ export function AgentWorkspace({
       const spacer = spacerRef.current;
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
       const pinnedMode = Boolean(
-        pinTurnRef.current && userEl && (!runningRef.current || (spacer && spacer.offsetHeight > 0)),
+        pinTurnRef.current && userEl && (spacer && spacer.offsetHeight > 0),
       );
       let target = maxScroll;
       if (pinnedMode && userEl) {
@@ -1414,25 +1477,22 @@ export function AgentWorkspace({
       const diff = target - feed.scrollTop;
       if (pinnedMode ? Math.abs(diff) <= 0.8 : diff <= 0) {
         if (pinnedMode && Math.abs(diff) > 0) {
-          programmaticScrollRef.current = true;
+          markProgrammaticScroll(120);
           feed.scrollTop = target;
           lastScrollTopRef.current = feed.scrollTop;
-          programmaticScrollRef.current = false;
         }
         return;
       }
       if (Math.abs(diff) <= 0.8) {
-        programmaticScrollRef.current = true;
+        markProgrammaticScroll(120);
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
-        programmaticScrollRef.current = false;
         return;
       }
       const step = diff > 0 ? Math.max(0.8, diff * 0.16) : Math.min(-0.8, diff * 0.16);
-      programmaticScrollRef.current = true;
+      markProgrammaticScroll(120);
       feed.scrollTop += step;
       lastScrollTopRef.current = feed.scrollTop;
-      programmaticScrollRef.current = false;
       autoScrollRafRef.current = window.requestAnimationFrame(stepScroll);
     };
 
@@ -1489,13 +1549,15 @@ export function AgentWorkspace({
     const flushScrollMetrics = () => {
       metricsRaf = 0;
       const curTop = el.scrollTop;
-      const distFromBottom = el.scrollHeight - curTop - el.clientHeight;
+      const spacerH = spacerRef.current?.offsetHeight ?? 0;
+      const distFromBottom = Math.max(0, el.scrollHeight - spacerH - curTop - el.clientHeight);
       const nextShow = distFromBottom > 140;
       if (nextShow !== showScrollBottomRef.current) {
         showScrollBottomRef.current = nextShow;
         setShowScrollBottom(nextShow);
       }
-      if (!programmaticScrollRef.current && !stickBottomRef.current && distFromBottom <= 14) {
+      const isProgrammatic = performance.now() < programmaticUntilRef.current;
+      if (!isProgrammatic && !stickBottomRef.current && distFromBottom <= 14) {
         pinTurnRef.current = false;
         stickBottomRef.current = true;
       }
@@ -1503,8 +1565,9 @@ export function AgentWorkspace({
 
     const onScroll = () => {
       const curTop = el.scrollTop;
+      const isProgrammatic = performance.now() < programmaticUntilRef.current;
 
-      if (programmaticScrollRef.current) {
+      if (isProgrammatic) {
         lastScrollTopRef.current = curTop;
       } else {
         const prevTop = lastScrollTopRef.current;
@@ -1515,7 +1578,7 @@ export function AgentWorkspace({
             pinTurnRef.current = false;
             stickBottomRef.current = false;
             stopAutoScroll();
-          } else if (curTop > prevTop + 2 && pinTurnRef.current) {
+          } else if (curTop > prevTop + 2 && pinTurnRef.current && (spacerRef.current?.offsetHeight ?? 0) === 0) {
             pinTurnRef.current = false;
           }
         }
@@ -1532,7 +1595,7 @@ export function AgentWorkspace({
         pinTurnRef.current = false;
         stickBottomRef.current = false;
         stopAutoScroll();
-      } else if (e.deltaY > 0 && pinTurnRef.current) {
+      } else if (e.deltaY > 0 && pinTurnRef.current && (spacerRef.current?.offsetHeight ?? 0) === 0) {
         pinTurnRef.current = false;
       }
     };
@@ -1578,10 +1641,9 @@ export function AgentWorkspace({
     const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
     const distance = targetTop - startTop;
     if (distance <= 2) {
-      programmaticScrollRef.current = true;
+      markProgrammaticScroll(140);
       el.scrollTop = targetTop;
       lastScrollTopRef.current = el.scrollTop;
-      programmaticScrollRef.current = false;
       showScrollBottomRef.current = false;
       setShowScrollBottom(false);
       return;
@@ -1601,10 +1663,9 @@ export function AgentWorkspace({
       const currentTarget = Math.max(0, feed.scrollHeight - feed.clientHeight);
       const nextTop = startTop + (currentTarget - startTop) * eased;
 
-      programmaticScrollRef.current = true;
+      markProgrammaticScroll(140);
       feed.scrollTop = nextTop;
       lastScrollTopRef.current = feed.scrollTop;
-      programmaticScrollRef.current = false;
 
       if (t >= 0.82 && showScrollBottomRef.current) {
         showScrollBottomRef.current = false;
@@ -2236,7 +2297,20 @@ export function AgentWorkspace({
           />
         </div>
 
-        {errorBanner && <div className="devx-error-banner devx-chat-error-float">{errorBanner}</div>}
+        {errorBanner && (
+          <div className="devx-error-banner devx-chat-error-float">
+            <span className="devx-error-banner-text">{errorBanner}</span>
+            <button
+              type="button"
+              className="devx-error-dismiss"
+              aria-label="Close"
+              title={tr(lang, 'Закрыть')}
+              onClick={() => setErrorBanner(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         <div className="devx-feed devx-chat-feed" ref={feedRef}>
           <div className="devx-feed-inner" ref={feedInnerRef}>
@@ -2457,7 +2531,7 @@ export function AgentWorkspace({
                         />
                       )}
 
-                      {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
+                      {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem))}
 
                       {!isLiveTurn && turn.diffs.length > 0 && (
                         <TurnDiffSummaryCard entries={turn.diffs} />
@@ -2508,7 +2582,7 @@ export function AgentWorkspace({
                         </div>
                       )}
 
-                      {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen))}
+                      {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem))}
                     </div>
                   );
                 })}
@@ -2523,14 +2597,10 @@ export function AgentWorkspace({
                   onClick={() => setThinkingModalState({ kind: 'live' })}
                   title={tr(lang, 'Открыть ход работы и размышлений')}
                 >
-                  <span key={liveStatus.icon} className="devx-ag-live-icon devx-ag-status-swap">
-                    {liveStatus.icon === 'tool' ? (
-                      <IconTerminal2 size={15} stroke={1.85} />
-                    ) : (
-                      <ThinkingSparkle size={18} />
-                    )}
+                  <span className="devx-ag-live-icon">
+                    <ThinkingSparkle size={28} orbKind={liveStatus.orbKind} />
                   </span>
-                  <span key={liveStatus.label} className="devx-ag-live-label devx-ag-status-swap">
+                  <span key={liveStatus.label} className="devx-ag-live-label devx-ag-status-swap devx-orb-shimmer-text">
                     {liveStatus.label}
                   </span>
                   {elapsedSec !== null && (
@@ -2810,16 +2880,32 @@ export function AgentWorkspace({
       )}
 
       {lightboxImg && (
-        <div className="devx-lightbox-overlay" onClick={() => setLightboxImg(null)}>
+        <div
+          className="devx-lightbox-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxImg.name}
+          onClick={() => setLightboxImg(null)}
+        >
           <div className="devx-lightbox-card" onClick={(e) => e.stopPropagation()}>
             <div className="devx-lightbox-bar">
               <span className="devx-lightbox-title">{lightboxImg.name}</span>
               <div className="devx-lightbox-actions">
+                <a
+                  href={lightboxImg.url}
+                  download={lightboxImg.name || 'image'}
+                  className="devx-icon-btn"
+                  title={tr(lang, 'Скачать')}
+                  aria-label={tr(lang, 'Скачать')}
+                >
+                  <IconDownload size={16} />
+                </a>
                 <button
                   type="button"
                   className="devx-icon-btn"
                   onClick={() => setLightboxImg(null)}
                   title={tr(lang, 'Закрыть')}
+                  aria-label={tr(lang, 'Закрыть')}
                 >
                   <IconX size={16} />
                 </button>

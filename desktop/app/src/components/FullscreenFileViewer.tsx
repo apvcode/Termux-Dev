@@ -169,7 +169,7 @@ interface LoadedPreview {
 
 interface FullscreenFileViewerProps {
   file: PreviewFileTarget | null;
-  client: DesktopCoreClient;
+  client?: DesktopCoreClient | null;
   onClose: () => void;
   onToast?: (msg: string, kind?: 'info' | 'error') => void;
   extraActions?: React.ReactNode;
@@ -322,6 +322,7 @@ export function FullscreenFileViewer({
 
   // Zoom (images + PDF)
   const [zoom, setZoom] = useState(1);
+  const [imgFailed, setImgFailed] = useState(false);
 
   // In-file search
   const [searchQuery, setSearchQuery] = useState('');
@@ -386,7 +387,7 @@ export function FullscreenFileViewer({
 
   const loadPdfPage = useCallback(
     async (target: PreviewFileTarget, page: number, dir: 'next' | 'prev' = 'next') => {
-      if (!target.blobHash && !target.id) return;
+      if (!client || (!target.blobHash && !target.id)) return;
       const reqId = ++pdfReqRef.current;
       setPdfDir(dir);
       setPdfLoading(true);
@@ -433,6 +434,7 @@ export function FullscreenFileViewer({
     setShowNotes(false);
     setSheetIdx(0);
     setZoom(1);
+    setImgFailed(false);
     setSearchQuery('');
     setActiveMatch(0);
     setPdfUrl(null);
@@ -450,7 +452,7 @@ export function FullscreenFileViewer({
         return;
       }
 
-      if (isAudio && file.blobHash) {
+      if (isAudio && file.blobHash && client) {
         try {
           const res = await client.call<{ dataUrl: string }>('blob.get', {
             hash: file.blobHash,
@@ -469,7 +471,7 @@ export function FullscreenFileViewer({
       }
 
       try {
-        if (file.blobHash || file.id) {
+        if (client && (file.blobHash || file.id)) {
           const res = await client.call<LoadedPreview>('library.read', {
             id: file.id,
             blobHash: file.blobHash || undefined,
@@ -481,7 +483,7 @@ export function FullscreenFileViewer({
             return;
           }
         }
-        if (file.spaceId && file.id) {
+        if (client && file.spaceId && file.id) {
           const res = await client.call<{ text: string }>('notebook.source.read', {
             notebookId: file.spaceId,
             sourceId: file.id,
@@ -491,6 +493,17 @@ export function FullscreenFileViewer({
               kind: 'text',
               text: res.text || file.summary || '',
               mime: file.mime || 'text/plain',
+              size: file.size || 0,
+            });
+            return;
+          }
+        }
+        if (file.url && file.url.startsWith('data:image/')) {
+          if (!cancelled) {
+            setData({
+              kind: 'image',
+              dataUrl: file.url,
+              mime: file.mime || 'image/jpeg',
               size: file.size || 0,
             });
             return;
@@ -673,7 +686,18 @@ export function FullscreenFileViewer({
   }, [data?.text]);
 
   const handleDownload = useCallback(async () => {
-    if (!file?.blobHash) return;
+    if (!file) return;
+    if (!file.blobHash && file.url && file.url.startsWith('data:')) {
+      const a = document.createElement('a');
+      a.href = file.url;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      onToast?.(tr(lang, 'Сохранено.'), 'info');
+      return;
+    }
+    if (!file.blobHash || !client) return;
     try {
       const res = await client.call<{ dataUrl: string }>('blob.get', {
         hash: file.blobHash,
@@ -917,7 +941,7 @@ export function FullscreenFileViewer({
                 )}
               </div>
             )}
-            {file.url && (
+            {file.url && /^https?:\/\//i.test(file.url) && (
               <button
                 type="button"
                 className="devx-fv-action-btn"
@@ -947,7 +971,7 @@ export function FullscreenFileViewer({
                 {copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
               </button>
             )}
-            {file.blobHash && (
+            {(file.blobHash || file.url?.startsWith('data:')) && (
               <button
                 type="button"
                 className="devx-fv-action-btn"
@@ -1676,12 +1700,19 @@ export function FullscreenFileViewer({
                 else if (e.deltaY > 0) setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))));
               }}
             >
-              <img
-                src={data.dataUrl}
-                alt={file.name}
-                className="devx-fv-media-img"
-                style={{ transform: `scale(${zoom})` }}
-              />
+              {imgFailed ? (
+                <div className="devx-fv-empty-card">
+                  <p>{tr(lang, 'Не удалось отобразить изображение.')}</p>
+                </div>
+              ) : (
+                <img
+                  src={data.dataUrl}
+                  alt={file.name}
+                  className="devx-fv-media-img"
+                  style={{ transform: `scale(${zoom})` }}
+                  onError={() => setImgFailed(true)}
+                />
+              )}
             </div>
           ) : data?.kind === 'video' && data.dataUrl ? (
             <div className="devx-fv-media-stage">

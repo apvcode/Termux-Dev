@@ -32,6 +32,8 @@ import { DataSecuritySection } from './DataSecuritySection';
 import { MemorySection, PersonaSection, presetTitleFor, SkillsSection } from './PersonalSections';
 import { AvailableProvider, ProvidersSection } from './ProvidersSection';
 import { AndroidSwitch, DevxField, PillButton, SettingsToast } from './SettingsPrimitives';
+import { ThinkingOrb } from '../../components/ThinkingOrb';
+import { ORB_CATALOG, OrbKind, OrbStyleMode, setOrbPrefs, useOrbPrefs } from '../../lib/orbPrefs';
 import {
   getNotifySoundTheme,
   isNotifyEnabled,
@@ -115,6 +117,8 @@ export function SettingsView({
   onBack: () => void;
 }) {
   const s = stringsFor(lang);
+  const orbPrefs = useOrbPrefs();
+  const [orbPreviewKind, setOrbPreviewKind] = useState<OrbKind>('thinking');
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
 
@@ -151,6 +155,7 @@ export function SettingsView({
     } catch {}
     document.documentElement.dataset.blur = val;
     window.dispatchEvent(new Event('devx:prefs-changed'));
+    void useWorkspaceThemeStore.getState().patch({ effects: { glassMode: next } });
   };
   const [thinkingGlow, setThinkingGlow] = useState<boolean>(() => {
     try {
@@ -331,6 +336,9 @@ export function SettingsView({
     const c = st.config;
     return Boolean(
       c.colors || c.wallpapers?.home || c.wallpapers?.chat || c.wallpapers?.chatColumn ||
+      c.wallpapers?.composerCap || c.wallpapers?.composerSurface ||
+      (c.composerDecor && Object.keys(c.composerDecor).length > 0) ||
+      (c.customCss && c.customCss.trim()) ||
       c.typography || c.layout || c.effects || (c.widgets && c.widgets.length > 0),
     );
   });
@@ -597,6 +605,7 @@ export function SettingsView({
                     localStorage.setItem('devx.glow', next ? '1' : '0');
                   } catch {}
                   window.dispatchEvent(new Event('devx:prefs-changed'));
+                  void useWorkspaceThemeStore.getState().patch({ effects: { thinkingGlow: next } });
                 }}
                 mcpServers={mcpServers}
                 configuredProviders={configured}
@@ -878,6 +887,7 @@ export function SettingsView({
                         localStorage.setItem('devx.glow', next ? '1' : '0');
                       } catch {}
                       window.dispatchEvent(new Event('devx:prefs-changed'));
+                      void useWorkspaceThemeStore.getState().patch({ effects: { thinkingGlow: next } });
                     }}
                   >
                     <div className="devx-effects-copy">
@@ -892,6 +902,7 @@ export function SettingsView({
                           localStorage.setItem('devx.glow', next ? '1' : '0');
                         } catch {}
                         window.dispatchEvent(new Event('devx:prefs-changed'));
+                        void useWorkspaceThemeStore.getState().patch({ effects: { thinkingGlow: next } });
                       }}
                       label={tr(lang, 'Свечение чата')}
                     />
@@ -910,6 +921,7 @@ export function SettingsView({
                         localStorage.setItem('devx.idleCosmos', next ? '1' : '0');
                       } catch {}
                       window.dispatchEvent(new Event('devx:prefs-changed'));
+                      void useWorkspaceThemeStore.getState().patch({ effects: { idleCosmos: next } });
                     }}
                   >
                     <div className="devx-effects-copy">
@@ -924,10 +936,93 @@ export function SettingsView({
                           localStorage.setItem('devx.idleCosmos', next ? '1' : '0');
                         } catch {}
                         window.dispatchEvent(new Event('devx:prefs-changed'));
+                        void useWorkspaceThemeStore.getState().patch({ effects: { idleCosmos: next } });
                       }}
                       label={tr(lang, 'Космос при бездействии')}
                     />
                   </div>
+                </div>
+
+                <div className="devx-android-sec-label">{tr(lang, 'Анимация действий ИИ')}</div>
+                <div className="devx-android-group devx-orb-settings-group">
+                  <div className="devx-orb-preview-area">
+                    <div className="devx-orb-preview-pill">
+                      <ThinkingOrb
+                        kind={orbPrefs.mode === 'single' ? orbPrefs.singleKind : orbPreviewKind}
+                        size={38}
+                        gravity={orbPrefs.cursorGravity}
+                      />
+                      <span className={orbPrefs.mode === 'classic' ? 'devx-orb-preview-label' : 'devx-orb-preview-label devx-orb-shimmer-text'}>
+                        {(() => {
+                          const k = orbPrefs.mode === 'single' ? orbPrefs.singleKind : orbPreviewKind;
+                          const entry = ORB_CATALOG.find((e) => e.id === k) || ORB_CATALOG[0];
+                          return lang === 'ru' ? entry.actionRu : entry.actionEn;
+                        })()}
+                      </span>
+                    </div>
+                    <div className="devx-orb-chips">
+                      {ORB_CATALOG.map((entry) => {
+                        const active = (orbPrefs.mode === 'single' ? orbPrefs.singleKind : orbPreviewKind) === entry.id;
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            className={`devx-orb-chip${active ? ' active' : ''}`}
+                            onClick={() => {
+                              setOrbPreviewKind(entry.id);
+                              if (orbPrefs.mode === 'single') setOrbPrefs({ singleKind: entry.id });
+                            }}
+                          >
+                            {lang === 'ru' ? entry.labelRu : entry.labelEn}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="devx-android-divider" />
+                  <div className="devx-android-row devx-effects-row">
+                    <div className="devx-effects-copy">
+                      <div className="devx-android-row-title">{tr(lang, 'Стиль индикатора')}</div>
+                      <div className="devx-session-meta">
+                        {orbPrefs.mode === 'kinetic'
+                          ? tr(lang, 'Kinetic Orbs — своя 3D-сфера под каждое действие')
+                          : orbPrefs.mode === 'single'
+                            ? tr(lang, 'Одна выбранная сфера для всех действий')
+                            : tr(lang, 'Классические иконки и точки')}
+                      </div>
+                    </div>
+                    <GlassModeSegmented<OrbStyleMode>
+                      value={orbPrefs.mode}
+                      onChange={(next) => setOrbPrefs({ mode: next })}
+                      ariaLabel={tr(lang, 'Стиль индикатора')}
+                      options={[
+                        { id: 'kinetic', label: 'Kinetic Orbs' },
+                        { id: 'single', label: tr(lang, 'Одна') },
+                        { id: 'classic', label: tr(lang, 'Классика') },
+                      ]}
+                    />
+                  </div>
+                  {orbPrefs.mode !== 'classic' && (
+                    <>
+                      <div className="devx-android-divider" />
+                      <div
+                        className="devx-android-row devx-effects-row"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setOrbPrefs({ cursorGravity: !orbPrefs.cursorGravity })}
+                      >
+                        <div className="devx-effects-copy">
+                          <div className="devx-android-row-title">{tr(lang, 'Притяжение к курсору')}</div>
+                          <div className="devx-session-meta">{tr(lang, 'Частицы сферы плавно тянутся к указателю мыши')}</div>
+                        </div>
+                        <AndroidSwitch
+                          checked={orbPrefs.cursorGravity}
+                          onChange={(next) => setOrbPrefs({ cursorGravity: next })}
+                          label={tr(lang, 'Притяжение к курсору')}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -1219,16 +1314,16 @@ export function SettingsView({
   );
 }
 
-function GlassModeSegmented({
+function GlassModeSegmented<T extends string>({
   value,
   onChange,
   ariaLabel,
   options,
 }: {
-  value: 'off' | 'blur' | 'liquid';
-  onChange: (next: 'off' | 'blur' | 'liquid') => void;
+  value: T;
+  onChange: (next: T) => void;
   ariaLabel: string;
-  options: ReadonlyArray<{ id: 'off' | 'blur' | 'liquid'; label: string }>;
+  options: ReadonlyArray<{ id: T; label: string }>;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});

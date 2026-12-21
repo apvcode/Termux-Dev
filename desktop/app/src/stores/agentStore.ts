@@ -169,13 +169,40 @@ export type FeedItem =
   | { k: 'user'; text: string; files?: string[]; images?: number; imageUrls?: string[]; at?: number; optimistic?: boolean; archived?: boolean }
   | { k: 'thought'; text: string; sec?: string; archived?: boolean }
   | { k: 'assistant'; text: string; archived?: boolean }
-  | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null; archived?: boolean }
+  | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null; images?: Array<{ path: string; dataUrl: string }>; archived?: boolean }
   | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit'; archived?: boolean }
   | { k: 'compact'; text: string; before?: number; after?: number; count?: number; seconds?: number; originals?: CompactOriginal[]; fresh?: boolean }
   | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string; archived?: boolean }
   | { k: 'note'; text: string; kind?: 'bg' | 'subagent'; archived?: boolean }
   | { k: 'system'; text: string; archived?: boolean }
-  | { k: 'error'; text: string; fatal?: boolean; archived?: boolean };
+  | { k: 'error'; text: string; fatal?: boolean; count?: number; archived?: boolean };
+
+const MAX_ITEMS_WITH_DATA_URLS = 16;
+
+function pruneOldFeedImages(items: FeedItem[], maxKeep = MAX_ITEMS_WITH_DATA_URLS): FeedItem[] {
+  let kept = 0;
+  let changed = false;
+  const next = items.slice();
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    const it = next[i];
+    if (it.k === 'tool' && Array.isArray(it.images) && it.images.length > 0) {
+      if (kept < maxKeep) {
+        kept += 1;
+      } else {
+        next[i] = { ...it, images: undefined };
+        changed = true;
+      }
+    } else if (it.k === 'user' && Array.isArray(it.imageUrls) && it.imageUrls.length > 0) {
+      if (kept < maxKeep) {
+        kept += 1;
+      } else {
+        next[i] = { ...it, imageUrls: undefined };
+        changed = true;
+      }
+    }
+  }
+  return changed ? next : items;
+}
 
 function normalizeFeedItem(item: FeedItem): FeedItem {
   if ((item.k === 'user' || item.k === 'note') && typeof item.text === 'string') {
@@ -300,6 +327,7 @@ interface AgentStoreState {
   setSessions: (sessions: SessionListItem[]) => void;
   setLoadingSession: (loading: boolean) => void;
   setErrorBanner: (msg: string | null) => void;
+  dismissErrorItem: (idx: number) => void;
   setCommands: (commands: SlashCommand[]) => void;
   setBgTasks: (bgTasks: BackgroundTaskItem[]) => void;
   setSubagents: (subagents: SubagentItem[]) => void;
@@ -354,6 +382,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
   setSessions: (sessions) => set({ sessions }),
   setLoadingSession: (loadingSession) => set({ loadingSession }),
   setErrorBanner: (errorBanner) => set({ errorBanner }),
+  dismissErrorItem: (idx) =>
+    set((state) => {
+      if (idx < 0 || idx >= state.items.length || state.items[idx]?.k !== 'error') return state;
+      const items = state.items.filter((_, i) => i !== idx);
+      return { items };
+    }),
   setCommands: (commands) => set({ commands }),
   setBgTasks: (bgTasks) => set({ bgTasks }),
   setSubagents: (subagents) => set({ subagents }),
@@ -469,7 +503,18 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     }),
 
   loadSnapshot: (sessionId, snap, seq) => {
-    const baseItems: FeedItem[] = Array.isArray(snap?.items) ? snap.items.map((it: FeedItem) => normalizeFeedItem(it)) : [];
+    const rawItems: FeedItem[] = Array.isArray(snap?.items) ? snap.items.map((it: FeedItem) => normalizeFeedItem(it)) : [];
+    const baseItems: FeedItem[] = [];
+    for (const it of rawItems) {
+      if (it.k === 'error') {
+        const last = baseItems[baseItems.length - 1];
+        if (last && last.k === 'error' && last.text === it.text && Boolean(last.archived) === Boolean(it.archived)) {
+          baseItems[baseItems.length - 1] = { ...last, count: (last.count ?? 1) + (it.count ?? 1) };
+          continue;
+        }
+      }
+      baseItems.push(it);
+    }
     const live = snap?.live ?? null;
     const liveTools: Array<{ id: string; name: string; args: string; desc?: string }> = Array.isArray(live?.tools)
       ? live.tools
@@ -482,7 +527,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     set({
       activeSessionId: sessionId,
       sessionState: snap?.state ?? null,
-      items: baseItems,
+      items: pruneOldFeedImages(baseItems),
       moreCount: Math.max(0, Number(snap?.more ?? 0)),
       liveText: typeof live?.text === 'string' ? live.text : '',
       liveReasoning: typeof live?.reasoning === 'string' ? live.reasoning : '',
@@ -566,6 +611,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         liveReasoning = '';
         liveTools = [];
         errorBanner = null;
+        for (let i = items.length - 1; i >= 0; i -= 1) {
+          const cur = items[i];
+          if (cur?.k === 'error' && !cur.archived) {
+            items.splice(i, 1);
+          }
+        }
         turnStartedAt = state.turnStartedAt ?? Date.now();
         workStartedAt = null;
         if (sessionState) sessionState = { ...sessionState, running: true };
@@ -589,6 +640,13 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           items[items.length - 1] = nextUser;
         } else {
           items.push(nextUser);
+        }
+        if (Array.isArray(ev.imageUrls) && ev.imageUrls.length > 0) {
+          const pruned = pruneOldFeedImages(items);
+          if (pruned !== items) {
+            items.length = 0;
+            items.push(...pruned);
+          }
         }
         break;
       }
@@ -630,19 +688,29 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       }
       case 'tool_end': {
         const id = String(ev.id ?? '');
+        const images = Array.isArray(ev.images) && ev.images.length > 0 ? ev.images : undefined;
         liveTools = liveTools.filter((t) => t.id !== id);
         const idx = items.findIndex((it) => it.k === 'tool' && it.id === id);
         if (idx >= 0) {
           const prev = items[idx] as Extract<FeedItem, { k: 'tool' }>;
-          items[idx] = { ...prev, result: String(ev.result ?? '') };
+          items[idx] = { ...prev, result: String(ev.result ?? ''), ...(images ? { images } : {}) };
         } else {
           items.push({
             k: 'tool',
             id,
             name: String(ev.name ?? 'tool'),
-            args: '',
+            args: typeof ev.args === 'string' ? ev.args : '',
+            ...(typeof ev.desc === 'string' ? { desc: ev.desc } : {}),
             result: String(ev.result ?? ''),
+            ...(images ? { images } : {}),
           });
+        }
+        if (images) {
+          const pruned = pruneOldFeedImages(items);
+          if (pruned !== items) {
+            items.length = 0;
+            items.push(...pruned);
+          }
         }
         break;
       }
@@ -734,6 +802,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       case 'undone':
         items.push({ k: 'system', text: trStatic('Выполнен откат последнего шага (/undo).') });
+        break;
+      case 'reload':
         break;
       case 'replace':
         items.length = 0;
@@ -917,9 +987,20 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       case 'system':
         items.push({ k: 'system', text: String(ev.text ?? '') });
         break;
-      case 'error':
-        items.push({ k: 'error', text: String(ev.text ?? trStatic('Ошибка')), fatal: !!ev.fatal });
+      case 'error': {
+        const errText = String(ev.text ?? trStatic('Ошибка'));
+        const last = items[items.length - 1];
+        if (last && last.k === 'error' && last.text === errText && !last.archived) {
+          items[items.length - 1] = {
+            ...last,
+            fatal: Boolean(last.fatal || ev.fatal),
+            count: (last.count ?? 1) + 1,
+          };
+        } else {
+          items.push({ k: 'error', text: errText, fatal: !!ev.fatal });
+        }
         break;
+      }
       case 'turn_end': {
         const wasRunning = Boolean(state.sessionState?.running || state.turnStartedAt !== null);
         const refStart = workStartedAt ?? turnStartedAt;

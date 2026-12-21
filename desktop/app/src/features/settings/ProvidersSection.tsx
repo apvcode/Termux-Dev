@@ -9,7 +9,7 @@ import {
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, trStatic, useAppLang } from '../../i18n';
-import type { ProviderInfo } from '../../stores/agentStore';
+import { type ProviderInfo, useAgentStore } from '../../stores/agentStore';
 import {
   AndroidModal,
   ChoiceModal,
@@ -176,7 +176,17 @@ export function ProvidersSection({
       setModelError(null);
       try {
         const res = await client.call<{ models: ModelItem[] }>('models.list', { provider: providerId });
-        setModelsByProv((prev) => ({ ...prev, [providerId]: res.models ?? [] }));
+        const list = res.models ?? [];
+        setModelsByProv((prev) => ({ ...prev, [providerId]: list }));
+        useAgentStore.getState().setProviderModels(
+          providerId,
+          list.map((m) => ({
+            id: m.id,
+            name: m.name || m.id,
+            context: m.context ?? null,
+            viaAnthropic: m.viaAnthropic,
+          })),
+        );
       } catch (err: any) {
         setModelError(err?.message ?? tr(lang, 'Не удалось загрузить модели'));
       } finally {

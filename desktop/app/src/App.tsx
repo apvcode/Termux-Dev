@@ -1,6 +1,7 @@
 import { CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatedChatTitle } from './components/AnimatedChatTitle';
 import { AnimatedSidebarChatList } from './components/AnimatedSidebarChatList';
+import { ComposerDecorLayer } from './components/ComposerDecorLayer';
 import { ConfirmDeleteModal, ConfirmDeleteTarget } from './components/ConfirmDeleteModal';
 import {
   IconArchive,
@@ -33,6 +34,12 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
+import {
+  type ComputerUseLiveState,
+  getComputerBridgeInfo,
+  resumeComputerUse,
+  stopComputerUse,
+} from './api/computerUse';
 import { initNotificationAudioUnlock } from './utils/notify';
 import { useWorkspaceThemeStore } from './stores/workspaceThemeStore';
 import { preloadArtifactImage } from './components/blocks/RichAnswerBlocks';
@@ -493,6 +500,7 @@ const HomeComposer = memo(function HomeComposer({
       />
 
       <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}${voice.listening || voice.finishing || voice.settling ? ' voice-stage-open' : ''}`}>
+        <ComposerDecorLayer />
         <ComposerAttachmentBar
           items={homeAttachments}
           onRemove={(id) => setHomeAttachments((prev) => prev.filter((x) => x.id !== id))}
@@ -640,6 +648,295 @@ const HomeComposer = memo(function HomeComposer({
     </div>
   );
 });
+
+function ComputerUseStatusPill({
+  state,
+  lang,
+  onResume,
+  onStop,
+  onHide,
+}: {
+  state: ComputerUseLiveState;
+  lang: LangId;
+  onResume: () => Promise<void> | void;
+  onStop: () => Promise<void> | void;
+  onHide: () => void;
+}) {
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+    moved: boolean;
+  } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem('devx.computerUsePillPos');
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (typeof p?.left === 'number' && typeof p?.top === 'number') {
+          return { left: p.left, top: p.top };
+        }
+      }
+    } catch {}
+    return null;
+  });
+
+  const clampAndSnap = useCallback(
+    (rawLeft: number, rawTop: number, snap: boolean, persist: boolean, size?: { w: number; h: number }) => {
+      const el = pillRef.current;
+      const w = size?.w ?? el?.offsetWidth ?? 260;
+      const h = size?.h ?? el?.offsetHeight ?? 36;
+      const margin = 12;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      let left = Math.max(margin, Math.min(vw - w - margin, rawLeft));
+      let top = Math.max(margin, Math.min(vh - h - margin, rawTop));
+
+      if (snap) {
+        const dLeft = left - margin;
+        const dRight = vw - w - margin - left;
+        const dTop = top - margin;
+        const dBottom = vh - h - margin - top;
+        const min = Math.min(dLeft, dRight, dTop, dBottom);
+        if (min === dLeft) left = margin;
+        else if (min === dRight) left = Math.max(margin, vw - w - margin);
+        else if (min === dTop) top = margin;
+        else top = Math.max(margin, vh - h - margin);
+        if (persist) {
+          try {
+            localStorage.setItem('devx.computerUsePillPos', JSON.stringify({ left, top }));
+          } catch {}
+        }
+      }
+
+      return { left, top };
+    },
+    [],
+  );
+
+  // Clamp saved localStorage position on initial mount, pill resize, and window resize (without force-snapping on resize).
+  useEffect(() => {
+    setPos((prev) => (prev ? clampAndSnap(prev.left, prev.top, true, false) : prev));
+    const onResize = () => {
+      setPos((prev) => (prev ? clampAndSnap(prev.left, prev.top, false, false) : prev));
+    };
+    window.addEventListener('resize', onResize);
+
+    let observer: ResizeObserver | null = null;
+    const el = pillRef.current;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        const size = rect ? { w: rect.width, h: rect.height } : undefined;
+        setPos((prev) => (prev ? clampAndSnap(prev.left, prev.top, false, false, size) : prev));
+      });
+      observer.observe(el);
+    }
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+    };
+  }, [clampAndSnap]);
+
+  const handleResumeClick = async () => {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await onResume();
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      console.warn('[computer-use] resume failed:', err);
+      setActionError(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStopClick = async () => {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await onStop();
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      console.warn('[computer-use] stop failed:', err);
+      setActionError(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    const el = pillRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+      moved: false,
+    };
+    el.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    if (!d.moved) {
+      const dist = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+      if (dist < 4) return;
+      d.moved = true;
+      setDragging(true);
+    }
+    setPos(
+      clampAndSnap(e.clientX - d.offsetX, e.clientY - d.offsetY, false, false, {
+        w: d.width,
+        h: d.height,
+      }),
+    );
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    try {
+      pillRef.current?.releasePointerCapture(e.pointerId);
+    } catch {}
+    if (!d.moved) return;
+    setDragging(false);
+    setPos(
+      clampAndSnap(e.clientX - d.offsetX, e.clientY - d.offsetY, true, true, {
+        w: d.width,
+        h: d.height,
+      }),
+    );
+  };
+
+  return (
+    <div
+      ref={pillRef}
+      role="region"
+      aria-label="Computer Use"
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      style={{
+        position: 'fixed',
+        top: pos ? pos.top : 12,
+        left: pos ? pos.left : '50%',
+        transform: pos ? 'none' : 'translateX(-50%)',
+        zIndex: 9999,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        padding: '6px 12px',
+        borderRadius: 999,
+        background: 'var(--devx-surface-elevated, var(--devx-surface, #16181f))',
+        border: state.paused
+          ? '1px solid var(--devx-warning, #856b1d)'
+          : '1px solid var(--devx-border-strong, var(--devx-border, #353b4d))',
+        color: 'var(--devx-text, #f4f4f5)',
+        fontSize: 12,
+        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
+        cursor: dragging ? 'grabbing' : 'grab',
+        userSelect: 'none',
+        touchAction: 'none',
+        transition: dragging
+          ? 'none'
+          : 'left 220ms cubic-bezier(0.22, 1, 0.36, 1), top 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+      }}
+    >
+      <span
+        role="status"
+        aria-live="polite"
+        title={actionError ?? undefined}
+        style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+      >
+        {actionError
+          ? `${tr(lang, 'Computer Use')}: ${actionError}`
+          : state.paused
+            ? tr(lang, 'Computer Use: пауза')
+            : `${tr(lang, 'Computer Use')}: ${state.detail || state.action}`}
+      </span>
+      {state.paused ? (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleResumeClick()}
+          style={{
+            border: '1px solid var(--devx-border, #3d4354)',
+            background: 'var(--devx-surface-hover, #252936)',
+            color: 'var(--devx-text, #fff)',
+            borderRadius: 999,
+            padding: '2px 10px',
+            fontSize: 11,
+            cursor: busy ? 'wait' : 'pointer',
+            opacity: busy ? 0.65 : 1,
+          }}
+        >
+          {tr(lang, 'Продолжить')}
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleStopClick()}
+          style={{
+            border: '1px solid var(--devx-danger-border, #7f2a2a)',
+            background: 'var(--devx-danger-bg, #3d1c1c)',
+            color: 'var(--devx-danger-text, #fecaca)',
+            borderRadius: 999,
+            padding: '2px 10px',
+            fontSize: 11,
+            cursor: busy ? 'wait' : 'pointer',
+            opacity: busy ? 0.65 : 1,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          <IconPlayerStop size={12} />
+          {tr(lang, 'Стоп')}
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={onHide}
+        aria-label={tr(lang, 'Скрыть')}
+        style={{
+          border: 'none',
+          background: 'transparent',
+          color: 'var(--devx-text-muted, #a1a1aa)',
+          cursor: 'pointer',
+          padding: 0,
+          display: 'inline-flex',
+        }}
+      >
+        <IconX size={13} />
+      </button>
+    </div>
+  );
+}
 
 export function App() {
   const [theme, setTheme] = useState<ThemeId>(() => getSavedTheme());
@@ -819,6 +1116,8 @@ export function App() {
     }
   });
   const [sendingHome, setSendingHome] = useState(false);
+  const [computerUseLive, setComputerUseLive] = useState<ComputerUseLiveState | null>(null);
+  const [computerUseDismissed, setComputerUseDismissed] = useState(false);
 
   const clientRef = useRef<DesktopCoreClient | null>(null);
   const openSessionSeqRef = useRef<number>(0);
@@ -838,6 +1137,8 @@ export function App() {
   const setCommands = useAgentStore((s) => s.setCommands);
   const setProviders = useAgentStore((s) => s.setProviders);
   const setModels = useAgentStore((s) => s.setModels);
+  const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
+  const allModels = useAgentStore((s) => s.models);
   const loadSnapshot = useAgentStore((s) => s.loadSnapshot);
   const applyEvent = useAgentStore((s) => s.applyEvent);
   const clearSession = useAgentStore((s) => s.clearSession);
@@ -849,6 +1150,7 @@ export function App() {
   const lastAiThemeChange = useWorkspaceThemeStore((s) => s.lastAiChange);
   const wsBaseTheme = useWorkspaceThemeStore((s) => s.config.baseTheme);
   const wsGreetingText = useWorkspaceThemeStore((s) => s.config.layout?.greetingText);
+  const wsGreetingSubtext = useWorkspaceThemeStore((s) => s.config.layout?.greetingSubtext);
   const wsGreetingStyle = useWorkspaceThemeStore((s) => s.config.layout?.greetingStyle ?? 'auto');
   const wsHasHomeWp = useWorkspaceThemeStore((s) =>
     Boolean(s.config.wallpapers?.home?.asset || s.config.wallpapers?.home?.gradient),
@@ -1348,13 +1650,38 @@ export function App() {
   );
 
   useEffect(() => {
+    let disposed = false;
+    let bridgeGen = 0;
     const client = new DesktopCoreClient();
     clientRef.current = client;
     client.onStateChange = (state, detail) => {
       setConnState(state);
       setConnDetail(detail ?? '');
       if (state === 'connected') {
+        const gen = ++bridgeGen;
         void refreshListAndStatus(client, '');
+        const registerBridge = async () => {
+          for (let attempt = 0; attempt < 4; attempt += 1) {
+            if (disposed || gen !== bridgeGen) return;
+            try {
+              const info = await getComputerBridgeInfo();
+              if (disposed || gen !== bridgeGen) return;
+              if (!info || !info.url || !info.token) {
+                if (attempt === 3) return;
+              } else {
+                await client.call('desktop.computerUse.register', info);
+                return;
+              }
+            } catch (err) {
+              if (attempt === 3) {
+                console.warn('[computer-use] bridge register failed:', err);
+                return;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt)));
+          }
+        };
+        void registerBridge();
         const currentActiveId = useAgentStore.getState().activeSessionId;
         if (currentActiveId) {
           void client
@@ -1411,6 +1738,8 @@ export function App() {
           pendingCwdRef.current = null;
           window.setTimeout(() => void openSession({ cwd }), 50);
         }
+      } else {
+        bridgeGen += 1;
       }
     };
     type PendingDelta = {
@@ -1444,7 +1773,23 @@ export function App() {
       if (merged !== null) applyChatEvent(merged);
     };
 
-    client.onEvent = (sId, n, e) => applyEvent(sId, n, e);
+    client.onEvent = (sId, n, e) => {
+      if (e?.e === 'reload') {
+        const curId = useAgentStore.getState().activeSessionId;
+        if (curId && curId === sId) {
+          void client
+            .call<any>('session.open', { id: curId }, 120_000)
+            .then((snap) => {
+              if (useAgentStore.getState().activeSessionId === curId && snap) {
+                useAgentStore.getState().loadSnapshot(String(snap.s ?? curId), snap, Number(snap.seq ?? 0));
+              }
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      applyEvent(sId, n, e);
+    };
     client.onGlobal = (e) => {
       if (e?.e === 'sessions') void refreshListAndStatus(client);
       if (e?.e === 'chat.stream') {
@@ -1518,28 +1863,58 @@ export function App() {
     void client.connect();
 
     let unlistenCwd: (() => void) | undefined;
+    let unlistenCu: (() => void) | undefined;
     if ('__TAURI_INTERNALS__' in window) {
-      void import('@tauri-apps/api/event').then(async ({ listen }) => {
-        unlistenCwd = await listen<string>('desktop://open-cwd', (ev) => {
-          switchWorkspaceMode('agent');
-          setScreen('workspace');
-          if (clientRef.current && ev.payload) {
-            void openSession({ cwd: ev.payload }).catch(() => {
+      void import('@tauri-apps/api/event')
+        .then(async ({ listen }) => {
+          const u1 = await listen<string>('desktop://open-cwd', (ev) => {
+            switchWorkspaceMode('agent');
+            setScreen('workspace');
+            if (clientRef.current && ev.payload) {
+              void openSession({ cwd: ev.payload }).catch(() => {
+                pendingCwdRef.current = ev.payload;
+              });
+            } else if (ev.payload) {
               pendingCwdRef.current = ev.payload;
-            });
-          } else if (ev.payload) {
-            pendingCwdRef.current = ev.payload;
+            }
+          });
+          if (disposed) {
+            u1();
+            return;
           }
-        });
-      });
+          unlistenCwd = u1;
+
+          const u2 = await listen<ComputerUseLiveState>('desktop://computer-use-state', (ev) => {
+            if (!ev.payload) return;
+            if (ev.payload.action === 'stopped' || (!ev.payload.active && !ev.payload.paused)) {
+              setComputerUseLive(null);
+              setComputerUseDismissed(false);
+              return;
+            }
+            setComputerUseLive((prev) => {
+              const becameActive = !prev || (!prev.active && ev.payload.active) || ev.payload.action === 'start';
+              if (becameActive) setComputerUseDismissed(false);
+              return ev.payload;
+            });
+          });
+          if (disposed) {
+            u2();
+            return;
+          }
+          unlistenCu = u2;
+        })
+        .catch(() => {});
     }
 
     return () => {
+      disposed = true;
+      bridgeGen += 1;
       if (deltaRaf) {
         window.cancelAnimationFrame(deltaRaf);
         pendingDeltas = [];
       }
       unlistenCwd?.();
+      unlistenCu?.();
       client.close();
     };
   }, []);
@@ -2464,15 +2839,26 @@ export function App() {
               </div>
 
               <div className="devx-topbar-actions">
-                {screen === 'workspace' && mode === 'chat' && activeChat?.spaceName && (
-                  <ChatContextPopover
-                    spaceName={activeChat.spaceName}
-                    chat={activeChat}
-                    messages={activePath}
-                    attachmentsById={activeAttachmentsById}
-                    onOpenSpace={openActiveChatSpace}
-                  />
-                )}
+                {screen === 'workspace' && mode === 'chat' && activeChat?.spaceName && (() => {
+                  const mId = activeChat.model?.model || defaultModel;
+                  const pId = activeChat.model?.provider || defaultProvider;
+                  const pList = pId ? modelsByProvider[pId] : undefined;
+                  const hit =
+                    pList?.find((m) => m.id === mId) ??
+                    allModels.find((m) => m.id === mId) ??
+                    Object.values(modelsByProvider).flat().find((m) => m.id === mId);
+                  const modelLimit = hit?.context && hit.context > 0 ? hit.context : null;
+                  return (
+                    <ChatContextPopover
+                      spaceName={activeChat.spaceName}
+                      chat={activeChat}
+                      messages={activePath}
+                      attachmentsById={activeAttachmentsById}
+                      modelLimit={modelLimit}
+                      onOpenSpace={openActiveChatSpace}
+                    />
+                  );
+                })()}
               </div>
             </header>
           );
@@ -2568,7 +2954,31 @@ export function App() {
               }}
             />
             <WorkspaceHudLayer
+              slot="top-center"
+              metrics={{
+                mode,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                messageCount: 0,
+              }}
+            />
+            <WorkspaceHudLayer
               slot="top-right"
+              metrics={{
+                mode,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                messageCount: 0,
+              }}
+            />
+            <WorkspaceHudLayer
+              slot="bottom-left"
+              metrics={{
+                mode,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                messageCount: 0,
+              }}
+            />
+            <WorkspaceHudLayer
+              slot="bottom-right"
               metrics={{
                 mode,
                 modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
@@ -2579,22 +2989,52 @@ export function App() {
             <div className="devx-home-center">
               {(() => {
                 if (wsGreetingStyle === 'hidden') return null;
-                const usePill = wsGreetingStyle === 'pill' || (wsGreetingStyle === 'auto' && wsHasHomeWp);
-                if (wsGreetingText) {
+                const usePill =
+                  wsGreetingStyle === 'pill' ||
+                  wsGreetingStyle === 'glass-pill' ||
+                  wsGreetingStyle === 'pixel-box' ||
+                  (wsGreetingStyle === 'auto' && wsHasHomeWp);
+                const pillClass =
+                  wsGreetingStyle === 'glass-pill'
+                    ? 'devx-home-greeting-pill is-glass'
+                    : wsGreetingStyle === 'pixel-box'
+                      ? 'devx-home-greeting-pill is-pixel'
+                      : usePill
+                        ? 'devx-home-greeting-pill'
+                        : '';
+                const trimmedName = nickname.trim();
+                const resolvedText = wsGreetingText
+                  ? (trimmedName
+                      ? wsGreetingText.replace(/\{name\}/gi, trimmedName)
+                      : wsGreetingText
+                          .replace(/,\s*\{name\}/gi, '')
+                          .replace(/\{name\}\s*,/gi, '')
+                          .replace(/\{name\}/gi, '')
+                          .replace(/\s{2,}/g, ' ')
+                          .replace(/\s+([!?.,])/g, '$1')
+                          .trim())
+                  : null;
+                if (resolvedText) {
                   return (
-                    <h2 className={`devx-greeting${usePill ? ' devx-home-greeting-pill' : ''}`}>
-                      {wsGreetingText}
-                    </h2>
+                    <div className={pillClass || undefined}>
+                      <h2 className="devx-greeting">{resolvedText}</h2>
+                      {wsGreetingSubtext && (
+                        <p className="devx-greeting-subtext">{wsGreetingSubtext}</p>
+                      )}
+                    </div>
                   );
                 }
                 return (
-                  <div className={usePill ? 'devx-home-greeting-pill' : undefined}>
+                  <div className={pillClass || undefined}>
                     <RotatingGreeting
                       lang={lang}
                       name={nickname}
                       mode={mode}
                       paused={(welcomeShown && !irisOpening) || isIdleCosmos}
                     />
+                    {wsGreetingSubtext && (
+                      <p className="devx-greeting-subtext">{wsGreetingSubtext}</p>
+                    )}
                   </div>
                 );
               })()}
@@ -3022,6 +3462,27 @@ export function App() {
       )}
 
       {splashPhase !== 'done' && <SplashOverlay leaving={splashPhase === 'leaving'} />}
+
+      {computerUseLive && !computerUseDismissed && (computerUseLive.active || computerUseLive.paused) && (
+        <ComputerUseStatusPill
+          state={computerUseLive}
+          lang={lang}
+          onResume={async () => {
+            await resumeComputerUse();
+          }}
+          onStop={async () => {
+            await stopComputerUse();
+            setComputerUseLive(null);
+            setComputerUseDismissed(false);
+            const agentState = useAgentStore.getState();
+            const sid = agentState.activeSessionId;
+            if (sid && agentState.sessionState?.running && clientRef.current) {
+              void clientRef.current.call('session.stop', { s: sid }).catch(() => {});
+            }
+          }}
+          onHide={() => setComputerUseDismissed(true)}
+        />
+      )}
 
       {lastAiThemeChange && (
         <div className="devx-theme-toast" role="status" aria-live="polite">

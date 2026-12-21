@@ -860,6 +860,7 @@ body,
   flex-direction: column;
   min-width: 0;
   background: var(--devx-bg);
+  contain: layout style;
 }
 
 .devx-main > :where(*:not(.devx-aurora-layer):not(.devx-idle-cosmos-layer)) {
@@ -911,6 +912,11 @@ body,
 }
 
 .devx-minimal-topbar.floating > * {
+  pointer-events: none;
+}
+
+.devx-topbar-left > *:not(.hidden),
+.devx-topbar-actions > * {
   pointer-events: auto;
 }
 
@@ -1260,13 +1266,26 @@ body,
   );
 }
 
-.devx-pill-composer > :not(.devx-glass-clip) {
+.devx-pill-composer > :not(.devx-glass-clip):not(.devx-composer-decor-surface):not(.devx-composer-decor-cap):not(.devx-composer-decor-pixel):not(.devx-composer-decor-neon):not(.devx-composer-decor-fx) {
   position: relative;
   z-index: 1;
 }
 
+.devx-pill-composer:has(.devx-popover-menu, .devx-slash-menu) {
+  z-index: 45;
+}
+
 .devx-pill-composer > .devx-pill-footer {
-  z-index: 2;
+  z-index: 10;
+}
+
+.devx-pill-composer > .devx-pill-footer:has(.devx-popover-menu),
+.devx-pill-composer > .devx-pill-footer:focus-within {
+  z-index: 60;
+}
+
+.devx-composer-dock:has(.devx-popover-menu, .devx-slash-menu) {
+  z-index: 50;
 }
 
 .devx-pill-composer > .devx-orchestra-bar-wrap {
@@ -1799,7 +1818,7 @@ body,
 
 .devx-composer-topbar-slot {
   position: relative;
-  z-index: 25;
+  z-index: 12;
   height: 32px;
   margin-bottom: 8px;
   display: flex;
@@ -1841,9 +1860,14 @@ body,
   margin-bottom: 0;
 }
 
+.devx-composer-topbar-slot:has(.devx-popover-menu),
+.devx-composer-topbar:has(.devx-popover-menu) {
+  z-index: 45;
+}
+
 .devx-composer-topbar {
   position: relative;
-  z-index: 25;
+  z-index: 12;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2096,13 +2120,17 @@ body,
   min-width: 248px;
   padding: 6px;
   border-radius: 16px;
-  background: var(--devx-drawer);
+  background-color: var(--devx-bg);
+  background-image: linear-gradient(
+    color-mix(in srgb, var(--devx-drawer) 96%, var(--devx-bg)),
+    color-mix(in srgb, var(--devx-drawer) 96%, var(--devx-bg))
+  );
   border: 1px solid var(--devx-outline);
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.36);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  z-index: 40;
+  z-index: 60;
   contain: layout style paint;
   animation: devx-popover-in 0.09s ease-out both;
 }
@@ -4500,6 +4528,10 @@ body,
 
 .devx-error-banner,
 .devx-inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 9px 14px;
   border-radius: 10px;
   background: rgba(240, 82, 79, 0.12);
@@ -4507,6 +4539,50 @@ body,
   color: var(--devx-danger);
   font-size: 13px;
   margin: 8px 24px 0;
+}
+
+.devx-error-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.devx-error-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(240, 82, 79, 0.22);
+  color: var(--devx-danger);
+  flex-shrink: 0;
+}
+
+.devx-error-dismiss {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: var(--devx-danger);
+  font-size: 16px;
+  line-height: 1;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.devx-error-dismiss:hover {
+  opacity: 1;
+  background: rgba(240, 82, 79, 0.18);
 }
 
 .devx-inline-error { margin: 0; }
@@ -8644,9 +8720,10 @@ body,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
+  overflow: visible;
   color: var(--devx-text);
 }
 
@@ -13778,17 +13855,24 @@ button.devx-rich-cite.clickable:hover {
 }
 
 .devx-qwen-badge {
+  box-sizing: border-box;
   width: 18px;
   height: 18px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  line-height: 0;
   flex-shrink: 0;
   margin-top: 2px;
   background: var(--devx-card);
   border: 1px solid var(--devx-outline);
   color: var(--devx-text-secondary);
+}
+
+.devx-qwen-badge > svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .devx-qwen-badge.active {
@@ -16178,6 +16262,7 @@ button.devx-rich-cite.clickable:hover {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
+  z-index: 60;
   width: 390px;
   max-width: calc(100vw - 32px);
   padding: 14px 16px;
@@ -16769,6 +16854,9 @@ button.devx-rich-cite.clickable:hover {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 28px;
+  height: 28px;
+  overflow: visible;
   color: var(--devx-text-secondary);
   flex-shrink: 0;
 }
@@ -23635,10 +23723,7 @@ button.devx-rich-cite.clickable:hover {
 html.devx-theme-morphing .devx-shell,
 html.devx-theme-morphing .devx-sidebar,
 html.devx-theme-morphing .devx-main,
-html.devx-theme-morphing .devx-msg-user-bg,
-html.devx-theme-morphing .devx-msg-assistant,
 html.devx-theme-morphing .devx-pill-composer,
-html.devx-theme-morphing .devx-hud-item,
 html.devx-theme-morphing .devx-home-greeting-pill {
   transition:
     background-color 360ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -23648,13 +23733,50 @@ html.devx-theme-morphing .devx-home-greeting-pill {
 
 .devx-home-greeting-pill {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 8px 20px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--devx-card) 86%, var(--devx-bg));
-  border: 1px solid color-mix(in srgb, var(--devx-outline) 78%, transparent);
+  gap: 4px;
+  padding: 9px 22px;
+  border-radius: var(--devx-greeting-radius, 999px);
+  background: var(--devx-greeting-bg, color-mix(in srgb, var(--devx-card) 86%, var(--devx-bg)));
+  border: 1px solid var(--devx-greeting-border, color-mix(in srgb, var(--devx-outline) 78%, transparent));
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+}
+
+.devx-home-greeting-pill.is-glass {
+  background: var(--devx-greeting-bg, rgba(16, 28, 42, 0.72));
+  border-color: var(--devx-greeting-border, rgba(255, 255, 255, 0.28));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+:root[style*='color-scheme: light'] .devx-home-greeting-pill.is-glass {
+  background: var(--devx-greeting-bg, rgba(255, 255, 255, 0.84));
+  border-color: var(--devx-greeting-border, rgba(255, 255, 255, 0.9));
+  box-shadow: 0 10px 28px rgba(14, 116, 144, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+}
+
+.devx-home-greeting-pill.is-pixel {
+  border-radius: var(--devx-greeting-radius, 4px);
+  border-width: 2px;
+  border-color: var(--devx-greeting-border, var(--devx-accent));
+  background: var(--devx-greeting-bg, color-mix(in srgb, var(--devx-bg) 88%, var(--devx-card)));
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.45);
+}
+
+.devx-greeting-subtext {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--devx-text-secondary);
+  text-align: center;
+}
+
+html[data-ws-font-greeting='1'] .devx-greeting {
+  font-family: var(--devx-font-greeting);
+}
+
+html[data-ws-greeting-color='1'] .devx-greeting {
+  color: var(--devx-greeting-color);
 }
 
 /* Hide solid top/bottom fade masks when chat wallpaper is active */
@@ -23677,6 +23799,8 @@ html[data-ws-font-mono='1'] pre {
 html[data-ws-chat-width='1'] .devx-feed-inner,
 html[data-ws-chat-width='1'] .devx-composer-shell {
   max-width: var(--devx-chat-max-width);
+  margin-left: auto;
+  margin-right: auto;
 }
 html[data-ws-font-size='1'] .devx-feed-inner .devx-md,
 html[data-ws-font-size='1'] .devx-msg-user-inner {
@@ -23703,10 +23827,23 @@ html[data-ws-assistant-surface='1'] .devx-msg-assistant {
 html[data-ws-composer-radius='1'] .devx-pill-composer {
   border-radius: var(--devx-composer-radius);
 }
-html[data-ws-composer-bg='1'] .devx-pill-composer {
+html[data-ws-composer-bg='1'] .devx-pill-composer,
+html[data-ws-composer-bg='1'][data-blur='0'] .devx-pill-composer,
+html[data-ws-composer-bg='1'][data-blur='liquid'] .devx-pill-composer,
+html[data-ws-composer-bg='1'][style*='color-scheme: light'] .devx-pill-composer,
+html[data-ws-composer-bg='1'][style*='color-scheme: light'][data-blur='liquid'] .devx-pill-composer {
   background: var(--devx-composer-bg);
 }
-html[data-ws-composer-border='1'] .devx-pill-composer {
+html[data-ws-composer-border='1'] .devx-pill-composer,
+html[data-ws-composer-border='1'] .devx-pill-composer:hover,
+html[data-ws-composer-border='1'] .devx-pill-composer:focus-within,
+html[data-ws-composer-border='1'] .devx-pill-composer.generating,
+html[data-ws-composer-border='1'][data-blur='liquid'] .devx-pill-composer,
+html[data-ws-composer-border='1'][style*='color-scheme: light'] .devx-pill-composer,
+html[data-ws-composer-border='1'][style*='color-scheme: light'][data-blur='liquid'] .devx-pill-composer,
+html[data-ws-composer-border='1'][style*='color-scheme: light'] .devx-pill-composer:hover,
+html[data-ws-composer-border='1'][style*='color-scheme: light'] .devx-pill-composer:focus-within,
+html[data-ws-composer-border='1'][style*='color-scheme: light'] .devx-pill-composer.generating {
   border-color: var(--devx-composer-border);
 }
 html[data-ws-greeting-size='1'] .devx-greeting {
@@ -23716,6 +23853,8 @@ html[data-ws-greeting-size='1'] .devx-greeting {
 html[data-ws-composer-width='1'] .devx-composer-shell,
 html[data-ws-composer-width='1'] .devx-home-composer-wrap {
   max-width: var(--devx-composer-max-width);
+  margin-left: auto;
+  margin-right: auto;
 }
 html[data-ws-composer-height='1'] .devx-pill-composer textarea {
   min-height: var(--devx-composer-min-height);
@@ -23727,7 +23866,7 @@ html[data-ws-sidebar-width='1'] .devx-sidebar:not(.collapsed) {
 
 /* Promote scrolling feed to its own GPU layer when a wallpaper is present */
 html[data-has-chat-wallpaper='1'] .devx-chat-workspace > .devx-feed {
-  transform: translateZ(0);
+  /* No forced translateZ(0) over backdrop to avoid WebKitGTK 2.54 DMA-BUF black-tile swaps */
 }
 
 html[data-message-style='glass'] .devx-msg-user-bg {
@@ -23747,27 +23886,25 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
   border: 1px solid color-mix(in srgb, var(--devx-outline) 50%, transparent);
 }
 
-/* Backdrop layers (isolated GPU layer for smooth 60fps scrolling) */
+/* Backdrop layers (avoid contain: strict / forced translateZ(0) / backface-visibility
+ * to prevent WebKitGTK 2.54 Skia/DMA-BUF black-tile swaps on actions and switches) */
 .devx-workspace-backdrop {
   position: absolute;
   inset: 0;
   pointer-events: none;
   z-index: 0;
   overflow: hidden;
-  contain: strict;
-  transform: translateZ(0);
-  backface-visibility: hidden;
+  contain: layout style;
 }
 
 .devx-backdrop-layer {
   position: absolute;
   inset: 0;
   overflow: hidden;
-  transform: translateZ(0);
 }
 
 .devx-backdrop-enter {
-  animation: devxWallpaperFadeIn 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* Disabled opacity 0->1 fade to prevent blank/black layer swap flashes */
 }
 
 @keyframes devxWallpaperFadeIn {
@@ -23789,10 +23926,225 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
   );
 }
 
+html[data-home-backdrop-fade='none'] .devx-backdrop-home::after {
+  display: none;
+}
+
+html[data-home-backdrop-fade='soft'] .devx-backdrop-home::after {
+  background: linear-gradient(
+    to bottom,
+    transparent 62%,
+    color-mix(in srgb, var(--devx-bg) 35%, transparent) 84%,
+    color-mix(in srgb, var(--devx-bg) 72%, transparent) 100%
+  );
+}
+
 .devx-backdrop-chatColumn {
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(100%, calc(var(--devx-chat-max-width, 820px) + 96px));
+  inset: 0;
+  width: 100%;
+}
+
+/* Composer decorative layers (snowdrift, frost, pixel frame, neon edge, sakura, falling fx, custom assets) */
+.devx-pill-composer > .devx-composer-decor-surface,
+.devx-composer-decor-surface {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.devx-composer-frost-svg,
+.devx-composer-decor-img,
+.devx-composer-decor-grad {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.devx-pill-composer > .devx-composer-decor-cap,
+.devx-composer-decor-cap {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: -11px;
+  height: 22px;
+  pointer-events: none;
+  z-index: 3;
+  overflow: visible;
+}
+
+.devx-composer-snow-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.devx-pill-composer > .devx-composer-custom-cap,
+.devx-composer-custom-cap {
+  top: -20px;
+  height: 36px;
+  left: 0;
+  right: 0;
+}
+
+/* Localized transparent falling FX right above the composer top edge */
+.devx-pill-composer > .devx-composer-decor-fx,
+.devx-composer-decor-fx {
+  position: absolute;
+  left: -6px;
+  right: -6px;
+  top: -86px;
+  height: 108px;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 3;
+  background: transparent;
+  contain: layout style;
+}
+
+.devx-cfx-particle {
+  position: absolute;
+  top: -8px;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.devx-cfx-snowfall .devx-cfx-particle {
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--devx-decor-tint, #ffffff) 0%, rgba(232, 246, 255, 0.72) 55%, rgba(232, 246, 255, 0) 100%);
+  animation: devxComposerSnowFall linear infinite;
+}
+
+.devx-cfx-pixel-snowfall .devx-cfx-particle {
+  border-radius: 0;
+  background: var(--devx-decor-tint, #f0f9ff);
+  animation: devxComposerSnowFall steps(14, end) infinite;
+}
+
+.devx-cfx-sparkles .devx-cfx-particle {
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--devx-decor-tint, var(--devx-accent)) 0%, color-mix(in srgb, var(--devx-decor-tint, var(--devx-accent)) 45%, transparent) 55%, transparent 100%);
+  animation: devxComposerSparkle ease-in-out infinite;
+}
+
+.devx-cfx-petals .devx-cfx-particle {
+  border-radius: 70% 30% 70% 30%;
+  background: var(--devx-decor-tint, #ffb3c6);
+  animation: devxComposerPetalFall linear infinite;
+}
+
+.devx-cfx-embers .devx-cfx-particle {
+  border-radius: 50%;
+  top: auto;
+  bottom: 10px;
+  background: radial-gradient(circle, var(--devx-decor-tint, #ff9e44) 0%, color-mix(in srgb, var(--devx-decor-tint, #ff6b2b) 50%, transparent) 58%, transparent 100%);
+  animation: devxComposerEmberRise ease-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .devx-cfx-particle {
+    animation: none;
+    opacity: 0.35;
+  }
+}
+
+@keyframes devxComposerSnowFall {
+  0% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+  }
+  16% {
+    opacity: 0.92;
+  }
+  78% {
+    opacity: 0.78;
+  }
+  100% {
+    transform: translate3d(var(--devx-cfx-drift, 10px), 104px, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes devxComposerPetalFall {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(var(--devx-cfx-drift, 18px), 104px, 0) rotate(140deg);
+    opacity: 0;
+  }
+}
+
+@keyframes devxComposerSparkle {
+  0%, 100% {
+    transform: translate3d(0, 12px, 0) scale(0.45);
+    opacity: 0;
+  }
+  45% {
+    transform: translate3d(var(--devx-cfx-drift, 4px), 2px, 0) scale(1.1);
+    opacity: 0.95;
+  }
+}
+
+@keyframes devxComposerEmberRise {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.9);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--devx-cfx-drift, 10px), -86px, 0) scale(0.3);
+    opacity: 0;
+  }
+}
+
+.devx-pill-composer > .devx-composer-decor-pixel,
+.devx-composer-decor-pixel {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.devx-px-corner {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-color: var(--devx-decor-tint, var(--devx-accent));
+  border-style: solid;
+  border-width: 0;
+}
+
+.devx-px-corner.tl { top: 0; left: 0; border-top-width: 3px; border-left-width: 3px; }
+.devx-px-corner.tr { top: 0; right: 0; border-top-width: 3px; border-right-width: 3px; }
+.devx-px-corner.bl { bottom: 0; left: 0; border-bottom-width: 3px; border-left-width: 3px; }
+.devx-px-corner.br { bottom: 0; right: 0; border-bottom-width: 3px; border-right-width: 3px; }
+
+.devx-pill-composer > .devx-composer-decor-neon,
+.devx-composer-decor-neon {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: -1px;
+  height: 2px;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent, var(--devx-decor-tint, var(--devx-accent)), transparent);
+  box-shadow: 0 0 12px var(--devx-decor-tint, var(--devx-accent));
 }
 
 .devx-backdrop-img,
@@ -23802,7 +24154,6 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
   inset: 0;
   width: 100%;
   height: 100%;
-  transition: opacity 280ms ease;
 }
 
 .devx-backdrop-tile {
@@ -23823,8 +24174,7 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
   inset: 0;
   pointer-events: none;
   overflow: hidden;
-  contain: strict;
-  transform: translateZ(0);
+  contain: layout style;
 }
 
 .devx-ambient-bubble {
@@ -23849,6 +24199,111 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
   100% { transform: translateY(-115vh) translateX(24px) scale(1.06); opacity: 0; }
 }
 
+.devx-ambient-flake,
+.devx-ambient-px-flake {
+  position: absolute;
+  top: -16px;
+  background: var(--devx-ambient-color, #ffffff);
+  animation: devxSnowFall linear infinite;
+  will-change: transform, opacity;
+  transform: translate3d(0, 0, 0);
+}
+
+.devx-ambient-flake {
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--devx-ambient-color, #ffffff) 0%, color-mix(in srgb, var(--devx-ambient-color, #dff3ff) 60%, transparent) 60%, transparent 100%);
+}
+
+.devx-ambient-px-flake {
+  border-radius: 0;
+}
+
+@keyframes devxSnowFall {
+  0% { transform: translate3d(0, -10px, 0); opacity: 0; }
+  10% { opacity: 0.92; }
+  88% { opacity: 0.72; }
+  100% { transform: translate3d(var(--devx-snow-drift, 16px), 108vh, 0); opacity: 0; }
+}
+
+.devx-ambient-pixel-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--devx-ambient-color, var(--devx-accent)) 14%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--devx-ambient-color, var(--devx-accent)) 14%, transparent) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.devx-ambient-pixel-mote {
+  position: absolute;
+  background: var(--devx-ambient-color, var(--devx-accent));
+  animation: devxPixelTwinkle ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+@keyframes devxPixelTwinkle {
+  0%, 100% { opacity: 0.14; transform: scale(0.85); }
+  50% { opacity: 0.85; transform: scale(1.1); }
+}
+
+.devx-ambient-rain-drop {
+  position: absolute;
+  top: -80px;
+  width: 1.5px;
+  height: 54px;
+  background: linear-gradient(to bottom, transparent, var(--devx-ambient-color, rgba(165, 215, 255, 0.7)));
+  animation: devxRainFall linear infinite;
+  will-change: transform;
+}
+
+@keyframes devxRainFall {
+  0% { transform: translate3d(0, -10vh, 0) rotate(8deg); }
+  100% { transform: translate3d(-48px, 115vh, 0) rotate(8deg); }
+}
+
+.devx-ambient-petal {
+  position: absolute;
+  top: -18px;
+  border-radius: 70% 30% 70% 30%;
+  background: var(--devx-ambient-color, #ffb3c6);
+  animation: devxPetalFall linear infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes devxPetalFall {
+  0% { transform: translate3d(0, -10px, 0) rotate(0deg); opacity: 0; }
+  12% { opacity: 0.85; }
+  85% { opacity: 0.7; }
+  100% { transform: translate3d(68px, 110vh, 0) rotate(320deg); opacity: 0; }
+}
+
+.devx-ambient-firefly {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--devx-ambient-color, #ffe58f) 0%, color-mix(in srgb, var(--devx-ambient-color, #ffe58f) 55%, transparent) 48%, transparent 100%);
+  animation: devxFireflyPulse ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+@keyframes devxFireflyPulse {
+  0%, 100% { opacity: 0.1; transform: translate3d(0, 0, 0) scale(0.75); }
+  50% { opacity: 0.95; transform: translate3d(14px, -18px, 0) scale(1.2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .devx-ambient-flake,
+  .devx-ambient-px-flake,
+  .devx-ambient-pixel-mote,
+  .devx-ambient-rain-drop,
+  .devx-ambient-petal,
+  .devx-ambient-firefly {
+    animation: none;
+    opacity: 0.35;
+  }
+}
+
 .devx-ambient-grid {
   background-image:
     linear-gradient(to right, color-mix(in srgb, var(--devx-outline) 32%, transparent) 1px, transparent 1px),
@@ -23856,12 +24311,17 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
   background-size: 36px 36px;
 }
 
+html[data-sidebar-animating='1'] .devx-ambient-fx *,
+html[data-sidebar-animating='1'] .devx-composer-decor-fx * {
+  animation-play-state: paused !important;
+}
+
 .devx-ambient-stars {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Ccircle cx='28' cy='44' r='1.1' fill='%23fff' opacity='.7'/%3E%3Ccircle cx='88' cy='162' r='0.9' fill='%23fff' opacity='.5'/%3E%3Ccircle cx='124' cy='68' r='1.3' fill='%23fff' opacity='.65'/%3E%3Ccircle cx='178' cy='34' r='0.8' fill='%23fff' opacity='.45'/%3E%3Ccircle cx='206' cy='128' r='1.2' fill='%23fff' opacity='.72'/%3E%3Ccircle cx='52' cy='210' r='0.9' fill='%23fff' opacity='.42'/%3E%3Ccircle cx='152' cy='194' r='1.0' fill='%23fff' opacity='.58'/%3E%3Ccircle cx='226' cy='218' r='0.8' fill='%23fff' opacity='.4'/%3E%3C/svg%3E");
   background-size: 240px 240px;
 }
 :root[style*='color-scheme: light'] .devx-ambient-stars {
-  filter: invert(1);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Ccircle cx='28' cy='44' r='1.1' fill='%23000' opacity='.7'/%3E%3Ccircle cx='88' cy='162' r='0.9' fill='%23000' opacity='.5'/%3E%3Ccircle cx='124' cy='68' r='1.3' fill='%23000' opacity='.65'/%3E%3Ccircle cx='178' cy='34' r='0.8' fill='%23000' opacity='.45'/%3E%3Ccircle cx='206' cy='128' r='1.2' fill='%23000' opacity='.72'/%3E%3Ccircle cx='52' cy='210' r='0.9' fill='%23000' opacity='.42'/%3E%3Ccircle cx='152' cy='194' r='1.0' fill='%23000' opacity='.58'/%3E%3Ccircle cx='226' cy='218' r='0.8' fill='%23000' opacity='.4'/%3E%3C/svg%3E");
   opacity: 0.25;
 }
 
@@ -23870,7 +24330,7 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
   background-size: 48px 48px;
 }
 :root[style*='color-scheme: light'] .devx-ambient-grain {
-  filter: invert(1);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Ccircle cx='8' cy='10' r='0.7' fill='%23000' opacity='.18'/%3E%3Ccircle cx='30' cy='22' r='0.6' fill='%23000' opacity='.14'/%3E%3Ccircle cx='18' cy='38' r='0.6' fill='%23000' opacity='.12'/%3E%3Ccircle cx='42' cy='8' r='0.5' fill='%23000' opacity='.15'/%3E%3C/svg%3E");
   opacity: 0.22;
 }
 
@@ -23981,7 +24441,6 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
 .devx-hud-item.devx-hud-minimal {
   background: transparent;
   border-color: transparent;
-  backdrop-filter: none;
   padding: 2px 4px;
 }
 .devx-hud-interactive {
@@ -24239,4 +24698,109 @@ html[data-message-style='minimal'] .devx-msg-user-bg {
 }
 .devx-custom-theme-actions button.danger:hover {
   color: #ff6b6b;
+}
+
+/* ───────────────── Kinetic Orbs ───────────────── */
+.devx-orb-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  pointer-events: none;
+  color: inherit;
+}
+
+.devx-orb-slot canvas {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  display: block;
+}
+
+.devx-orb-shimmer-text {
+  background-image: linear-gradient(
+    90deg,
+    var(--devx-text-secondary, #8e8e93) 0%,
+    var(--devx-text-secondary, #8e8e93) 36%,
+    var(--devx-text, #ffffff) 50%,
+    var(--devx-text-secondary, #8e8e93) 64%,
+    var(--devx-text-secondary, #8e8e93) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 160% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: devxOrbShimmer 2.8s linear infinite;
+}
+
+@keyframes devxOrbShimmer {
+  0% { background-position: 160% 0; }
+  100% { background-position: -80% 0; }
+}
+
+.devx-orb-settings-group {
+  overflow: visible;
+}
+
+.devx-orb-preview-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 16px 14px;
+}
+
+.devx-orb-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 26px 10px 18px;
+  border-radius: 9999px;
+  background: var(--devx-card-inner, rgba(255, 255, 255, 0.05));
+  border: 1px solid var(--devx-outline, rgba(255, 255, 255, 0.08));
+  color: var(--devx-text, #f2f2f3);
+  min-width: 210px;
+}
+
+.devx-orb-preview-label {
+  font-size: 16px;
+  font-weight: 450;
+  letter-spacing: -0.015em;
+  color: var(--devx-text, #f2f2f3);
+}
+
+.devx-orb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.devx-orb-chip {
+  appearance: none;
+  border: 1px solid var(--devx-outline, rgba(255, 255, 255, 0.09));
+  background: transparent;
+  color: var(--devx-text-secondary, #8e8e93);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: 9999px;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.devx-orb-chip:hover {
+  color: var(--devx-text, #f2f2f3);
+  border-color: var(--devx-outline, rgba(255, 255, 255, 0.2));
+}
+
+.devx-orb-chip.active {
+  background: var(--devx-card, rgba(255, 255, 255, 0.14));
+  color: var(--devx-text, #f2f2f3);
+  border-color: var(--devx-outline, rgba(255, 255, 255, 0.28));
 }
