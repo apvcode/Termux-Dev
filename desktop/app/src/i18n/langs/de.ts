@@ -1509,6 +1509,7 @@ const messages: Record<string, string> = {
   "Изменено файлов: {0}": "{0} Dateien geändert",
   "Обзор": "Prüfen",
   "Работал {0} с": "{0} s gearbeitet",
+  "Работал {0}": "{0} gearbeitet",
   "Открыть ход работы и размышлений": "Arbeits- und Denkverlauf öffnen",
   "Выполняется задач: {0}": "Laufende Aufgaben: {0}",
   "Подтвердить и выполнить": "Bestätigen & ausführen",

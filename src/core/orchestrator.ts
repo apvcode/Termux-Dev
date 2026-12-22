@@ -973,6 +973,28 @@ export class SubagentManager extends EventEmitter {
     });
   }
 
+  /** True when the main agent turn is currently parked inside `wait_subagents`. */
+  isWaiting(): boolean {
+    return this.waiters.size > 0;
+  }
+
+  /**
+   * Resolves all active `wait_subagents` promises immediately with current snapshots
+   * WITHOUT stopping or cancelling any running/queued subagents.
+   */
+  yieldWaiters(): number {
+    const active = Array.from(this.waiters);
+    for (const waiter of active) {
+      const ids = waiter.ids ? Array.from(waiter.ids) : this.order;
+      const summaries = ids
+        .map((id) => this.items.get(id))
+        .filter((r): r is InternalSubagent => !!r)
+        .map((r) => this.toSummary(r));
+      waiter.resolve(summaries);
+    }
+    return active.length;
+  }
+
   private resolveWaiters(): void {
     for (const waiter of Array.from(this.waiters)) {
       const ids = waiter.ids ? Array.from(waiter.ids) : this.order;

@@ -313,18 +313,19 @@ export function CapabilitiesSection({
 
   const addMcp = async () => {
     if (!client || !connected || !mcpName.trim()) return;
-    const config =
+    const payload =
       mcpMode === 'stdio'
         ? {
+            name: mcpName.trim(),
             command: mcpCmd.trim(),
             args: mcpArgs
               .trim()
               .split(/\s+/)
               .filter(Boolean),
           }
-        : { url: mcpUrl.trim() };
+        : { name: mcpName.trim(), url: mcpUrl.trim() };
     try {
-      await client.call('mcp.add', { name: mcpName.trim(), config });
+      await client.call('mcp.add', payload);
       setMcpName('');
       setMcpCmd('');
       setMcpArgs('');
@@ -1058,7 +1059,11 @@ export function CapabilitiesSection({
         )}
 
         <div>
-          <PillButton variant="primary" disabled={!connected || !mcpName.trim()} onClick={() => void addMcp()}>
+          <PillButton
+            variant="primary"
+            disabled={!connected || !mcpName.trim() || (mcpMode === 'stdio' ? !mcpCmd.trim() : !mcpUrl.trim())}
+            onClick={() => void addMcp()}
+          >
             <IconPlus size={16} stroke={2} />
             <span>{tr(lang, 'Добавить')}</span>
           </PillButton>

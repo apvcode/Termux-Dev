@@ -644,7 +644,14 @@ export class SessionRuntime {
         text: this.live.text,
         reasoning: clip(this.live.reasoning, 20000),
         tools: [...this.live.tools.values()],
-        perm: this.live.perm,
+        perm: this.live.perm
+          ? {
+              ...this.live.perm,
+              remainingMs: typeof this.live.perm.deadline === 'number'
+                ? Math.max(0, this.live.perm.deadline - Date.now())
+                : undefined,
+            }
+          : null,
         ask: this.live.ask,
         plan: this.live.plan,
         startedAt: this.turnStartedAt,
@@ -654,10 +661,19 @@ export class SessionRuntime {
 
   // ───────────────────────── a turn ─────────────────────────
 
-  /** A message from the phone: starts a turn, or joins the one that is running. */
+  /** A message from the phone: starts a turn, wakes a waiting subagent turn, or joins the queue. */
   async send(text: string, attachments: Attachment[] = []): Promise<{ queued: boolean }> {
     const message = await this.toMessage(text, attachments);
     if (this.running) {
+      // If the main turn is only parked inside `wait_subagents`, yield the wait immediately
+      // and answer the user right away without stopping any running subagents.
+      if (this.subagents?.isWaiting()) {
+        this.urgentNext = message;
+        this.subagents.yieldWaiters();
+        this.abort?.abort();
+        this.resolveOpen();
+        return { queued: false };
+      }
       const images: Array<{ name: string; mime: string; dataUrl: string }> = [];
       const files: string[] = [];
       let imgIdx = 0;
@@ -1533,6 +1549,7 @@ export class SessionRuntime {
       switch ((sub ?? '').toLowerCase()) {
         case 'reload': case 'restart': case 'r':
           await manager.reload();
+          this.history.updateSystemPrompt(await this.systemPrompt());
           return { ok: true, text: 'MCP servers reloaded.\n' + status() };
         case 'import': {
           const found = readClaudeServers(this.opts.cwd);
@@ -1540,13 +1557,26 @@ export class SessionRuntime {
           const added = saveUserServers(found);
           const skipped = Object.keys(found).filter((n) => !added.includes(n));
           await manager.reload();
+          this.history.updateSystemPrompt(await this.systemPrompt());
           return { ok: true, text: (added.length ? `Imported: ${added.join(', ')}` : 'Nothing new to import.') + (skipped.length ? `\nAlready in devx: ${skipped.join(', ')}` : '') + '\n' + status() };
         }
         case 'add': {
           const [name, command, ...more] = rest;
           if (!name || !command) return { ok: false, text: 'Usage: /mcp add <name> <command|url> [args]\ne.g. /mcp add notion npx -y mcp-remote https://mcp.notion.com/mcp' };
+          if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) {
+            return { ok: false, text: 'Server name must be 1-40 characters (letters, numbers, -, _).' };
+          }
+          if (/^https?:\/\//i.test(command)) {
+            try {
+              const u = new URL(command);
+              if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('bad scheme');
+            } catch {
+              return { ok: false, text: `Invalid URL: ${command}` };
+            }
+          }
           saveUserServers({ [name]: /^https?:\/\//i.test(command) ? { url: command } : { command, ...(more.length ? { args: more } : {}) } }, true);
           await manager.reload();
+          this.history.updateSystemPrompt(await this.systemPrompt());
           const st = manager.getStatus(name);
           return st?.status === 'connected' ? { ok: true, text: `${name} connected, ${st.toolsCount} tools.` } : { ok: false, text: `${name}: ${st?.error || st?.status || 'not started'}` };
         }

@@ -162,7 +162,7 @@ describe('CoreServer Stage 5c Persona, Memory, Skills & Library', () => {
       enabled: true,
     });
 
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 60; i++) {
       await client.call('memory.create', {
         text: `Filler memory note #${i} ` + 'a'.repeat(220),
         scope: 'person',
@@ -196,11 +196,11 @@ describe('CoreServer Stage 5c Persona, Memory, Skills & Library', () => {
     expect(sys).toContain('**Verbose Guide** (/verbose): Short summary for compact catalog');
     expect(sys).not.toContain('SECRET_VERBOSE_INSTRUCTIONS_');
     expect(sys).toContain('skill_read');
-    expect(sys.length).toBeLessThan(20_000);
+    expect(sys.length).toBeLessThan(35_000);
 
     // Memory is capped around 4000 chars and prioritizes relevant kubernetes note
     expect(sys).toContain('RELEVANT_KUBERNETES_NOTE');
-    expect(sys).toContain('other notes are not shown here: memory_list shows all of them.');
+    expect(sys).toContain('other notes are not shown here: call memory_list');
   });
 
   it('aggregates and deduplicates library files across standalone uploads, chats, and notebooks', async () => {

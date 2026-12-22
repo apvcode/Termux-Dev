@@ -44,11 +44,35 @@ function pickCommand(file?: string, cwd: string = process.cwd()): string | null 
     if (file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs')) return `node --check ${quoted}`;
     if (file.endsWith('.py')) return `python -m py_compile ${quoted}`;
     if (file.endsWith('.rs')) return 'cargo check';
+    if (file.endsWith('.go')) return 'go build ./...';
+    if (file.endsWith('.kt') || file.endsWith('.kts') || file.endsWith('.java')) {
+      if (fsSync.existsSync(path.join(cwd, 'gradlew'))) {
+        return fsSync.existsSync(path.join(cwd, 'app'))
+          ? './gradlew :app:compileDebugKotlin --no-daemon'
+          : './gradlew compileKotlin --no-daemon';
+      }
+    }
   }
 
   if (fsSync.existsSync(path.join(cwd, 'tsconfig.json'))) return 'npx --no-install tsc --noEmit';
   if (fsSync.existsSync(path.join(cwd, 'Cargo.toml'))) return 'cargo check';
-  if (fsSync.existsSync(path.join(cwd, 'package.json'))) return 'npm test -- --passWithNoTests';
+  if (fsSync.existsSync(path.join(cwd, 'go.mod'))) return 'go build ./...';
+  if (fsSync.existsSync(path.join(cwd, 'gradlew')) && (fsSync.existsSync(path.join(cwd, 'build.gradle.kts')) || fsSync.existsSync(path.join(cwd, 'build.gradle')))) {
+    return fsSync.existsSync(path.join(cwd, 'app'))
+      ? './gradlew :app:compileDebugKotlin --no-daemon'
+      : './gradlew compileKotlin --no-daemon';
+  }
+  const pkgPath = path.join(cwd, 'package.json');
+  if (fsSync.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fsSync.readFileSync(pkgPath, 'utf8'));
+      const scripts = pkg?.scripts ?? {};
+      if (typeof scripts.typecheck === 'string') return 'npm run typecheck';
+      if (typeof scripts.lint === 'string') return 'npm run lint';
+      if (typeof scripts.build === 'string') return 'npm run build';
+    } catch {}
+    return 'npm test';
+  }
   return null;
 }
 
@@ -75,7 +99,7 @@ export const diagnoseCodeTool: Tool = {
     const file = args?.file ? resolveDiagnoseFile(args.file, baseCwd) : undefined;
     const cmd = pickCommand(file, baseCwd);
     if (!cmd) {
-      return 'No automated checker found for this workspace. Manual review looks good.';
+      return 'No automated checker found for this workspace (unverified).';
     }
 
     const { output, code, stopReason } = await runShell(cmd, {

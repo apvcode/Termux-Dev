@@ -55,6 +55,15 @@ export async function pickOpenPath(
   return path ?? null;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 export async function saveBytesWithDialog(
   bytes: Uint8Array,
   defaultName: string,
@@ -67,7 +76,7 @@ export async function saveBytesWithDialog(
     if (!targetPath) return false;
     await invoke('write_saved_file', {
       path: targetPath,
-      data: Array.from(bytes),
+      dataBase64: bytesToBase64(bytes),
     });
     return true;
   }
@@ -90,7 +99,7 @@ export async function saveBlobWithDialog(
     const buf = await blob.arrayBuffer();
     await invoke('write_saved_file', {
       path: targetPath,
-      data: Array.from(new Uint8Array(buf)),
+      dataBase64: bytesToBase64(new Uint8Array(buf)),
     });
     return true;
   }

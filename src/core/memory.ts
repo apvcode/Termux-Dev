@@ -4,8 +4,8 @@ import path from 'path';
 import { Tool } from './types.js';
 
 // Looked up when used, not when the module loads: the memory belongs to the folder devx works in.
-const memoryDir = () => path.join(process.cwd(), '.devx');
-const memoryFile = () => path.join(memoryDir(), 'memory.md');
+const memoryDir = (cwd?: string) => path.join(cwd || process.cwd(), '.devx');
+const memoryFile = (cwd?: string) => path.join(memoryDir(cwd), 'memory.md');
 
 export const MEMORY_PROMPT_MAX_CHARS = 12000;
 
@@ -65,25 +65,28 @@ export class MemoryManager {
   /** The `Project memory` switch of the settings: off means the bank is not put into the prompt. */
   public static enabled = true;
 
-  public static async loadMemory(): Promise<string> {
-    if (!fsSync.existsSync(memoryFile())) {
+  public static async loadMemory(cwd?: string): Promise<string> {
+    const file = memoryFile(cwd);
+    if (!fsSync.existsSync(file)) {
       return '';
     }
     try {
-      return await fs.readFile(memoryFile(), 'utf8');
+      return await fs.readFile(file, 'utf8');
     } catch {
       return '';
     }
   }
 
-  public static async addFact(fact: string): Promise<void> {
-    if (!fsSync.existsSync(memoryDir())) {
-      await fs.mkdir(memoryDir(), { recursive: true });
+  public static async addFact(fact: string, cwd?: string): Promise<void> {
+    const dir = memoryDir(cwd);
+    const file = memoryFile(cwd);
+    if (!fsSync.existsSync(dir)) {
+      await fs.mkdir(dir, { recursive: true });
     }
 
     let current = '';
-    if (fsSync.existsSync(memoryFile())) {
-      current = await fs.readFile(memoryFile(), 'utf8');
+    if (fsSync.existsSync(file)) {
+      current = await fs.readFile(file, 'utf8');
     }
 
     const trimmedFact = fact.trim();
@@ -95,13 +98,14 @@ export class MemoryManager {
         current = `# Project Memory Bank\n\n## Established Rules & Architecture\n`;
       }
       current += entry;
-      await fs.writeFile(memoryFile(), current, 'utf8');
+      await fs.writeFile(file, current, 'utf8');
     }
   }
 
-  public static async clearMemory(): Promise<void> {
-    if (fsSync.existsSync(memoryFile())) {
-      await fs.unlink(memoryFile());
+  public static async clearMemory(cwd?: string): Promise<void> {
+    const file = memoryFile(cwd);
+    if (fsSync.existsSync(file)) {
+      await fs.unlink(file);
     }
   }
 
@@ -126,8 +130,8 @@ export const saveMemoryTool: Tool = {
   validateArgs(args: any) {
     if (!args.fact || typeof args.fact !== 'string') throw new Error('fact is required');
   },
-  async execute(args: { fact: string }) {
-    await MemoryManager.addFact(args.fact);
+  async execute(args: { fact: string }, _config?: any, context?: { cwd?: string }) {
+    await MemoryManager.addFact(args.fact, context?.cwd);
     return `Saved to project memory: "${args.fact}"`;
   }
 };

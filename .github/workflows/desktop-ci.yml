@@ -6,16 +6,28 @@ on:
     paths:
       - 'desktop/**'
       - 'src/core/**'
+      - 'src/mcp/**'
+      - 'src/permissions/**'
+      - 'src/prompts/**'
+      - 'src/providers/**'
       - 'src/remote/**'
       - 'src/serve/**'
+      - 'src/sync/**'
+      - 'src/tools/**'
       - '.github/workflows/desktop-ci.yml'
   pull_request:
     branches: [desktop, main]
     paths:
       - 'desktop/**'
       - 'src/core/**'
+      - 'src/mcp/**'
+      - 'src/permissions/**'
+      - 'src/prompts/**'
+      - 'src/providers/**'
       - 'src/remote/**'
       - 'src/serve/**'
+      - 'src/sync/**'
+      - 'src/tools/**'
       - '.github/workflows/desktop-ci.yml'
 
 jobs:

@@ -272,6 +272,8 @@ export class MCPManager {
     return MCPManager.instance;
   }
 
+  private initPromise: Promise<Tool[]> | null = null;
+
   /**
    * @param explicitConfigs use exactly these servers instead of reading config files
    * @param trustProject    also start the servers declared inside the current project
@@ -281,6 +283,16 @@ export class MCPManager {
     if (this.isInitialized) {
       return this.tools;
     }
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+    this.initPromise = this.doInit(explicitConfigs, trustProject).finally(() => {
+      this.initPromise = null;
+    });
+    return this.initPromise;
+  }
+
+  private async doInit(explicitConfigs?: Record<string, MCPServerConfig>, trustProject = false): Promise<Tool[]> {
     this.trustProject = trustProject;
 
     this.entries.clear();
@@ -320,10 +332,10 @@ export class MCPManager {
     }
 
     this.serverStatuses.set(name, { ...base, status: 'connecting' });
-    const client: McpClientLike = cfg.url ? new HttpMCPClient(name, { ...cfg, disabled: false }) : new MCPClient(name, { ...cfg, disabled: false });
-    this.clients.set(name, client);
-
+    let client: McpClientLike;
     try {
+      client = cfg.url ? new HttpMCPClient(name, { ...cfg, disabled: false }) : new MCPClient(name, { ...cfg, disabled: false });
+      this.clients.set(name, client);
       const mcpTools = await client.start();
       this.serverStatuses.set(name, {
         ...base,

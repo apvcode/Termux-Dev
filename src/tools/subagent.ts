@@ -145,7 +145,11 @@ export function createSubagentTools(manager: SubagentManager): Tool[] {
       const mode = args?.waitMode === 'any' ? 'any' : 'all';
       const items = await manager.wait(ids, mode, context?.signal);
       if (items.length === 0) return 'No active or queued subagents.';
-      return items.map(formatSummaryLine).join('\n\n');
+      const stillRunning = items.some((s) => s.status === 'running' || s.status === 'queued');
+      const header = stillRunning
+        ? '[Wait yielded because the user sent a new message. Subagents are still running in the background — answer the user right now without calling wait_subagents again yet.]\n\n'
+        : '';
+      return header + items.map(formatSummaryLine).join('\n\n');
     },
   };
 

@@ -39,6 +39,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { tr, useAppLang } from '../../i18n';
+import { formatDurationHms } from '../../utils/formatDuration';
 import { ThinkingSparkle } from '../../components/Ceremony';
 import { orbKindForChatTool, useOrbPrefs } from '../../lib/orbPrefs';
 import {
@@ -1435,7 +1436,7 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
               {titleText}
             </span>
             {!streaming && durationSec ? (
-              <span className="devx-thinking-drawer-sec">{tr(lang, '{0} с', durationSec)}</span>
+              <span className="devx-thinking-drawer-sec">{formatDurationHms(durationSec)}</span>
             ) : null}
           </div>
           <button

@@ -1,45 +1,48 @@
 # DevX Desktop
 
-Отдельное десктопное приложение для **DevX** на базе **Tauri 2 + React (Vite + TypeScript)** для **Linux** и **Windows** (macOS запланирован позже).
+Десктопное приложение для **DevX** на базе **Tauri 2 + React (Vite + TypeScript + Zustand)** для **Linux** и **Windows**.
 
-> **Статус:** **Этап 0 (спецификация завершена)**. Код приложения и правки в `src/` начнутся со следующего этапа (`devx serve`).
+## Архитектура
 
----
+- **`desktop/app/`** — React-интерфейс (режимы «Чат» и «Агент», Markdown/KaTeX/Mermaid, `highlight.js`, темы, i18n).
+- **`desktop/src-tauri/`** — оболочка Tauri 2 (системный трей, deep-link `devx://`, single-instance, autostart, нативные диалоги, drag-and-drop, голосовой ввод `tinyasr`, bridge для computer use, управление sidecar-процессом).
+- **`resources/core/` (sidecar)** — минифицированные ESM-бандлы (`esbuild`) для `devx serve` и воркера сессий, запускаемые через Portable Node.js 22 LTS.
 
-## Ключевые архитектурные решения
+Терминальный `devx` CLI и `DevX Desktop` используют общее ядро `devx serve` и общее хранилище `~/.devx/`.
 
-1. **Единое ядро `devx serve`:**
-   - Терминальный `devx` (CLI) **всегда автоматически** подключается к запущенному `devx serve` по `ws://127.0.0.1:<port>` с токеном из `~/.devx/serve.json` (а если ядро не запущено, работает автономно с той же папкой `~/.devx`).
-   - `DevX Desktop` подключается к тому же ядру `devx serve`, поэтому сессии, провайдеры, настройки и история у CLI и приложения общие без дополнительной синхронизации.
-2. **Единая сущность `Chat` (`kind: 'chat' | 'agent'`):**
-   - Обычные чаты (режим «Чат», как на телефоне) и агентские кодинг-сессии (режим «Агент») хранятся вместе в одном хранилище (`Chat`) и переключаются изменением `kind` (без миграции между базами).
-   - На этапах 1–5 данные хранятся в структурированных JSON/JSONL-файлах в `~/.devx/`, а поиск по источникам выполняется на чистом JS (без нативного SQLite).
-3. **Упаковка ядра (`sidecar`):**
-   - **Portable Node.js 22 LTS + минифицированный ESM-бандл (`esbuild`)** в `resources/core/` (вместо Node SEA / Bun — из-за `child_process.fork()` для воркеров сессий и сохранения Authenticode-подписи `node.exe` на Windows).
-   - Установщики: Linux **AppImage + `.deb` + AUR (`devx-desktop-bin`)**, Windows **NSIS `*-setup.exe`** (по умолчанию, per-user без UAC) и **`.msi`** для ручной установки.
-4. **Синхронизация телефон ↔ ПК без своего сервера (E2EE):**
-   - Сквозное шифрование (`P-256 ECDH/ECDSA`, `HKDF-SHA256`, `AES-256-GCM`, `PBKDF2`) поверх существующих примитивов `src/remote/crypto.ts`.
-   - Зашифрованный файл на запись + per-device дельта-индексы в хранилище пользователя (**WebDAV** или **локальная папка** для Syncthing, позже Google Drive) и быстрый live-сигнал через текущее реле `relay.ts`.
-   - API-ключи провайдеров на ПК остаются в `~/.devxrc.json` (`0600`), чтобы CLI работал по SSH и без GUI; системный keyring используется для мастер-ключа синхронизации (`SRK`).
+## Разработка и сборка
 
----
+Из корня репозитория:
 
-## Документация этапа 0 (`spec/`)
+```bash
+# Установка зависимостей
+npm ci
+npm --prefix desktop ci
+npm --prefix desktop/app ci
 
-- [core-api.md](spec/core-api.md) — аудит `src/remote/*`, транспорт и жизненный цикл `devx serve`, авторизация `~/.devx/serve.json`, все существующие и новые RPC-методы (`chat.*`, `project.*`, `notebook.*`, `library.*`, `memory.*`, `skill.*`, `persona.*`, `sync.*`, `settings.*`).
-- [data-model.md](spec/data-model.md) — инвентаризация Android (`devx-android`) и CLI (`devx`), канонические сущности (UUIDv7), таблицы соответствий, ветвление и 30-дневная корзина.
-  - [schema/](spec/schema/) — 17 JSON Schema (`draft 2020-12`).
-  - [fixtures/](spec/fixtures/) — 16 синтетических фикстур для кросс-платформенных тестов.
-- [sync.md](spec/sync.md) — протокол E2EE-синхронизации: конверт записи, HLC и per-field LWW, append-only `Message`, контент-адресуемые `Blob`, криптография и ротация при `revoke`, WebDAV/папка/Drive, live-обмен, модель угроз.
-- [packaging.md](spec/packaging.md) — аудит зависимостей, sidecar, GitHub Actions (`desktop-ci.yml`, `desktop-release.yml`), `latest.json`, AUR, `devx app ...`, SmartScreen и Linux Wayland + NVIDIA WebKitGTK.
-- [architecture.md](spec/architecture.md) — схема компонентов, режимы «Агент» и «Чат», стек React-библиотек, переиспользование 18 тем и 9 языков из `src/core/`, структура `desktop/` и стратегия веток.
+# Подготовка Node.js sidecar (использует системный node для локальной разработки)
+npm --prefix desktop run fetch:node
 
----
+# Сборка sidecar + проверка TypeScript + сборка фронтенда
+npm --prefix desktop run build
 
-## Принятые решения (этапы 2, 6, 8)
+# Проверка Rust-оболочки Tauri
+cargo check --manifest-path desktop/src-tauri/Cargo.toml
 
-1. **Синхронизация API-ключей (`syncSecrets`):** по умолчанию выключена; при первом спаривании телефона и ПК один раз спрашивается согласие пользователя (opt-in), отдельная парольная фраза для секретов опциональна.
-2. **Резервная фраза восстановления (`SRK` Recovery):** опциональна; в настройках синхронизации показывается явное предупреждение, что без неё потеря всех устройств означает потерю синхронизированных данных.
-3. **Изменения `Provider` (`baseUrl`, ключ) по каналу синхронизации:** принимаются на ПК **автоматически** (доверие установлено при спаривании QR + 6-значный SAS; при этом Remote-RPC `provider.add` / `provider.key` с телефона по-прежнему требует `confirm-request`). Для снижения риска при потере/краже разблокированного телефона Desktop UI показывает уведомление `provider.changed` с указанием устройства, до его отзыва (`revoke`).
-4. **Канал `latest.json` для Tauri Updater:** служебный GitHub Release `desktop-latest` в `apvcode/Termux-Dev`.
-5. **Подпись кода Windows (этап 8):** бесплатная OSS-подпись **SignPath Foundation**.
+# Запуск dev-сервера фронтенда
+npm --prefix desktop run dev
+```
+
+## Релизы и автообновления
+
+Сборка установщиков (Linux AppImage / `.deb`, Windows NSIS / `.msi`) выполняется workflow `.github/workflows/desktop-release.yml` по тегу `desktop-v*` или `workflow_dispatch`.
+
+Автообновления (Tauri Updater) **по умолчанию отключены** до настройки подписи:
+- В `desktop/src-tauri/tauri.conf.json` задано `bundle.createUpdaterArtifacts: false` и пустой `plugins.updater.pubkey`.
+- При пустом `pubkey` плагин `tauri-plugin-updater` не регистрируется в release-сборке.
+- Чтобы включить автообновления, сгенерируйте пару ключей Tauri, пропишите публичный ключ в `plugins.updater.pubkey`, установите `bundle.createUpdaterArtifacts: true` и добавьте секреты `TAURI_SIGNING_PRIVATE_KEY` (и опционально `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) в GitHub Actions.
+
+## Документация
+
+Спецификация архитектуры и протоколов находится в [`spec/`](spec/).
+Сторонние компоненты и лицензии перечислены в [`NOTICE`](NOTICE).

@@ -116,16 +116,19 @@ describe('message conversion', () => {
     expect(out[1].content[0]).toEqual({ type: 'thinking', thinking: 'hmm', signature: 'SIG' });
   });
 
-  it('keeps only the latest image as an image block', () => {
+  it('keeps the two most recent image messages as image blocks', () => {
     const png = 'data:image/png;base64,AAAA';
     const messages: Message[] = [
+      { role: 'user', content: 'oldest', images: [{ path: '0.png', dataUrl: png }] },
+      { role: 'assistant', content: 'seen' },
       { role: 'user', content: 'old', images: [{ path: 'a.png', dataUrl: png }] },
       { role: 'assistant', content: 'seen' },
       { role: 'user', content: 'new', images: [{ path: 'b.png', dataUrl: png }] },
     ];
     const { messages: out } = toAnthropicMessages(messages, { cache: false });
-    expect(out[0].content).toEqual([{ type: 'text', text: 'old\n[Attached Image: a.png]' }]);
+    expect(out[0].content).toEqual([{ type: 'text', text: 'oldest\n[Attached Image: 0.png]' }]);
     expect(out[2].content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } });
+    expect(out[4].content[0]).toEqual({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } });
   });
 
   it('never sends an empty content block', () => {

@@ -58,13 +58,12 @@ jobs:
             librsvg2-dev \
             patchelf
 
-      - name: Install dependencies & build sidecar
+      - name: Install dependencies & fetch Node.js sidecar
         run: |
           npm ci
           npm --prefix desktop ci
           npm --prefix desktop/app ci
           node desktop/scripts/fetch-node-bins.mjs --target ${{ matrix.target }}
-          npm --prefix desktop run build
 
       - name: Build Tauri bundle
         uses: tauri-apps/tauri-action@v0
@@ -85,6 +84,7 @@ jobs:
             desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
             desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe*
             desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi*
+            desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.nsis.zip*
 
   publish:
     needs: build

@@ -1,12 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconArrowUp,
-  IconCheck,
   IconChevronRight,
   IconFileCode,
-  IconHierarchy3,
   IconLoader2,
-  IconPlayerStop,
+  IconPlayerStopFilled,
   IconX,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
@@ -19,10 +17,21 @@ import {
   type SubagentLogEntry,
   useAgentStore,
 } from '../../stores/agentStore';
+import { formatCompactTokens, formatDurationMs } from '../../utils/formatDuration';
 
 function shortModel(model: string): string {
   const parts = model.split('/');
   return parts[parts.length - 1] || model;
+}
+
+function shortTarget(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^[a-zA-Z0-9._\-/~]+$/.test(trimmed) && (trimmed.includes('/') || trimmed.includes('\\'))) {
+    const parts = trimmed.replace(/\\/g, '/').split('/').filter(Boolean);
+    return parts[parts.length - 1] || trimmed;
+  }
+  return trimmed.length > 72 ? trimmed.slice(0, 72) + '…' : trimmed;
 }
 
 function statusText(lang: ReturnType<typeof useAppLang>, status: SubagentItem['status']): string {
@@ -40,51 +49,61 @@ function statusText(lang: ReturnType<typeof useAppLang>, status: SubagentItem['s
   }
 }
 
-function formatStepHeadline(
+function formatStepRow(
   lang: ReturnType<typeof useAppLang>,
   toolName: string,
   rawDesc: string,
   done: boolean,
-): { title: string; detail?: string } {
+): { verb: string; target: string; fullTarget: string; isFile: boolean } {
   const clean = (rawDesc || toolName || 'tool').replace(/^[→\s]+/, '').trim();
   const low = (toolName || '').toLowerCase();
 
   if (low.includes('read') || low.includes('view')) {
-    const target = clean.replace(/^(Read|View)\s+/i, '').trim();
+    const full = clean.replace(/^(Read|View)\s+/i, '').trim();
     return {
-      title: done ? tr(lang, 'Прочитал') : tr(lang, 'Читаю файл'),
-      detail: target || undefined,
+      verb: done ? tr(lang, 'Прочитал') : tr(lang, 'Читаю'),
+      target: shortTarget(full),
+      fullTarget: full,
+      isFile: true,
     };
   }
   if (low.includes('list') || low === 'list_dir') {
-    const target = clean.replace(/^(List|Ls)\s+/i, '').trim();
+    const full = clean.replace(/^(List|Ls)\s+/i, '').trim();
     return {
-      title: done ? tr(lang, 'Просмотрено') : tr(lang, 'Смотрю файл'),
-      detail: target || undefined,
+      verb: done ? tr(lang, 'Просмотрено') : tr(lang, 'Смотрю'),
+      target: shortTarget(full),
+      fullTarget: full,
+      isFile: false,
     };
   }
   if (low.includes('search') || low.includes('grep') || low.includes('find')) {
-    const target = clean.replace(/^(Search|Grep|Find)\s+/i, '').trim();
+    const full = clean.replace(/^(Search|Grep|Find)\s+/i, '').trim();
     return {
-      title: done ? tr(lang, 'Найдено') : tr(lang, 'Ищу…'),
-      detail: target || undefined,
+      verb: done ? tr(lang, 'Нашёл') : tr(lang, 'Ищу'),
+      target: shortTarget(full),
+      fullTarget: full,
+      isFile: false,
     };
   }
   if (low.includes('edit') || low.includes('write') || low.includes('patch')) {
-    const target = clean.replace(/^(Edit|Write|Patch|Update)\s+/i, '').trim();
+    const full = clean.replace(/^(Edit|Write|Patch|Update)\s+/i, '').trim();
     return {
-      title: done ? tr(lang, 'Изменил') : tr(lang, 'Изменяю файл'),
-      detail: target || undefined,
+      verb: done ? tr(lang, 'Изменил') : tr(lang, 'Изменяю'),
+      target: shortTarget(full),
+      fullTarget: full,
+      isFile: true,
     };
   }
   if (low.includes('bash') || low.includes('exec') || low.includes('run') || low.includes('shell')) {
-    const target = clean.replace(/^Run:\s*/i, '').trim();
+    const full = clean.replace(/^(Run|Ran):\s*/i, '').replace(/^(Run|Ran)\s+/i, '').trim();
     return {
-      title: done ? tr(lang, 'Выполнил') : tr(lang, 'Выполняю команду'),
-      detail: target || undefined,
+      verb: done ? tr(lang, 'Выполнил') : tr(lang, 'Выполняю'),
+      target: shortTarget(full),
+      fullTarget: full,
+      isFile: false,
     };
   }
-  return { title: clean };
+  return { verb: shortTarget(clean), target: '', fullTarget: clean, isFile: false };
 }
 
 type MergedDrawerEntry =
@@ -92,7 +111,16 @@ type MergedDrawerEntry =
   | { kind: 'assistant'; at: number; text: string }
   | { kind: 'error'; at: number; text: string }
   | { kind: 'system' | 'user'; at: number; text: string }
-  | { kind: 'tool'; at: number; title: string; detail?: string; result?: string; done: boolean };
+  | {
+      kind: 'tool';
+      at: number;
+      verb: string;
+      target: string;
+      fullTarget: string;
+      isFile: boolean;
+      result?: string;
+      done: boolean;
+    };
 
 function buildMergedLogs(
   lang: ReturnType<typeof useAppLang>,
@@ -105,13 +133,15 @@ function buildMergedLogs(
   for (const entry of logs) {
     if (entry.kind === 'tool_start') {
       const tn = entry.toolName || 'tool';
-      const head = formatStepHeadline(lang, tn, entry.text || tn, subagentDone);
+      const head = formatStepRow(lang, tn, entry.text || tn, subagentDone);
       const idx = out.length;
       out.push({
         kind: 'tool',
         at: entry.at,
-        title: head.title,
-        detail: head.detail,
+        verb: head.verb,
+        target: head.target,
+        fullTarget: head.fullTarget,
+        isFile: head.isFile,
         done: subagentDone,
       });
       pendingTools.push({ index: idx, toolName: tn });
@@ -124,14 +154,18 @@ function buildMergedLogs(
         if (existing && existing.kind === 'tool') {
           existing.done = true;
           existing.result = entry.result;
+          const updated = formatStepRow(lang, tn, existing.fullTarget || tn, true);
+          existing.verb = updated.verb;
         }
       } else {
-        const head = formatStepHeadline(lang, tn, tn, true);
+        const head = formatStepRow(lang, tn, tn, true);
         out.push({
           kind: 'tool',
           at: entry.at,
-          title: head.title,
-          detail: head.detail,
+          verb: head.verb,
+          target: head.target,
+          fullTarget: head.fullTarget,
+          isFile: head.isFile,
           result: entry.result,
           done: true,
         });
@@ -147,49 +181,36 @@ function buildMergedLogs(
   return out;
 }
 
-const TimelineToolNode = memo(function TimelineToolNode({
+const FlatStepRow = memo(function FlatStepRow({
   item,
-  isLast,
 }: {
   item: Extract<MergedDrawerEntry, { kind: 'tool' }>;
-  isLast: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const hasOutput = Boolean(item.result && item.result.trim());
 
   return (
-    <div className="devx-qwen-node">
-      <div className="devx-qwen-rail">
-        <span className={`devx-qwen-badge${item.done ? ' done' : ' active'}`}>
-          {item.done ? (
-            <IconCheck size={11} stroke={2.6} />
-          ) : (
-            <IconLoader2 size={12} className="devx-spin" />
-          )}
-        </span>
-        {!isLast && <span className="devx-qwen-line" />}
-      </div>
-      <div className="devx-qwen-content">
-        <button
-          type="button"
-          className="devx-sub-timeline-tool-btn"
-          disabled={!hasOutput}
-          onClick={() => hasOutput && setOpen((v) => !v)}
-        >
-          <span className="devx-qwen-step-title">{item.title}</span>
-          {hasOutput && (
-            <IconChevronRight size={12} className={`devx-tool-chev${open ? ' rot' : ''}`} />
-          )}
-        </button>
-        {item.detail && <div className="devx-qwen-step-detail">{item.detail}</div>}
+    <div className="devx-subv-step">
+      <button
+        type="button"
+        className={`devx-subv-step-btn${hasOutput ? ' clickable' : ''}`}
+        disabled={!hasOutput}
+        onClick={() => hasOutput && setOpen((v) => !v)}
+        title={item.fullTarget}
+      >
+        <span className="devx-subv-step-verb">{item.verb}</span>
+        {item.isFile && item.target && <IconFileCode size={13} className="devx-subv-step-ico" />}
+        {item.target && <span className="devx-subv-step-target">{item.target}</span>}
         {hasOutput && (
-          <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
-            <div className="devx-ag-collapse-inner">
-              <pre className="devx-sub-log-pre">{item.result}</pre>
-            </div>
-          </div>
+          <IconChevronRight
+            size={12}
+            className={`devx-tool-chev devx-subv-chev${open ? ' rot' : ''}`}
+          />
         )}
-      </div>
+      </button>
+      {hasOutput && open && (
+        <pre className="devx-subv-step-pre">{item.result}</pre>
+      )}
     </div>
   );
 });
@@ -215,21 +236,49 @@ export const SubagentInspectorDrawer = memo(function SubagentInspectorDrawer({
   const setSubagentDetail = useAgentStore((s) => s.setSubagentDetail);
 
   const [loading, setLoading] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [workOpen, setWorkOpen] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [thoughtsOpen, setThoughtsOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const asideRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
 
   const summary = subagentId ? subagents.find((s) => s.id === subagentId) ?? null : null;
   const detail = subagentId ? subagentDetails[subagentId] ?? null : null;
   const item = detail ?? summary ?? detailOverride ?? null;
   const detailLogs = detail ?? (detailOverride && 'logs' in detailOverride ? detailOverride : null);
   const open = Boolean(subagentId && item);
+  const isRunning = item?.status === 'running' || item?.status === 'queued';
+
+  useEffect(() => {
+    setWorkOpen(false);
+    setPromptOpen(false);
+    setStepsOpen(false);
+    setThoughtsOpen(false);
+  }, [subagentId]);
+
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el) return;
+    (el as HTMLElement & { inert?: boolean }).inert = !open;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !isRunning) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [open, isRunning]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' && !ev.defaultPrevented) {
         ev.preventDefault();
         ev.stopPropagation();
         onClose();
@@ -242,15 +291,19 @@ export const SubagentInspectorDrawer = memo(function SubagentInspectorDrawer({
   useEffect(() => {
     if (!subagentId || !sessionId) return;
     let cancelled = false;
+    setInspectError(null);
     const fetchDetail = async (showSpinner: boolean) => {
       if (showSpinner) setLoading(true);
       try {
         const res = await client.call<any>('session.subagentInspect', { s: sessionId, id: subagentId });
         if (!cancelled && res && res.id) {
           setSubagentDetail(res);
+          setInspectError(null);
         }
-      } catch {
-        // Keep cached summary visible.
+      } catch (err: any) {
+        if (!cancelled && showSpinner) {
+          setInspectError(err?.message ?? tr(lang, 'Не удалось загрузить данные субагента'));
+        }
       } finally {
         if (!cancelled && showSpinner) setLoading(false);
       }
@@ -265,14 +318,17 @@ export const SubagentInspectorDrawer = memo(function SubagentInspectorDrawer({
       cancelled = true;
       if (interval !== null) window.clearInterval(interval);
     };
-  }, [client, sessionId, subagentId, summary?.status, summary?.toolsCount, setSubagentDetail]);
+  }, [client, sessionId, subagentId, summary?.status, setSubagentDetail, lang]);
 
   useEffect(() => {
-    if (!bodyRef.current) return;
+    if (!bodyRef.current || !nearBottomRef.current) return;
     bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
-  }, [detail?.logs.length]);
+  }, [detail?.logs.length, item?.liveReasoning]);
 
-  const isRunning = item?.status === 'running' || item?.status === 'queued';
+  const elapsedMs = item?.startedAt
+    ? Math.max(0, (item.endedAt ?? (isRunning ? nowMs : item.startedAt)) - item.startedAt)
+    : 0;
+
   const mergedLogs = useMemo(
     () => buildMergedLogs(lang, detailLogs?.logs ?? [], !isRunning),
     [lang, detailLogs?.logs, isRunning],
@@ -281,6 +337,43 @@ export const SubagentInspectorDrawer = memo(function SubagentInspectorDrawer({
     () => mergedLogs.filter((e, i) => !(e.kind === 'user' && i === 0)),
     [mergedLogs],
   );
+
+  const toolSteps = useMemo(
+    () => visibleLogs.filter((e): e is Extract<MergedDrawerEntry, { kind: 'tool' }> => e.kind === 'tool'),
+    [visibleLogs],
+  );
+  const thoughtEntries = useMemo(
+    () => visibleLogs.filter((e): e is Extract<MergedDrawerEntry, { kind: 'thought' }> => e.kind === 'thought'),
+    [visibleLogs],
+  );
+  const errorEntries = useMemo(
+    () => visibleLogs.filter((e): e is Extract<MergedDrawerEntry, { kind: 'error' }> => e.kind === 'error'),
+    [visibleLogs],
+  );
+  const assistantEntries = useMemo(
+    () => visibleLogs.filter((e): e is Extract<MergedDrawerEntry, { kind: 'assistant' }> => e.kind === 'assistant'),
+    [visibleLogs],
+  );
+  const finalAssistant = assistantEntries.length > 0 ? assistantEntries[assistantEntries.length - 1] : null;
+  const activeStep = useMemo(() => {
+    for (let i = toolSteps.length - 1; i >= 0; i--) {
+      if (!toolSteps[i].done) return toolSteps[i];
+    }
+    return toolSteps[toolSteps.length - 1] ?? null;
+  }, [toolSteps]);
+
+  const liveLineText = useMemo(() => {
+    if (activeStep) {
+      return `${activeStep.verb}${activeStep.target ? ' ' + activeStep.target : ''}`;
+    }
+    if (item?.currentAction) return shortTarget(item.currentAction);
+    if (item?.liveSnippet) return shortTarget(item.liveSnippet);
+    return tr(lang, 'Выполняется');
+  }, [activeStep, item?.currentAction, item?.liveSnippet, lang]);
+
+  const hasPrompt = Boolean(detailLogs?.prompt?.trim());
+  const hasStepsOrThoughts = toolSteps.length > 0 || thoughtEntries.length > 0 || hasPrompt;
+  const hasErrorBanner = Boolean(item?.error) && errorEntries.length === 0;
 
   const handleSend = async () => {
     const clean = draft.trim();
@@ -307,199 +400,217 @@ export const SubagentInspectorDrawer = memo(function SubagentInspectorDrawer({
     }
   };
 
+  const showStopInComposer = Boolean(item && isRunning && !draft.trim());
+
   return (
-    <aside className={`devx-thinking-drawer devx-subagent-drawer${open ? ' open' : ''}`} aria-hidden={!open}>
+    <aside
+      ref={asideRef}
+      role="dialog"
+      aria-label={item ? item.role : tr(lang, 'Инспектор субагента')}
+      className={`devx-thinking-drawer devx-subagent-drawer${open ? ' open' : ''}`}
+      aria-hidden={!open}
+    >
       <div className="devx-thinking-drawer-inner devx-subagent-drawer-inner">
-        <div className="devx-thinking-drawer-head">
-          <div className="devx-thinking-drawer-title-wrap" style={{ minWidth: 0, flex: 1 }}>
-            {item ? (
-              <ModelBrandIcon model={item.model} provider={item.provider} size={15} />
-            ) : (
-              <IconHierarchy3 size={15} />
-            )}
-            <span
-              className="devx-thinking-drawer-title"
-              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-            >
-              {item ? item.role : tr(lang, 'Инспектор субагента')}
+        {/* Clean single-row header — no pills, no blinking dots, no blue */}
+        <div className="devx-subv-head">
+          <span className="devx-subv-head-title" title={item?.role}>
+            {item ? item.role : tr(lang, 'Инспектор субагента')}
+          </span>
+          {item && !isRunning && item.status !== 'completed' && (
+            <span className={`devx-subv-head-status ${item.status}`}>
+              {statusText(lang, item.status)}
             </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            {item && isRunning && (
-              <button
-                type="button"
-                className="devx-swarm-stop-all"
-                onClick={() => void handleStop()}
-                title={tr(lang, 'Остановить')}
-              >
-                <IconPlayerStop size={12} />
-                <span>{tr(lang, 'Остановить')}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="devx-icon-btn"
-              onClick={onClose}
-              title={tr(lang, 'Закрыть')}
-            >
-              <IconX size={17} />
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            className="devx-icon-btn"
+            onClick={onClose}
+            title={tr(lang, 'Закрыть')}
+            aria-label={tr(lang, 'Закрыть')}
+          >
+            <IconX size={17} />
+          </button>
         </div>
 
-        {item && (
-          <div className="devx-subagent-drawer-meta">
-            <span className={`devx-sub-status-chip ${item.status}`}>{statusText(lang, item.status)}</span>
-            <span className="devx-sub-meta-chip">{shortModel(item.model)}</span>
-            <span className="devx-sub-meta-chip">
-              {item.mode === 'read_only' ? tr(lang, 'Чтение') : tr(lang, 'Полный доступ')}
-            </span>
-            {(item.tokensIn > 0 || item.tokensOut > 0) && (
-              <span className="devx-sub-meta-chip">
-                {tr(lang, 'Токены: {0} вх · {1} исх', item.tokensIn.toLocaleString(), item.tokensOut.toLocaleString())}
-              </span>
-            )}
-            {item.cost > 0 && (
-              <span className="devx-sub-meta-chip">
-                {`$${item.cost.toFixed(4)}`}
-              </span>
-            )}
-          </div>
-        )}
+        {/* Calm minimal body matching the reference recording */}
+        <div
+          className="devx-thinking-drawer-body devx-subv-body"
+          ref={bodyRef}
+          onScroll={() => {
+            const el = bodyRef.current;
+            if (!el) return;
+            nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          }}
+        >
+          {inspectError && <div className="devx-sub-drawer-err">{inspectError}</div>}
 
-        <div className="devx-thinking-drawer-body" ref={bodyRef}>
-          {detailLogs?.prompt && (
-            <div className="devx-sub-prompt-box">
+          {loading && !detailLogs && (
+            <div className="devx-subv-quiet-row">
+              <IconLoader2 size={13} className="devx-spin" />
+              <span>{tr(lang, 'Загрузка…')}</span>
+            </div>
+          )}
+
+          {isRunning ? (
+            <>
+              {/* Live running state: collapsible prompt + clean active status row + expandable flat steps */}
+              {hasPrompt && (
+                <div className="devx-subv-section">
+                  <button
+                    type="button"
+                    className="devx-subv-toggle"
+                    onClick={() => setPromptOpen((v) => !v)}
+                  >
+                    <span>{tr(lang, 'Сообщение от родителя')}</span>
+                    <IconChevronRight size={12} className={`devx-tool-chev devx-subv-chev${promptOpen ? ' rot' : ''}`} />
+                  </button>
+                  {promptOpen && <div className="devx-subv-prompt">{detailLogs!.prompt}</div>}
+                </div>
+              )}
+
               <button
                 type="button"
-                className="devx-sub-prompt-toggle"
-                onClick={() => setPromptOpen((v) => !v)}
+                className="devx-subv-live-row"
+                onClick={() => setWorkOpen((v) => !v)}
               >
-                <span className="devx-sub-section-label" style={{ marginBottom: 0 }}>
-                  {tr(lang, 'Задача')}
-                </span>
-                <IconChevronRight size={12} className={`devx-tool-chev${promptOpen ? ' rot' : ''}`} />
+                <span className="devx-subv-live-text">{liveLineText}</span>
+                {elapsedMs > 0 && (
+                  <span className="devx-subv-live-time tabular">{formatDurationMs(elapsedMs)}</span>
+                )}
+                {toolSteps.length > 0 && (
+                  <IconChevronRight size={12} className={`devx-tool-chev devx-subv-chev${workOpen ? ' rot' : ''}`} />
+                )}
               </button>
-              <div className={`devx-ag-collapse${promptOpen ? ' open' : ''}`}>
-                <div className="devx-ag-collapse-inner">
-                  <div className="devx-sub-prompt-text">{detailLogs.prompt}</div>
+
+              {workOpen && toolSteps.length > 0 && (
+                <div className="devx-subv-steps">
+                  {toolSteps.map((step, idx) => (
+                    <FlatStepRow key={`${step.at}-${idx}`} item={step} />
+                  ))}
                 </div>
-              </div>
-            </div>
-          )}
+              )}
 
-          {item && item.filesTouched.length > 0 && (
-            <div className="devx-sub-files-box">
-              <div className="devx-sub-section-label">{tr(lang, 'Затронутые файлы')}</div>
-              <div className="devx-sub-files-chips">
-                {item.filesTouched.map((f) => (
-                  <span key={f} className="devx-file-chip">
-                    <IconFileCode size={12} />
-                    <span>{f}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+              {finalAssistant && (
+                <div className="devx-subv-answer">
+                  <MarkdownView text={finalAssistant.text} serif={false} />
+                </div>
+              )}
 
-          {visibleLogs.length === 0 ? (
-            <div className="devx-empty-note" style={{ padding: '16px 4px' }}>
-              {loading && <IconLoader2 size={13} className="devx-spin" style={{ marginRight: 6 }} />}
-              {item?.liveReasoning ? (
-                <div className="devx-qwen-thought-body">
+              {!finalAssistant && item?.liveReasoning && workOpen && (
+                <div className="devx-subv-thought">
                   <MarkdownView text={item.liveReasoning} serif={false} />
                 </div>
-              ) : (
-                item?.liveSnippet || item?.currentAction || tr(lang, 'Нет записей размышлений.')
               )}
-            </div>
+            </>
           ) : (
-            <div className="devx-qwen-timeline">
-              {visibleLogs.map((entry, idx) => {
-                const isLast = idx === visibleLogs.length - 1;
-                if (entry.kind === 'tool') {
-                  return <TimelineToolNode key={`${entry.at}-${idx}`} item={entry} isLast={isLast} />;
-                }
-                if (entry.kind === 'thought') {
-                  const activeThought = isRunning && isLast;
-                  return (
-                    <div key={`${entry.at}-${idx}`} className="devx-qwen-node">
-                      <div className="devx-qwen-rail">
-                        <span className={`devx-qwen-badge${activeThought ? ' active' : ' done'}`}>
-                          {activeThought ? (
-                            <IconLoader2 size={12} className="devx-spin" />
-                          ) : (
-                            <IconCheck size={11} stroke={2.6} />
+            <>
+              {/* Finished state: single "Worked for X >" row collapsing prompt/steps/thoughts + clean answer below */}
+              {hasStepsOrThoughts && (
+                <div className="devx-subv-section">
+                  <button
+                    type="button"
+                    className="devx-subv-toggle devx-subv-worked"
+                    onClick={() => setWorkOpen((v) => !v)}
+                  >
+                    <span className="tabular">
+                      {elapsedMs > 0
+                        ? tr(lang, 'Работал {0}', formatDurationMs(elapsedMs))
+                        : tr(lang, 'Ход работы')}
+                    </span>
+                    <IconChevronRight size={12} className={`devx-tool-chev devx-subv-chev${workOpen ? ' rot' : ''}`} />
+                  </button>
+
+                  {workOpen && (
+                    <div className="devx-subv-nested">
+                      {hasPrompt && (
+                        <div className="devx-subv-section">
+                          <button
+                            type="button"
+                            className="devx-subv-toggle"
+                            onClick={() => setPromptOpen((v) => !v)}
+                          >
+                            <span>{tr(lang, 'Сообщение от родителя')}</span>
+                            <IconChevronRight size={12} className={`devx-tool-chev devx-subv-chev${promptOpen ? ' rot' : ''}`} />
+                          </button>
+                          {promptOpen && <div className="devx-subv-prompt">{detailLogs!.prompt}</div>}
+                        </div>
+                      )}
+
+                      {toolSteps.length > 0 && (
+                        <div className="devx-subv-section">
+                          <button
+                            type="button"
+                            className="devx-subv-toggle"
+                            onClick={() => setStepsOpen((v) => !v)}
+                          >
+                            <span>{tr(lang, 'Файлы и команды')}</span>
+                            <IconChevronRight size={12} className={`devx-tool-chev devx-subv-chev${stepsOpen ? ' rot' : ''}`} />
+                          </button>
+                          {stepsOpen && (
+                            <div className="devx-subv-steps">
+                              {toolSteps.map((step, idx) => (
+                                <FlatStepRow key={`${step.at}-${idx}`} item={step} />
+                              ))}
+                            </div>
                           )}
-                        </span>
-                        {!isLast && <span className="devx-qwen-line" />}
-                      </div>
-                      <div className="devx-qwen-content">
-                        <div className="devx-qwen-step-title">{tr(lang, 'Размышления')}</div>
-                        <div className="devx-qwen-thought-body">
-                          <MarkdownView text={entry.text} serif={false} />
                         </div>
-                      </div>
-                    </div>
-                  );
-                }
-                if (entry.kind === 'assistant') {
-                  return (
-                    <div key={`${entry.at}-${idx}`} className="devx-qwen-node">
-                      <div className="devx-qwen-rail">
-                        <span className="devx-qwen-badge done">
-                          <IconCheck size={11} stroke={2.6} />
-                        </span>
-                        {!isLast && <span className="devx-qwen-line" />}
-                      </div>
-                      <div className="devx-qwen-content">
-                        <div className="devx-qwen-step-title">{tr(lang, 'Результат')}</div>
-                        <div className="devx-sub-log-md">
-                          <MarkdownView text={entry.text} serif={false} />
+                      )}
+
+                      {thoughtEntries.length > 0 && (
+                        <div className="devx-subv-section">
+                          <button
+                            type="button"
+                            className="devx-subv-toggle"
+                            onClick={() => setThoughtsOpen((v) => !v)}
+                          >
+                            <span>{tr(lang, 'Размышления')}</span>
+                            <IconChevronRight size={12} className={`devx-tool-chev devx-subv-chev${thoughtsOpen ? ' rot' : ''}`} />
+                          </button>
+                          {thoughtsOpen && (
+                            <div className="devx-subv-thought">
+                              {thoughtEntries.map((t, i) => (
+                                <MarkdownView key={`${t.at}-${i}`} text={t.text} serif={false} />
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      </div>
+                      )}
                     </div>
-                  );
-                }
-                if (entry.kind === 'error') {
-                  return (
-                    <div key={`${entry.at}-${idx}`} className="devx-qwen-node">
-                      <div className="devx-qwen-rail">
-                        <span className="devx-qwen-badge error">
-                          <IconX size={11} stroke={2.5} />
-                        </span>
-                        {!isLast && <span className="devx-qwen-line" />}
-                      </div>
-                      <div className="devx-qwen-content">
-                        <div className="devx-sub-drawer-err">{entry.text}</div>
-                      </div>
-                    </div>
-                  );
-                }
-                return (
-                  <div key={`${entry.at}-${idx}`} className="devx-qwen-node">
-                    <div className="devx-qwen-rail">
-                      <span className="devx-qwen-badge done">
-                        <IconCheck size={11} stroke={2.6} />
-                      </span>
-                      {!isLast && <span className="devx-qwen-line" />}
-                    </div>
-                    <div className="devx-qwen-content">
-                      <div className="devx-sub-log-note">{entry.text}</div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  )}
+                </div>
+              )}
+
+              {finalAssistant ? (
+                <div className="devx-subv-answer">
+                  <MarkdownView text={finalAssistant.text} serif={false} />
+                </div>
+              ) : !loading && !hasStepsOrThoughts ? (
+                <div className="devx-subv-quiet-row">
+                  <span>{item?.liveSnippet || tr(lang, 'Нет записей размышлений.')}</span>
+                </div>
+              ) : null}
+            </>
           )}
+
+          {errorEntries.map((e, i) => (
+            <div key={`${e.at}-${i}`} className="devx-sub-drawer-err">
+              {e.text}
+            </div>
+          ))}
+          {hasErrorBanner && <div className="devx-sub-drawer-err">{item!.error}</div>}
         </div>
 
-        <div className="devx-subagent-drawer-footer">
-          <div className={`devx-subagent-reply-pill${draft.trim() ? ' ready' : ''}`}>
+        {/* Video-style rounded composer with model + usage bar inside */}
+        <div className="devx-subv-footer">
+          <div className="devx-subv-composer">
             <input
               type="text"
-              className="devx-subagent-reply-input"
-              placeholder={tr(lang, 'Написать субагенту…')}
+              className="devx-subv-input"
+              placeholder={
+                isRunning
+                  ? tr(lang, 'Написать субагенту…')
+                  : tr(lang, 'Отправить уточнение субагенту…')
+              }
               value={draft}
               disabled={sending}
               onChange={(e) => setDraft(e.target.value)}
@@ -510,15 +621,56 @@ export const SubagentInspectorDrawer = memo(function SubagentInspectorDrawer({
                 }
               }}
             />
-            <button
-              type="button"
-              className={`devx-subagent-reply-btn${draft.trim() ? ' ready' : ''}`}
-              disabled={!draft.trim() || sending}
-              onClick={() => void handleSend()}
-              title={tr(lang, 'Отправить')}
-            >
-              {sending ? <IconLoader2 size={15} className="devx-spin" /> : <IconArrowUp size={16} stroke={2.2} />}
-            </button>
+            <div className="devx-subv-composer-bar">
+              <div className="devx-subv-composer-meta">
+                {item && (
+                  <>
+                    <ModelBrandIcon model={item.model} provider={item.provider} size={13} />
+                    <span className="devx-subv-model" title={item.model}>
+                      {shortModel(item.model)}
+                    </span>
+                  </>
+                )}
+                {item && (item.tokensIn > 0 || item.tokensOut > 0) && (
+                  <span
+                    className="devx-subv-usage tabular"
+                    title={`${item.tokensIn.toLocaleString()} in · ${item.tokensOut.toLocaleString()} out`}
+                  >
+                    {`· ${formatCompactTokens(item.tokensIn)}/${formatCompactTokens(item.tokensOut)}`}
+                  </span>
+                )}
+                {item && item.cost > 0 && (
+                  <span className="devx-subv-usage tabular">{`· $${item.cost.toFixed(4)}`}</span>
+                )}
+              </div>
+
+              {showStopInComposer ? (
+                <button
+                  type="button"
+                  className="devx-subv-stop-btn"
+                  onClick={() => void handleStop()}
+                  title={tr(lang, 'Остановить')}
+                  aria-label={tr(lang, 'Остановить')}
+                >
+                  <IconPlayerStopFilled size={12} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`devx-subv-send-btn${draft.trim() ? ' ready' : ''}`}
+                  disabled={!draft.trim() || sending}
+                  onClick={() => void handleSend()}
+                  title={tr(lang, 'Отправить')}
+                  aria-label={tr(lang, 'Отправить')}
+                >
+                  {sending ? (
+                    <IconLoader2 size={14} className="devx-spin" />
+                  ) : (
+                    <IconArrowUp size={15} stroke={2.2} />
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

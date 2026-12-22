@@ -240,6 +240,13 @@ export class CoreServer {
     this.onStop = opts.onStop;
     this.token = generateToken();
 
+    const computerUseBridge = createHttpComputerUseBridge({
+      getConfig: () => this.computerUseBridgeConfig,
+      isControlEnabled: () => this.isComputerUseEnabled(),
+      isChatVisionEnabled: () => this.isComputerUseChatVisionEnabled(),
+    });
+    registerComputerUseBridge(computerUseBridge);
+
     this.host = new RemoteHost(this.store, {
       workerFactory: opts.workerFactory,
       remote: this.withRemote,
@@ -249,6 +256,43 @@ export class CoreServer {
       onWorkerRpc: (method, params, sessionCtx) => this.handleWorkerRpc(method, params, sessionCtx),
       getStudioEnabled: () => this.isUiCustomizeEnabled(),
       getComputerUseState: () => this.getComputerUseStateSnapshot(),
+      onComputerUsePeek: async () => {
+        if (!computerUseBridge.isConnected() || (!computerUseBridge.isChatVisionEnabled() && !computerUseBridge.isControlEnabled())) {
+          return { ok: false, error: 'Desktop Computer Use bridge is not active.' };
+        }
+        try {
+          const res = await computerUseBridge.call('screenshot', { max_width: 960, quality: 65 }, { timeoutMs: 12_000 });
+          const dataBase64 = typeof res?.data === 'string' ? res.data : (typeof res?.base64 === 'string' ? res.base64 : '');
+          const mime = typeof res?.mimeType === 'string' ? res.mimeType : (typeof res?.mime === 'string' ? res.mime : 'image/jpeg');
+          const sw = typeof res?.screenWidth === 'number' && res.screenWidth > 0 ? res.screenWidth : 0;
+          const sh = typeof res?.screenHeight === 'number' && res.screenHeight > 0 ? res.screenHeight : 0;
+          const cursor =
+            typeof res?.cursorX === 'number' && typeof res?.cursorY === 'number' && sw > 0 && sh > 0
+              ? { x: res.cursorX / sw, y: res.cursorY / sh }
+              : undefined;
+          return { ok: Boolean(dataBase64), mime, dataBase64, cursor, error: dataBase64 ? undefined : 'No screenshot data returned.' };
+        } catch (err: any) {
+          return { ok: false, error: err?.message ?? 'Screenshot failed.' };
+        }
+      },
+      onComputerUseHint: async (hint) => {
+        if (!computerUseBridge.isConnected() || !computerUseBridge.isControlEnabled()) {
+          return { ok: false, error: 'Desktop Computer Use control is disabled.' };
+        }
+        try {
+          const info = await computerUseBridge.call('screenshot', { max_width: 960, quality: 50 }, { timeoutMs: 8_000 });
+          const iw = typeof info?.width === 'number' && info.width > 0 ? info.width : (typeof info?.screenWidth === 'number' ? info.screenWidth : 1);
+          const ih = typeof info?.height === 'number' && info.height > 0 ? info.height : (typeof info?.screenHeight === 'number' ? info.screenHeight : 1);
+          await computerUseBridge.call('click', {
+            x: Math.round(Math.max(0, Math.min(1, hint.x)) * iw),
+            y: Math.round(Math.max(0, Math.min(1, hint.y)) * ih),
+            button: 'left',
+          }, { timeoutMs: 8_000 });
+          return { ok: true };
+        } catch (err: any) {
+          return { ok: false, error: err?.message ?? 'Click hint failed.' };
+        }
+      },
     });
     this.host.onChange = () => {
       this.broadcastRemoteDevices();
@@ -263,13 +307,6 @@ export class CoreServer {
     this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
     this.imageJobStore = new ImageJobStore(this.devxDir);
     this.themeStore = new ThemeStore(this.devxDir);
-    registerComputerUseBridge(
-      createHttpComputerUseBridge({
-        getConfig: () => this.computerUseBridgeConfig,
-        isControlEnabled: () => this.isComputerUseEnabled(),
-        isChatVisionEnabled: () => this.isComputerUseChatVisionEnabled(),
-      }),
-    );
     registerWorkspaceStudioBridge({
       themeStore: this.themeStore,
       broadcast: (ev) => this.host.broadcastLocal(ev),
@@ -981,9 +1018,13 @@ export class CoreServer {
       }
       case 'mcp.add': {
         const name = String(params?.name ?? '').trim();
-        if (!name) throw new Error('Give the MCP server a name.');
-        const url = typeof params?.url === 'string' ? params.url.trim() : '';
-        const command = typeof params?.command === 'string' ? params.command.trim() : '';
+        if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) {
+          throw new Error('Server name must be 1-40 characters (letters, numbers, -, _).');
+        }
+        const nested = params?.config && typeof params.config === 'object' ? params.config : null;
+        const src = nested ?? params;
+        const url = typeof src?.url === 'string' ? src.url.trim() : '';
+        const command = typeof src?.command === 'string' ? src.command.trim() : '';
         let cfg: MCPServerConfig;
         if (url) {
           let parsed: URL;
@@ -992,9 +1033,26 @@ export class CoreServer {
             throw new Error('The MCP URL must start with http:// or https://');
           }
           cfg = { url: parsed.toString() };
+          if (src?.headers && typeof src.headers === 'object' && !Array.isArray(src.headers)) {
+            const headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(src.headers)) {
+              const key = String(k).replace(/[\r\n]/g, '').trim();
+              const val = String(v ?? '').replace(/[\r\n]/g, '');
+              if (key) headers[key] = val;
+            }
+            if (Object.keys(headers).length > 0) cfg.headers = headers;
+          }
         } else if (command) {
-          const args = Array.isArray(params?.args) ? params.args.map(String).filter(Boolean) : undefined;
+          const args = Array.isArray(src?.args) ? src.args.map(String).filter(Boolean) : undefined;
           cfg = args && args.length > 0 ? { command, args } : { command };
+          if (src?.env && typeof src.env === 'object' && !Array.isArray(src.env)) {
+            const env: Record<string, string> = {};
+            for (const [k, v] of Object.entries(src.env)) {
+              const key = String(k).trim();
+              if (key) env[key] = String(v ?? '');
+            }
+            if (Object.keys(env).length > 0) cfg.env = env;
+          }
         } else {
           throw new Error('Specify either command or url for the MCP server.');
         }

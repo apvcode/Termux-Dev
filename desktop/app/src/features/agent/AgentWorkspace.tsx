@@ -43,6 +43,7 @@ import {
   ThinkingSidePanel,
 } from '../chat/ChatMessageParts';
 import { consumeFreshSendPin } from '../chat/composerFlight';
+import { formatDurationHms } from '../../utils/formatDuration';
 import { Composer } from './Composer';
 import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
@@ -750,7 +751,7 @@ function CollapsibleTurnWork({
           >
             <span>
               {turn.durationSec
-                ? tr(lang, 'Работал {0} с', String(turn.durationSec))
+                ? tr(lang, 'Работал {0}', formatDurationHms(turn.durationSec))
                 : tr(lang, 'Ход работы')}
             </span>
             <IconChevronRight size={14} stroke={1.85} className={`devx-tool-chev${workOpen ? ' rot' : ''}`} />
@@ -840,17 +841,6 @@ function CollapsibleTurnWork({
       )}
     </div>
   );
-}
-
-function formatDurationHms(totalSec: number): string {
-  const safe = Math.max(0, Math.floor(totalSec));
-  if (safe < 60) return `${safe}s`;
-  const totalMin = Math.floor(safe / 60);
-  const sec = safe % 60;
-  if (totalMin < 60) return `${totalMin}m ${String(sec).padStart(2, '0')}s`;
-  const hr = Math.floor(totalMin / 60);
-  const min = totalMin % 60;
-  return `${hr}h ${String(min).padStart(2, '0')}m ${String(sec).padStart(2, '0')}s`;
 }
 
 function LiveTurnWork({
@@ -1808,8 +1798,11 @@ export function AgentWorkspace({
   );
 
   useEffect(() => {
-    if (thinkingModalState !== null) setBtwOpen(false);
-  }, [setBtwOpen, thinkingModalState]);
+    if (thinkingModalState !== null) {
+      setBtwOpen(false);
+      setInspectedSubagentId(null);
+    }
+  }, [setBtwOpen, setInspectedSubagentId, thinkingModalState]);
 
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [selectedRepoPath, setSelectedRepoPath] = useState<string | null>(null);

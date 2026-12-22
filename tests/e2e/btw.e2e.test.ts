@@ -38,7 +38,7 @@ describe.skipIf(!canRunE2E)('/btw beside the work', () => {
     expect(side).toHaveLength(2);
     // The aside reads the project and changes nothing.
     const names = side[0].tools.map((tool: any) => tool.function?.name ?? tool.name);
-    expect(names).toEqual(['read_file', 'list_dir', 'search', 'web_search', 'fetch_url']);
+    expect(names).toEqual(['read_file', 'list_dir', 'search', 'web_search', 'image_search', 'fetch_url']);
     // It forked the main chat and kept its own history across the two questions.
     expect(JSON.stringify(side[0].messages)).toContain('first task');
     expect(JSON.stringify(side[1].messages)).toContain('what is this chat about');

@@ -1303,7 +1303,7 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
     if (opts.webSearch) {
       tools.push(webSearchTool.definition, imageSearchTool.definition, fetchUrlTool.definition);
     }
-    if (isWorkspaceStudioAvailable()) {
+    if (enableRichTools && isWorkspaceStudioAvailable()) {
       tools.push(...WORKSPACE_STUDIO_TOOLS.map((t) => t.definition));
     }
 

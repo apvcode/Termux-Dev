@@ -13,6 +13,7 @@ import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { ModelBrandIcon } from '../../components/ModelBrandIcon';
 import { type SubagentItem, useAgentStore } from '../../stores/agentStore';
+import { formatDurationMs } from '../../utils/formatDuration';
 
 type SwarmFilter = 'all' | 'running' | 'queued' | 'completed' | 'failed';
 
@@ -22,11 +23,7 @@ function shortModel(model: string): string {
 }
 
 function formatDurationShort(ms: number): string {
-  const sec = Math.max(0, Math.floor(ms / 1000));
-  if (sec < 60) return `${sec}s`;
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${m}m ${String(s).padStart(2, '0')}s`;
+  return formatDurationMs(ms);
 }
 
 function statusLabel(lang: ReturnType<typeof useAppLang>, status: SubagentItem['status']): string {

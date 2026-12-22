@@ -104,7 +104,7 @@ function formatToolAction(
   }
   if (lower === 'send_to_subagent') {
     const info = raw.replace(/^Message subagent\s*/i, '').trim();
-    return { verb: tr(lang, 'Написать субагенту…'), target: info };
+    return { verb: tr(lang, 'Сообщение субагенту'), target: info };
   }
   return { verb: name, target: targetFile || raw };
 }

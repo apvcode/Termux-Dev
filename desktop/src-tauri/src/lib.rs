@@ -9,7 +9,7 @@ use asr::{
 };
 use computer_use::{BridgeInfo, ComputerUseState, ScreenshotResult, WindowInfo};
 use sidecar::{ensure_core_running, CoreConnectionInfo, CoreState};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -18,17 +18,43 @@ use tauri_plugin_deep_link::DeepLinkExt;
 
 const MAX_DROPPED_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MB inline read cap
 const MAX_DROPPED_CHUNK_BYTES: u64 = 4 * 1024 * 1024; // 4 MB streaming chunk cap
+const MAX_DROPPED_FILES: usize = 256;
 
 struct TrayActive(AtomicBool);
 
 #[derive(Default)]
-struct DroppedFiles(Mutex<HashSet<PathBuf>>);
+struct DroppedFiles(Mutex<VecDeque<PathBuf>>);
+
+impl DroppedFiles {
+    fn insert(&self, path: PathBuf) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.contains(&path) {
+            return;
+        }
+        while guard.len() >= MAX_DROPPED_FILES {
+            guard.pop_front();
+        }
+        guard.push_back(path);
+    }
+
+    fn contains(&self, path: &PathBuf) -> bool {
+        let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.contains(path)
+    }
+
+    fn remove(&self, path: &PathBuf) -> bool {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = guard.iter().position(|p| p == path) {
+            guard.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+}
 
 #[derive(Default)]
 struct AllowedSavePaths(Mutex<HashSet<PathBuf>>);
-
-#[derive(Default)]
-struct AllowedOpenPaths(Mutex<HashSet<PathBuf>>);
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,10 +161,7 @@ fn read_dropped_file(
     dropped: tauri::State<'_, DroppedFiles>,
 ) -> Result<tauri::ipc::Response, String> {
     let canon = std::fs::canonicalize(&path).map_err(|e| format!("Invalid dropped path: {e}"))?;
-    let allowed = {
-        let mut guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(&canon)
-    };
+    let allowed = dropped.remove(&canon);
     if !allowed {
         return Err("File was not dropped into the window".to_string());
     }
@@ -162,10 +185,7 @@ fn stat_dropped_file(
     dropped: tauri::State<'_, DroppedFiles>,
 ) -> Result<DroppedFileMeta, String> {
     let canon = std::fs::canonicalize(&path).map_err(|e| format!("Invalid dropped path: {e}"))?;
-    let allowed = {
-        let guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.contains(&canon)
-    };
+    let allowed = dropped.contains(&canon);
     if !allowed {
         return Err("File was not dropped into the window".to_string());
     }
@@ -194,10 +214,7 @@ fn read_dropped_file_chunk(
     use std::io::{Read, Seek, SeekFrom};
 
     let canon = std::fs::canonicalize(&path).map_err(|e| format!("Invalid dropped path: {e}"))?;
-    let allowed = {
-        let guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.contains(&canon)
-    };
+    let allowed = dropped.contains(&canon);
     if !allowed {
         return Err("File was not dropped into the window".to_string());
     }
@@ -227,11 +244,9 @@ fn release_dropped_file(
     dropped: tauri::State<'_, DroppedFiles>,
 ) -> Result<(), String> {
     if let Ok(canon) = std::fs::canonicalize(&path) {
-        let mut guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(&canon);
+        dropped.remove(&canon);
     } else {
-        let mut guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(&PathBuf::from(&path));
+        dropped.remove(&PathBuf::from(&path));
     }
     Ok(())
 }
@@ -282,7 +297,6 @@ async fn pick_save_path(
 async fn pick_open_path(
     filter_name: Option<String>,
     extensions: Option<Vec<String>>,
-    allowed_open: tauri::State<'_, AllowedOpenPaths>,
 ) -> Result<Option<String>, String> {
     let picked = tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new();
@@ -306,22 +320,16 @@ async fn pick_open_path(
     .await
     .map_err(|e| format!("Open dialog failed: {e}"))?;
 
-    if let Some(path) = picked {
-        let path_str = path.to_string_lossy().to_string();
-        let mut guard = allowed_open.0.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(path);
-        Ok(Some(path_str))
-    } else {
-        Ok(None)
-    }
+    Ok(picked.map(|path| path.to_string_lossy().to_string()))
 }
 
 #[tauri::command]
 fn write_saved_file(
     path: String,
-    data: Vec<u8>,
+    data_base64: String,
     allowed_save: tauri::State<'_, AllowedSavePaths>,
 ) -> Result<(), String> {
+    use base64::Engine as _;
     use std::io::Write;
 
     let target = PathBuf::from(&path);
@@ -332,6 +340,10 @@ fn write_saved_file(
     if !allowed {
         return Err("Save path was not selected via the native save dialog".to_string());
     }
+
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(data_base64)
+        .map_err(|e| format!("Invalid base64 payload: {e}"))?;
 
     let parent = target
         .parent()
@@ -555,26 +567,39 @@ fn ensure_linux_desktop_icon(app: &tauri::AppHandle) {
         .to_string_lossy()
         .to_string();
 
-    let exec_path = std::env::var_os("APPIMAGE")
+    let is_appimage = std::env::var_os("APPIMAGE")
         .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
-        .map(|p| p.to_string_lossy().replace('"', "\\\""))
-        .unwrap_or_else(|| "devx-desktop".to_string());
+        .is_some();
+    let has_system_desktop = [
+        "/usr/share/applications/devx-desktop.desktop",
+        "/usr/share/applications/DevX Desktop.desktop",
+        "/usr/share/applications/dev.apvcode.devx.desktop.desktop",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).exists());
 
     let apps_dir = data_dir.join("applications");
-    let primary_desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=DevX Desktop\nComment=DevX AI coding agent and chat workspace\nExec=\"{exec_path}\" %u\nIcon={icon_path}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=devx-desktop\nMimeType=x-scheme-handler/devx;\n"
-    );
-    write_if_changed(&apps_dir.join("devx-desktop.desktop"), primary_desktop.as_bytes());
+    if is_appimage || !has_system_desktop {
+        let exec_path = std::env::var_os("APPIMAGE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_exe().ok())
+            .map(|p| p.to_string_lossy().replace('"', "\\\""))
+            .unwrap_or_else(|| "devx-desktop".to_string());
 
-    let alias_desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=DevX Desktop\nComment=DevX AI coding agent and chat workspace\nExec=\"{exec_path}\" %u\nIcon={icon_path}\nTerminal=false\nNoDisplay=true\nCategories=Development;Utility;\nStartupWMClass=dev.apvcode.devx.desktop\nMimeType=x-scheme-handler/devx;\n"
-    );
-    write_if_changed(
-        &apps_dir.join("dev.apvcode.devx.desktop.desktop"),
-        alias_desktop.as_bytes(),
-    );
+        let primary_desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=DevX Desktop\nComment=DevX AI coding agent and chat workspace\nExec=\"{exec_path}\" %u\nIcon={icon_path}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=devx-desktop\nMimeType=x-scheme-handler/devx;\n"
+        );
+        write_if_changed(&apps_dir.join("devx-desktop.desktop"), primary_desktop.as_bytes());
+
+        let alias_desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=DevX Desktop\nComment=DevX AI coding agent and chat workspace\nExec=\"{exec_path}\" %u\nIcon={icon_path}\nTerminal=false\nNoDisplay=true\nCategories=Development;Utility;\nStartupWMClass=dev.apvcode.devx.desktop\nMimeType=x-scheme-handler/devx;\n"
+        );
+        write_if_changed(
+            &apps_dir.join("dev.apvcode.devx.desktop.desktop"),
+            alias_desktop.as_bytes(),
+        );
+    }
 
     let hicolor_clone = hicolor.clone();
     let apps_clone = apps_dir.clone();
@@ -583,9 +608,11 @@ fn ensure_linux_desktop_icon(app: &tauri::AppHandle) {
             .args(["-f", "-t"])
             .arg(&hicolor_clone)
             .output();
-        let _ = std::process::Command::new("update-desktop-database")
-            .arg(&apps_clone)
-            .output();
+        if is_appimage || !has_system_desktop {
+            let _ = std::process::Command::new("update-desktop-database")
+                .arg(&apps_clone)
+                .output();
+        }
     });
 }
 
@@ -600,7 +627,6 @@ pub fn run() {
         .manage(TrayActive(AtomicBool::new(false)))
         .manage(DroppedFiles::default())
         .manage(AllowedSavePaths::default())
-        .manage(AllowedOpenPaths::default())
         .manage(LaunchArgsState::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
@@ -616,9 +642,24 @@ pub fn run() {
             Some(vec!["--minimized"]),
         ));
 
+    let context = tauri::generate_context!();
+
     #[cfg(not(debug_assertions))]
     {
-        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        let has_updater_pubkey = context
+            .config()
+            .plugins
+            .0
+            .get("updater")
+            .and_then(|v| v.get("pubkey"))
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if has_updater_pubkey {
+            builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        } else {
+            eprintln!("[updater] disabled: plugins.updater.pubkey is empty");
+        }
     }
 
     builder
@@ -676,11 +717,10 @@ pub fn run() {
                 }
                 tauri::DragDropEvent::Drop { paths, .. } => {
                     let _ = window.emit("desktop://drag-leave", ());
-                    if let Ok(mut guard) = window.app_handle().state::<DroppedFiles>().0.lock() {
-                        for p in paths {
-                            if let Ok(canon) = std::fs::canonicalize(p) {
-                                guard.insert(canon);
-                            }
+                    let dropped = window.app_handle().state::<DroppedFiles>();
+                    for p in paths {
+                        if let Ok(canon) = std::fs::canonicalize(p) {
+                            dropped.insert(canon);
                         }
                     }
                     let list: Vec<String> = paths
@@ -721,7 +761,7 @@ pub fn run() {
             asr_list_input_devices,
             tray::set_tray_language
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building DevX Desktop")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {

@@ -52,9 +52,26 @@ export class MCPClient {
 
   /** Spawns the server and does the handshake; the 15 s cut-off is kept by [start]. */
   private async initialize(program: string): Promise<MCPToolDefinition[]> {
+    const safeEnv: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v === undefined) continue;
+      if (
+        k === 'PATH' || k === 'HOME' || k === 'USER' || k === 'LOGNAME' || k === 'SHELL' ||
+        k === 'TMPDIR' || k === 'TEMP' || k === 'TMP' || k === 'LANG' || k === 'LC_ALL' ||
+        k === 'TERM' || k === 'NODE_ENV' || k === 'HTTP_PROXY' || k === 'HTTPS_PROXY' ||
+        k === 'NO_PROXY' || k === 'USERPROFILE' || k === 'APPDATA' || k === 'LOCALAPPDATA' ||
+        k === 'SystemRoot' || k === 'COMSPEC' || k === 'RUSTUP_HOME' || k === 'CARGO_HOME' ||
+        k === 'GOPATH' || k === 'JAVA_HOME' || k === 'ANDROID_HOME' || k === 'ANDROID_SDK_ROOT' ||
+        k === 'SSL_CERT_FILE' || k === 'NODE_EXTRA_CA_CERTS' || k === 'SSH_AUTH_SOCK' ||
+        k.startsWith('XDG_') || k.startsWith('NPM_') || k.startsWith('npm_config_') ||
+        k.startsWith('NVM_') || k.startsWith('PYENV_')
+      ) {
+        safeEnv[k] = v;
+      }
+    }
     const env = {
-      ...process.env,
-      ...(this.config.env || {})
+      ...safeEnv,
+      ...(this.config.env || {}),
     };
 
     const isWindows = process.platform === 'win32';
@@ -93,7 +110,7 @@ export class MCPClient {
     const initResult = await Promise.race([
       failed,
       this.sendRequest('initialize', {
-        protocolVersion: '2024-11-05',
+        protocolVersion: '2025-03-26',
         capabilities: {},
         clientInfo: {
           name: 'devx',
@@ -110,9 +127,18 @@ export class MCPClient {
     this.capabilities = Object.keys(initResult.capabilities || {});
     this.sendNotification('notifications/initialized', {});
 
-    // 3. Fetch Tools List
-    const toolsResult = await this.sendRequest('tools/list', {});
-    this.tools = toolsResult?.tools || [];
+    // 3. Fetch Tools List (follow pagination cursors)
+    const tools: MCPToolDefinition[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const toolsResult = await this.sendRequest('tools/list', cursor ? { cursor } : {});
+      if (Array.isArray(toolsResult?.tools)) {
+        tools.push(...toolsResult.tools);
+      }
+      cursor = typeof toolsResult?.nextCursor === 'string' && toolsResult.nextCursor ? toolsResult.nextCursor : undefined;
+      if (!cursor) break;
+    }
+    this.tools = tools;
     this.isConnected = true;
     return this.tools;
   }
@@ -223,6 +249,7 @@ export class MCPClient {
       const timer = setTimeout(() => {
         if (this.pendingRequests.has(id)) {
           this.pendingRequests.delete(id);
+          this.sendNotification('notifications/cancelled', { requestId: id, reason: 'timeout' });
           reject(new Error(`MCP request "${method}" to server "${this.name}" timed out (${timeoutMs / 1000}s).`));
         }
       }, timeoutMs);
@@ -260,12 +287,17 @@ export class MCPClient {
 
   close() {
     this.cleanup();
-    if (this.process) {
+    const proc = this.process;
+    this.process = null;
+    if (!proc) return;
+    try { proc.stdin?.end(); } catch {}
+    try { proc.kill('SIGTERM'); } catch {}
+    const forceKill = setTimeout(() => {
       try {
-        this.process.kill();
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
       } catch {}
-      this.process = null;
-    }
+    }, 1500);
+    forceKill.unref?.();
   }
 
   private cleanup() {

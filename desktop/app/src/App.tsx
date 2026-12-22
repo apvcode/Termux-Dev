@@ -1177,6 +1177,26 @@ export function App() {
     Boolean(s.config.wallpapers?.home?.asset || s.config.wallpapers?.home?.gradient),
   );
   const [toastSaveOpen, setToastSaveOpen] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    id: number;
+    kind: string;
+    title: string;
+    lines: string[];
+    from?: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        const id = pendingConfirm.id;
+        setPendingConfirm(null);
+        void clientRef.current?.call('confirm.decision', { qid: id, ok: false }).catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pendingConfirm]);
   const [toastSaveName, setToastSaveName] = useState('');
   const [renderedToast, setRenderedToast] = useState(lastAiThemeChange);
   const [toastClosing, setToastClosing] = useState(false);
@@ -1852,6 +1872,18 @@ export function App() {
       }
       if (e?.e === 'chat.compact') {
         applyChatEvent(e);
+      }
+      if (e?.e === 'confirm-request' && typeof e.id === 'number') {
+        setPendingConfirm({
+          id: e.id,
+          kind: String(e.kind ?? 'confirm'),
+          title: String(e.title ?? 'Confirm action'),
+          lines: Array.isArray(e.lines) ? e.lines.map(String) : [],
+          from: typeof e.from === 'string' ? e.from : undefined,
+        });
+      }
+      if (e?.e === 'confirm-done' && typeof e.id === 'number') {
+        setPendingConfirm((cur) => (cur && cur.id === e.id ? null : cur));
       }
       if (e?.e === 'image.gen') {
         useChatStore.getState().applyImageGenEvent(e);
@@ -3652,6 +3684,58 @@ export function App() {
           >
             ×
           </button>
+        </div>
+      )}
+      {pendingConfirm && (
+        <div
+          className="devx-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={pendingConfirm.title}
+          style={{ position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.52)', backdropFilter: 'blur(6px)' }}
+        >
+          <div
+            className="devx-modal-card"
+            style={{ width: 'min(440px, 92vw)', background: 'var(--devx-card)', border: '1px solid var(--devx-outline)', borderRadius: 16, padding: '18px 20px', boxShadow: '0 20px 60px rgba(0,0,0,0.45)', display: 'flex', flexDirection: 'column', gap: 12 }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--devx-text)' }}>
+              {pendingConfirm.title}
+            </div>
+            {pendingConfirm.from && (
+              <div style={{ fontSize: 12, color: 'var(--devx-text-secondary)' }}>
+                {tr(lang, 'Запрос с устройства: {0}', pendingConfirm.from)}
+              </div>
+            )}
+            {pendingConfirm.lines.length > 0 && (
+              <div style={{ fontSize: 12.5, lineHeight: 1.5, color: 'var(--devx-text-secondary)', background: 'color-mix(in srgb, var(--devx-bg) 70%, transparent)', border: '1px solid var(--devx-outline)', borderRadius: 10, padding: '10px 12px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {pendingConfirm.lines.join('\n')}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="devx-theme-toast-btn"
+                onClick={() => {
+                  const id = pendingConfirm.id;
+                  setPendingConfirm(null);
+                  void clientRef.current?.call('confirm.decision', { qid: id, ok: false }).catch(() => {});
+                }}
+              >
+                {tr(lang, 'Отклонить')}
+              </button>
+              <button
+                type="button"
+                className="devx-theme-toast-btn primary"
+                onClick={() => {
+                  const id = pendingConfirm.id;
+                  setPendingConfirm(null);
+                  void clientRef.current?.call('confirm.decision', { qid: id, ok: true }).catch(() => {});
+                }}
+              >
+                {tr(lang, 'Разрешить')}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

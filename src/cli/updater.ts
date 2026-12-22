@@ -386,5 +386,8 @@ export function restartDevx(): void {
   process.removeAllListeners('SIGTERM');
   process.on('SIGTERM', () => { try { child.kill('SIGTERM'); } catch {} });
   child.on('exit', (code) => process.exit(code ?? 0));
-  child.on('error', () => process.exit(0));
+  child.on('error', (err) => {
+    process.stderr.write(`Failed to restart devx: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
 }

@@ -4,3 +4,9 @@ DevX Desktop includes third-party open-source components:
 - Source Serif 4 (variable & italic fonts) — SIL Open Font License 1.1
 - Tabler Icons (@tabler/icons-react) — MIT License
 - React, Zustand, Vite, Tauri — MIT / Apache-2.0 Licenses
+- highlight.js — BSD-3-Clause License
+- KaTeX (katex, rehype-katex, remark-math) — MIT License
+- Mermaid (mermaid) — MIT License
+- tinyasr (vendored in src-tauri/vendor/tinyasr) — GPL-3.0-or-later License
+- Portable Node.js — MIT License (OpenJS Foundation / Node.js contributors)
+- Bundled model & provider SVG icons (app/src/assets/model-icons/) — respective provider trademarks / MIT License (where sourced from open-source icon sets)

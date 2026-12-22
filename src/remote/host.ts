@@ -203,6 +203,8 @@ export interface HostOptions {
   /** Optional getter returning whether Workspace Studio is enabled for new/running workers. */
   getStudioEnabled?: () => boolean;
   getComputerUseState?: () => { connected: boolean; enabled: boolean; chatVisionEnabled: boolean };
+  onComputerUsePeek?: () => Promise<{ ok: boolean; mime?: string; dataBase64?: string; cursor?: { x: number; y: number }; error?: string }>;
+  onComputerUseHint?: (hint: { x: number; y: number; text?: string }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export interface PairInfo {
@@ -776,6 +778,42 @@ export class RemoteHost {
         const root = await this.assertRoot(ctx, p.root);
         return gitBrowser.readFile(root, String(p.rel ?? ''), { trusted: ctx.trusted });
       }
+      case 'push.status': {
+        return { configured: Boolean(this.readPushUrl()), url: this.readPushUrl() ?? '' };
+      }
+      case 'push.set': {
+        const url = String(p.url ?? '').trim();
+        if (url) {
+          let parsed: URL;
+          try { parsed = new URL(url); } catch { throw new Error('Invalid push URL.'); }
+          const host = parsed.hostname.toLowerCase();
+          const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+          if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+            throw new Error('Push URL must use https:// (http:// is allowed only for localhost).');
+          }
+          await this.savePushUrl(parsed.toString());
+        } else {
+          await this.savePushUrl(null);
+        }
+        return { ok: true, configured: Boolean(this.readPushUrl()), overriddenByEnv: Boolean(process.env.DEVX_REMOTE_PUSH_URL) };
+      }
+      case 'cu.peek': {
+        if (!this.opts.onComputerUsePeek) {
+          return { ok: false, error: 'Desktop Computer Use bridge is not active.' };
+        }
+        return this.opts.onComputerUsePeek();
+      }
+      case 'cu.hint': {
+        if (!this.opts.onComputerUseHint) {
+          return { ok: false, error: 'Desktop Computer Use bridge is not active.' };
+        }
+        const x = Number(p.x);
+        const y = Number(p.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          return { ok: false, error: 'Invalid coordinates.' };
+        }
+        return this.opts.onComputerUseHint({ x, y, text: typeof p.text === 'string' ? p.text : undefined });
+      }
     }
     // Everything else belongs to a session the phone has open.
     const s = this.byId(String(p.s ?? ''));
@@ -1090,6 +1128,47 @@ export class RemoteHost {
   }
 
   /** Push live Computer Use availability state to all running child workers. */
+  private pushFile(): string {
+    return path.join(this.store.dir, 'push.json');
+  }
+
+  private readPushUrl(): string | null {
+    if (process.env.DEVX_REMOTE_PUSH_URL) return process.env.DEVX_REMOTE_PUSH_URL.trim() || null;
+    try {
+      const raw = JSON.parse(fsSync.readFileSync(this.pushFile(), 'utf8'));
+      return typeof raw?.url === 'string' && raw.url.trim() ? raw.url.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async savePushUrl(url: string | null): Promise<void> {
+    if (!url) {
+      try { await fs.unlink(this.pushFile()); } catch {}
+      return;
+    }
+    await fs.mkdir(this.store.dir, { recursive: true });
+    await fs.writeFile(this.pushFile(), JSON.stringify({ url }, null, 2), 'utf8');
+  }
+
+  private async sendWakePush(kind: string, sessionId: string): Promise<void> {
+    const url = this.readPushUrl();
+    if (!url) return;
+    try {
+      // Zero-content wake-up ping: no prompts, code, or secrets ever touch the push relay.
+      await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Title': 'DevX Wake',
+          'Priority': kind === 'perm' || kind === 'ask' ? '4' : '3',
+        },
+        body: JSON.stringify({ app: 'devx', kind, s: sessionId, at: Date.now() }),
+        signal: AbortSignal.timeout(4000),
+      });
+    } catch {}
+  }
+
   broadcastComputerUseState(state: { connected: boolean; enabled: boolean; chatVisionEnabled: boolean }): void {
     for (const s of this.sessions) {
       try { s.worker.notify?.({ computerUseState: state }); } catch {}
@@ -1145,7 +1224,11 @@ export class RemoteHost {
     } else {
       this.flushToolGen(s);
     }
-    if (e.e === 'perm' || e.e === 'ask' || e.e === 'plan') { s.pending.add(e.e); this.broadcastGlobal({ e: 'sessions' }); }
+    if (e.e === 'perm' || e.e === 'ask' || e.e === 'plan') {
+      s.pending.add(e.e);
+      this.broadcastGlobal({ e: 'sessions' });
+      void this.sendWakePush(e.e, s.id);
+    }
     if (e.e === 'perm_done' || e.e === 'ask_done' || e.e === 'plan_done') { s.pending.delete(e.e.replace('_done', '')); this.broadcastGlobal({ e: 'sessions' }); }
     if (e.e === 'turn_start') {
       s.pending.clear();
@@ -1158,6 +1241,7 @@ export class RemoteHost {
       s.pending.clear();
       if (s.state) s.state = { ...s.state, running: false };
       if (!e.aborted) {
+        if (s.peers.size === 0) void this.sendWakePush(e.failed ? 'error' : 'turn_end', s.id);
         if (e.failed) this.setMark(s.id, 'error');
         else if (s.peers.size === 0 && !s.terminal) this.setMark(s.id, 'unread');
       }

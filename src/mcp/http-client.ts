@@ -17,31 +17,58 @@ export class HttpMCPClient {
   private capabilities: string[] = [];
   private connected = false;
   private protocolVersion = '2025-03-26';
+  private activeControllers = new Set<AbortController>();
 
   constructor(name: string, config: MCPServerConfig, private fetchImpl: typeof fetch = fetch) {
     this.name = name;
     this.url = String(config.url);
     this.headers = {};
     for (const [key, value] of Object.entries(config.headers ?? {})) {
-      this.headers[key] = String(value).replace(/\$\{(\w+)\}/g, (_m, v: string) => process.env[v] ?? '');
+      const lower = key.toLowerCase();
+      if (lower === 'content-type' || lower === 'accept' || lower === 'mcp-protocol-version' || lower === 'mcp-session-id') {
+        continue;
+      }
+      const cleanKey = key.replace(/[\r\n]/g, '').trim();
+      if (!cleanKey) continue;
+      this.headers[cleanKey] = String(value)
+        .replace(/[\r\n]/g, '')
+        .replace(/\$\{(\w+)\}/g, (_m, v: string) => {
+          const resolved = process.env[v];
+          if (resolved === undefined) {
+            throw new Error(`MCP server "${name}" header "${cleanKey}" references unset env var ${v}.`);
+          }
+          return resolved;
+        });
     }
   }
 
   private async post(message: Record<string, unknown>, timeoutMs: number): Promise<any> {
-    const response = await this.fetchImpl(this.url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        'mcp-protocol-version': this.protocolVersion,
-        ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}),
-        ...this.headers,
-      },
-      body: JSON.stringify(message),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const session = response.headers.get('mcp-session-id');
-    if (session) this.sessionId = session;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new DOMException('timeout', 'TimeoutError')), timeoutMs);
+    this.activeControllers.add(ctrl);
+    try {
+      const response = await this.fetchImpl(this.url, {
+        method: 'POST',
+        headers: {
+          ...this.headers,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': this.protocolVersion,
+          ...(this.sessionId ? { 'mcp-session-id': this.sessionId } : {}),
+        },
+        body: JSON.stringify(message),
+        signal: ctrl.signal,
+      });
+      const session = response.headers.get('mcp-session-id');
+      if (session) this.sessionId = session;
+      return await this.parseResponse(response, message);
+    } finally {
+      clearTimeout(timer);
+      this.activeControllers.delete(ctrl);
+    }
+  }
+
+  private async parseResponse(response: Response, message: Record<string, unknown>): Promise<any> {
 
     if (response.status === 401 || response.status === 403) {
       throw new Error(`MCP server "${this.name}" refused the request (${response.status}). It needs a token (set "headers") or OAuth: use "npx -y mcp-remote ${this.url}" as the command instead.`);
@@ -154,6 +181,10 @@ export class HttpMCPClient {
 
   close(): void {
     this.connected = false;
+    for (const ctrl of this.activeControllers) {
+      try { ctrl.abort(); } catch {}
+    }
+    this.activeControllers.clear();
     if (this.sessionId) {
       // The session is ended politely; whether the server cares is its own business.
       const id = this.sessionId;

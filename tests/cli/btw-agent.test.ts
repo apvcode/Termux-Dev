@@ -65,7 +65,7 @@ describe('BtwChat', () => {
     expect(sent.messages.some((m) => m.content === 'MAIN PROMPT')).toBe(false);
     expect(sent.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['fix the parser', 'what is wrong?']);
     expect(sent.messages[sent.messages.length - 1]).toMatchObject({ role: 'user', content: 'what is wrong?' });
-    expect(sent.tools!.map((tool) => tool.name)).toEqual(['read_file', 'list_dir', 'search', 'web_search', 'fetch_url']);
+    expect(sent.tools!.map((tool) => tool.name)).toEqual(['read_file', 'list_dir', 'search', 'web_search', 'image_search', 'fetch_url']);
     // Nothing the aside did went into the main conversation.
     expect(main).toHaveLength(3);
     expect(main[1].content).toBe('fix the parser');

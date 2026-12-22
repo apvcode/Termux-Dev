@@ -5,11 +5,14 @@ pkgdesc="DevX Desktop — standalone Tauri 2 + React workspace for DevX AI codin
 arch=('x86_64' 'aarch64')
 url="https://github.com/apvcode/Termux-Dev"
 license=('MIT')
-depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'libnotify' 'openssl')
+depends=('webkit2gtk-4.1' 'gtk3' 'alsa-lib' 'libayatana-appindicator' 'libnotify' 'openssl')
 provides=('devx-desktop')
 conflicts=('devx-desktop')
 options=('!strip')
 
+# NOTE: `tauri.conf.json` sets productName="DevX Desktop". Verify the exact .deb
+# filename produced by the release workflow (e.g. `DevX Desktop_` vs `DevX-Desktop_`,
+# or URL-encoded `%20` if GitHub keeps spaces/dots) when cutting a release.
 source_x86_64=("${pkgname}-${pkgver}-amd64.deb::https://github.com/apvcode/Termux-Dev/releases/download/desktop-v${pkgver}/DevX-Desktop_${pkgver}_amd64.deb")
 source_aarch64=("${pkgname}-${pkgver}-arm64.deb::https://github.com/apvcode/Termux-Dev/releases/download/desktop-v${pkgver}/DevX-Desktop_${pkgver}_arm64.deb")
 sha256sums_x86_64=('__SHA256_X64__')
