@@ -125,6 +125,9 @@ interface OpenSession {
   /** Deltas waiting to be sent: many small pieces of text become one message every few milliseconds. */
   batch: { e: 'text' | 'reasoning'; d: string } | null;
   flush: NodeJS.Timeout | null;
+  /** Coalesced latest `tool_gen` progress event waiting for its ~180 ms throttle window. */
+  pendingToolGen: RtEvent | null;
+  toolGenTimer: NodeJS.Timeout | null;
   state: RtEvent | null;
 }
 
@@ -152,6 +155,8 @@ interface Upload {
   at: number;
   /** The same file sent again after a break comes to these bytes: the pieces already on the disk are kept. */
   key: string;
+  /** Serializes concurrent upload.chunk calls for the same upload. */
+  chain?: Promise<unknown>;
 }
 
 /** Words a phone puts on the screen of the terminal: one line of plain text, no escape or control characters (see core/plain-text.ts). */
@@ -162,6 +167,7 @@ export const atMention = (file: string): string => (/^[A-Za-z0-9_\-./\u0400-\u04
 
 // A phone sends what a person attached: a film, an archive of a project, a backup. Five gigabytes, piece by piece.
 const MAX_UPLOAD = 5 * 1024 * 1024 * 1024;
+const MAX_CONCURRENT_UPLOADS = 8;
 /** Free space kept for the rest of the system when a file comes in: a full disk breaks everything else too. */
 const UPLOAD_RESERVE = 256 * 1024 * 1024;
 /** An upload that nobody continues for this long is dropped (and its bytes with it). */
@@ -351,13 +357,18 @@ export class RemoteHost {
     for (const p of this.peers) p.peer.close();
     await this.relay?.stop();
     await this.direct?.close();
-    for (const s of this.sessions) { void s.worker.call('close').catch(() => null); setTimeout(() => s.worker.kill(), 500).unref(); }
+    for (const s of this.sessions) {
+      this.clearSessionTimers(s);
+      void s.worker.call('close').catch(() => null);
+      setTimeout(() => s.worker.kill(), 500).unref();
+    }
     this.sessions.clear();
   }
 
   /** Stops remote phone listeners/sessions and clears paired devices while preserving saved agent sessions. */
   async wipeAllSessionsAndRemote(): Promise<{ sessions: number; devices: number }> {
     for (const s of [...this.sessions]) {
+      this.clearSessionTimers(s);
       try {
         void s.worker.call('close').catch(() => null);
         s.worker.kill();
@@ -607,7 +618,7 @@ export class RemoteHost {
         this.broadcastGlobal({ e: 'sessions' });
         return {};
       }
-      case 'dirs.list': return this.listDirs(p.path);
+      case 'dirs.list': return this.listDirs(ctx, p.path);
       case 'models.list': return this.listModels(p.provider, p?.force === true);
       case 'models.listAll': return this.listAllModels(p?.force === true);
       case 'providers.list': return this.listProviders();
@@ -625,13 +636,13 @@ export class RemoteHost {
         return this.addProvider(p);
       }
       case 'provider.key': {
-        const id = String(p.id ?? '');
+        const id = await this.validateProviderId(p.id);
         await this.guard(ctx, {
           kind: 'provider',
           title: `Save the API key of "${id}" on this computer?`,
           lines: ['It goes into ~/.devxrc.json, in plain text.'],
         });
-        return this.setProviderKey(p);
+        return this.setProviderKey({ id, apiKey: String(p.apiKey ?? '') });
       }
       case 'provider.remove': {
         const id = String(p.id ?? '');
@@ -671,7 +682,7 @@ export class RemoteHost {
       case 'git.diff': {
         const repo = await this.assertRoot(ctx, p.repo);
         return {
-          diff: await gitBrowser.workingDiff(repo, String(p.file ?? ''), p.staged === true),
+          diff: await gitBrowser.workingDiff(repo, String(p.file ?? ''), p.staged === true, { trusted: ctx.trusted }),
         };
       }
       case 'git.stage': {
@@ -844,6 +855,7 @@ export class RemoteHost {
         return s.worker.call('file', { id: String(p.id ?? ''), offset: Number(p.offset ?? 0), len }, 120_000);
       }
       case 'session.snapshot': {
+        this.flush(s);
         const snap = await s.worker.call('snapshot', { limit: p.limit });
         return { ...this.stripUntrustedSnapshotImages(ctx, snap), seq: s.seq };
       }
@@ -951,6 +963,9 @@ export class RemoteHost {
         cwd = cwd ?? os.homedir();
       }
       cwd = path.resolve(String(cwd || os.homedir()).replace(/^~(?=\/|$)/, os.homedir()));
+      if (!ctx.trusted && !p.id && !(await this.isAllowedPath(cwd))) {
+        throw new Error(`Directory is not allowed: ${cwd}`);
+      }
       const st = await fs.stat(cwd).catch(() => null);
       if (!st?.isDirectory()) {
         if (!p.id) throw new Error(`The folder ${cwd} does not exist on the computer.`);
@@ -971,23 +986,17 @@ export class RemoteHost {
     ctx.attached.add(s);
     this.setMark(s.id, null);
     void s.worker.call('profile', this.profileFor(s)).catch(() => null);
+    this.flush(s);
     const snap = await s.worker.call('snapshot', ctx.clientType === 'desktop' ? { limit: 2000 } : {});
     s.state = snap.state;
     return { s: s.id, ...this.stripUntrustedSnapshotImages(ctx, snap), seq: s.seq };
   }
 
   private stripUntrustedSnapshotImages(ctx: PeerCtx, snap: any): any {
-    if (ctx.trusted || !snap || !Array.isArray(snap.items)) return snap;
-    return {
-      ...snap,
-      items: snap.items.map((item: any) => {
-        if (item && item.k === 'tool' && 'images' in item) {
-          const { images: _omit, ...rest } = item;
-          return rest;
-        }
-        return item;
-      }),
-    };
+    // Paired phones receive tool preview images (read_file on screenshots, computer_screenshot, etc.)
+    // so the remote chat matches Desktop 1-to-1.
+    void ctx;
+    return snap;
   }
 
   /**
@@ -1015,10 +1024,11 @@ export class RemoteHost {
       return { mode: 'mirror', running: !!old.state?.running };
     }
 
-    const s: OpenSession = { worker, id, cwd, seq: old?.seq ?? 0, history: old?.history ?? [], peers: old?.peers ?? new Set(), lastActive: Date.now(), used: true, pending: new Set(), terminal: true, mirrors: old?.mirrors, batch: null, flush: null, state: null };
-    if (old) { this.sessions.delete(old); old.worker.onExit = () => {}; void old.worker.call('close').catch(() => null); setTimeout(() => old.worker.kill(), 500).unref(); }
+    const s: OpenSession = { worker, id, cwd, seq: old?.seq ?? 0, history: old?.history ?? [], peers: old?.peers ?? new Set(), lastActive: Date.now(), used: true, pending: new Set(), terminal: true, mirrors: old?.mirrors, batch: null, flush: null, pendingToolGen: null, toolGenTimer: null, state: null };
+    if (old) { this.clearSessionTimers(old); this.sessions.delete(old); old.worker.onExit = () => {}; void old.worker.call('close').catch(() => null); setTimeout(() => old.worker.kill(), 500).unref(); }
     worker.onEvent = (e) => this.onSessionEvent(s, e);
     worker.onExit = () => {
+      this.clearSessionTimers(s);
       this.sessions.delete(s);
       if (s.peers.size > 0) {
         // Keep Desktop / phones connected by handing the chat back to a background host worker.
@@ -1030,6 +1040,7 @@ export class RemoteHost {
               bg.peers.add(ctx);
               ctx.attached.add(bg);
             }
+            void bg.worker.call('profile', this.profileFor(bg)).catch(() => null);
             this.send(bg, { e: 'reload', id: bg.id, prevId: s.id }, s.id);
             this.onChange();
             this.broadcastGlobal({ e: 'sessions' });
@@ -1087,7 +1098,7 @@ export class RemoteHost {
 
   private async spawn(cwd: string, sessionId?: string, plan?: boolean, clientType?: PeerClientType, yolo?: boolean, extra?: boolean, orchestra?: any): Promise<OpenSession> {
     const worker = await this.workerFactory(cwd);
-    const s: OpenSession = { worker, id: '', cwd, seq: 0, history: [], peers: new Set(), lastActive: Date.now(), used: !!sessionId, pending: new Set(), batch: null, flush: null, state: null };
+    const s: OpenSession = { worker, id: '', cwd, seq: 0, history: [], peers: new Set(), lastActive: Date.now(), used: !!sessionId, pending: new Set(), batch: null, flush: null, pendingToolGen: null, toolGenTimer: null, state: null };
     worker.onEvent = (e) => this.onSessionEvent(s, e);
     worker.onRpc = (method, params) => this.onWorkerRpc(s, method, params);
     if (this.opts.getStudioEnabled) {
@@ -1097,6 +1108,7 @@ export class RemoteHost {
       try { worker.notify?.({ computerUseState: this.opts.getComputerUseState() }); } catch {}
     }
     worker.onExit = () => {
+      this.clearSessionTimers(s);
       this.sessions.delete(s);
       for (const ctx of s.peers) { ctx.attached.delete(s); ctx.peer.send({ k: 'ev', s: s.id, n: ++s.seq, e: { e: 'gone' } }); }
       this.onChange();
@@ -1121,7 +1133,18 @@ export class RemoteHost {
       if (!s.flush) s.flush = setTimeout(() => this.flush(s), 40);
       return;
     }
+    if (e.e === 'tool_gen') {
+      this.flush(s);
+      s.pendingToolGen = e;
+      if (!s.toolGenTimer) s.toolGenTimer = setTimeout(() => this.flushToolGen(s), 180);
+      return;
+    }
     this.flush(s);
+    if (e.e === 'tool_end' || e.e === 'turn_end' || e.e === 'reset') {
+      this.clearToolGen(s);
+    } else {
+      this.flushToolGen(s);
+    }
     if (e.e === 'perm' || e.e === 'ask' || e.e === 'plan') { s.pending.add(e.e); this.broadcastGlobal({ e: 'sessions' }); }
     if (e.e === 'perm_done' || e.e === 'ask_done' || e.e === 'plan_done') { s.pending.delete(e.e.replace('_done', '')); this.broadcastGlobal({ e: 'sessions' }); }
     if (e.e === 'turn_start') {
@@ -1169,6 +1192,25 @@ export class RemoteHost {
     this.send(s, e);
   }
 
+  private clearSessionTimers(s: OpenSession): void {
+    if (s.flush) { clearTimeout(s.flush); s.flush = null; }
+    s.batch = null;
+    this.clearToolGen(s);
+  }
+
+  private flushToolGen(s: OpenSession): void {
+    if (s.toolGenTimer) { clearTimeout(s.toolGenTimer); s.toolGenTimer = null; }
+    if (!s.pendingToolGen) return;
+    const ev = s.pendingToolGen;
+    s.pendingToolGen = null;
+    this.send(s, ev);
+  }
+
+  private clearToolGen(s: OpenSession): void {
+    if (s.toolGenTimer) { clearTimeout(s.toolGenTimer); s.toolGenTimer = null; }
+    s.pendingToolGen = null;
+  }
+
   private flush(s: OpenSession): void {
     if (s.flush) { clearTimeout(s.flush); s.flush = null; }
     if (!s.batch) return;
@@ -1188,11 +1230,7 @@ export class RemoteHost {
     if (s.history.length > EVENT_HISTORY_MAX) s.history.shift();
     const targetId = overrideSessionId ?? s.id;
     for (const ctx of s.peers) {
-      const payload =
-        e.e === 'tool_end' && (e as any).images && !ctx.trusted
-          ? storedEvent
-          : e;
-      ctx.peer.send({ k: 'ev', s: targetId, n, e: payload });
+      ctx.peer.send({ k: 'ev', s: targetId, n, e });
     }
     if (s.mirrors && s.mirrors.size > 0) {
       for (const m of s.mirrors) {
@@ -1264,6 +1302,7 @@ export class RemoteHost {
     this.setMark(id, null);
     const open = this.byId(id);
     if (open) {
+      this.clearSessionTimers(open);
       await open.worker.call('close').catch(() => null);
       open.worker.kill();
       this.sessions.delete(open);
@@ -1278,6 +1317,7 @@ export class RemoteHost {
   /** A new chat that nobody wrote in is gone as soon as the phone leaves it: nothing stays behind on the computer. */
   private dropIfEmpty(s: OpenSession): void {
     if (s.used || s.peers.size > 0 || s.state?.running || s.pending.size > 0) return;
+    this.clearSessionTimers(s);
     void s.worker.call('close').catch(() => null);
     setTimeout(() => s.worker.kill(), 500).unref();
     this.sessions.delete(s);
@@ -1292,6 +1332,7 @@ export class RemoteHost {
         .call('busy', {}, 5000)
         .catch(() => ({ running: true, background: false, planWaiting: false, subagents: false }));
       if (busy.running || busy.background || busy.planWaiting || busy.subagents) { s.lastActive = Date.now(); continue; }
+      this.clearSessionTimers(s);
       void s.worker.call('close').catch(() => null);
       setTimeout(() => s.worker.kill(), 500).unref();
       this.sessions.delete(s);
@@ -1301,6 +1342,36 @@ export class RemoteHost {
   }
 
   // ───────────────────────── folders ─────────────────────────
+
+  private async allowedWorkspaceRoots(): Promise<string[]> {
+    const startIn = this.store.settings.startIn?.trim();
+    if (startIn) {
+      const expanded = path.resolve(startIn.replace(/^~(?=\/|$)/, os.homedir()));
+      return [await fs.realpath(expanded).catch(() => expanded)];
+    }
+    const candidates = new Set<string>([os.homedir(), os.tmpdir()]);
+    for (const s of this.sessions) {
+      if (s.cwd) candidates.add(path.resolve(s.cwd));
+    }
+    const indexed = await loadChatIndex().catch(() => []);
+    for (const e of indexed) {
+      if (e.cwd) candidates.add(path.resolve(e.cwd));
+    }
+    const resolved: string[] = [];
+    for (const c of candidates) {
+      resolved.push(await fs.realpath(c).catch(() => c));
+    }
+    return resolved;
+  }
+
+  private async isAllowedPath(resolved: string): Promise<boolean> {
+    const realResolved = await fs.realpath(resolved).catch(() => resolved);
+    const roots = await this.allowedWorkspaceRoots();
+    for (const r of roots) {
+      if (gitBrowser.isInside(r, realResolved)) return true;
+    }
+    return false;
+  }
 
   private async assertRoot(ctx: PeerCtx, raw: unknown): Promise<string> {
     const str = String(raw ?? '').trim();
@@ -1313,6 +1384,17 @@ export class RemoteHost {
     if (!stat || !stat.isDirectory()) throw new Error(`Directory not found: ${resolved}`);
     if (ctx.trusted) return resolved;
 
+    const realResolved = await fs.realpath(resolved).catch(() => resolved);
+    const startIn = this.store.settings.startIn?.trim();
+    if (startIn) {
+      const base = path.resolve(startIn.replace(/^~(?=\/|$)/, home));
+      const realBase = await fs.realpath(base).catch(() => base);
+      if (gitBrowser.isInside(realBase, realResolved)) {
+        return resolved;
+      }
+      throw new Error(`Directory is not allowed: ${resolved}`);
+    }
+
     const knownCwds = new Set<string>();
     for (const s of this.sessions) {
       if (s.cwd) knownCwds.add(path.resolve(s.cwd));
@@ -1321,7 +1403,6 @@ export class RemoteHost {
     for (const e of indexed) {
       if (e.cwd) knownCwds.add(path.resolve(e.cwd));
     }
-    const realResolved = await fs.realpath(resolved).catch(() => resolved);
     for (const c of knownCwds) {
       const realC = await fs.realpath(c).catch(() => c);
       if (gitBrowser.isInside(realC, realResolved)) {
@@ -1331,14 +1412,25 @@ export class RemoteHost {
     throw new Error(`Directory is not allowed: ${resolved}`);
   }
 
-  private async listDirs(raw?: string) {
+  private async listDirs(ctx: PeerCtx, raw?: string) {
     const home = os.homedir();
-    const dir = path.resolve(String(raw || home).replace(/^~(?=\/|$)/, home));
+    const startIn = this.store.settings.startIn?.trim();
+    const defaultDir = !ctx.trusted && startIn
+      ? path.resolve(startIn.replace(/^~(?=\/|$)/, home))
+      : home;
+    const dir = path.resolve(String(raw || defaultDir).replace(/^~(?=\/|$)/, home));
+    if (!ctx.trusted && !(await this.isAllowedPath(dir))) {
+      throw new Error(`Directory is not allowed: ${dir}`);
+    }
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(`Cannot open ${dir}`); });
     const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map((e) => e.name).sort((a, b) => a.localeCompare(b));
-    const recent = [...new Set((await loadChatIndex()).map((e) => e.cwd).filter((c): c is string => !!c))].slice(0, 8);
-    const parent = path.dirname(dir);
-    return { path: dir, parent: parent === dir ? null : parent, home, dirs, recent };
+    const allRecent = [...new Set((await loadChatIndex()).map((e) => e.cwd).filter((c): c is string => !!c))].slice(0, 8);
+    const recent = ctx.trusted
+      ? allRecent
+      : (await Promise.all(allRecent.map(async (c) => ((await this.isAllowedPath(path.resolve(c))) ? c : null)))).filter((c): c is string => c !== null);
+    const parentRaw = path.dirname(dir);
+    const parent = parentRaw === dir || (!ctx.trusted && !(await this.isAllowedPath(parentRaw))) ? null : parentRaw;
+    return { path: dir, parent, home, dirs, recent };
   }
 
   // ───────────────────────── providers and models ─────────────────────────
@@ -1431,14 +1523,32 @@ export class RemoteHost {
     return { id };
   }
 
+  private async validateProviderId(raw: unknown): Promise<string> {
+    if (typeof raw !== 'string') throw new Error('Unknown provider.');
+    const id = raw.trim();
+    if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') {
+      throw new Error('Unknown provider.');
+    }
+    const c = await this.readConfig();
+    const isBuiltIn = ALL_PROVIDERS.some((x) => x.value === id);
+    const isCustom = Object.prototype.hasOwnProperty.call(customProviders(c), id);
+    if (!isBuiltIn && !isCustom) {
+      throw new Error('No such provider.');
+    }
+    return id;
+  }
+
   private async setProviderKey(p: { id: string; apiKey: string }) {
-    const listed = ALL_PROVIDERS.find((x) => x.value === p.id);
+    const id = await this.validateProviderId(p.id);
+    const listed = ALL_PROVIDERS.find((x) => x.value === id);
     await patchGlobalConfig((c) => {
-      c.apiKeys = { ...(c.apiKeys || {}), [p.id]: String(p.apiKey) };
-      if (listed && !customProviders(c)[p.id]) c.baseUrls = { ...(c.baseUrls || {}), [p.id]: c.baseUrls?.[p.id] || listed.baseUrl };
-      if (c.provider === p.id) c.apiKey = String(p.apiKey);
+      c.apiKeys = { ...(c.apiKeys || {}), [id]: String(p.apiKey) };
+      if (listed && !Object.prototype.hasOwnProperty.call(customProviders(c), id)) {
+        c.baseUrls = { ...(c.baseUrls || {}), [id]: c.baseUrls?.[id] || listed.baseUrl };
+      }
+      if (c.provider === id) c.apiKey = String(p.apiKey);
     });
-    this.modelsCache.delete(p.id);
+    this.modelsCache.delete(id);
     return {};
   }
 
@@ -1468,6 +1578,9 @@ export class RemoteHost {
       earlier.mime = String(p.mime || earlier.mime);
       return { uid: earlier.uid, got: earlier.got, resume: true };
     }
+    if (this.uploads.size >= MAX_CONCURRENT_UPLOADS) {
+      throw new Error(`Too many concurrent uploads (max ${MAX_CONCURRENT_UPLOADS}).`);
+    }
     const uid = crypto.randomBytes(8).toString('hex');
     const dir = path.join(this.store.dir, 'uploads', uid);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -1480,18 +1593,25 @@ export class RemoteHost {
   private async uploadChunk(ctx: PeerCtx, p: { uid: string; data: string; offset?: number }) {
     const u = this.uploads.get(p.uid);
     if (!u || u.owner !== ctx.did) throw new Error('Unknown upload.');
-    const buf = Buffer.from(String(p.data), 'base64');
-    // A piece that is already on the disk (the answer to it was lost on the way) is not written twice.
-    const offset = Number.isFinite(Number(p.offset)) ? Number(p.offset) : u.got;
-    if (offset > u.got) throw new Error(`A piece is missing: ${u.got} of ${u.size} bytes are here.`);
-    if (offset + buf.length <= u.got) { u.at = Date.now(); return { got: u.got }; }
-    const start = Math.max(0, u.got - offset);
-    const part = buf.subarray(start);
-    if (u.got + part.length > u.size) throw new Error('More data than announced.');
-    await fs.appendFile(u.file, part);
-    u.got += part.length;
-    u.at = Date.now();
-    return { got: u.got };
+    const prev = u.chain ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(async () => {
+      const cur = this.uploads.get(p.uid);
+      if (!cur || cur.owner !== ctx.did) throw new Error('Unknown upload.');
+      const buf = Buffer.from(String(p.data), 'base64');
+      // A piece that is already on the disk (the answer to it was lost on the way) is not written twice.
+      const offset = Number.isFinite(Number(p.offset)) ? Number(p.offset) : cur.got;
+      if (offset > cur.got) throw new Error(`A piece is missing: ${cur.got} of ${cur.size} bytes are here.`);
+      if (offset + buf.length <= cur.got) { cur.at = Date.now(); return { got: cur.got }; }
+      const start = Math.max(0, cur.got - offset);
+      const part = buf.subarray(start);
+      if (cur.got + part.length > cur.size) throw new Error('More data than announced.');
+      await fs.appendFile(cur.file, part);
+      cur.got += part.length;
+      cur.at = Date.now();
+      return { got: cur.got };
+    });
+    u.chain = run;
+    return run;
   }
 
   private async uploadEnd(ctx: PeerCtx, p: { uid: string }) {

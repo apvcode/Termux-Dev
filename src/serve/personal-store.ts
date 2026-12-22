@@ -32,15 +32,30 @@ async function runLimited<T>(tasks: Set<Promise<unknown>>, limit: number, fn: ()
   return p;
 }
 
-const MEMORY_PROMPT_CHARS = 4000;
+const MEMORY_PROMPT_CHARS = 12000;
+const MEMORY_SPACE_PROMPT_CHARS = 6000;
+const MEMORY_SUMMARY_PROMPT_CHARS = 4000;
 const SKILL_DESCRIPTION_CHARS = 240;
+
+const MEMORY_RULE_RE =
+  /(^|[^a-zA-Z0-9а-яА-ЯёЁ_])(всегда|никогда|не используй|используй|использовать|предпочита\S*|тире|дефис|стиль|формат|тон|отвечай|пиши|обращайся|правил\S*|запрещ\S*|обязательн\S*|вместо|без\s+эмодзи|не\s+ставь|always|never|don't|do not|avoid|prefer\S*|use\s|instead of|em-dash|em dash|hyphen|dash|style|format|tone|respond|reply|rule\S*|must not|must use|no emoji)/i;
+
+export function isMemoryRuleNote(text: string): boolean {
+  return MEMORY_RULE_RE.test(text);
+}
+
+function stemWord(word: string): string {
+  if (word.length <= 4) return word;
+  if (word.length <= 6) return word.slice(0, 4);
+  return word.slice(0, Math.max(5, Math.floor((word.length * 2) / 3)));
+}
 
 function extractSearchStems(hint: string): string[] {
   const words = (hint || '').toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const w of words) {
-    const stem = w.length >= 5 ? w.slice(0, -1) : w;
+    const stem = stemWord(w);
     if (!seen.has(stem)) {
       seen.add(stem);
       out.push(stem);
@@ -49,6 +64,14 @@ function extractSearchStems(hint: string): string[] {
   return out;
 }
 
+/**
+ * Smart token-balanced note picker:
+ * - If all notes fit inside `limit`, keep ALL of them (oldest first).
+ * - If over budget:
+ *   1. Prioritize explicit rule/preference/style notes (up to 45% of budget) so old rules are never evicted.
+ *   2. Prioritize notes matching keywords in `hint`.
+ *   3. Fill the rest with the newest notes.
+ */
 function pickMemoryNotesForPrompt(
   notes: MemoryNoteRecord[],
   hint: string,
@@ -56,37 +79,53 @@ function pickMemoryNotesForPrompt(
 ): MemoryNoteRecord[] {
   if (notes.length === 0) return [];
   const byAge = [...notes].sort((a, b) => a.createdAt - b.createdAt);
+  const totalLen = byAge.reduce((sum, n) => sum + n.text.length + 12, 0);
+  if (totalLen <= limit) return byAge;
+
   const stems = extractSearchStems(hint);
-  let ranked: MemoryNoteRecord[];
-  if (stems.length === 0) {
-    ranked = [...byAge].reverse();
-  } else {
-    const idxById = new Map<string, number>();
-    byAge.forEach((n, i) => idxById.set(n.id, i));
-    const scored = byAge.map((n) => {
-      const lower = n.text.toLowerCase();
-      let hits = 0;
-      for (const s of stems) {
-        if (lower.includes(s)) hits++;
-      }
-      return {
-        note: n,
-        score: hits * 1000 + (idxById.get(n.id) ?? 0),
-      };
-    });
-    scored.sort((a, b) => b.score - a.score);
-    ranked = scored.map((s) => s.note);
+  const idxById = new Map<string, number>();
+  byAge.forEach((n, i) => idxById.set(n.id, i));
+
+  const keptIds = new Set<string>();
+  let used = 0;
+
+  // Tier 1: rule / preference / style notes (reserved up to 45% of budget).
+  const ruleBudget = Math.floor(limit * 0.45);
+  let ruleUsed = 0;
+  for (const n of byAge) {
+    if (!isMemoryRuleNote(n.text)) continue;
+    const len = n.text.length + 12;
+    if (ruleUsed + len > ruleBudget && keptIds.size > 0) continue;
+    if (used + len > limit && keptIds.size > 0) continue;
+    keptIds.add(n.id);
+    used += len;
+    ruleUsed += len;
   }
 
-  const kept: MemoryNoteRecord[] = [];
-  let used = 0;
+  // Tier 2 & 3: keyword relevance first, then recency.
+  const remaining = byAge.filter((n) => !keptIds.has(n.id));
+  const ranked =
+    stems.length === 0
+      ? [...remaining].reverse()
+      : [...remaining]
+          .map((n) => {
+            const lower = n.text.toLowerCase();
+            let hits = 0;
+            for (const s of stems) {
+              if (lower.includes(s)) hits++;
+            }
+            return { note: n, score: hits * 1000 + (idxById.get(n.id) ?? 0) };
+          })
+          .sort((a, b) => b.score - a.score)
+          .map((s) => s.note);
+
   for (const n of ranked) {
-    const len = n.text.length + 14;
-    if (used + len > limit && kept.length > 0) continue;
-    kept.push(n);
+    const len = n.text.length + 12;
+    if (used + len > limit && keptIds.size > 0) continue;
+    keptIds.add(n.id);
     used += len;
   }
-  return kept.sort((a, b) => a.createdAt - b.createdAt);
+  return byAge.filter((n) => keptIds.has(n.id));
 }
 
 export type TraitLevel = 0 | 1 | 2;
@@ -627,6 +666,7 @@ export class PersonalStore {
     };
     list.push(rec);
     this.writeMemoryRaw(list);
+    this.markSummaryStale();
     return rec;
   }
 
@@ -650,6 +690,7 @@ export class PersonalStore {
     };
     list[idx] = updated;
     this.writeMemoryRaw(list);
+    this.markSummaryStale();
     return updated;
   }
 
@@ -659,34 +700,51 @@ export class PersonalStore {
     const next = list.filter((m) => m.id !== id);
     if (next.length === list.length) return false;
     this.writeMemoryRaw(next);
+    this.markSummaryStale();
     return true;
+  }
+
+  private markSummaryStale(): void {
+    const cur = this.readMemoryStateRaw();
+    if (!cur.summary.text || cur.summary.stale) return;
+    this.writeMemoryStateRaw({
+      ...cur,
+      summary: { ...cur.summary, stale: true },
+    });
   }
 
   collectMemoryPrompt(spaceId?: string | null, hint = ''): string {
     if (!this.getMemorySettings().enabled) return '';
     const active = this.listMemory({ includeExpired: false });
-    const relevant = active.filter(
-      (m) => m.scope === 'person' || (spaceId && m.spaceId === spaceId),
-    );
+    const personNotes = active.filter((m) => m.scope === 'person');
+    const spaceNotes = spaceId ? active.filter((m) => m.scope !== 'person' && m.spaceId === spaceId) : [];
     const summary = this.getMemorySummary();
     const sumText = summary.text.trim();
-    const clipped = sumText.length > 3500 ? `${sumText.slice(0, 3500)}…` : sumText;
+    const clipped =
+      sumText.length > MEMORY_SUMMARY_PROMPT_CHARS
+        ? `${sumText.slice(0, MEMORY_SUMMARY_PROMPT_CHARS)}…`
+        : sumText;
     const parts: string[] = ['### What you remember'];
     if (clipped) {
       parts.push(
-        `Overview (written from the notes and past chats; it may lag behind them, the notes are exact):\n${clipped}\n\nNotes:`,
+        `Overview (written from the notes and past chats; it may lag behind them, the notes below are exact):\n${clipped}\n\nNotes:`,
       );
     }
-    if (relevant.length > 0) {
-      const kept = pickMemoryNotesForPrompt(relevant, hint, MEMORY_PROMPT_CHARS);
-      parts.push(
-        kept
-          .map((m) => `- [${m.shortId}] (${m.scope}) ${m.text.replace(/\s*\n+\s*/g, ' ').trim()}`)
-          .join('\n'),
-      );
-      const hidden = relevant.length - kept.length;
+    if (personNotes.length > 0 || spaceNotes.length > 0) {
+      // Separate budgets so project/notebook notes never crowd out personal rules.
+      const keptPerson = pickMemoryNotesForPrompt(personNotes, hint, MEMORY_PROMPT_CHARS);
+      const keptSpace = pickMemoryNotesForPrompt(spaceNotes, hint, MEMORY_SPACE_PROMPT_CHARS);
+      const formatNote = (m: MemoryNoteRecord) => {
+        const tag = m.scope === 'person' ? '' : `(${m.scope}) `;
+        return `- [${m.shortId}] ${tag}${m.text.replace(/\s*\n+\s*/g, ' ').trim()}`;
+      };
+      const lines = [...keptPerson, ...keptSpace].map(formatNote);
+      parts.push(lines.join('\n'));
+      const hidden = personNotes.length - keptPerson.length + (spaceNotes.length - keptSpace.length);
       if (hidden > 0) {
-        parts.push(`(${hidden} other notes are not shown here: memory_list shows all of them.)`);
+        parts.push(
+          `(${hidden} other notes are not shown here: call memory_list when checking past preferences, rules, or facts.)`,
+        );
       }
     } else {
       parts.push('Nothing is saved yet.');
@@ -697,6 +755,7 @@ export class PersonalStore {
   clearMemoryNotes(): number {
     const count = this.readMemoryRaw().length;
     this.writeMemoryRaw([]);
+    this.markSummaryStale();
     return count;
   }
 

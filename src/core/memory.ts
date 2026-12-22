@@ -7,11 +7,20 @@ import { Tool } from './types.js';
 const memoryDir = () => path.join(process.cwd(), '.devx');
 const memoryFile = () => path.join(memoryDir(), 'memory.md');
 
-export const MEMORY_PROMPT_MAX_CHARS = 4000;
+export const MEMORY_PROMPT_MAX_CHARS = 12000;
+
+const RULE_PATTERNS =
+  /(^|[^a-zA-Z0-9а-яА-ЯёЁ_])(всегда|никогда|не используй|используй|использовать|предпочита|тире|дефис|стиль|формат|тон|отвечай|пиши|обращайся|правил|запрещ|обязательн|вместо|без\s+эмодзи|не\s+ставь|always|never|don't|do not|avoid|prefer|use\s|instead of|em-dash|em dash|hyphen|dash|style|format|tone|respond|reply|rule|must not|must use|no emoji)/i;
+
+function isRuleLine(line: string): boolean {
+  return RULE_PATTERNS.test(line);
+}
 
 /**
- * The memory for the system prompt: all of it when it is small, else the newest facts that fit
- * (facts are appended, so the end is the newest) and a line that says how many were left out.
+ * The memory for the system prompt: all of it when it fits within `max`.
+ * When it exceeds `max`, explicit rules/preferences are prioritized first (up to 45% of budget),
+ * then the newest remaining facts (facts are appended, so the end is the newest),
+ * with a line stating how many were left out.
  */
 export function memoryForPrompt(text: string, max: number = MEMORY_PROMPT_MAX_CHARS): { text: string; omitted: number } {
   if (text.length <= max) return { text, omitted: 0 };
@@ -20,13 +29,34 @@ export function memoryForPrompt(text: string, max: number = MEMORY_PROMPT_MAX_CH
   const header = firstFact === -1 ? [] : lines.slice(0, firstFact);
   const facts = (firstFact === -1 ? lines : lines.slice(firstFact)).filter((l) => l.trim().length > 0);
   const note = (n: number) => `(${n} older facts left out: /memory shows all of them)`;
-  const kept: string[] = [];
-  let used = header.join('\n').length + note(facts.length).length + 2;
-  for (let i = facts.length - 1; i >= 0; i--) {
-    if (used + facts[i].length + 1 > max && kept.length > 0) break;
-    kept.unshift(facts[i]);
-    used += facts[i].length + 1;
+  const headerUsed = header.join('\n').length + note(facts.length).length + 2;
+  const keptIndices = new Set<number>();
+  let used = headerUsed;
+
+  // Tier 1: Keep explicit rules/preferences first so they are never evicted by newer facts.
+  const ruleBudget = Math.max(0, Math.floor((max - headerUsed) * 0.45));
+  let ruleUsed = 0;
+  for (let i = 0; i < facts.length; i++) {
+    const line = facts[i];
+    if (!isRuleLine(line)) continue;
+    const cost = line.length + 1;
+    if (ruleUsed + cost > ruleBudget && keptIndices.size > 0) continue;
+    if (used + cost > max && keptIndices.size > 0) continue;
+    keptIndices.add(i);
+    used += cost;
+    ruleUsed += cost;
   }
+
+  // Tier 2: Fill remaining budget with newest facts first.
+  for (let i = facts.length - 1; i >= 0; i--) {
+    if (keptIndices.has(i)) continue;
+    const cost = facts[i].length + 1;
+    if (used + cost > max && keptIndices.size > 0) break;
+    keptIndices.add(i);
+    used += cost;
+  }
+
+  const kept = facts.filter((_, i) => keptIndices.has(i));
   const omitted = facts.length - kept.length;
   return { text: [...header, ...(omitted > 0 ? [note(omitted)] : []), ...kept].join('\n'), omitted };
 }

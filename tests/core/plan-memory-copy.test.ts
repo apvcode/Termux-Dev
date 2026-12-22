@@ -73,6 +73,18 @@ describe('memoryForPrompt', () => {
     expect(r.text).toContain('yyyy');
     expect(r.omitted).toBe(1);
   });
+
+  it('keeps old rule facts even when over budget', () => {
+    const facts = [
+      '• fact number 0 regular note',
+      '• Использовать маленькие тире, а не длинные',
+      ...Array.from({ length: 120 }, (_, i) => `• fact number ${i + 2} ${'x'.repeat(40)}`),
+    ];
+    const r = memoryForPrompt(`${header}\n${facts.join('\n')}\n`, 1500);
+    expect(r.text).toContain('маленькие тире');
+    expect(r.text).toContain('fact number 121');
+    expect(r.text).not.toContain('fact number 0 regular note');
+  });
 });
 
 describe('the approved plan file', () => {
