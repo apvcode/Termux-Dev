@@ -17,7 +17,7 @@
 **Целевая архитектура** расширяет этот слой до универсального локального сервера **`devx serve`**:
 1. **Единственный владелец состояния `~/.devx`:** все чтения/записи единой сущности `Chat` (`kind: 'chat' | 'agent'`), сообщений, проектов, блокнотов, памяти, настроек `~/.devxrc.json` и синхронизации с телефоном идут через `devx serve`, исключая гонки файлов между CLI и Desktop.
 2. **Тонкая Rust-оболочка Tauri 2:** Rust отвечает строго за системную интеграцию (окно, трей, автозапуск, keyring только для ключа синхронизации и локальных секретов Desktop, deep-links, single-instance, updater, запуск/перезапуск sidecar), не дублируя бизнес-логику LLM или хранилища на Rust. API-ключи провайдеров продолжают храниться в `~/.devxrc.json` (права `0600`), чтобы терминальный `devx` работал по SSH и без GUI-keyring.
-3. **Прямой локальный WebSocket для UI:** React UI подключается к `devx serve` напрямую по `ws://127.0.0.1:<port>` с одноразовым per-launch токеном авторизации из `~/.devx/serve.json` (передаётся из Rust через Tauri `invoke('get_core_connection')`). Это избавляет от сериализации длинных стримов токенов, больших diff'ов и чанков медиа через Tauri IPC.
+3. **Прямой локальный WebSocket для UI:** React UI подключается к `devx serve` напрямую по `ws://127.0.0.1:<port>` с одноразовым per-launch токеном авторизации из `~/.devx/serve.json` (передаётся из Rust через Tauri `invoke('bootstrap_core')`). Это избавляет от сериализации длинных стримов токенов, больших diff'ов и чанков медиа через Tauri IPC.
 4. **Всегда единый старт CLI и общая модель чатов:** терминальный `devx` всегда автоматически подключается к запущенному `devx serve` (иначе работает в standalone-режиме с `~/.devx`). Режимы «Агент» и «Чат» работают с одной и той же сущностью `Chat` (`kind: 'chat' | 'agent'`).
 
 ### 1.2. Схема компонентов (Mermaid)
@@ -56,10 +56,10 @@ flowchart LR
 При запуске **DevX Desktop** Rust-оболочка действует по следующему алгоритму:
 1. Проверяет, не запущен ли уже внешний/фоновый `devx serve` (через lock/port-файл `~/.devx/serve.json` + ping контрольного сокета и сверку версии протокола).
 2. Если `devx serve` уже работает и его версия совместима — Desktop **подключается к нему как клиент** (не порождая второй демон, чтобы CLI, телефон и Desktop видели одни и те же живые сессии).
-3. Если `devx serve` не запущен — Tauri запускает встроенный sidecar (`binaries/node` + `resources/core/serve.mjs --port 0 --token <random>`).
+3. Если `devx serve` не запущен — Tauri (`sidecar.rs`) запускает встроенный sidecar (`node` + `resources/core/serve.mjs --managed`) отсоединённым процессом (`setsid()` на Unix, `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` на Windows).
 4. При закрытии окна:
    - Если включено «Сворачивать в трей» или активна синхронизация с телефоном / бежит агент — окно скрывается в трей, `devx serve` продолжает работу.
-   - При явном выходе из трея (`Quit`): если `devx serve` был запущен самим Desktop как sidecar и нет подключённых терминалов/телефонов (или пользователь подтвердил остановку), Rust отправляет graceful `shutdown` и ждёт завершения дочернего процесса перед выходом.
+   - При выходе (`RunEvent::Exit`) Rust вызывает `ComputerUseState::release_all()` и не отправляет graceful shutdown в sidecar (процесс `devx serve` запущен отсоединённо).
 
 ---
 
@@ -117,7 +117,7 @@ DevX Desktop объединяет два полноценных рабочих �
 - **Пространство `chat.*` и знания (Режим чата, неймспейсы в единственном числе по `core-api.md`):**
   - `chat.list`, `chat.create`, `chat.get`, `chat.send`, `chat.stop`, `chat.rename`, `chat.delete`, `chat.branch` (переключение активной ветки по `parentId`), `chat.message.edit`, `chat.message.regenerate`, `chat.setKind` (переключение `chat` ↔ `agent`);
   - `project.list/create/get/update/delete/attachChat`, `notebook.list/create/get/delete`, `notebook.source.add/remove/reindex`, `notebook.flashcard.generate/list/review`, `notebook.ask`, `library.list/import/get/tag/delete`, `memory.list/create/update/delete/search`, `skill.list/get/save/delete/toggle`, `persona.list/create/update/delete/setDefault`.
-  - События (`ev` по `chatId` и глобальные `g`): `chat.delta`, `chat.reasoning`, `chat.done`, `chat.error`, `g: { e: 'chat.created' | 'chat.updated' | 'chat.deleted' | 'project.updated' | 'notebook.updated' | 'memory.updated' | 'skill.updated' | 'persona.updated' }`.
+  - События (`ev` по `chatId` и глобальные `g`): `chat.stream` (`kind: 'delta' | 'reasoning'`), `chat.compact`, `chat.updated` (а также `g: { e: 'chat.created' | 'chat.updated' | 'chat.deleted' | 'project.updated' | 'notebook.updated' | 'memory.updated' | 'skill.updated' | 'persona.updated' }`).
 - **Пространство `providers.*` и `settings.*`:**
   - `providers.list`, `models.list`, `provider.add`, `provider.key`, `provider.remove`, `settings.get`, `settings.patch`, `settings.reset`, `settings.autostart.get`, `settings.autostart.set`.
   - Примечание: локальному Desktop-клиенту с валидным токеном не требуется confirmation guard терминала для `provider.add`/`session.trust`/`session.mcp` — эти ограничения относятся только к удалённому телефону (см. `docs/remote-protocol.md`).

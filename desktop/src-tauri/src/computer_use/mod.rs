@@ -123,6 +123,7 @@ struct InnerState {
     capabilities: CapabilitiesInfo,
     last_frame: Option<CapturedFrame>,
     active: bool,
+    active_depth: usize,
     paused: bool,
     cancelled: bool,
     last_action: String,
@@ -140,11 +141,21 @@ struct ActiveActionGuard<'a> {
     app: &'a AppHandle,
 }
 
+impl<'a> ActiveActionGuard<'a> {
+    fn enter(state: &'a ComputerUseState, app: &'a AppHandle) -> Self {
+        let mut guard = state.lock_inner();
+        guard.active_depth = guard.active_depth.saturating_add(1);
+        drop(guard);
+        Self { state, app }
+    }
+}
+
 impl<'a> Drop for ActiveActionGuard<'a> {
     fn drop(&mut self) {
         let payload = {
             let mut guard = self.state.lock_inner();
-            if !guard.active {
+            guard.active_depth = guard.active_depth.saturating_sub(1);
+            if guard.active_depth > 0 || !guard.active {
                 return;
             }
             guard.active = false;
@@ -162,7 +173,7 @@ impl<'a> Drop for ActiveActionGuard<'a> {
 impl ComputerUseState {
     pub fn new() -> Self {
         let capabilities = platform_detect_capabilities();
-        let token = generate_token();
+        let token = generate_token().expect("Failed to generate Computer Use bridge token");
         Self {
             inner: Arc::new(Mutex::new(InnerState {
                 bridge_url: String::new(),
@@ -170,6 +181,7 @@ impl ComputerUseState {
                 capabilities,
                 last_frame: None,
                 active: false,
+                active_depth: 0,
                 paused: false,
                 cancelled: false,
                 last_action: String::new(),
@@ -286,17 +298,19 @@ impl ComputerUseState {
     }
 }
 
-fn generate_token() -> String {
+fn generate_token() -> Result<String, String> {
     let mut raw = [0u8; 32];
     #[cfg(unix)]
     {
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            let _ = f.read_exact(&mut raw);
-        }
+        let mut f = std::fs::File::open("/dev/urandom")
+            .map_err(|e| format!("Failed to open /dev/urandom: {e}"))?;
+        f.read_exact(&mut raw)
+            .map_err(|e| format!("Failed to read /dev/urandom: {e}"))?;
     }
-    // Mix OS-CSPRNG-seeded RandomState on all platforms (primary CSPRNG source on Windows).
     let mut hasher = Sha256::new();
     hasher.update(raw);
+    // No external CSPRNG crate is in Cargo.toml; mix OS-CSPRNG-seeded RandomState
+    // on all platforms (primary entropy source on Windows).
     for i in 0u64..4 {
         let rs = RandomState::new();
         let mut h = rs.build_hasher();
@@ -310,7 +324,7 @@ fn generate_token() -> String {
     hasher.update(nanos.to_le_bytes());
     hasher.update(std::process::id().to_le_bytes());
     let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -960,7 +974,7 @@ fn dispatch_action(
     action: &str,
     params: &Value,
 ) -> Result<Value, String> {
-    let _active_guard = ActiveActionGuard { state, app };
+    let _active_guard = ActiveActionGuard::enter(state, app);
     match action {
         "capabilities" => Ok(json!(platform_detect_capabilities())),
         "status" => {

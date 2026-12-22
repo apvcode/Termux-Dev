@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { saveDataUrlWithDialog, saveTextWithDialog } from '../../api/saveFile';
 import {
   IconApps,
   IconCheck,
@@ -1352,12 +1353,7 @@ function DevxArtifactFileCard({ artifactId }: { artifactId: string }) {
         mime: record.mime || 'application/octet-stream',
       });
       if (!res?.dataUrl) return;
-      const a = document.createElement('a');
-      a.href = res.dataUrl;
-      a.download = record.name || 'file';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      await saveDataUrlWithDialog(res.dataUrl, record.name || 'file');
     } finally {
       setDownloading(false);
     }
@@ -1436,13 +1432,7 @@ export function DevxFileBlock({ data, artifactId }: { data?: any; artifactId?: s
   const [copied, setCopied] = useState(false);
 
   const download = () => {
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    a.click();
-    URL.revokeObjectURL(url);
+    void saveTextWithDialog(content, name, 'text/plain;charset=utf-8');
   };
 
   return (

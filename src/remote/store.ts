@@ -54,6 +54,7 @@ export class RemoteStore {
   readonly dir: string;
   private devicesCache: Map<string, DeviceRecord>;
   private devicesMtimeMs = 0;
+  private devicesSize = 0;
   identity: Identity;
   settings: RemoteSettings;
 
@@ -80,7 +81,7 @@ export class RemoteStore {
   private syncDevicesFromDisk(): void {
     try {
       const st = fs.statSync(this.devicesFile());
-      if (st.mtimeMs > this.devicesMtimeMs) {
+      if (st.mtimeMs !== this.devicesMtimeMs || st.size !== this.devicesSize) {
         this.reload();
       }
     } catch {}
@@ -102,9 +103,12 @@ export class RemoteStore {
   reload(): void {
     const file = this.devicesFile();
     try {
-      this.devicesMtimeMs = fs.statSync(file).mtimeMs;
+      const st = fs.statSync(file);
+      this.devicesMtimeMs = st.mtimeMs;
+      this.devicesSize = st.size;
     } catch {
       this.devicesMtimeMs = 0;
+      this.devicesSize = 0;
     }
     this.devicesCache = new Map(readJson<DeviceRecord[]>(file, []).map((d) => [d.did, d]));
   }
@@ -126,6 +130,7 @@ export class RemoteStore {
   }
 
   removeDevice(didOrName: string): DeviceRecord | undefined {
+    this.syncDevicesFromDisk();
     const d = this.devicesCache.get(didOrName) ?? this.listDevices().find((x) => x.name.toLowerCase() === didOrName.toLowerCase() || x.did.startsWith(didOrName));
     if (!d) return undefined;
     this.devicesCache.delete(d.did);
@@ -154,7 +159,9 @@ export class RemoteStore {
     const file = this.devicesFile();
     writePrivate(file, JSON.stringify([...this.devicesCache.values()], null, 2));
     try {
-      this.devicesMtimeMs = fs.statSync(file).mtimeMs;
+      const st = fs.statSync(file);
+      this.devicesMtimeMs = st.mtimeMs;
+      this.devicesSize = st.size;
     } catch {}
   }
 }

@@ -7,6 +7,7 @@ import {
   IconAlertTriangle,
 } from '@tabler/icons-react';
 import { tr, useAppLang } from '../i18n';
+import { saveDataUrlWithDialog } from '../api/saveFile';
 
 const GLOBAL_HALFTONE_EPOCH = typeof performance !== 'undefined' ? performance.now() : 0;
 
@@ -998,12 +999,7 @@ export function HalftoneImageCard({
       onDownload(src, fileName);
       return;
     }
-    const a = document.createElement('a');
-    a.href = src;
-    a.download = fileName || `generated-image-${Date.now()}.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    void saveDataUrlWithDialog(src, fileName || `generated-image-${Date.now()}.png`);
   };
 
   if (status === 'pending_download') {

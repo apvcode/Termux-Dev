@@ -284,8 +284,8 @@ export function SyncSection({
         if (ev.status.activePeerName) {
           setActivePeerName(ev.status.activePeerName);
         }
-        if (!ev.status.syncing && !ev.status.activePeerName && !progress) {
-          setProgress(null);
+        if (!ev.status.syncing && !ev.status.activePeerName) {
+          setProgress((prev) => (prev ? prev : null));
         }
       } else if (ev?.e === 'sync.progress' && ev.progress) {
         if (ev.progress.phase === 'done') setProgress(null);

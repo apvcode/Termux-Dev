@@ -44,26 +44,26 @@ Packets: first byte is the type. `0x01` hello, `0x02` hello2, `0x03` data, `0x04
    `c2s = okm[0..32]`, `s2c = okm[32..64]`, `sas = (uint32 big-endian of okm[64..68]) mod 1000000`, six digits, zero padded.
 4. phone to host, `0x03` + encrypted frame (c2s) of `{"k":"auth","sig":<b64>}` where `sig` = ECDSA-SHA256 (DER) over
    `"devx1-client" || salt` with the phone's key. When pairing, also `"pair":{"tok":<b64>,"spk":<phone public key b64>,"name":<text>}`.
-5. host to phone, encrypted (s2c): `{"k":"ready","paired":bool,"host":{name,os,version,home,hostId,protocol}}`, or
+5. host to phone, encrypted (s2c): `{"k":"ready","paired":bool,"host":{name,os,version,home,hostId,protocol,addresses}}`, or
    `{"k":"denied","why":"token"|"refused"}`, or a plain `0x04` deny for an unknown device.
 
 Frames: `seq (8 bytes, big-endian) || ciphertext || tag (16)`, AES-256-GCM, nonce = `00 00 00 00 || seq`, AAD = `seq`.
 Each direction counts from 0; a frame whose `seq` is not above the last accepted one is dropped (no replays).
 The plaintext of a frame is one UTF-8 JSON object.
 
-`{"k":"ping","t":ms}` / `{"k":"pong","t":ms}` every 15 s in both directions; 45 s of silence ends the connection.
+`{"k":"ping","t":ms}` / `{"k":"pong","t":ms}` every 15 s in both directions; 45 s without a pong or 180 s of total silence ends the connection.
 
 ## Links
 
 **Direct**: WebSocket, binary messages, one packet per message. The host listens on port 47821 (all interfaces); the QR
 lists its LAN addresses. Also works through a VPN (Tailscale) or a forwarded port: the user adds the address by hand.
 
-**Relay**: MQTT 3.1.1 over WebSocket (`wss://broker.hivemq.com:8884/mqtt`, `wss://test.mosquitto.org:8081`, ...; ids in
-`relay.ts`). `hostId` = first 24 hex characters of SHA-256 of the host public key.
+**Relay**: MQTT 3.1.1 over WebSocket (ids in `relay.ts`: `0` = `wss://broker.hivemq.com:8884/mqtt`, `1` = `wss://test.mosquitto.org:8081`, `2` = `wss://broker.emqx.io:8084/mqtt`). `hostId` = first 24 hex characters of SHA-256 of the host public key.
 - the phone picks a random 8-byte `conn`, subscribes to `devx/v1/<hostId>/dn/<conn hex>`, publishes to `devx/v1/<hostId>/up`
 - every MQTT payload is a chunk: `0x01 || conn(8) || msgId u32 || index u16 || total u16 || data` (data at most 12 KB); messages are
   cut and joined by this header. `0x02 || conn(8)` means "goodbye".
-- QoS 0. A lost frame shows up as a gap in the session event numbers; the app then asks for a fresh snapshot.
+- unauthenticated relay connections (before the first complete packet) expire after 15 s (`PRE_AUTH_IDLE_MS`); active connections expire after 120 s of silence (`CONN_IDLE_MS`). At most 40 concurrent connections are held per broker; when full, the oldest unauthenticated connection is evicted to make room for a new handshake.
+- QoS 0. A lost frame shows up as a gap in the session event numbers; the app then asks for a fresh snapshot or uses `session.replay`.
 
 ## App messages (inside the encrypted channel)
 
@@ -71,17 +71,27 @@ Phone to host: `{"k":"req","id":n,"m":"method","p":{...}}`, answered by `{"k":"r
 Host to phone: session events `{"k":"ev","s":<session id>,"n":<seq>,"e":{"e":"kind",...}}`; global news `{"k":"g","e":{"e":"sessions"}}`;
 questions to the phone `{"k":"rpc","id":..,"m":"memory","p":{action,query}}`, answered with `{"k":"rpc.res","id":..,"ok":true,"r":...}`.
 
-Methods: `hello {name, memory}`; `sessions.list {q?}`; `session.open {id? | cwd?, plan?}` (returns the snapshot and attaches);
+Methods: `hello {name, memory}`; `sessions.list {q?}`; `session.open {id? | cwd?, plan?, yolo?, extra?, orchestra?}` (returns the snapshot and attaches);
 `session.detach`; `session.delete {id}`; `session.reset`; `session.send {s,text,files:[uid]}`; `session.stop`; `session.mode {plan,yolo,extra}` (`extra:true` — "Everything" — is allowed now, see below);
 `session.model {provider,model}`; `session.effort {level}`; `session.rename`; `session.compact`; `session.undo`; `session.info`; `session.tasks`;
 `session.stopTask`; `session.trust`; `session.snapshot`; `session.expand {line}`; `commands.list`; `perm.answer {s,id,answer}`;
-`ask.answer {s,id,answers}`; `plan.decide {s,id,choice}` (choice: `go`, `compact` = shorten the context first and then go, or `edit`); `dirs.list {path?}`; `providers.list`; `models.list {provider?}`;
+`ask.answer {s,id,answers}`; `plan.decide {s,id,choice,note?}` (choice: `go`, `compact` = shorten the context first and then go, or `edit`; optional `note` up to 4000 chars); `dirs.list {path?}`; `providers.list`; `models.list {provider?, force?}`;
 `provider.add`, `provider.key` and `provider.remove` (all three need a yes on the computer: see below); `upload.begin/chunk/end` (base64 chunks of up to 1 MB; 5 GB at most, resumable);
 `file.get {s,id,offset,len}` (a piece of a picture or file of the chat, see below); `media.resolve {s,paths}`.
 
+Additional RPC methods:
+- **Global & discovery**: `attention`, `session.pin`, `models.listAll {force?}`.
+- **Session lifecycle, history & orchestration**: `session.replay {s, fromSeq}`, `session.orchestra`, `session.subagents`, `session.subagentInspect {s, id}`, `session.subagentSend {s, id, message}`, `session.subagentStop {s, id}`, `session.compact.cancel`, `session.regenerate {s, turnIndex}`, `session.edit {s, turnIndex, text}`, `session.queueRemove {s, id}`, `session.queueSendNow {s, id}`.
+- **Side questions & workspace tools**: `session.btw {s, question}`, `session.btw.stop`, `session.btw.reset`, `session.diff`, `session.commitPreview {s, message?}`, `session.commit {s, message}`, `session.initAgents`, `session.rewindList`, `session.rewindTo {s, turnIndex, restoreFiles?}`, `session.permissions {s, action?}`, `session.memory {s, action?, fact?}`, `session.doctor`, `session.export {s, format?}`, `session.files {s, query?}`.
+- **Git browser**: `git.repos`, `git.status`, `git.log`, `git.show`, `git.diff`, `git.stage`, `git.unstage`, `git.stageAll`, `git.unstageAll`, `git.commit`, `git.push`, `git.pull`, `git.fetch`, `git.init`.
+- **Filesystem browser**: `fs.list`, `fs.read`.
+- **Peer sync (`serve/server.ts`)**: `sync.peer.info`, `sync.peer.getBatch`, `sync.peer.putBatch`, `sync.peer.list`, `sync.peer.get`, `sync.peer.put`, `sync.peer.delete`, `sync.peer.pull`.
+
 Session events (`e.e`): `turn_start turn_end user text reasoning tool_gen tool_start tool_end usage state title queued queued_taken
-perm perm_done ask ask_done plan plan_done compact undone reset note system error reconnecting reconnected gone media`.
-`text`/`reasoning` carry deltas `d`. `n` rises by one per event; a gap means a lost packet: ask for `session.snapshot` again.
+perm perm_done ask ask_done plan plan_done compact undone reset note system error reconnecting reconnected gone media reload`.
+`text`/`reasoning` carry deltas `d`. `n` rises by one per event; a gap means a lost packet: ask for `session.replay` or `session.snapshot`.
+
+Global events (`{"k":"g","e":...}`): `sessions`, `sync.request`, `sync.cancel`, and (for local desktop clients) `remote.devices`.
 
 A `perm` card is denied by the host itself when nobody answers: it carries `timeoutMs` (the whole wait, a minute by default; `0` = no
 limit) and `deadline` (the same moment on the host's clock). The phone should count from `timeoutMs` so its own clock does not matter;
@@ -91,7 +101,7 @@ limit) and `deadline` (the same moment on the host's clock). The phone should co
 When the agent looks at a picture (`read_file` on an image) or hands over a file (`send_file`, which exists only in a chat that is open on a phone),
 the host emits `{"e":"media","id","name","mime","size","by":"look"|"send"}` and the chat items carry `{"k":"media",...}` right after the tool
 (so a chat opened later shows them too). The path on the computer is never sent. The phone fetches the bytes with
-`file.get {s,id,offset,len}` (len at most 1 MB, which is about 1.4 MB as base64), answered `{id,name,mime,size,offset,data,done}` with `data`
+`file.get {s,id,offset,len}` (len at most 1 MB on direct links, which is about 1.4 MB as base64; capped to 256 KB, `RELAY_MEDIA_CHUNK_BYTES`, over the relay), answered `{id,name,mime,size,offset,data,done}` with `data`
 in base64, until `offset+length` reaches `size` (`done:true`). A file is read from the disk at that offset: nothing is loaded whole, so a
 5 GB film is fetched as cheaply as a small picture. The phone keeps a `.part` file while it fetches and goes on from that byte if the transfer
 breaks off.
@@ -124,7 +134,7 @@ terminal (one that works in a chat, i.e. `hello` on the control socket) says yes
 
 - `/mcp add ...` and `/mcp import` (`session.mcp`): a program is about to run on this computer.
 - `provider.add`: an address and perhaps an API key go into `~/.devxrc.json`.
-- `provider.key`: an API key goes into `~/.devxrc.json`.
+- `provider.key`: an API key goes into `~/.devxrc.json` (`p.id` is validated before prompting the person at the computer).
 - `provider.remove`: the provider and its key are deleted from `~/.devxrc.json` (a key is never read back: deleting it cannot be undone).
 
 A wish that cannot be carried out is turned down before the question is shown (an address that is not http(s), an empty name, a

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { saveBytesWithDialog } from '../../api/saveFile';
 import {
   IconCheck,
   IconDownload,
@@ -11,12 +12,14 @@ import {
   IconFileText,
   IconLink,
   IconMessagePlus,
+  IconPhoto,
   IconPlus,
   IconRefresh,
   IconSearch,
   IconSparkles,
   IconTrash,
   IconUpload,
+  IconX,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
@@ -36,6 +39,7 @@ import type {
 } from '../../stores/notebookStore';
 import { ConceptMapCanvas } from '../notebooks/ConceptMapCanvas';
 import { AndroidModal, AndroidSwitch, DevxField, PillButton } from '../settings/SettingsPrimitives';
+import { uploadBlobChunked } from '../chat/attachments';
 import { formatBytes, UnifiedSpace, uploadFilesToSpaceSources } from './spaceHelpers';
 
 /* ───────────────── Source Thumb Helper ───────────────── */
@@ -596,6 +600,35 @@ export function FlashcardsModal({
   const [front, setFront] = useState('');
   const [back, setBack] = useState('');
   const [topic, setTopic] = useState('');
+  const [blobHash, setBlobHash] = useState<string | null>(null);
+  const [imageMime, setImageMime] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageCache, setImageCache] = useState<Record<string, string>>({});
+  const loadingHashesRef = useRef<Set<string>>(new Set());
+  const imageInputRef = useRef<HTMLInputElement>(null);
+
+  const loadCardImage = useCallback(
+    (hash: string, mime?: string | null) => {
+      if (!hash || loadingHashesRef.current.has(hash)) return;
+      if (imageCache[hash]) return;
+      loadingHashesRef.current.add(hash);
+      void client
+        .call<{ dataUrl: string }>('blob.get', {
+          hash,
+          mime: mime || 'image/jpeg',
+        })
+        .then((res) => {
+          if (res?.dataUrl) {
+            setImageCache((prev) => (prev[hash] ? prev : { ...prev, [hash]: res.dataUrl }));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          loadingHashesRef.current.delete(hash);
+        });
+    },
+    [client, imageCache],
+  );
 
   const dueCards = useMemo(() => {
     const now = Date.now();
@@ -603,6 +636,35 @@ export function FlashcardsModal({
   }, [space.cards]);
 
   const currentCard = reviewMode ? dueCards[0] ?? null : null;
+
+  useEffect(() => {
+    if (!open) return;
+    if (reviewMode && currentCard?.blobHash) {
+      loadCardImage(currentCard.blobHash, currentCard.imageMime);
+    } else if (!reviewMode) {
+      for (const card of space.cards) {
+        if (card.blobHash) {
+          loadCardImage(card.blobHash, card.imageMime);
+        }
+      }
+    }
+  }, [currentCard?.blobHash, currentCard?.imageMime, loadCardImage, open, reviewMode, space.cards]);
+
+  const handlePickImage = async (file: File) => {
+    if (!file) return;
+    setUploadingImage(true);
+    try {
+      const saved = await uploadBlobChunked(client, file);
+      const mime = file.type || 'image/jpeg';
+      setBlobHash(saved.hash);
+      setImageMime(mime);
+      loadCardImage(saved.hash, mime);
+    } catch (err: any) {
+      onToast(err?.message || tr(lang, 'Не удалось загрузить изображение'), 'error');
+    } finally {
+      setUploadingImage(false);
+    }
+  };
 
   const rateCard = useCallback(
     async (cardId: string, rating: SrsRating) => {
@@ -648,6 +710,8 @@ export function FlashcardsModal({
           front: front.trim(),
           back: back.trim(),
           topic: topic.trim(),
+          blobHash: blobHash ?? null,
+          imageMime: blobHash ? imageMime || 'image/jpeg' : null,
         });
         setEditingCard(null);
       } else {
@@ -656,11 +720,14 @@ export function FlashcardsModal({
           front: front.trim(),
           back: back.trim(),
           topic: topic.trim(),
+          ...(blobHash ? { blobHash, imageMime: imageMime || 'image/jpeg' } : {}),
         });
       }
       setFront('');
       setBack('');
       setTopic('');
+      setBlobHash(null);
+      setImageMime(null);
       await onChanged();
     } catch (err: any) {
       onToast(err?.message || tr(lang, 'Не удалось сохранить карточку'), 'error');
@@ -729,6 +796,13 @@ export function FlashcardsModal({
               onClick={() => setFlipped((v) => !v)}
             >
               <div className="devx-srs-side-label">{flipped ? tr(lang, 'Ответ') : tr(lang, 'Вопрос')}</div>
+              {!flipped && currentCard.blobHash && imageCache[currentCard.blobHash] && (
+                <img
+                  src={imageCache[currentCard.blobHash]}
+                  alt={currentCard.front}
+                  className="devx-srs-card-img"
+                />
+              )}
               <div className="devx-srs-side-body">
                 <MarkdownView text={flipped ? currentCard.back : currentCard.front} />
               </div>
@@ -778,10 +852,52 @@ export function FlashcardsModal({
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
                 />
-                <PillButton type="submit" variant="primary" disabled={!front.trim() || !back.trim()}>
-                  <IconPlus size={14} />
-                  <span>{editingCard ? tr(lang, 'Сохранить') : tr(lang, 'Добавить')}</span>
-                </PillButton>
+                <div className="devx-nb-card-img-picker">
+                  <input
+                    ref={imageInputRef}
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handlePickImage(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  {blobHash ? (
+                    <div className="devx-nb-card-img-preview">
+                      {imageCache[blobHash] ? (
+                        <img src={imageCache[blobHash]} alt="" />
+                      ) : (
+                        <IconPhoto size={16} />
+                      )}
+                      <button
+                        type="button"
+                        className="devx-nb-card-img-remove"
+                        title={tr(lang, 'Удалить изображение')}
+                        onClick={() => {
+                          setBlobHash(null);
+                          setImageMime(null);
+                        }}
+                      >
+                        <IconX size={12} />
+                      </button>
+                    </div>
+                  ) : (
+                    <PillButton
+                      variant="outline"
+                      disabled={uploadingImage}
+                      onClick={() => imageInputRef.current?.click()}
+                    >
+                      <IconPhoto size={14} />
+                      <span>{uploadingImage ? tr(lang, 'Загрузка…') : tr(lang, 'Фото')}</span>
+                    </PillButton>
+                  )}
+                  <PillButton type="submit" variant="primary" disabled={uploadingImage || !front.trim() || !back.trim()}>
+                    <IconPlus size={14} />
+                    <span>{editingCard ? tr(lang, 'Сохранить') : tr(lang, 'Добавить')}</span>
+                  </PillButton>
+                </div>
               </div>
             </form>
 
@@ -793,6 +909,15 @@ export function FlashcardsModal({
               <div className="devx-nb-cards-list" style={{ maxHeight: '44vh', overflowY: 'auto' }}>
                 {space.cards.map((card) => (
                   <div key={card.id} className="devx-nb-card-row">
+                    {card.blobHash && (
+                      <div className="devx-nb-card-row-thumb">
+                        {imageCache[card.blobHash] ? (
+                          <img src={imageCache[card.blobHash]} alt="" />
+                        ) : (
+                          <IconPhoto size={16} />
+                        )}
+                      </div>
+                    )}
                     <div className="devx-nb-card-row-body">
                       <div className="devx-nb-card-row-front">{card.front}</div>
                       <div className="devx-nb-card-row-back">{card.back}</div>
@@ -812,6 +937,9 @@ export function FlashcardsModal({
                         setFront(card.front);
                         setBack(card.back);
                         setTopic(card.topic || '');
+                        setBlobHash(card.blobHash ?? null);
+                        setImageMime(card.imageMime ?? null);
+                        if (card.blobHash) loadCardImage(card.blobHash, card.imageMime);
                       }}
                     >
                       <IconFile size={14} />
@@ -1371,18 +1499,20 @@ export function CheatsheetModal({
       const bin = atob(res.base64);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      const blob = new Blob([bytes], { type: res.mime || 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = res.filename || 'cheatsheet.pdf';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setPdfState('done');
-      onToast(tr(lang, 'PDF-шпаргалка сохранена: {0}', res.filename));
-      window.setTimeout(() => setPdfState('idle'), 2200);
+      const saved = await saveBytesWithDialog(
+        bytes,
+        res.filename || 'cheatsheet.pdf',
+        res.mime || 'application/pdf',
+        'PDF',
+        ['pdf'],
+      );
+      if (saved) {
+        setPdfState('done');
+        onToast(tr(lang, 'PDF-шпаргалка сохранена: {0}', res.filename));
+        window.setTimeout(() => setPdfState('idle'), 2200);
+      } else {
+        setPdfState('idle');
+      }
     } catch (err: any) {
       setPdfState('idle');
       onToast(err?.message || tr(lang, 'Не удалось создать PDF'), 'error');

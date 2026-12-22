@@ -1,0 +1,144 @@
+import { invoke } from '@tauri-apps/api/core';
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function inferExtension(filename: string): string | null {
+  const dot = filename.lastIndexOf('.');
+  if (dot < 0 || dot === filename.length - 1) return null;
+  const ext = filename.slice(dot + 1).trim().toLowerCase();
+  return /^[a-z0-9]{1,12}$/.test(ext) ? ext : null;
+}
+
+function triggerBrowserBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function pickSavePath(
+  defaultName: string,
+  filterName?: string,
+  extensions?: string[],
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const exts =
+    extensions && extensions.length > 0
+      ? extensions
+      : (() => {
+          const inferred = inferExtension(defaultName);
+          return inferred ? [inferred] : undefined;
+        })();
+  const path = await invoke<string | null>('pick_save_path', {
+    defaultName,
+    filterName: filterName ?? null,
+    extensions: exts ?? null,
+  });
+  return path ?? null;
+}
+
+export async function pickOpenPath(
+  filterName?: string,
+  extensions?: string[],
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const path = await invoke<string | null>('pick_open_path', {
+    filterName: filterName ?? null,
+    extensions: extensions && extensions.length > 0 ? extensions : null,
+  });
+  return path ?? null;
+}
+
+export async function saveBytesWithDialog(
+  bytes: Uint8Array,
+  defaultName: string,
+  mime = 'application/octet-stream',
+  filterName?: string,
+  extensions?: string[],
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    const targetPath = await pickSavePath(defaultName, filterName, extensions);
+    if (!targetPath) return false;
+    await invoke('write_saved_file', {
+      path: targetPath,
+      data: Array.from(bytes),
+    });
+    return true;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: mime });
+  triggerBrowserBlobDownload(blob, defaultName);
+  return true;
+}
+
+export async function saveBlobWithDialog(
+  blob: Blob,
+  defaultName: string,
+  filterName?: string,
+  extensions?: string[],
+): Promise<boolean> {
+  if (isTauriRuntime()) {
+    const targetPath = await pickSavePath(defaultName, filterName, extensions);
+    if (!targetPath) return false;
+    const buf = await blob.arrayBuffer();
+    await invoke('write_saved_file', {
+      path: targetPath,
+      data: Array.from(new Uint8Array(buf)),
+    });
+    return true;
+  }
+  triggerBrowserBlobDownload(blob, defaultName);
+  return true;
+}
+
+export async function saveTextWithDialog(
+  content: string,
+  defaultName: string,
+  mime = 'text/plain;charset=utf-8',
+  filterName?: string,
+  extensions?: string[],
+): Promise<boolean> {
+  const bytes = new TextEncoder().encode(content);
+  return saveBytesWithDialog(bytes, defaultName, mime, filterName, extensions);
+}
+
+function decodeDataUrl(dataUrl: string): { bytes: Uint8Array; mime: string } {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) {
+    return { bytes: new Uint8Array(0), mime: 'application/octet-stream' };
+  }
+  const header = dataUrl.slice(5, comma);
+  const payload = dataUrl.slice(comma + 1);
+  const isBase64 = /;base64$/i.test(header);
+  const mime = header.replace(/;base64$/i, '') || 'application/octet-stream';
+  if (isBase64) {
+    const bin = atob(payload);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return { bytes, mime };
+  }
+  const decoded = decodeURIComponent(payload);
+  return { bytes: new TextEncoder().encode(decoded), mime };
+}
+
+export async function saveDataUrlWithDialog(
+  dataUrl: string,
+  defaultName: string,
+  filterName?: string,
+  extensions?: string[],
+): Promise<boolean> {
+  if (dataUrl.startsWith('data:')) {
+    const { bytes, mime } = decodeDataUrl(dataUrl);
+    return saveBytesWithDialog(bytes, defaultName, mime, filterName, extensions);
+  }
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  return saveBlobWithDialog(blob, defaultName, filterName, extensions);
+}

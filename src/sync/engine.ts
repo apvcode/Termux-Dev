@@ -77,7 +77,12 @@ export function normalizeSyncCategories(raw?: Partial<SyncCategories> | null): S
   };
 }
 
-export function isRecordAllowed(type: RecordType, id: string, cats: SyncCategories): boolean {
+export function isRecordAllowed(
+  type: RecordType,
+  id: string,
+  cats: SyncCategories,
+  payload?: Record<string, any> | null,
+): boolean {
   switch (type) {
     case 'Provider':
       return cats.providers;
@@ -87,8 +92,10 @@ export function isRecordAllowed(type: RecordType, id: string, cats: SyncCategori
       return cats.chats;
     case 'Project':
       return cats.projects;
-    case 'Notebook':
     case 'Source':
+      if (payload?.spaceKind === 'project') return cats.projects;
+      return cats.notebooks;
+    case 'Notebook':
     case 'Flashcard':
     case 'ConceptMap':
       return cats.notebooks;
@@ -244,6 +251,14 @@ function valuesStructurallyEqual(a: any, b: any): boolean {
     if (!valuesStructurallyEqual(a[k], b[k])) return false;
   }
   return true;
+}
+
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT') return true;
+  const msg = String((err as Error).message || '');
+  return /\bnot found\b/i.test(msg);
 }
 
 function recordApplyOrder(type: RecordType): number {
@@ -487,7 +502,7 @@ export class SyncEngine {
       if (sep <= 0) continue;
       const type = key.slice(0, sep) as RecordType;
       const id = key.slice(sep + 1);
-      if (!isRecordAllowed(type, id, cats)) continue;
+      if (!isRecordAllowed(type, id, cats, state.envelopes[key]?.payload)) continue;
       const hlc = clock.tick(now);
       state.envelopes[key] = {
         id,
@@ -507,7 +522,7 @@ export class SyncEngine {
     if (deletedChatIds.size > 0 || deletedNotebookIds.size > 0) {
       for (const [ek, env] of Object.entries(state.envelopes)) {
         if (env.deleted) continue;
-        if (!isRecordAllowed(env.type, env.id, cats)) continue;
+        if (!isRecordAllowed(env.type, env.id, cats, env.payload)) continue;
         const isDeletedMsg =
           env.type === 'Message' && deletedChatIds.has(String(env.payload?.chatId ?? ''));
         const isDeletedNbChild =
@@ -679,7 +694,11 @@ export class SyncEngine {
 
   setCategories(patch: Partial<SyncCategories>) {
     const existing = this.readConfig();
+    const prevCats = normalizeSyncCategories(existing?.categories);
     const mergedCats = normalizeSyncCategories({ ...(existing?.categories || {}), ...patch });
+    const reenabled = (Object.keys(DEFAULT_SYNC_CATEGORIES) as Array<keyof SyncCategories>).some(
+      (k) => !prevCats[k] && mergedCats[k],
+    );
     if (existing) {
       this.writeConfig({ ...existing, categories: mergedCats });
     } else {
@@ -697,6 +716,13 @@ export class SyncEngine {
         lastSyncAt: null,
         lastError: null,
       });
+    }
+    if (reenabled) {
+      const state = this.readState();
+      if (Object.keys(state.cursors).length > 0) {
+        state.cursors = {};
+        this.writeState(state);
+      }
     }
     const st = this.status();
     this.broadcast({ e: 'sync.status', status: st });
@@ -1155,22 +1181,22 @@ export class SyncEngine {
           },
         });
       }
+    }
 
-      const cardStates = readJsonSafe<Record<string, any>>(path.join(path.dirname(this.configFile), 'card-states.json'), {});
-      for (const [cardKey, st] of Object.entries(cardStates)) {
-        if (!st || typeof st !== 'object') continue;
-        out.set(`CardState:${cardKey}`, {
-          type: 'CardState',
-          id: cardKey,
-          fields: {
-            v: st.v && typeof st.v === 'object' ? st.v : {},
-            o: st.o && typeof st.o === 'object' ? st.o : {},
-            c: Boolean(st.c),
-            s: Boolean(st.s),
-            t: Number(st.t) || 0,
-          },
-        });
-      }
+    const cardStates = readJsonSafe<Record<string, any>>(path.join(path.dirname(this.configFile), 'card-states.json'), {});
+    for (const [cardKey, st] of Object.entries(cardStates)) {
+      if (!st || typeof st !== 'object') continue;
+      out.set(`CardState:${cardKey}`, {
+        type: 'CardState',
+        id: cardKey,
+        fields: {
+          v: st.v && typeof st.v === 'object' ? st.v : {},
+          o: st.o && typeof st.o === 'object' ? st.o : {},
+          c: Boolean(st.c),
+          s: Boolean(st.s),
+          t: Number(st.t) || 0,
+        },
+      });
     }
 
     return out;
@@ -1223,9 +1249,9 @@ export class SyncEngine {
     env: SyncEnvelope,
     secretPlaintext?: string | null,
     state?: SyncStateFile,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const cats = normalizeSyncCategories(this.readConfig()?.categories);
-    if (!isRecordAllowed(env.type, env.id, cats)) return;
+    if (!isRecordAllowed(env.type, env.id, cats, env.payload)) return true;
 
     if (env.deleted || !env.payload) {
       try {
@@ -1270,7 +1296,7 @@ export class SyncEngine {
             if (!env.id.startsWith('builtin-')) this.personalStore.deleteSkill(env.id);
             break;
           case 'Persona':
-            try { fs.rmSync(this.personalStore.personaFile, { force: true }); } catch {}
+            fs.rmSync(this.personalStore.personaFile, { force: true });
             break;
           case 'Provider':
             await this.patchGlobalCfg((cfg) => {
@@ -1302,8 +1328,14 @@ export class SyncEngine {
           default:
             break;
         }
-      } catch {}
-      return;
+        return true;
+      } catch (err) {
+        if (isNotFoundError(err)) return true;
+        this.log(
+          `delete apply failed for ${env.type}:${env.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return false;
+      }
     }
 
     const { _fh, _attachments, ...clean } = env.payload;
@@ -1352,7 +1384,7 @@ export class SyncEngine {
             stale: Boolean(clean.stale),
             manual: Boolean(clean.manual),
             prev: String(clean.prev ?? ''),
-            seen: true,
+            seen: typeof clean.seen === 'boolean' ? clean.seen : true,
           });
         } else {
           this.personalStore.importMemoryNote(clean as any);
@@ -1491,6 +1523,7 @@ export class SyncEngine {
         break;
       }
     }
+    return true;
   }
 
   private diffLocalChanges(
@@ -1504,7 +1537,7 @@ export class SyncEngine {
 
     // Check additions & modifications
     for (const [key, item] of current.entries()) {
-      if (!isRecordAllowed(item.type, item.id, cats)) continue;
+      if (!isRecordAllowed(item.type, item.id, cats, item.fields)) continue;
       const prev = state.envelopes[key];
       if (!prev || prev.deleted || !prev.payload) {
         const hlc = clock.tick();
@@ -1596,12 +1629,12 @@ export class SyncEngine {
     const curCounts: Record<string, number> = { Chat: 0, Project: 0, Notebook: 0 };
 
     for (const prev of Object.values(state.envelopes)) {
-      if (!prev.deleted && primaryTypes.includes(prev.type) && isRecordAllowed(prev.type, prev.id, cats)) {
+      if (!prev.deleted && primaryTypes.includes(prev.type) && isRecordAllowed(prev.type, prev.id, cats, prev.payload)) {
         prevCounts[prev.type] += 1;
       }
     }
     for (const item of current.values()) {
-      if (primaryTypes.includes(item.type) && isRecordAllowed(item.type, item.id, cats)) {
+      if (primaryTypes.includes(item.type) && isRecordAllowed(item.type, item.id, cats, item.fields)) {
         curCounts[item.type] += 1;
       }
     }
@@ -1618,7 +1651,7 @@ export class SyncEngine {
 
     for (const [key, prev] of Object.entries(state.envelopes)) {
       if (prev.deleted || current.has(key)) continue;
-      if (!isRecordAllowed(prev.type, prev.id, cats)) continue;
+      if (!isRecordAllowed(prev.type, prev.id, cats, prev.payload)) continue;
       if (safeguardedTypes.has(prev.type)) continue;
       if (prev.type === 'Message' && safeguardedTypes.has('Chat')) continue;
       if (
@@ -1877,7 +1910,7 @@ export class SyncEngine {
       // 3. Parallel fetch & decrypt changed records + missing blobs, then apply sequentially
       const downloadedBlobs = new Set<string>();
       const neededBlobs = new Set<string>();
-      const fetchedRecords: Array<{ key: string; remoteEnv: SyncEnvelope; pulledSecret: string | null }> = [];
+      const fetchedRecords: Array<{ key: string; peerId: string; remoteEnv: SyncEnvelope; pulledSecret: string | null }> = [];
       const remoteList = Array.from(changedRemoteEntries.entries());
 
       await runWithConcurrency(remoteList, concurrency, async ([key, { peerId, entry }]) => {
@@ -1908,7 +1941,13 @@ export class SyncEngine {
         if (remoteEnv.type === 'Provider' && remoteEnv.payload?.secretHash) {
           const secOp = opaqueId(keys.kBlobId, 'Secret', remoteEnv.id);
           const secPath = `secrets/${secOp}.sec.enc`;
-          const secBuf = await backend.get(secPath);
+          let secBuf: Buffer | null = null;
+          try {
+            secBuf = await backend.get(secPath);
+          } catch (err) {
+            this.log(`secret fetch failed for ${remoteEnv.id}: ${err instanceof Error ? err.message : String(err)}`);
+            incompletePeers.add(peerId);
+          }
           if (secBuf) {
             bytesTransferred += secBuf.length;
             const secPlain = openFile({
@@ -1919,10 +1958,12 @@ export class SyncEngine {
             }).plaintext;
             const secJson = JSON.parse(secPlain.toString('utf8'));
             if (typeof secJson?.apiKey === 'string') pulledSecret = secJson.apiKey;
+          } else {
+            incompletePeers.add(peerId);
           }
         }
 
-        fetchedRecords.push({ key, remoteEnv, pulledSecret });
+        fetchedRecords.push({ key, peerId, remoteEnv, pulledSecret });
         pullDone += 1;
         emitProgress({
           phase: 'pulling',
@@ -2046,30 +2087,38 @@ export class SyncEngine {
         return (Number(a.remoteEnv.payload?.createdAt) || 0) - (Number(b.remoteEnv.payload?.createdAt) || 0);
       });
 
-      for (const { key, remoteEnv, pulledSecret } of fetchedRecords) {
+      for (const { key, peerId, remoteEnv, pulledSecret } of fetchedRecords) {
         if (this.cancelRequested) throw new Error('Синхронизация отменена');
         clock.recv(remoteEnv.hlc);
         const localEnv = state.envelopes[key];
         if (!localEnv) {
-          state.envelopes[key] = remoteEnv;
           if (!this.shouldSkipOrphanChild(remoteEnv, state, cfg.deviceId)) {
-            await this.applyEnvelopeToStore(remoteEnv, pulledSecret, state);
+            const applied = await this.applyEnvelopeToStore(remoteEnv, pulledSecret, state);
+            if (!applied) {
+              incompletePeers.add(peerId);
+              continue;
+            }
             trackTouchedEntity(remoteEnv);
           }
+          state.envelopes[key] = remoteEnv;
           pulled += 1;
         } else {
           const mergedEnv = mergeEnvelope(localEnv, remoteEnv);
-          state.envelopes[key] = mergedEnv;
           const differsFromLocal = JSON.stringify(mergedEnv) !== JSON.stringify(localEnv);
           const differsFromRemote = JSON.stringify(mergedEnv) !== JSON.stringify(remoteEnv);
 
           if (differsFromLocal) {
             if (!this.shouldSkipOrphanChild(mergedEnv, state, cfg.deviceId)) {
-              await this.applyEnvelopeToStore(mergedEnv, pulledSecret, state);
+              const applied = await this.applyEnvelopeToStore(mergedEnv, pulledSecret, state);
+              if (!applied) {
+                incompletePeers.add(peerId);
+                continue;
+              }
               trackTouchedEntity(mergedEnv);
             }
             pulled += 1;
           }
+          state.envelopes[key] = mergedEnv;
           if (dirtyKeys.has(key)) {
             if (differsFromRemote) {
               merged += 1;

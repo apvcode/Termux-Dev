@@ -42,6 +42,8 @@ import {
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel';
 import {
+  type DiskFileRef,
+  diskFileToDraftAttachment,
   type DraftAttachment,
   extractClipboardFiles,
   filesToDraftAttachments,
@@ -110,6 +112,7 @@ export function Composer({
   onStop,
   onNotify,
   registerAddFiles,
+  registerAddDiskFiles,
   feedRef,
   contentKey,
   showScrollBottom = false,
@@ -125,6 +128,7 @@ export function Composer({
   onStop: () => void;
   onNotify: (msg: string) => void;
   registerAddFiles?: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+  registerAddDiskFiles?: (fn: ((files: DiskFileRef[]) => void) | null) => void;
   feedRef?: React.RefObject<HTMLDivElement | null>;
   contentKey?: string | number;
   showScrollBottom?: boolean;
@@ -177,10 +181,20 @@ export function Composer({
     if (added.length > 0) setDraftFiles((prev) => [...prev, ...added]);
   }, []);
 
+  const addDiskFiles = useCallback((files: DiskFileRef[]) => {
+    const added = files.map(diskFileToDraftAttachment);
+    if (added.length > 0) setDraftFiles((prev) => [...prev, ...added]);
+  }, []);
+
   useEffect(() => {
     registerAddFiles?.(addFiles);
     return () => registerAddFiles?.(null);
   }, [addFiles, registerAddFiles]);
+
+  useEffect(() => {
+    registerAddDiskFiles?.(addDiskFiles);
+    return () => registerAddDiskFiles?.(null);
+  }, [addDiskFiles, registerAddDiskFiles]);
 
   useWindowPasteFiles(true, addFiles);
 

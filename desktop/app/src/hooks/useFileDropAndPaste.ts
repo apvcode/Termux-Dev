@@ -1,11 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { extractClipboardFiles, inferMimeFromName } from '../features/chat/attachments';
+import {
+  extractClipboardFiles,
+  inferMimeFromName,
+  MAX_INLINE_DRAFT_BYTES,
+  type DiskFileRef,
+} from '../features/chat/attachments';
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
+
+interface DroppedFileMeta {
+  path: string;
+  name: string;
+  size: number;
+}
+
+let lastDropSig = '';
+let lastDropTs = 0;
 
 function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
   if (!dt) return false;
@@ -29,29 +43,50 @@ function hasDraggedFiles(dt: DataTransfer | null | undefined): boolean {
   return false;
 }
 
-async function pathsToFiles(paths: string[]): Promise<File[]> {
-  const out: File[] = [];
+async function resolveDroppedPaths(paths: string[]): Promise<{
+  files: File[];
+  diskFiles: DiskFileRef[];
+}> {
+  const files: File[] = [];
+  const diskFiles: DiskFileRef[] = [];
   for (const p of paths) {
     try {
-      const buf = await invoke<ArrayBuffer>('read_dropped_file', { path: p });
-      const name = p.split(/[/\\]/).pop() || 'file';
+      const meta = await invoke<DroppedFileMeta>('stat_dropped_file', { path: p });
+      const name = meta.name || p.split(/[/\\]/).pop() || 'file';
       const mime = inferMimeFromName(name) || 'application/octet-stream';
-      out.push(new File([buf], name, { type: mime }));
+      if (meta.size <= MAX_INLINE_DRAFT_BYTES) {
+        try {
+          const buf = await invoke<ArrayBuffer>('read_dropped_file', { path: meta.path });
+          files.push(new File([buf], name, { type: mime }));
+        } finally {
+          await invoke('release_dropped_file', { path: meta.path }).catch(() => {});
+        }
+      } else {
+        diskFiles.push({
+          path: meta.path,
+          name,
+          size: meta.size,
+          mime,
+        });
+      }
     } catch {
       // Skip directories or unreadable paths
     }
   }
-  return out;
+  return { files, diskFiles };
 }
 
 export function useFileDrop(
   onFiles: (files: FileList | File[]) => void | Promise<void>,
   enabled = true,
+  onDiskFiles?: (files: DiskFileRef[]) => void | Promise<void>,
 ) {
   const [dragActive, setDragActive] = useState(false);
   const depthRef = useRef(0);
   const onFilesRef = useRef(onFiles);
   onFilesRef.current = onFiles;
+  const onDiskFilesRef = useRef(onDiskFiles);
+  onDiskFilesRef.current = onDiskFiles;
 
   useEffect(() => {
     const reset = () => {
@@ -89,9 +124,22 @@ export function useFileDrop(
         setDragActive(false);
         const paths = Array.isArray(ev.payload) ? ev.payload : [];
         if (paths.length === 0) return;
-        void pathsToFiles(paths).then((files) => {
-          if (!cancelled && files.length > 0) {
+        const sig = paths.join('\0');
+        const now = Date.now();
+        if (sig === lastDropSig && now - lastDropTs < 400) return;
+        lastDropSig = sig;
+        lastDropTs = now;
+        void resolveDroppedPaths(paths).then(({ files, diskFiles }) => {
+          if (cancelled) return;
+          if (files.length > 0) {
             void onFilesRef.current(files);
+          }
+          if (diskFiles.length > 0 && onDiskFilesRef.current) {
+            void onDiskFilesRef.current(diskFiles);
+          } else if (diskFiles.length > 0) {
+            for (const df of diskFiles) {
+              void invoke('release_dropped_file', { path: df.path }).catch(() => {});
+            }
           }
         });
       });

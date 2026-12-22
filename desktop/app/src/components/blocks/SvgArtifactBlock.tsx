@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { saveBlobWithDialog } from '../../api/saveFile';
 import {
   IconCheck,
   IconCode,
@@ -121,14 +122,7 @@ export function normalizeSvgForPreview(rawCode: string): NormalizedSvgResult {
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  void saveBlobWithDialog(blob, filename);
 }
 
 function clampZoom(z: number): number {

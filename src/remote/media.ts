@@ -93,22 +93,29 @@ export function publicMedia(m: MediaRef) {
  * offset: nothing is loaded whole, so a five gigabyte file is as cheap as a small one. `done` says whether this was the end.
  */
 export async function readMediaChunk(m: MediaRef, offset: number, len: number): Promise<{ id: string; name: string; mime: string; size: number; offset: number; data: string; done: boolean }> {
-  const size = fs.statSync(m.path).size;
-  const start = Math.max(0, Math.min(Math.floor(offset) || 0, size));
-  const n = Math.max(0, Math.min(Math.floor(len) || MEDIA_CHUNK_BYTES, MEDIA_CHUNK_BYTES, size - start));
-  const buf = Buffer.alloc(n);
-  if (n > 0) {
-    const fd = await fs.promises.open(m.path, 'r');
-    try {
-      // A read may come back short (a network disk, a signal): ask again for the rest.
-      let got = 0;
-      while (got < n) {
-        const { bytesRead } = await fd.read(buf, got, n - got, start + got);
-        if (bytesRead <= 0) break;
-        got += bytesRead;
-      }
-      if (got < n) buf.fill(0, got);
-    } finally { await fd.close(); }
+  const fd = await fs.promises.open(m.path, 'r');
+  try {
+    const size = (await fd.stat()).size;
+    const start = Math.max(0, Math.min(Math.floor(offset) || 0, size));
+    const n = Math.max(0, Math.min(Math.floor(len) || MEDIA_CHUNK_BYTES, MEDIA_CHUNK_BYTES, size - start));
+    const buf = Buffer.alloc(n);
+    // A read may come back short (a network disk, a signal): ask again for the rest.
+    let got = 0;
+    while (got < n) {
+      const { bytesRead } = await fd.read(buf, got, n - got, start + got);
+      if (bytesRead <= 0) break;
+      got += bytesRead;
+    }
+    return {
+      id: m.id,
+      name: m.name,
+      mime: m.mime,
+      size,
+      offset: start,
+      data: buf.subarray(0, got).toString('base64'),
+      done: start + got >= size,
+    };
+  } finally {
+    await fd.close();
   }
-  return { id: m.id, name: m.name, mime: m.mime, size, offset: start, data: buf.toString('base64'), done: start + n >= size };
 }

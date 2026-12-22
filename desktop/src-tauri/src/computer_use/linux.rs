@@ -355,8 +355,7 @@ pub fn capture_screen(window: Option<&str>, monitor: Option<i32>) -> Result<RawC
             cmd.args(["-crop", &format!("{w}x{h}+{x}+{y}")]);
         }
         cmd.arg("png:-");
-        let out = cmd
-            .output()
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(10))
             .map_err(|e| format!("Failed to run ImageMagick import: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -370,7 +369,8 @@ pub fn capture_screen(window: Option<&str>, monitor: Option<i32>) -> Result<RawC
         let mut cmd = Command::new("scrot");
         cmd.args(["-o", "-z"]);
         cmd.arg(&tmp);
-        let out = cmd.output().map_err(|e| format!("Failed to run scrot: {e}"))?;
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(10))
+            .map_err(|e| format!("Failed to run scrot: {e}"))?;
         if !out.status.success() {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!(
@@ -382,9 +382,9 @@ pub fn capture_screen(window: Option<&str>, monitor: Option<i32>) -> Result<RawC
         let _ = std::fs::remove_file(&tmp);
         data.map_err(|e| format!("Failed to read scrot output: {e}"))?
     } else if has_bin("spectacle") {
-        let out = Command::new("spectacle")
-            .args(["-b", "-n", "-o", "/dev/stdout"])
-            .output()
+        let mut cmd = Command::new("spectacle");
+        cmd.args(["-b", "-n", "-o", "/dev/stdout"]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(10))
             .map_err(|e| format!("Failed to run spectacle: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -395,10 +395,9 @@ pub fn capture_screen(window: Option<&str>, monitor: Option<i32>) -> Result<RawC
         out.stdout
     } else if has_bin("gnome-screenshot") {
         let tmp = temp_shot_path();
-        let out = Command::new("gnome-screenshot")
-            .arg("-f")
-            .arg(&tmp)
-            .output()
+        let mut cmd = Command::new("gnome-screenshot");
+        cmd.arg("-f").arg(&tmp);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(10))
             .map_err(|e| format!("Failed to run gnome-screenshot: {e}"))?;
         if !out.status.success() {
             let _ = std::fs::remove_file(&tmp);
@@ -451,14 +450,14 @@ pub fn list_windows() -> Result<Vec<WindowInfo>, String> {
     let self_pid = std::process::id() as i64;
 
     if is_hyprland() && has_bin("hyprctl") {
-        let out = Command::new("hyprctl")
-            .args(["-j", "clients"])
-            .output()
+        let mut cmd = Command::new("hyprctl");
+        cmd.args(["-j", "clients"]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(3))
             .map_err(|e| format!("Failed to run hyprctl: {e}"))?;
         if out.status.success() {
-            let active_addr = Command::new("hyprctl")
-                .args(["-j", "activewindow"])
-                .output()
+            let mut active_cmd = Command::new("hyprctl");
+            active_cmd.args(["-j", "activewindow"]);
+            let active_addr = run_cmd_with_timeout(&mut active_cmd, Duration::from_secs(3))
                 .ok()
                 .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
                 .and_then(|v| v.get("address").and_then(|a| a.as_str()).map(|s| s.to_string()))
@@ -526,9 +525,9 @@ pub fn list_windows() -> Result<Vec<WindowInfo>, String> {
     }
 
     if has_bin("wmctrl") {
-        let out = Command::new("wmctrl")
-            .args(["-lGp"])
-            .output()
+        let mut cmd = Command::new("wmctrl");
+        cmd.args(["-lGp"]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(3))
             .map_err(|e| format!("Failed to run wmctrl: {e}"))?;
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -579,9 +578,9 @@ pub fn focus_window(id: Option<&str>, title: Option<&str>) -> Result<(), String>
 
     if is_hyprland() && has_bin("hyprctl") {
         let addr = target.strip_prefix("address:").unwrap_or(&target);
-        let out = Command::new("hyprctl")
-            .args(["dispatch", "focuswindow", &format!("address:{addr}")])
-            .output()
+        let mut cmd = Command::new("hyprctl");
+        cmd.args(["dispatch", "focuswindow", &format!("address:{addr}")]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(3))
             .map_err(|e| format!("Failed to run hyprctl: {e}"))?;
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if out.status.success() && (stdout.is_empty() || stdout.eq_ignore_ascii_case("ok")) {
@@ -593,18 +592,18 @@ pub fn focus_window(id: Option<&str>, title: Option<&str>) -> Result<(), String>
         ));
     }
     if has_bin("wmctrl") {
-        let out = Command::new("wmctrl")
-            .args(["-i", "-a", "--", &target])
-            .output()
+        let mut cmd = Command::new("wmctrl");
+        cmd.args(["-i", "-a", "--", &target]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(3))
             .map_err(|e| format!("Failed to run wmctrl: {e}"))?;
         if out.status.success() {
             return Ok(());
         }
     }
     if has_bin("xdotool") {
-        let out = Command::new("xdotool")
-            .args(["windowactivate", "--", &target])
-            .output()
+        let mut cmd = Command::new("xdotool");
+        cmd.args(["windowactivate", "--", &target]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(3))
             .map_err(|e| format!("Failed to run xdotool: {e}"))?;
         if out.status.success() {
             return Ok(());
@@ -650,9 +649,8 @@ fn run_ydotool(args: &[&str]) -> Result<(), String> {
     if let Some(sock) = resolve_ydotool_socket() {
         cmd.env("YDOTOOL_SOCKET", sock);
     }
-    let out = cmd
-        .args(args)
-        .output()
+    cmd.args(args);
+    let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(5))
         .map_err(|e| format!("Failed to run ydotool: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -664,9 +662,9 @@ fn run_ydotool(args: &[&str]) -> Result<(), String> {
 }
 
 fn run_xdotool(args: &[&str]) -> Result<(), String> {
-    let out = Command::new("xdotool")
-        .args(args)
-        .output()
+    let mut cmd = Command::new("xdotool");
+    cmd.args(args);
+    let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(5))
         .map_err(|e| format!("Failed to run xdotool: {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1323,7 +1321,9 @@ pub fn key_press(key: &str, modifiers: &[String]) -> Result<(), String> {
 
 pub fn get_cursor_pos() -> Option<(i32, i32)> {
     if is_hyprland() && has_bin("hyprctl") {
-        let out = Command::new("hyprctl").arg("cursorpos").output().ok()?;
+        let mut cmd = Command::new("hyprctl");
+        cmd.arg("cursorpos");
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(2)).ok()?;
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout);
             if let Some((xs, ys)) = s.trim().split_once(',') {
@@ -1334,10 +1334,9 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
         }
     }
     if has_bin("xdotool") {
-        let out = Command::new("xdotool")
-            .args(["getmouselocation", "--shell"])
-            .output()
-            .ok()?;
+        let mut cmd = Command::new("xdotool");
+        cmd.args(["getmouselocation", "--shell"]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(2)).ok()?;
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout);
             let mut x = None;

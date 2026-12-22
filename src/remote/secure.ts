@@ -75,6 +75,8 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
   let peer: Peer | null = null;
   let idle: NodeJS.Timeout | null = null;
   let pinger: NodeJS.Timeout | null = null;
+  let denyTimer: NodeJS.Timeout | null = null;
+  let denying = false;
   let lastPongAt = Date.now();
   let authing = false;
   const timer = setTimeout(() => { if (state !== 'open') die('handshake too slow'); }, HANDSHAKE_MS);
@@ -85,15 +87,18 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
     const wasOpen = state === 'open';
     state = 'dead';
     clearTimeout(timer);
+    if (denyTimer) clearTimeout(denyTimer);
     if (idle) clearTimeout(idle);
     if (pinger) clearInterval(pinger);
     try { link.close(); } catch {}
     if (wasOpen) peer?.onClose();
   };
   const deny = (why: string) => {
+    if (denying || state === 'dead') return;
+    denying = true;
     try { link.send(pkt(PKT_DENY, JSON.stringify({ k: 'deny', why }))); } catch {}
-    setTimeout(die, 50);
-    state = 'dead';
+    denyTimer = setTimeout(() => die(`denied: ${why}`), 50);
+    denyTimer.unref?.();
   };
   const sendEnc = (msg: object) => link.send(pkt(PKT_DATA, sealer!.seal(Buffer.from(JSON.stringify(msg)))));
   const touch = () => {
@@ -103,7 +108,7 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
 
   link.onClose = die;
   link.onMessage = (data) => {
-    if (state === 'dead' || data.length < 2) return;
+    if (state === 'dead' || denying || data.length < 2) return;
     const type = data[0];
     const body = data.subarray(1);
     try {
@@ -169,6 +174,7 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
       // The person on the PC may take a while to decide: the handshake timer is paused.
       clearTimeout(timer);
       const ok = await hooks.askPair({ did, name, pub: spk, sas, via: link.kind });
+      if ((state as string) === 'dead') return;
       if (!hooks.checkToken(token)) { sendEnc({ k: 'denied', why: 'token' }); return setTimeout(die, 50); }
       if (!ok) { sendEnc({ k: 'denied', why: 'refused' }); return setTimeout(die, 50); }
       hooks.consumeToken(token);
@@ -178,7 +184,6 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
       return deny('unknown device');
     }
 
-    if ((state as string) === 'dead') return;
     state = 'open';
     clearTimeout(timer);
     peer = {

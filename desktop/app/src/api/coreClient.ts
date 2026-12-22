@@ -92,6 +92,11 @@ export class DesktopCoreClient {
   }
 
   private openWs(conn: CoreConnectionInfo): Promise<void> {
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      try { prev.close(); } catch {}
+    }
     activeCoreClient = this;
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(conn.wsUrl);
@@ -149,6 +154,7 @@ export class DesktopCoreClient {
       });
 
       ws.addEventListener('close', () => {
+        if (this.ws !== ws) return;
         for (const w of this.waiting.values()) {
           window.clearTimeout(w.timer);
           w.reject(new Error(trStatic('Соединение с ядром закрыто')));
@@ -157,8 +163,10 @@ export class DesktopCoreClient {
         if (!settled) {
           settled = true;
           window.clearTimeout(timer);
+          if (this.closedByUser) return;
           reject(new Error(trStatic('Не удалось открыть WebSocket к devx serve')));
         } else {
+          if (this.closedByUser) return;
           this.onStateChange('error', trStatic('Соединение с devx serve прервано'));
           this.scheduleReconnect();
         }
@@ -178,7 +186,13 @@ export class DesktopCoreClient {
         reject(new Error(msg));
       }, timeoutMs);
       this.waiting.set(id, { resolve, reject, timer });
-      this.ws!.send(JSON.stringify({ k: 'req', id, m, p }));
+      try {
+        this.ws!.send(JSON.stringify({ k: 'req', id, m, p }));
+      } catch (err: any) {
+        window.clearTimeout(timer);
+        this.waiting.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 
@@ -190,5 +204,8 @@ export class DesktopCoreClient {
     }
     try { this.ws?.close(); } catch {}
     this.ws = null;
+    if (activeCoreClient === this) {
+      activeCoreClient = null;
+    }
   }
 }

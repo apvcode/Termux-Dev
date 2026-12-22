@@ -1,3 +1,5 @@
+import { saveTextWithDialog } from '../../api/saveFile';
+
 function escapeCsvCell(raw: string): string {
   const s = raw.replace(/\r?\n/g, ' ').trim();
   if (/[",\n\r]/.test(s)) {
@@ -71,13 +73,5 @@ export function extractTableFromDom(tableEl: HTMLTableElement): { headers: strin
 }
 
 export function downloadCsvFile(filename: string, csv: string): void {
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  void saveTextWithDialog(csv, filename, 'text/csv;charset=utf-8;', 'CSV', ['csv']);
 }

@@ -176,6 +176,21 @@ function mergeSelectedChildren(
   return out;
 }
 
+function mergeHiddenTimestampMap(
+  localMap: Record<string, any>,
+  remoteMap: Record<string, any>,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  const keys = new Set([...Object.keys(localMap || {}), ...Object.keys(remoteMap || {})]);
+  for (const k of keys) {
+    const lTs = typeof localMap?.[k] === 'number' && Number.isFinite(localMap[k]) ? localMap[k] : 0;
+    const rTs = typeof remoteMap?.[k] === 'number' && Number.isFinite(remoteMap[k]) ? remoteMap[k] : 0;
+    const maxTs = Math.max(lTs, rTs);
+    if (maxTs > 0) out[k] = maxTs;
+  }
+  return out;
+}
+
 /** Deterministic per-field HLC + structural merge between two envelopes of the same (type, id). */
 export function mergeEnvelope(local: SyncEnvelope, remote: SyncEnvelope): SyncEnvelope {
   if (local.deleted || remote.deleted) {
@@ -212,6 +227,17 @@ export function mergeEnvelope(local: SyncEnvelope, remote: SyncEnvelope): SyncEn
         remote.hlc,
         mergedFh,
       );
+      continue;
+    }
+
+    if (local.type === 'LibraryFile' && local.id === '__hidden__' && (k === 'ids' || k === 'blobs')) {
+      const hlcL = localFh[k] || local.hlc;
+      const hlcR = remoteFh[k] || remote.hlc;
+      mergedPayload[k] = mergeHiddenTimestampMap(
+        localPayload[k] && typeof localPayload[k] === 'object' ? localPayload[k] : {},
+        remotePayload[k] && typeof remotePayload[k] === 'object' ? remotePayload[k] : {},
+      );
+      mergedFh[k] = compareHlc(hlcR, hlcL) > 0 ? hlcR : hlcL;
       continue;
     }
 

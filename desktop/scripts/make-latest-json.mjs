@@ -31,22 +31,35 @@ function walk(dir) {
 walk(artifactsDir);
 
 const platforms = {};
+const platformPriority = {};
 const downloadBase = `https://github.com/${repo}/releases/download/${tag}`;
 
-for (const sigFile of files.filter((f) => f.endsWith('.sig'))) {
+const sigFiles = files.filter((f) => f.endsWith('.sig')).sort();
+for (const sigFile of sigFiles) {
   const targetPath = sigFile.slice(0, -4);
   const name = path.basename(targetPath);
   const sig = fs.readFileSync(sigFile, 'utf8').trim();
   const url = `${downloadBase}/${encodeURIComponent(name)}`;
 
-  if (name.endsWith('.AppImage') || name.endsWith('.AppImage.tar.gz')) {
-    if (name.includes('aarch64') || name.includes('arm64')) {
-      platforms['linux-aarch64'] = { url, signature: sig };
-    } else {
-      platforms['linux-x86_64'] = { url, signature: sig };
-    }
-  } else if (name.endsWith('-setup.exe') || name.endsWith('-setup.nsis.zip')) {
-    platforms['windows-x86_64'] = { url, signature: sig };
+  let key = null;
+  let priority = 0;
+  if (name.endsWith('.AppImage.tar.gz')) {
+    key = name.includes('aarch64') || name.includes('arm64') ? 'linux-aarch64' : 'linux-x86_64';
+    priority = 2; // Prefer tar.gz updater bundle over bare AppImage
+  } else if (name.endsWith('.AppImage')) {
+    key = name.includes('aarch64') || name.includes('arm64') ? 'linux-aarch64' : 'linux-x86_64';
+    priority = 1;
+  } else if (name.endsWith('-setup.nsis.zip')) {
+    key = 'windows-x86_64';
+    priority = 2;
+  } else if (name.endsWith('-setup.exe')) {
+    key = 'windows-x86_64';
+    priority = 1;
+  }
+
+  if (key && priority >= (platformPriority[key] ?? 0)) {
+    platforms[key] = { url, signature: sig };
+    platformPriority[key] = priority;
   }
 }
 

@@ -658,8 +658,22 @@ function isBinaryBuffer(buf: Buffer): boolean {
   return sample.includes(0);
 }
 
-export async function workingDiff(repo: string, file: string, staged: boolean): Promise<string> {
+export async function workingDiff(
+  repo: string,
+  file: string,
+  staged: boolean,
+  opts?: { trusted?: boolean },
+): Promise<string> {
   const absFile = inside(repo, file);
+  let realFile: string | null = null;
+  if (fsSync.existsSync(absFile)) {
+    realFile = assertRealInside(repo, absFile);
+    if (!opts?.trusted && (isCredentialStore(realFile) || isSecretFile(realFile))) {
+      throw new Error('A secret file cannot be read remotely.');
+    }
+  } else if (!opts?.trusted && (isCredentialStore(absFile) || isSecretFile(absFile))) {
+    throw new Error('A secret file cannot be read remotely.');
+  }
   const args = ['diff'];
   if (staged) args.push('--cached');
   args.push('--no-color', '-M', '--', file);
@@ -679,9 +693,10 @@ export async function workingDiff(repo: string, file: string, staged: boolean): 
     try {
       const { stdout: statusOut } = await runGit(repo, ['status', '--porcelain=v1', '--', file]);
       if (statusOut.trim().startsWith('??')) {
-        const stat = await fs.stat(absFile);
+        const targetFile = realFile ?? assertRealInside(repo, absFile);
+        const stat = await fs.stat(targetFile);
         if (!stat.isFile()) return '';
-        const fd = await fs.open(absFile, 'r');
+        const fd = await fs.open(targetFile, 'r');
         try {
           const readLen = Math.min(stat.size, MAX_PATCH_FILE_BYTES);
           const buf = Buffer.alloc(readLen);

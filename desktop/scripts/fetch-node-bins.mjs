@@ -81,7 +81,8 @@ try {
     execFileSync('tar', [flags, archivePath, '-C', tmpDir, spec.inner]);
   } else {
     if (process.platform === 'win32') {
-      execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -Path '${archivePath}' -DestinationPath '${tmpDir}' -Force`]);
+      const psQuote = (s) => `'${s.replace(/'/g, "''")}'`;
+      execFileSync('powershell', ['-NoProfile', '-Command', `Expand-Archive -Path ${psQuote(archivePath)} -DestinationPath ${psQuote(tmpDir)} -Force`]);
     } else {
       execFileSync('unzip', ['-q', archivePath, spec.inner, '-d', tmpDir]);
     }

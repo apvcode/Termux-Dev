@@ -21,6 +21,9 @@ const PKT_BYE = 0x02;
 const CHUNK = 12 * 1024;
 const HEADER = 1 + 8 + 4 + 2 + 2;
 const MAX_PARTIAL_ENTRIES = 64;
+const MAX_CONNS = 40;
+const PRE_AUTH_IDLE_MS = 15_000;
+const CONN_IDLE_MS = 120_000;
 
 export const upTopic = (hostId: string) => `devx/v1/${hostId}/up`;
 export const downTopic = (hostId: string, conn: string) => `devx/v1/${hostId}/dn/${conn}`;
@@ -94,7 +97,7 @@ export interface RelayStatus {
 
 /** The host's side: listens on the broker(s) and turns each phone that calls into a Link. */
 export class RelayHost {
-  private clients: Array<{ id: number; url: string; client: MqttClient; conns: Map<string, Link & { chunker: Chunker; idle: NodeJS.Timeout }> }> = [];
+  private clients: Array<{ id: number; url: string; client: MqttClient; conns: Map<string, Link & { chunker: Chunker; idle: NodeJS.Timeout; seenComplete: boolean }> }> = [];
 
   constructor(private hostId: string, private onLink: (link: Link, via: string) => void, private log: (line: string) => void = () => {}) {}
 
@@ -105,7 +108,7 @@ export class RelayHost {
       const id = typeof b === 'string' ? -1 : b;
       if (!url || this.clients.some((c) => c.url === url)) continue;
       const client = mqtt.connect(url, connectOptions());
-      const entry = { id, url, client, conns: new Map<string, Link & { chunker: Chunker; idle: NodeJS.Timeout }>() };
+      const entry = { id, url, client, conns: new Map<string, Link & { chunker: Chunker; idle: NodeJS.Timeout; seenComplete: boolean }>() };
       this.clients.push(entry);
       client.on('connect', () => {
         client.subscribe(upTopic(this.hostId), { qos: 0 }, (err) => this.log(err ? `relay ${url}: subscribe failed` : `relay ${url}: listening`));
@@ -125,13 +128,24 @@ export class RelayHost {
       return;
     }
     if (!link) {
-      // A flood of unknown connections costs memory: at most a few dozen at once.
-      if (entry.conns.size > 40) return;
+      // Protect authenticated/complete relay connections from slot exhaustion by unauthenticated conn IDs.
+      if (entry.conns.size >= MAX_CONNS) {
+        let evicted = false;
+        for (const [, existing] of entry.conns) {
+          if (!existing.seenComplete) {
+            existing.close();
+            evicted = true;
+            break;
+          }
+        }
+        if (!evicted) return;
+      }
       const chunker = new Chunker(p.subarray(1, 9));
-      const l: Link & { chunker: Chunker; idle: NodeJS.Timeout } = {
+      const l: Link & { chunker: Chunker; idle: NodeJS.Timeout; seenComplete: boolean } = {
         kind: 'relay',
         chunker,
-        idle: setTimeout(() => close(), 120_000),
+        seenComplete: false,
+        idle: setTimeout(() => close(), PRE_AUTH_IDLE_MS),
         send: (data) => { for (const part of chunker.split(data)) entry.client.publish(downTopic(this.hostId, connHex), part, { qos: 0 }); },
         close: () => close(),
         onMessage: () => {},
@@ -146,10 +160,11 @@ export class RelayHost {
       link = l;
       this.onLink(l, entry.url);
     }
-    // A packet that does not belong to a live conversation for two minutes ends it (the phone went away).
-    clearTimeout(link.idle);
-    link.idle = setTimeout(() => link!.close(), 120_000);
+    // Use a shorter timeout before the first complete packet to curb slot exhaustion.
     const whole = link.chunker.join(p);
+    if (whole) link.seenComplete = true;
+    clearTimeout(link.idle);
+    link.idle = setTimeout(() => link!.close(), link.seenComplete ? CONN_IDLE_MS : PRE_AUTH_IDLE_MS);
     if (whole) link.onMessage(whole);
   }
 
@@ -158,6 +173,12 @@ export class RelayHost {
   }
 
   async stop(): Promise<void> {
+    for (const c of this.clients) {
+      for (const conn of c.conns.values()) {
+        clearTimeout(conn.idle);
+      }
+      c.conns.clear();
+    }
     await Promise.all(this.clients.map((c) => new Promise<void>((r) => c.client.end(true, {}, () => r()))));
     this.clients = [];
   }
@@ -170,13 +191,43 @@ export function dialRelay(url: string, hostId: string, timeoutMs = 8000): Promis
     const connHex = conn.toString('hex');
     const chunker = new Chunker(conn);
     const client = mqtt.connect(url, { ...connectOptions(), reconnectPeriod: 0 });
-    const timer = setTimeout(() => { client.end(true); reject(new Error('relay timeout')); }, timeoutMs);
+    let settled = false;
+    let closeTimer: NodeJS.Timeout | null = null;
+    const clearCloseTimer = () => {
+      if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+    };
+    const finishResolve = (val: Link) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearCloseTimer();
+      resolve(val);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearCloseTimer();
+      client.end(true);
+      reject(err);
+    };
+    const timer = setTimeout(() => finishReject(new Error('relay timeout')), timeoutMs);
     const link: Link = {
       kind: 'relay',
       send: (data) => { for (const part of chunker.split(data)) client.publish(upTopic(hostId), part, { qos: 0 }); },
       close: () => {
-        try { client.publish(upTopic(hostId), Buffer.concat([Buffer.from([PKT_BYE]), conn]), { qos: 0 }, () => client.end(true)); } catch {}
-        setTimeout(() => client.end(true), 300);
+        clearCloseTimer();
+        closeTimer = setTimeout(() => { closeTimer = null; client.end(true); }, 300);
+        closeTimer.unref?.();
+        try {
+          client.publish(upTopic(hostId), Buffer.concat([Buffer.from([PKT_BYE]), conn]), { qos: 0 }, () => {
+            clearCloseTimer();
+            client.end(true);
+          });
+        } catch {
+          clearCloseTimer();
+          client.end(true);
+        }
       },
       onMessage: () => {},
       onClose: () => {},
@@ -186,12 +237,11 @@ export function dialRelay(url: string, hostId: string, timeoutMs = 8000): Promis
       if (whole) link.onMessage(whole);
     });
     client.on('close', () => link.onClose());
-    client.on('error', (e) => { clearTimeout(timer); reject(e); });
+    client.on('error', (e) => finishReject(e));
     client.on('connect', () => {
       client.subscribe(downTopic(hostId, connHex), { qos: 0 }, (err) => {
-        clearTimeout(timer);
-        if (err) reject(err);
-        else resolve(link);
+        if (err) finishReject(err);
+        else finishResolve(link);
       });
     });
   });

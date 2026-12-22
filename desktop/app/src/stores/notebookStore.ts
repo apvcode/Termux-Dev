@@ -92,6 +92,8 @@ export interface FlashcardRecord {
   front: string;
   back: string;
   topic: string;
+  blobHash?: string | null;
+  imageMime?: string | null;
   srs: FlashcardSrs;
   createdAt: number;
   updatedAt: number;

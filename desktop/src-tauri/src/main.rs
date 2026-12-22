@@ -24,19 +24,23 @@ fn configure_linux_webkit_env() {
 
     // Disable DMA-BUF on NVIDIA where explicit-sync/driver issues cause corruption.
     // On AMD/Intel Wayland (e.g. Hyprland + RX 7600), keeping DMA-BUF enabled avoids
-    // severe CPU/SHM scroll and panel-toggle lag, while leaving WEBKIT_FORCE_VBLANK_TIMER
-    // unset avoids synthetic timer races that flash black frames on WebKitGTK 2.54.
-    if has_nvidia && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    // severe CPU/SHM scroll and panel-toggle lag. Explicitly setting both
+    // WEBKIT_FORCE_VBLANK_TIMER=0 and WEBKIT_USE_SKIA_FOR_COMPOSITION=0 avoids
+    // WebKitGTK 2.54 Skia/DMA-BUF swapchain glitches (black flashes & replayed frames).
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", if has_nvidia { "1" } else { "0" });
     }
 
     let dmabuf_disabled = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
-    // Only force the synthetic vblank timer when DMA-BUF is disabled (SHM fallback).
-    if dmabuf_disabled && std::env::var_os("WEBKIT_FORCE_VBLANK_TIMER").is_none() {
-        std::env::set_var("WEBKIT_FORCE_VBLANK_TIMER", "1");
+    if std::env::var_os("WEBKIT_FORCE_VBLANK_TIMER").is_none() {
+        std::env::set_var("WEBKIT_FORCE_VBLANK_TIMER", if dmabuf_disabled { "1" } else { "0" });
+    }
+
+    if !dmabuf_disabled && std::env::var_os("WEBKIT_USE_SKIA_FOR_COMPOSITION").is_none() {
+        std::env::set_var("WEBKIT_USE_SKIA_FOR_COMPOSITION", "0");
     }
 }
 

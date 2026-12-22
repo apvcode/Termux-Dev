@@ -47,12 +47,15 @@ import {
   VoiceComposerOverlay,
 } from '../../components/VoiceInputButton';
 import { useFileDrop, useWindowPasteFiles } from '../../hooks/useFileDropAndPaste';
+import { saveDataUrlWithDialog } from '../../api/saveFile';
 import { useAgentStore } from '../../stores/agentStore';
 import { AttachmentRecord, ChatFullPayload, ChatSource, MessageRecord, useChatStore } from '../../stores/chatStore';
 import { SourceRecord, useNotebookStore } from '../../stores/notebookStore';
 import { SourceViewerModal } from '../spaces/SpaceModals';
 import {
   createSnippetAttachment,
+  type DiskFileRef,
+  diskFileToDraftAttachment,
   DraftAttachment,
   extractClipboardFiles,
   filesToDraftAttachments,
@@ -591,6 +594,7 @@ interface ChatComposerDockProps {
   onStop: () => void;
   onError?: (msg: string) => void;
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+  registerAddDiskFiles: (fn: ((files: DiskFileRef[]) => void) | null) => void;
   registerAddDraft: (fn: ((draft: DraftInput) => void) | null) => void;
   feedRef?: React.RefObject<HTMLDivElement | null>;
   contentKey?: string | number;
@@ -615,6 +619,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
   onStop,
   onError,
   registerAddFiles,
+  registerAddDiskFiles,
   registerAddDraft,
   feedRef,
   contentKey,
@@ -704,6 +709,13 @@ const ChatComposerDock = memo(function ChatComposerDock({
     }
   }, []);
 
+  const addDiskFiles = useCallback((files: DiskFileRef[]) => {
+    const added = files.map(diskFileToDraftAttachment);
+    if (added.length > 0) {
+      setDraftFiles((prev) => [...prev, ...added]);
+    }
+  }, []);
+
   const addDraft = useCallback((input: DraftInput) => {
     setDraftFiles((prev) => {
       const next = typeof input === 'function' ? input(prev.map((d) => d.name)) : input;
@@ -718,6 +730,11 @@ const ChatComposerDock = memo(function ChatComposerDock({
     registerAddFiles(addFiles);
     return () => registerAddFiles(null);
   }, [addFiles, registerAddFiles]);
+
+  useEffect(() => {
+    registerAddDiskFiles(addDiskFiles);
+    return () => registerAddDiskFiles(null);
+  }, [addDiskFiles, registerAddDiskFiles]);
 
   useEffect(() => {
     registerAddDraft(addDraft);
@@ -1195,6 +1212,7 @@ export function ChatWorkspace({
   const stableMsgKeysRef = useRef<Map<string, string>>(new Map());
   const spacerRef = useRef<HTMLDivElement | null>(null);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+  const addDiskFilesRef = useRef<((files: DiskFileRef[]) => void) | null>(null);
   const addDraftRef = useRef<((draft: DraftInput) => void) | null>(null);
   const attachmentsByMsgIdRef = useRef<Record<string, AttachmentRecord[]>>({});
   const [viewerSource, setViewerSource] = useState<{
@@ -1207,9 +1225,15 @@ export function ChatWorkspace({
     top: number;
     left: number;
   } | null>(null);
-  const { dragActive: chatDragActive, dropProps: chatDropProps } = useFileDrop((files) => {
-    void addFilesRef.current?.(files);
-  });
+  const { dragActive: chatDragActive, dropProps: chatDropProps } = useFileDrop(
+    (files) => {
+      void addFilesRef.current?.(files);
+    },
+    true,
+    (diskFiles) => {
+      addDiskFilesRef.current?.(diskFiles);
+    },
+  );
   const stickBottomRef = useRef(true);
   const showScrollBottomRef = useRef(false);
   const pinTurnRef = useRef(false);
@@ -1486,6 +1510,16 @@ export function ChatWorkspace({
       if ((!text && attachmentsToSend.length === 0) || sending || !activeChatId) return false;
       if (streaming && streaming.chatId === activeChatId) return false;
 
+      if (attachmentsToSend.some((a) => a.diskPath)) {
+        setErrorBanner(
+          tr(
+            lang,
+            'Файлы больше 64 МБ нельзя отправить напрямую в чат — используйте режим Агента или загрузите файл в Библиотеку / Пространство.',
+          ),
+        );
+        return false;
+      }
+
       setSending(true);
       setErrorBanner(null);
       pinTurnRef.current = true;
@@ -1564,6 +1598,10 @@ export function ChatWorkspace({
     },
     [],
   );
+
+  const registerAddDiskFiles = useCallback((fn: ((files: DiskFileRef[]) => void) | null) => {
+    addDiskFilesRef.current = fn;
+  }, []);
 
   const registerAddDraft = useCallback(
     (fn: ((draft: DraftInput) => void) | null) => {
@@ -2407,6 +2445,7 @@ export function ChatWorkspace({
         onError={setErrorBanner}
         onStop={() => void stopGeneration()}
         registerAddFiles={registerAddFiles}
+        registerAddDiskFiles={registerAddDiskFiles}
         registerAddDraft={registerAddDraft}
         feedRef={feedRef}
         contentKey={`${activeChatId ?? ''}:${activePath.length}:${isStreaming ? 'live' : 'idle'}:${Math.floor((activePath[activePath.length - 1]?.content?.length ?? 0) / 600)}:${Object.keys(blobUrls).length}`}
@@ -2479,15 +2518,15 @@ export function ChatWorkspace({
             <div className="devx-lightbox-bar">
               <span className="devx-lightbox-title">{lightboxImage.name}</span>
               <div className="devx-lightbox-actions">
-                <a
+                <button
+                  type="button"
                   className="devx-ghost-pill"
-                  href={lightboxImage.src}
-                  download={lightboxImage.name}
+                  onClick={() => void saveDataUrlWithDialog(lightboxImage.src, lightboxImage.name || 'image.png')}
                   title={tr(lang, 'Скачать')}
                 >
                   <IconDownload size={15} />
                   <span>{tr(lang, 'Скачать')}</span>
-                </a>
+                </button>
                 <button
                   type="button"
                   className="devx-icon-btn"

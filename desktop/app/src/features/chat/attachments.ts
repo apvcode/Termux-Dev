@@ -1,6 +1,14 @@
+import { invoke } from '@tauri-apps/api/core';
 import type { DesktopCoreClient } from '../../api/coreClient';
 
 export const QUOTE_MIME = 'text/x-devx-quote';
+
+export interface DiskFileRef {
+  path: string;
+  name: string;
+  size: number;
+  mime: string;
+}
 
 export interface DraftAttachment {
   id: string;
@@ -8,6 +16,7 @@ export interface DraftAttachment {
   mime: string;
   size: number;
   dataBase64: string;
+  diskPath?: string;
   isImage: boolean;
   isVideo?: boolean;
   isQuote?: boolean;
@@ -17,7 +26,7 @@ export interface DraftAttachment {
 }
 
 export const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
-const MAX_INLINE_DRAFT_BYTES = 64 * 1024 * 1024;
+export const MAX_INLINE_DRAFT_BYTES = 64 * 1024 * 1024;
 const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
 
 const EXT_MIME_MAP: Record<string, string> = {
@@ -152,14 +161,31 @@ function readBlobAsBase64(blob: Blob): Promise<string> {
   });
 }
 
-function encodeUtf8Base64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+function encodeUtf8Base64(text: string): string {
+  return bytesToBase64(new TextEncoder().encode(text));
+}
+
+export function diskFileToDraftAttachment(meta: DiskFileRef): DraftAttachment {
+  const mime = meta.mime || inferMimeFromName(meta.name) || 'application/octet-stream';
+  return {
+    id: `disk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: meta.name || 'file',
+    mime,
+    size: meta.size,
+    dataBase64: '',
+    diskPath: meta.path,
+    isImage: mime.startsWith('image/'),
+    isVideo: mime.startsWith('video/'),
+  };
 }
 
 function extractVideoPreview(file: File): Promise<{ previewUrl?: string; durationSec?: number }> {
@@ -306,6 +332,32 @@ export async function uploadBlobChunked(
     await client.call('blob.upload.chunk', { uploadId, dataBase64 });
   }
   return client.call<{ hash: string; size: number }>('blob.upload.finish', { uploadId });
+}
+
+export async function uploadDiskFileToBlobChunked(
+  client: DesktopCoreClient,
+  meta: DiskFileRef,
+): Promise<{ hash: string; size: number }> {
+  if (meta.size > MAX_FILE_BYTES) {
+    throw new Error(`File ${meta.name} exceeds 2 GB limit`);
+  }
+  try {
+    const { uploadId } = await client.call<{ uploadId: string }>('blob.upload.begin', {});
+    for (let offset = 0; offset < meta.size; offset += UPLOAD_CHUNK_BYTES) {
+      const length = Math.min(UPLOAD_CHUNK_BYTES, meta.size - offset);
+      const buf = await invoke<ArrayBuffer>('read_dropped_file_chunk', {
+        path: meta.path,
+        offset,
+        length,
+      });
+      const bytes = new Uint8Array(buf);
+      if (bytes.byteLength === 0) break;
+      await client.call('blob.upload.chunk', { uploadId, dataBase64: bytesToBase64(bytes) });
+    }
+    return await client.call<{ hash: string; size: number }>('blob.upload.finish', { uploadId });
+  } finally {
+    await invoke('release_dropped_file', { path: meta.path }).catch(() => {});
+  }
 }
 
 export async function filesToDraftAttachments(files: FileList | File[]): Promise<DraftAttachment[]> {

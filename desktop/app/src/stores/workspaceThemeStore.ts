@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { DesktopCoreClient } from '../api/coreClient';
+import { saveTextWithDialog } from '../api/saveFile';
 import {
   applyWorkspaceTheme,
   getSavedTheme,
@@ -434,15 +435,7 @@ export const useWorkspaceThemeStore = create<WorkspaceThemeStore>((set, get) => 
     try {
       const res = await client.call<{ package: any }>('theme.preset.export', { id });
       const json = JSON.stringify(res.package, null, 2);
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${id}.devx-theme.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      await saveTextWithDialog(json, `${id}.devx-theme.json`, 'application/json', 'DevX Theme', ['json']);
     } catch (e: any) {
       set({ error: e?.message || String(e) });
     }

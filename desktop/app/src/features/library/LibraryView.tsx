@@ -18,6 +18,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
+import { saveDataUrlWithDialog } from '../../api/saveFile';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FullscreenFileViewer } from '../../components/FullscreenFileViewer';
 import { localeFor, tr, trStatic, useAppLang } from '../../i18n';
@@ -509,13 +510,8 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
           hash: item.blobHash,
           mime: item.mime,
         });
-        const a = document.createElement('a');
-        a.href = res.dataUrl;
-        a.download = item.name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setToast({ msg: tr(lang, 'Сохранено.'), kind: 'info' });
+        const saved = await saveDataUrlWithDialog(res.dataUrl, item.name);
+        if (saved) setToast({ msg: tr(lang, 'Сохранено.'), kind: 'info' });
       }
     } catch {
       setToast({ msg: tr(lang, 'Не удалось скачать файл'), kind: 'error' });

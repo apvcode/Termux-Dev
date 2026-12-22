@@ -15,6 +15,8 @@ export function controlPath(dir = remoteDir()): string {
 
 type Line = { id?: number; cmd?: string; ev?: string; ok?: boolean; r?: any; err?: string; [k: string]: any };
 
+const MAX_LINE_BUF = 1 * 1024 * 1024;
+
 function lines(socket: net.Socket, onLine: (l: Line) => void): void {
   let buf = '';
   socket.setEncoding('utf8');
@@ -24,7 +26,16 @@ function lines(socket: net.Socket, onLine: (l: Line) => void): void {
     while ((i = buf.indexOf('\n')) >= 0) {
       const raw = buf.slice(0, i);
       buf = buf.slice(i + 1);
+      if (raw.length > MAX_LINE_BUF) {
+        buf = '';
+        socket.destroy(new Error('control line exceeded maximum size'));
+        return;
+      }
       if (raw.trim()) { try { onLine(JSON.parse(raw)); } catch {} }
+    }
+    if (buf.length > MAX_LINE_BUF) {
+      buf = '';
+      socket.destroy(new Error('control line exceeded maximum size'));
     }
   });
 }
@@ -60,10 +71,16 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
     if (known) return known;
     const answer = new Promise<boolean>((resolve) => {
       if (!pairing || pairing.socket.destroyed) return resolve(false);
+      if (pairing.decide) return resolve(false);
       const p = pairing;
-      p.decide = (ok) => { p.decide = null; resolve(ok); };
+      const timer = setTimeout(() => p.decide?.(false), 120_000);
+      timer.unref();
+      p.decide = (ok) => {
+        clearTimeout(timer);
+        p.decide = null;
+        resolve(ok);
+      };
       write(p.socket, { ev: 'pair-request', did: r.did, name: r.name, sas: r.sas, via: r.via });
-      setTimeout(() => p.decide?.(false), 120_000).unref();
     });
     asking.set(r.did, answer);
     void answer.finally(() => setTimeout(() => asking.delete(r.did), 5000).unref());
@@ -121,8 +138,9 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
       terminals.delete(socket);
       if (terminal) host.detachTerminal(terminal);
       terminal = null;
+      if (pairing?.socket === socket) { pairing.decide?.(false); pairing = null; }
       // The last terminal that could have answered is gone: the waiting phone is told now, not after a minute.
-      if (terminals.size === 0) pendingConfirm?.decide?.('nobody');
+      if (terminals.size === 0 && !opts?.hasExtraDeciders?.()) pendingConfirm?.decide?.('nobody');
     });
     lines(socket, (msg) => {
       if (msg.t === 'hello') {
@@ -145,11 +163,15 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
           }
           case 'pair': {
             const info = host.beginPairing();
+            if (pairing && pairing.socket !== socket) {
+              pairing.decide?.(false);
+            }
             pairing = { socket, decide: null };
-            socket.on('close', () => { if (pairing?.socket === socket) { pairing.decide?.(false); pairing = null; } });
             return reply(true, { uri: info.uri, expiresAt: info.expiresAt });
           }
-          case 'pair-decision': pairing?.decide?.(msg.ok === true); return reply(true);
+          case 'pair-decision':
+            if (pairing?.socket === socket) pairing.decide?.(msg.ok === true);
+            return reply(true);
           case 'confirm-decision': {
             if (!pendingConfirm || Number(msg.qid) !== pendingConfirm.id) return reply(false, undefined, 'No question is waiting.');
             pendingConfirm.decide?.(msg.ok === true ? 'yes' : 'no');

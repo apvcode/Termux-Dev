@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { saveDataUrlWithDialog, saveTextWithDialog } from '../api/saveFile';
 import {
   IconBolt,
   IconBulb,
@@ -688,13 +689,12 @@ export function FullscreenFileViewer({
   const handleDownload = useCallback(async () => {
     if (!file) return;
     if (!file.blobHash && file.url && file.url.startsWith('data:')) {
-      const a = document.createElement('a');
-      a.href = file.url;
-      a.download = file.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      onToast?.(tr(lang, 'Сохранено.'), 'info');
+      try {
+        const saved = await saveDataUrlWithDialog(file.url, file.name);
+        if (saved) onToast?.(tr(lang, 'Сохранено.'), 'info');
+      } catch {
+        onToast?.(tr(lang, 'Не удалось скачать файл'), 'error');
+      }
       return;
     }
     if (!file.blobHash || !client) return;
@@ -703,13 +703,8 @@ export function FullscreenFileViewer({
         hash: file.blobHash,
         mime: file.mime || 'application/octet-stream',
       });
-      const a = document.createElement('a');
-      a.href = res.dataUrl;
-      a.download = file.name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      onToast?.(tr(lang, 'Сохранено.'), 'info');
+      const saved = await saveDataUrlWithDialog(res.dataUrl, file.name);
+      if (saved) onToast?.(tr(lang, 'Сохранено.'), 'info');
     } catch {
       onToast?.(tr(lang, 'Не удалось скачать файл'), 'error');
     }
@@ -1421,13 +1416,7 @@ export function FullscreenFileViewer({
                 const csv = currentSheet.rows
                   .map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(','))
                   .join('\n');
-                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `${currentSheet.name || 'sheet'}.csv`;
-                a.click();
-                URL.revokeObjectURL(url);
+                void saveTextWithDialog(csv, `${currentSheet.name || 'sheet'}.csv`, 'text/csv;charset=utf-8');
               };
 
               return (

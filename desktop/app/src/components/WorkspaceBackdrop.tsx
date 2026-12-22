@@ -11,8 +11,8 @@ const blobUrlCache = new Map<string, string>();
 const blobRefCounts = new Map<string, number>();
 const pendingRevoke = new Set<string>();
 const MAX_CACHE = 10;
-const MAX_BAKE_W = 1920;
-const MAX_BAKE_H = 1080;
+const MAX_BAKE_W = 2560;
+const MAX_BAKE_H = 1440;
 
 function retainBlobUrl(url: string | undefined): void {
   if (!url || !url.startsWith('blob:')) return;
@@ -80,19 +80,54 @@ function hashString(s: string): string {
  */
 const SVG_ANIM_RE = /<animate(?:Transform|Motion)?\b|<set\b|@keyframes\b|animation(?:-name)?\s*:/i;
 
-function isAnimatedSvgDataUrl(src: string): boolean {
+function decodeSvgDataUrl(src: string): string | null {
   try {
     const comma = src.indexOf(',');
-    if (comma === -1) return false;
+    if (comma === -1) return null;
     const header = src.slice(0, comma);
     const body = src.slice(comma + 1);
-    const decoded = header.includes(';base64')
-      ? atob(body)
-      : decodeURIComponent(body);
-    return SVG_ANIM_RE.test(decoded);
+    return header.includes(';base64') ? atob(body) : decodeURIComponent(body);
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isAnimatedSvgText(svgText: string | null): boolean {
+  return Boolean(svgText && SVG_ANIM_RE.test(svgText));
+}
+
+function getResponsiveSvgTarget(
+  svgText: string | null,
+  fit: WallpaperLayerConfig['fit'],
+): { w: number; h: number; patchedDataUrl: string } | null {
+  if (!svgText || fit === 'tile') return null;
+  const openMatch = svgText.match(/<svg\b[^>]*>/i);
+  if (!openMatch) return null;
+  const openTag = openMatch[0];
+  const wAttr = openTag.match(/\bwidth\s*=\s*["']([^"']+)["']/i)?.[1]?.trim();
+  const hAttr = openTag.match(/\bheight\s*=\s*["']([^"']+)["']/i)?.[1]?.trim();
+  const isPercentOrMissing = (val: string | undefined) => !val || val.endsWith('%');
+  // Responsive SVGs (e.g. width="100%" height="100%" without viewBox) default to
+  // 300x150 in WebKitGTK <img> elements. Inject explicit viewport dimensions
+  // before baking so vectors rasterize at full crisp resolution.
+  if (!isPercentOrMissing(wAttr) && !isPercentOrMissing(hAttr)) return null;
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const vw = Math.max(window.innerWidth || 1280, 1280);
+  const vh = Math.max(window.innerHeight || 720, 720);
+  const scale = Math.min(1, MAX_BAKE_W / Math.max(1, vw * dpr), MAX_BAKE_H / Math.max(1, vh * dpr));
+  const w = Math.max(64, Math.round(vw * dpr * scale));
+  const h = Math.max(64, Math.round(vh * dpr * scale));
+  let patchedTag = openTag
+    .replace(/\s+width\s*=\s*["'][^"']*["']/i, '')
+    .replace(/\s+height\s*=\s*["'][^"']*["']/i, '');
+  patchedTag = patchedTag.replace(/^<svg\b/i, `<svg width="${w}" height="${h}"`);
+  const idx = openMatch.index ?? 0;
+  const patchedSvg = svgText.slice(0, idx) + patchedTag + svgText.slice(idx + openTag.length);
+  return {
+    w,
+    h,
+    patchedDataUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(patchedSvg)}`,
+  };
 }
 
 function useWallpaperObjectUrl(
@@ -105,9 +140,13 @@ function useWallpaperObjectUrl(
   const isAlphaRaster = Boolean(
     src && (src.startsWith('data:image/png') || src.startsWith('data:image/webp')),
   );
-  const isAnimatedSvg = useMemo(
-    () => Boolean(isSvg && src && isAnimatedSvgDataUrl(src)),
+  const svgText = useMemo(
+    () => (isSvg && src ? decodeSvgDataUrl(src) : null),
     [isSvg, src],
+  );
+  const isAnimatedSvg = useMemo(
+    () => isAnimatedSvgText(svgText),
+    [svgText],
   );
   // Keep animated SVGs as native blob URLs so @keyframes/SMIL stay alive.
   // Static SVGs (especially full-viewport <mask>/<pattern> SVGs) are baked ONCE to a crisp PNG bitmap
@@ -115,12 +154,22 @@ function useWallpaperObjectUrl(
   const needsBake = Boolean(src && ((isSvg && !isAnimatedSvg) || (blurPx > 0 && !isAnimatedSvg)));
   const keepAlpha = isSvg || preserveAlpha || isAlphaRaster;
   const isDataUrl = Boolean(src && src.startsWith('data:'));
+  const responsiveTarget = useMemo(
+    () => (needsBake && isSvg ? getResponsiveSvgTarget(svgText, fit) : null),
+    [needsBake, isSvg, svgText, fit],
+  );
   const cacheKey = useMemo(
     () =>
       src
-        ? `${src.length}:${hashString(src)}:${src.slice(-32)}:${needsBake ? `bake:${Math.round(blurPx)}:${keepAlpha ? 'png' : 'jpg'}${isSvg ? `:${fit === 'tile' ? 'tile' : 'fit'}` : ''}` : 'raw'}`
+        ? `${src.length}:${hashString(src)}:${src.slice(-32)}:${
+            needsBake
+              ? `bake:${Math.round(blurPx)}:${keepAlpha ? 'png' : 'jpg'}${
+                  isSvg ? `:${fit === 'tile' ? 'tile' : responsiveTarget ? `${responsiveTarget.w}x${responsiveTarget.h}` : 'fit'}` : ''
+                }`
+              : 'raw'
+          }`
         : '',
-    [src, needsBake, blurPx, keepAlpha, isSvg, fit],
+    [src, needsBake, blurPx, keepAlpha, isSvg, fit, responsiveTarget],
   );
 
   const [resolved, setResolved] = useState<string | undefined>(() => {
@@ -177,16 +226,18 @@ function useWallpaperObjectUrl(
     img.onload = () => {
       if (cancelled) return;
       try {
-        const rawW = img.naturalWidth || 0;
-        const rawH = img.naturalHeight || 0;
-        // Static SVGs with no intrinsic dimensions (0x0) are baked at viewport resolution
-        // (capped at 1920x1080), while repeating tiles and sized banners keep their natural aspect/scale.
-        const useViewport = isSvg && fit !== 'tile' && (rawW === 0 || rawH === 0);
-        const nw = useViewport ? Math.max(window.innerWidth || 1280, MAX_BAKE_W) : rawW || MAX_BAKE_W;
-        const nh = useViewport ? Math.max(window.innerHeight || 720, MAX_BAKE_H) : rawH || MAX_BAKE_H;
-        const scale = Math.min(1, MAX_BAKE_W / Math.max(1, nw), MAX_BAKE_H / Math.max(1, nh));
-        const w = Math.max(64, Math.round(nw * scale));
-        const h = Math.max(64, Math.round(nh * scale));
+        let w: number;
+        let h: number;
+        if (responsiveTarget) {
+          w = responsiveTarget.w;
+          h = responsiveTarget.h;
+        } else {
+          const nw = img.naturalWidth || MAX_BAKE_W;
+          const nh = img.naturalHeight || MAX_BAKE_H;
+          const scale = Math.min(1, MAX_BAKE_W / Math.max(1, nw), MAX_BAKE_H / Math.max(1, nh));
+          w = Math.max(64, Math.round(nw * scale));
+          h = Math.max(64, Math.round(nh * scale));
+        }
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
@@ -226,12 +277,12 @@ function useWallpaperObjectUrl(
     img.onerror = () => {
       if (!cancelled) setResolved(src);
     };
-    img.src = src;
+    img.src = responsiveTarget ? responsiveTarget.patchedDataUrl : src;
 
     return () => {
       cancelled = true;
     };
-  }, [src, isDataUrl, isSvg, needsBake, keepAlpha, cacheKey, blurPx, fit]);
+  }, [src, isDataUrl, isSvg, needsBake, keepAlpha, cacheKey, blurPx, fit, responsiveTarget]);
 
   return { url: resolved, cssBlur: blurPx > 0 && isAnimatedSvg };
 }

@@ -94,6 +94,8 @@ export interface FlashcardRecord {
   front: string;
   back: string;
   topic: string;
+  blobHash?: string | null;
+  imageMime?: string | null;
   srs: FlashcardSrs;
   createdAt: number;
   updatedAt: number;
@@ -134,6 +136,21 @@ export interface NotebookFullData {
 const DAY_MS = 86_400_000;
 const AGAIN_DELAY_MS = 10 * 60 * 1000;
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+
+function normalizeOptionalBlobHash(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value === 'string' && SHA256_HEX_RE.test(value)) return value;
+  throw new Error('Invalid flashcard blobHash');
+}
+
+function normalizeOptionalImageMime(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const trimmed = String(value).trim().slice(0, 120);
+  return trimmed || null;
+}
 
 function writeAtomic(file: string, content: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -872,7 +889,13 @@ export class NotebookStore {
 
   createCard(
     notebookId: string,
-    input: { front: string; back: string; topic?: string },
+    input: {
+      front: string;
+      back: string;
+      topic?: string;
+      blobHash?: string | null;
+      imageMime?: string | null;
+    },
   ): FlashcardRecord {
     const [created] = this.createCardsBatch(notebookId, [input]);
     return created;
@@ -880,7 +903,13 @@ export class NotebookStore {
 
   createCardsBatch(
     notebookId: string,
-    inputs: Array<{ front: string; back: string; topic?: string }>,
+    inputs: Array<{
+      front: string;
+      back: string;
+      topic?: string;
+      blobHash?: string | null;
+      imageMime?: string | null;
+    }>,
   ): FlashcardRecord[] {
     const nb = this.getNotebook(notebookId);
     if (!nb) throw new Error('Notebook not found');
@@ -892,6 +921,8 @@ export class NotebookStore {
       const front = String(item.front ?? '').trim().slice(0, 400);
       const back = String(item.back ?? '').trim().slice(0, 1200);
       if (!front || !back) continue;
+      const blobHash = normalizeOptionalBlobHash(item.blobHash);
+      const imageMime = normalizeOptionalImageMime(item.imageMime);
       const card: FlashcardRecord = {
         schemaVersion: 1,
         type: 'Flashcard',
@@ -900,6 +931,8 @@ export class NotebookStore {
         front,
         back,
         topic: String(item.topic ?? '').trim().slice(0, 40),
+        ...(blobHash !== undefined ? { blobHash } : {}),
+        ...(imageMime !== undefined ? { imageMime } : {}),
         srs: createInitialSrs(now),
         createdAt: now,
         updatedAt: now,
@@ -918,7 +951,13 @@ export class NotebookStore {
   updateCard(
     notebookId: string,
     cardId: string,
-    patch: Partial<{ front: string; back: string; topic: string }>,
+    patch: Partial<{
+      front: string;
+      back: string;
+      topic: string;
+      blobHash: string | null;
+      imageMime: string | null;
+    }>,
   ): FlashcardRecord {
     this.ensureSafeId(cardId, 'cardId');
     const list = this.listCards(notebookId);
@@ -928,11 +967,19 @@ export class NotebookStore {
     const nextFront = patch.front !== undefined ? String(patch.front).trim().slice(0, 400) : prev.front;
     const nextBack = patch.back !== undefined ? String(patch.back).trim().slice(0, 1200) : prev.back;
     if (!nextFront || !nextBack) throw new Error('Flashcard front and back cannot be empty');
+    const nextBlobHash = normalizeOptionalBlobHash(patch.blobHash);
+    const nextImageMime = normalizeOptionalImageMime(patch.imageMime);
     const updated: FlashcardRecord = {
       ...prev,
       front: nextFront,
       back: nextBack,
       topic: patch.topic !== undefined ? String(patch.topic).trim().slice(0, 40) : prev.topic,
+      ...(nextBlobHash !== undefined ? { blobHash: nextBlobHash } : {}),
+      ...(nextImageMime !== undefined
+        ? { imageMime: nextImageMime }
+        : nextBlobHash === null
+          ? { imageMime: null }
+          : {}),
       updatedAt: Date.now(),
     };
     list[idx] = updated;

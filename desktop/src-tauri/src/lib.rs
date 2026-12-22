@@ -9,11 +9,63 @@ use asr::{
 };
 use computer_use::{BridgeInfo, ComputerUseState, ScreenshotResult, WindowInfo};
 use sidecar::{ensure_core_running, CoreConnectionInfo, CoreState};
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 
+const MAX_DROPPED_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MB inline read cap
+const MAX_DROPPED_CHUNK_BYTES: u64 = 4 * 1024 * 1024; // 4 MB streaming chunk cap
+
 struct TrayActive(AtomicBool);
+
+#[derive(Default)]
+struct DroppedFiles(Mutex<HashSet<PathBuf>>);
+
+#[derive(Default)]
+struct AllowedSavePaths(Mutex<HashSet<PathBuf>>);
+
+#[derive(Default)]
+struct AllowedOpenPaths(Mutex<HashSet<PathBuf>>);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DroppedFileMeta {
+    path: String,
+    name: String,
+    size: u64,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingLaunchArgsPayload {
+    open_cwds: Vec<String>,
+    deep_links: Vec<String>,
+}
+
+#[derive(Default)]
+struct PendingLaunchArgsInner {
+    open_cwds: Vec<String>,
+    deep_links: Vec<String>,
+    frontend_ready: bool,
+}
+
+#[derive(Default)]
+struct LaunchArgsState(Mutex<PendingLaunchArgsInner>);
+
+#[tauri::command]
+fn take_pending_launch_args(
+    state: tauri::State<'_, LaunchArgsState>,
+) -> PendingLaunchArgsPayload {
+    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    guard.frontend_ready = true;
+    PendingLaunchArgsPayload {
+        open_cwds: std::mem::take(&mut guard.open_cwds),
+        deep_links: std::mem::take(&mut guard.deep_links),
+    }
+}
 
 #[tauri::command]
 fn bootstrap_core(
@@ -78,14 +130,235 @@ fn computer_use_resume(app: tauri::AppHandle, state: tauri::State<'_, ComputerUs
 }
 
 #[tauri::command]
-fn read_dropped_file(path: String) -> Result<tauri::ipc::Response, String> {
-    let p = std::path::Path::new(&path);
-    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+fn read_dropped_file(
+    path: String,
+    dropped: tauri::State<'_, DroppedFiles>,
+) -> Result<tauri::ipc::Response, String> {
+    let canon = std::fs::canonicalize(&path).map_err(|e| format!("Invalid dropped path: {e}"))?;
+    let allowed = {
+        let mut guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&canon)
+    };
+    if !allowed {
+        return Err("File was not dropped into the window".to_string());
+    }
+    let meta = std::fs::metadata(&canon).map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("Not a file".to_string());
     }
-    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    if meta.len() > MAX_DROPPED_FILE_BYTES {
+        return Err(format!(
+            "Dropped file exceeds maximum inline size ({} MB)",
+            MAX_DROPPED_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(&canon).map_err(|e| e.to_string())?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn stat_dropped_file(
+    path: String,
+    dropped: tauri::State<'_, DroppedFiles>,
+) -> Result<DroppedFileMeta, String> {
+    let canon = std::fs::canonicalize(&path).map_err(|e| format!("Invalid dropped path: {e}"))?;
+    let allowed = {
+        let guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.contains(&canon)
+    };
+    if !allowed {
+        return Err("File was not dropped into the window".to_string());
+    }
+    let meta = std::fs::metadata(&canon).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Not a file".to_string());
+    }
+    let name = canon
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    Ok(DroppedFileMeta {
+        path: canon.to_string_lossy().to_string(),
+        name,
+        size: meta.len(),
+    })
+}
+
+#[tauri::command]
+fn read_dropped_file_chunk(
+    path: String,
+    offset: u64,
+    length: u64,
+    dropped: tauri::State<'_, DroppedFiles>,
+) -> Result<tauri::ipc::Response, String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let canon = std::fs::canonicalize(&path).map_err(|e| format!("Invalid dropped path: {e}"))?;
+    let allowed = {
+        let guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.contains(&canon)
+    };
+    if !allowed {
+        return Err("File was not dropped into the window".to_string());
+    }
+    let capped = length.min(MAX_DROPPED_CHUNK_BYTES) as usize;
+    if capped == 0 {
+        return Ok(tauri::ipc::Response::new(Vec::new()));
+    }
+    let mut file = std::fs::File::open(&canon).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; capped];
+    let mut total_read = 0usize;
+    while total_read < capped {
+        match file.read(&mut buf[total_read..]) {
+            Ok(0) => break,
+            Ok(n) => total_read += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    buf.truncate(total_read);
+    Ok(tauri::ipc::Response::new(buf))
+}
+
+#[tauri::command]
+fn release_dropped_file(
+    path: String,
+    dropped: tauri::State<'_, DroppedFiles>,
+) -> Result<(), String> {
+    if let Ok(canon) = std::fs::canonicalize(&path) {
+        let mut guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&canon);
+    } else {
+        let mut guard = dropped.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&PathBuf::from(&path));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn pick_save_path(
+    default_name: String,
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+    allowed_save: tauri::State<'_, AllowedSavePaths>,
+) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if !default_name.trim().is_empty() {
+            dialog = dialog.set_file_name(&default_name);
+        }
+        if let Some(exts) = extensions {
+            let cleaned: Vec<String> = exts
+                .into_iter()
+                .map(|e| e.trim().trim_start_matches('.').to_string())
+                .filter(|e| !e.is_empty())
+                .collect();
+            if !cleaned.is_empty() {
+                let ext_refs: Vec<&str> = cleaned.iter().map(|s| s.as_str()).collect();
+                let label = filter_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Files");
+                dialog = dialog.add_filter(label, &ext_refs);
+            }
+        }
+        dialog.save_file()
+    })
+    .await
+    .map_err(|e| format!("Save dialog failed: {e}"))?;
+
+    if let Some(path) = picked {
+        let path_str = path.to_string_lossy().to_string();
+        let mut guard = allowed_save.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(path);
+        Ok(Some(path_str))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn pick_open_path(
+    filter_name: Option<String>,
+    extensions: Option<Vec<String>>,
+    allowed_open: tauri::State<'_, AllowedOpenPaths>,
+) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(exts) = extensions {
+            let cleaned: Vec<String> = exts
+                .into_iter()
+                .map(|e| e.trim().trim_start_matches('.').to_string())
+                .filter(|e| !e.is_empty())
+                .collect();
+            if !cleaned.is_empty() {
+                let ext_refs: Vec<&str> = cleaned.iter().map(|s| s.as_str()).collect();
+                let label = filter_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Files");
+                dialog = dialog.add_filter(label, &ext_refs);
+            }
+        }
+        dialog.pick_file()
+    })
+    .await
+    .map_err(|e| format!("Open dialog failed: {e}"))?;
+
+    if let Some(path) = picked {
+        let path_str = path.to_string_lossy().to_string();
+        let mut guard = allowed_open.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(path);
+        Ok(Some(path_str))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+fn write_saved_file(
+    path: String,
+    data: Vec<u8>,
+    allowed_save: tauri::State<'_, AllowedSavePaths>,
+) -> Result<(), String> {
+    use std::io::Write;
+
+    let target = PathBuf::from(&path);
+    let allowed = {
+        let mut guard = allowed_save.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&target)
+    };
+    if !allowed {
+        return Err("Save path was not selected via the native save dialog".to_string());
+    }
+
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Invalid save destination path".to_string())?;
+    let base_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{base_name}.devx-tmp-{}-{nonce}", std::process::id()));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut tmp_file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        tmp_file.write_all(&data).map_err(|e| e.to_string())?;
+        tmp_file.sync_all().map_err(|e| e.to_string())?;
+        drop(tmp_file);
+        std::fs::rename(&tmp_path, &target).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 #[tauri::command]
@@ -161,17 +434,49 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
     Ok(())
 }
 
+fn queue_or_emit_open_cwd(app: &tauri::AppHandle, cwd: String) {
+    let emit_now = {
+        let state = app.state::<LaunchArgsState>();
+        let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.frontend_ready {
+            true
+        } else {
+            guard.open_cwds.push(cwd.clone());
+            false
+        }
+    };
+    if emit_now {
+        let _ = app.emit("desktop://open-cwd", cwd);
+    }
+}
+
+fn queue_or_emit_deep_link(app: &tauri::AppHandle, url: String) {
+    let emit_now = {
+        let state = app.state::<LaunchArgsState>();
+        let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.frontend_ready {
+            true
+        } else {
+            guard.deep_links.push(url.clone());
+            false
+        }
+    };
+    if emit_now {
+        let _ = app.emit("desktop://deep-link", url);
+    }
+}
+
 fn dispatch_cli_args(app: &tauri::AppHandle, args: &[String]) {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--open-cwd" {
             if let Some(cwd) = iter.next() {
-                let _ = app.emit("desktop://open-cwd", cwd.clone());
+                queue_or_emit_open_cwd(app, cwd.clone());
             }
         } else if let Some(cwd) = arg.strip_prefix("--open-cwd=") {
-            let _ = app.emit("desktop://open-cwd", cwd.to_string());
+            queue_or_emit_open_cwd(app, cwd.to_string());
         } else if arg.starts_with("devx://") {
-            let _ = app.emit("desktop://deep-link", arg.clone());
+            queue_or_emit_deep_link(app, arg.clone());
         }
     }
 }
@@ -250,8 +555,10 @@ fn ensure_linux_desktop_icon(app: &tauri::AppHandle) {
         .to_string_lossy()
         .to_string();
 
-    let exec_path = std::env::current_exe()
-        .ok()
+    let exec_path = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
         .map(|p| p.to_string_lossy().replace('"', "\\\""))
         .unwrap_or_else(|| "devx-desktop".to_string());
 
@@ -291,6 +598,10 @@ pub fn run() {
         .manage(ComputerUseState::new())
         .manage(tray::TrayMenuState::new())
         .manage(TrayActive(AtomicBool::new(false)))
+        .manage(DroppedFiles::default())
+        .manage(AllowedSavePaths::default())
+        .manage(AllowedOpenPaths::default())
+        .manage(LaunchArgsState::default())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
@@ -338,7 +649,7 @@ pub fn run() {
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
-                    let _ = handle.emit("desktop://deep-link", url.to_string());
+                    queue_or_emit_deep_link(&handle, url.to_string());
                 }
                 if let Some(win) = handle.get_webview_window("main") {
                     let _ = win.show();
@@ -365,6 +676,13 @@ pub fn run() {
                 }
                 tauri::DragDropEvent::Drop { paths, .. } => {
                     let _ = window.emit("desktop://drag-leave", ());
+                    if let Ok(mut guard) = window.app_handle().state::<DroppedFiles>().0.lock() {
+                        for p in paths {
+                            if let Ok(canon) = std::fs::canonicalize(p) {
+                                guard.insert(canon);
+                            }
+                        }
+                    }
                     let list: Vec<String> = paths
                         .iter()
                         .map(|p| p.to_string_lossy().to_string())
@@ -385,6 +703,13 @@ pub fn run() {
             computer_use_stop,
             computer_use_resume,
             read_dropped_file,
+            stat_dropped_file,
+            read_dropped_file_chunk,
+            release_dropped_file,
+            pick_save_path,
+            pick_open_path,
+            write_saved_file,
+            take_pending_launch_args,
             send_desktop_notification,
             asr_model_status,
             asr_download_model,

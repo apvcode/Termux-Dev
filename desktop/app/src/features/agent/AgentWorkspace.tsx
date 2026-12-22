@@ -27,13 +27,13 @@ import { FeedSkeleton } from '../../components/FeedSkeleton';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { MarkdownView, StreamingMarkdownView } from '../../components/MarkdownView';
 import { isFileEditDiff, ToolCard } from '../../components/ToolCard';
-import { WorkspaceBackdrop } from '../../components/WorkspaceBackdrop';
 import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import { useFileDrop } from '../../hooks/useFileDropAndPaste';
+import { saveDataUrlWithDialog, saveTextWithDialog } from '../../api/saveFile';
 import { tr, useAppLang } from '../../i18n';
 import { FeedItem, useAgentStore } from '../../stores/agentStore';
 import type { ChatStep } from '../../stores/chatStore';
-import type { DraftAttachment } from '../chat/attachments';
+import type { DiskFileRef, DraftAttachment } from '../chat/attachments';
 import {
   AnimatedCopyButton,
   AssistantOverflowMenu,
@@ -1273,12 +1273,22 @@ export function AgentWorkspace({
   const userInteractTimerRef = useRef<number | null>(null);
   const autoScrollRafRef = useRef(0);
   const addFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+  const addDiskFilesRef = useRef<((files: DiskFileRef[]) => void) | null>(null);
 
-  const { dragActive, dropProps } = useFileDrop((files) => {
-    void addFilesRef.current?.(files);
-  });
+  const { dragActive, dropProps } = useFileDrop(
+    (files) => {
+      void addFilesRef.current?.(files);
+    },
+    true,
+    (diskFiles) => {
+      addDiskFilesRef.current?.(diskFiles);
+    },
+  );
   const registerAddFiles = useCallback((fn: ((files: FileList | File[]) => Promise<void>) | null) => {
     addFilesRef.current = fn;
+  }, []);
+  const registerAddDiskFiles = useCallback((fn: ((files: DiskFileRef[]) => void) | null) => {
+    addDiskFilesRef.current = fn;
   }, []);
 
   const stopAutoScroll = useCallback(() => {
@@ -2128,24 +2138,23 @@ export function AgentWorkspace({
           if (!res?.ok) {
             setErrorBanner(res?.error || tr(lang, 'Не удалось экспортировать диалог.'));
           } else {
+            let saved = true;
             if (res.content) {
-              const blob = new Blob([res.content], {
-                type: format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8',
-              });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = res.filename || (format === 'json' ? 'chat.json' : 'chat.md');
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              URL.revokeObjectURL(url);
+              saved = await saveTextWithDialog(
+                res.content,
+                res.filename || (format === 'json' ? 'chat.json' : 'chat.md'),
+                format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8',
+                format === 'json' ? 'JSON' : 'Markdown',
+                [format === 'json' ? 'json' : 'md'],
+              );
             }
-            appendSystemNotice(
-              res.filePath
-                ? tr(lang, 'Диалог экспортирован: {0}', res.filePath)
-                : tr(lang, 'Диалог экспортирован ({0}).', res.filename || format),
-            );
+            if (saved) {
+              appendSystemNotice(
+                res.filePath
+                  ? tr(lang, 'Диалог экспортирован: {0}', res.filePath)
+                  : tr(lang, 'Диалог экспортирован ({0}).', res.filename || format),
+              );
+            }
           }
           stickBottomRef.current = true;
           return;
@@ -2238,12 +2247,10 @@ export function AgentWorkspace({
   const panelStreaming = thinkingModalState?.kind === 'live' && Boolean(sessionState.running);
 
   const visibleLiveToolsCount = liveTools.filter((t) => t.name !== 'todo_list').length;
-  const agentIsHome = turns.length === 0 && !liveText && !liveReasoning && !sessionState.running;
 
   return (
     <div className="devx-chat-layout">
       <div className="devx-workspace devx-chat-workspace" {...dropProps}>
-        <WorkspaceBackdrop isHome={agentIsHome} />
         <WorkspaceHudLayer slot="top-left" metrics={agentHudMetrics} />
         <WorkspaceHudLayer slot="top-center" metrics={agentHudMetrics} />
         <WorkspaceHudLayer slot="top-right" metrics={agentHudMetrics} />
@@ -2676,6 +2683,7 @@ export function AgentWorkspace({
           }}
           onNotify={setErrorBanner}
           registerAddFiles={registerAddFiles}
+          registerAddDiskFiles={registerAddDiskFiles}
           feedRef={feedRef}
           contentKey={`${activeSessionId}:${items.length}:${sessionState.running ? 'live' : 'idle'}:${Math.floor(liveText.length / 600)}`}
           showScrollBottom={showScrollBottom}
@@ -2891,15 +2899,15 @@ export function AgentWorkspace({
             <div className="devx-lightbox-bar">
               <span className="devx-lightbox-title">{lightboxImg.name}</span>
               <div className="devx-lightbox-actions">
-                <a
-                  href={lightboxImg.url}
-                  download={lightboxImg.name || 'image'}
+                <button
+                  type="button"
+                  onClick={() => void saveDataUrlWithDialog(lightboxImg.url, lightboxImg.name || 'image.png')}
                   className="devx-icon-btn"
                   title={tr(lang, 'Скачать')}
                   aria-label={tr(lang, 'Скачать')}
                 >
                   <IconDownload size={16} />
-                </a>
+                </button>
                 <button
                   type="button"
                   className="devx-icon-btn"

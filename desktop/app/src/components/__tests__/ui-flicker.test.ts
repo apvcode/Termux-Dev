@@ -303,7 +303,7 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
     expect(mainRs).toContain('has_nvidia');
     expect(mainRs).toContain('dmabuf_disabled');
     expect(mainRs).toContain('WEBKIT_FORCE_VBLANK_TIMER');
-    expect(mainRs).not.toContain('WEBKIT_USE_SKIA_FOR_COMPOSITION');
+    expect(mainRs).toContain('WEBKIT_USE_SKIA_FOR_COMPOSITION');
 
     const appTsx = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/App.tsx'), 'utf8');
     expect(appTsx).toContain('{(!welcomeShown || irisOpening) && mainContent}');

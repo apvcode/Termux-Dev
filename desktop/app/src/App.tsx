@@ -75,6 +75,8 @@ import { AgentWorkspace } from './features/agent/AgentWorkspace';
 import { FolderPickerModal } from './features/agent/FolderPickerModal';
 import { uploadFilesToCore } from './features/agent/uploadAgentFiles';
 import {
+  type DiskFileRef,
+  diskFileToDraftAttachment,
   DraftAttachment,
   extractClipboardFiles,
   filesToDraftAttachments,
@@ -145,6 +147,7 @@ interface HomeComposerProps {
   onSelectDefaultEffort: (level: string | null) => void | Promise<void>;
   onSubmit: (prompt: string, attachments: DraftAttachment[]) => Promise<void>;
   registerAddFiles: (fn: ((files: FileList | File[]) => Promise<void>) | null) => void;
+  registerAddDiskFiles: (fn: ((files: DiskFileRef[]) => void) | null) => void;
 }
 
 const HomeComposer = memo(function HomeComposer({
@@ -170,6 +173,7 @@ const HomeComposer = memo(function HomeComposer({
   onSelectDefaultEffort,
   onSubmit,
   registerAddFiles,
+  registerAddDiskFiles,
 }: HomeComposerProps) {
   const providers = useAgentStore((s) => s.providers);
   const models = useAgentStore((s) => s.models);
@@ -244,10 +248,20 @@ const HomeComposer = memo(function HomeComposer({
     if (added.length > 0) setHomeAttachments((prev) => [...prev, ...added]);
   }, []);
 
+  const addHomeDiskFiles = useCallback((files: DiskFileRef[]) => {
+    const added = files.map(diskFileToDraftAttachment);
+    if (added.length > 0) setHomeAttachments((prev) => [...prev, ...added]);
+  }, []);
+
   useEffect(() => {
     registerAddFiles(addHomeFiles);
     return () => registerAddFiles(null);
   }, [addHomeFiles, registerAddFiles]);
+
+  useEffect(() => {
+    registerAddDiskFiles(addHomeDiskFiles);
+    return () => registerAddDiskFiles(null);
+  }, [addHomeDiskFiles, registerAddDiskFiles]);
 
   useWindowPasteFiles(true, addHomeFiles);
 
@@ -1123,11 +1137,18 @@ export function App() {
   const openSessionSeqRef = useRef<number>(0);
   const pendingCwdRef = useRef<string | null>(null);
   const addHomeFilesRef = useRef<((files: FileList | File[]) => Promise<void>) | null>(null);
+  const addHomeDiskFilesRef = useRef<((files: DiskFileRef[]) => void) | null>(null);
   const splashStartedAtRef = useRef<number>(performance.now());
   const splashExitedRef = useRef<boolean>(false);
 
   const sessions = useAgentStore((s) => s.sessions);
   const activeSessionId = useAgentStore((s) => s.activeSessionId);
+  const hasAgentContent = useAgentStore((s) =>
+    Boolean(
+      s.activeSessionId &&
+        (s.items.length > 0 || s.liveText || s.liveReasoning || s.sessionState?.running),
+    ),
+  );
   const isAgentStreamAwaiting = useAgentStore((s) =>
     Boolean(s.activeSessionId && s.sessionState?.running && !s.liveText && !s.liveReasoning),
   );
@@ -1208,6 +1229,9 @@ export function App() {
       void addHomeFilesRef.current?.(files);
     },
     isHomeDropEnabled,
+    (diskFiles) => {
+      addHomeDiskFilesRef.current?.(diskFiles);
+    },
   );
   const activeChat = useChatStore((st) => st.activeChat);
   const activePath = useChatStore((st) => st.activePath);
@@ -1898,6 +1922,26 @@ export function App() {
           }
           unlistenCwd = u1;
 
+          void import('@tauri-apps/api/core')
+            .then(({ invoke }) =>
+              invoke<{ openCwds?: string[]; deepLinks?: string[] }>('take_pending_launch_args'),
+            )
+            .then((pending) => {
+              if (disposed || !pending?.openCwds?.length) return;
+              const cwd = pending.openCwds[pending.openCwds.length - 1];
+              if (!cwd) return;
+              switchWorkspaceMode('agent');
+              setScreen('workspace');
+              if (clientRef.current) {
+                void openSession({ cwd }).catch(() => {
+                  pendingCwdRef.current = cwd;
+                });
+              } else {
+                pendingCwdRef.current = cwd;
+              }
+            })
+            .catch(() => {});
+
           const u2 = await listen<ComputerUseLiveState>('desktop://computer-use-state', (ev) => {
             if (!ev.payload) return;
             if (ev.payload.action === 'stopped' || (!ev.payload.active && !ev.payload.paused)) {
@@ -1966,10 +2010,24 @@ export function App() {
     [],
   );
 
+  const registerHomeAddDiskFiles = useCallback((fn: ((files: DiskFileRef[]) => void) | null) => {
+    addHomeDiskFilesRef.current = fn;
+  }, []);
+
   const submitHomeComposer = async (rawText: string, atts: DraftAttachment[]) => {
     const text = rawText.trim();
     if ((!text && atts.length === 0) || sendingHome) return;
     if (connState !== 'connected' || !clientRef.current) return;
+
+    if (mode === 'chat' && atts.some((a) => a.diskPath)) {
+      setChatErrorBanner(
+        tr(
+          lang,
+          'Файлы больше 64 МБ нельзя отправить напрямую в чат — используйте режим Агента или загрузите файл в Библиотеку / Пространство.',
+        ),
+      );
+      return;
+    }
 
     setSendingHome(true);
     try {
@@ -2339,6 +2397,13 @@ export function App() {
     IDLE_COSMOS_TIMEOUT_MS,
     idleCosmosEnabled && screen === 'workspace' && !welcomeShown && settingsPhase !== 'open' && !projectModalOpen,
   );
+
+  const isBackdropHome =
+    screen !== 'workspace'
+      ? false
+      : mode === 'chat'
+        ? !activeChatId || !hasChatMessages
+        : !activeSessionId || !hasAgentContent;
 
   const mainContent = (
     <div className="devx-app-layers">
@@ -2749,6 +2814,7 @@ export function App() {
       </aside>
 
       <main className="devx-main">
+        {screen === 'workspace' && <WorkspaceBackdrop isHome={isBackdropHome} />}
         <ChatAuroraGlow
           active={welcomeGlow || isChatAwaiting || isAgentAwaiting}
           ambient={isHomeAmbient}
@@ -2958,7 +3024,6 @@ export function App() {
             className="devx-home-stage"
             {...homeDropProps}
           >
-            <WorkspaceBackdrop isHome={true} />
             <WorkspaceHudLayer
               slot="top-left"
               metrics={{
@@ -3094,6 +3159,7 @@ export function App() {
                 onSelectDefaultEffort={updateDefaultEffort}
                 onSubmit={submitHomeComposer}
                 registerAddFiles={registerHomeAddFiles}
+                registerAddDiskFiles={registerHomeAddDiskFiles}
               />
             </div>
           </section>

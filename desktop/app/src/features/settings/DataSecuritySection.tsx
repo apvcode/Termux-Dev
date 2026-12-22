@@ -10,10 +10,12 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { isTauriRuntime, pickOpenPath, pickSavePath, saveBytesWithDialog } from '../../api/saveFile';
 import { localeFor, tr, useAppLang } from '../../i18n';
 import { useAgentStore } from '../../stores/agentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotebookStore } from '../../stores/notebookStore';
+import { BackupProgressCard, type BackupProgressState } from './BackupProgressCard';
 import {
   AndroidModal,
   AndroidSwitch,
@@ -64,6 +66,17 @@ function writePref(key: string, val: string): void {
   } catch {}
 }
 
+/**
+ * Hash PIN with SHA-256 so plaintext is never stored in localStorage.
+ * Note: UI App Lock enforcement is not yet wired to a lock screen / backend gate.
+ */
+async function hashPinSha256(pin: string): Promise<string> {
+  const bytes = new TextEncoder().encode(`devx-lock-v1:${pin}`);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `sha256:${hex}`;
+}
+
 export function DataSecuritySection({
   client,
   connected,
@@ -111,9 +124,38 @@ export function DataSecuritySection({
   const [exportPass1, setExportPass1] = useState('');
   const [exportPass2, setExportPass2] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [backupProgress, setBackupProgress] = useState<BackupProgressState | null>(null);
+  const [backupProgressMode, setBackupProgressMode] = useState<'export' | 'inspect' | 'restore' | null>(null);
+  const [backupStartedAt, setBackupStartedAt] = useState(0);
   const [pendingImport, setPendingImport] = useState<any | null>(null);
+  const [pendingZip, setPendingZip] = useState<{
+    sourcePath?: string;
+    base64?: string;
+    hasSecrets: boolean;
+    source: 'desktop' | 'android';
+    manifest: { version?: string; at?: number };
+    preview: { chats?: number; projects?: number; memoryFiles?: number; skills?: number; attachments?: number };
+  } | null>(null);
+  const [importPass, setImportPass] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!client) return;
+    return client.addGlobalListener((ev: any) => {
+      if (ev?.e === 'backup.progress') {
+        setBackupProgress({
+          mode: ev.mode ?? 'export',
+          phase: ev.phase ?? 'pack',
+          doneFiles: Number(ev.doneFiles ?? 0),
+          totalFiles: Number(ev.totalFiles ?? 0),
+          doneBytes: Number(ev.doneBytes ?? 0),
+          totalBytes: Number(ev.totalBytes ?? 0),
+        });
+      }
+    });
+  }, [client]);
 
   // Trash
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
@@ -168,32 +210,108 @@ export function DataSecuritySection({
     }
   };
 
-  const runExport = async () => {
+  const runExport = async (withKeys: boolean) => {
     if (!client || !connected || exporting) return;
+    const password = withKeys ? exportPass1 : undefined;
+    if (withKeys && (!password || password.length < 4 || password !== exportPass2)) return;
+
+    const defaultName = `devx-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+    let targetPath: string | undefined;
+    if (isTauriRuntime()) {
+      const picked = await pickSavePath(defaultName, 'DevX Backup', ['zip']);
+      if (!picked) return;
+      targetPath = picked;
+    }
+
+    setExportOpen(false);
     setExporting(true);
+    setBackupProgress(null);
+    setBackupProgressMode('export');
+    setBackupStartedAt(Date.now());
     try {
-      const res = await client.call<{ backup: any }>('data.backup.export');
-      const json = JSON.stringify(res.backup, null, 2);
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `devx-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      setExportOpen(false);
+      const res = await client.call<{
+        ok?: boolean;
+        path?: string;
+        base64?: string;
+        filename?: string;
+        bytes?: number;
+        hasSecrets?: boolean;
+      }>('data.backup.exportZip', {
+        ...(targetPath ? { targetPath } : {}),
+        ...(password ? { password } : {}),
+        includeKeys: withKeys,
+      }, 300_000);
+
+      if (!targetPath && res.base64) {
+        const bin = atob(res.base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        await saveBytesWithDialog(bytes, res.filename || defaultName, 'application/zip', 'DevX Backup', ['zip']);
+      }
       onNotice(tr(lang, 'Копия сохранена.'));
-    } catch {
-      onError(tr(lang, 'Копию сохранить не удалось.'));
+    } catch (err: any) {
+      onError(err?.message ?? tr(lang, 'Копию сохранить не удалось.'));
     } finally {
       setExporting(false);
+      setBackupProgressMode(null);
+      setBackupProgress(null);
     }
+  };
+
+  const inspectZipSource = async (params: { sourcePath?: string; base64?: string }) => {
+    if (!client || !connected) return;
+    setImportError(null);
+    setImportPass('');
+    setBackupProgress(null);
+    setBackupProgressMode('inspect');
+    setBackupStartedAt(Date.now());
+    try {
+      const res = await client.call<{
+        manifest: { version?: string; at?: number };
+        hasSecrets: boolean;
+        source: 'desktop' | 'android';
+        preview: { chats?: number; projects?: number; memoryFiles?: number; skills?: number; attachments?: number };
+      }>('data.backup.inspectZip', params, 120_000);
+      setPendingZip({
+        ...params,
+        hasSecrets: Boolean(res.hasSecrets),
+        source: res.source === 'android' ? 'android' : 'desktop',
+        manifest: res.manifest ?? {},
+        preview: res.preview ?? {},
+      });
+    } catch (err: any) {
+      onError(err?.message ?? tr(lang, 'Это не копия DevX или файл повреждён.'));
+    } finally {
+      setBackupProgressMode(null);
+      setBackupProgress(null);
+    }
+  };
+
+  const openRestorePicker = async () => {
+    if (isTauriRuntime()) {
+      const picked = await pickOpenPath('DevX Backup', ['zip', 'json']);
+      if (!picked) return;
+      if (picked.toLowerCase().endsWith('.zip')) {
+        await inspectZipSource({ sourcePath: picked });
+      } else {
+        onError(tr(lang, 'Выберите архив .zip (или переключитесь на выбор файла JSON).'));
+      }
+      return;
+    }
+    restoreInputRef.current?.click();
   };
 
   const handleImportFile = async (file: File) => {
     try {
+      if (file.name.toLowerCase().endsWith('.zip')) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < buf.length; i += 0x8000) {
+          binary += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+        }
+        await inspectZipSource({ base64: btoa(binary) });
+        return;
+      }
       const raw = await file.text();
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
@@ -203,6 +321,36 @@ export function DataSecuritySection({
       setPendingImport(parsed);
     } catch {
       onError(tr(lang, 'Это не копия DevX или файл повреждён.'));
+    }
+  };
+
+  const confirmImportZip = async () => {
+    if (!client || !connected || !pendingZip || importing) return;
+    if (pendingZip.hasSecrets && importPass.length < 4) {
+      setImportError(tr(lang, 'Введите пароль для расшифровки ключей (от 4 символов).'));
+      return;
+    }
+    setImportError(null);
+    setImporting(true);
+    setBackupProgress(null);
+    setBackupStartedAt(Date.now());
+    try {
+      await client.call('data.backup.importZip', {
+        ...(pendingZip.sourcePath ? { sourcePath: pendingZip.sourcePath } : {}),
+        ...(pendingZip.base64 ? { base64: pendingZip.base64 } : {}),
+        ...(pendingZip.hasSecrets ? { password: importPass } : {}),
+      }, 300_000);
+      setPendingZip(null);
+      window.location.reload();
+    } catch (err: any) {
+      const msg = String(err?.message ?? '');
+      if (msg.includes('WRONG_PASSWORD')) {
+        setImportError(tr(lang, 'Неверный пароль. Данные не изменены.'));
+      } else {
+        setImportError(msg || tr(lang, 'Не удалось восстановить копию.'));
+      }
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -364,10 +512,16 @@ export function DataSecuritySection({
             fullWidth
             disabled={pin1.length !== 6 || pin1 !== pin2}
             onClick={() => {
-              writePref('devx.lock.pin', pin1);
-              setLockEnabled(true);
-              setPinModalOpen(false);
-              onNotice(tr(lang, 'Код сохранён.'));
+              void hashPinSha256(pin1)
+                .then((hashed) => {
+                  writePref('devx.lock.pin', hashed);
+                  setLockEnabled(true);
+                  setPinModalOpen(false);
+                  onNotice(tr(lang, 'Код сохранён.'));
+                })
+                .catch(() => {
+                  onError(tr(lang, 'Не удалось сохранить код.'));
+                });
             }}
           >
             {tr(lang, 'Сохранить')} </PillButton>
@@ -692,7 +846,7 @@ export function DataSecuritySection({
         <button
           type="button"
           className="devx-android-row"
-          onClick={() => restoreInputRef.current?.click()}
+          onClick={() => void openRestorePicker()}
         >
           <span className="devx-android-row-left">
             <span className="devx-android-row-icon">
@@ -756,7 +910,7 @@ export function DataSecuritySection({
       <input
         ref={restoreInputRef}
         type="file"
-        accept=".json"
+        accept=".zip,.json"
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -857,7 +1011,7 @@ export function DataSecuritySection({
         width={430}
       >
         <div className="devx-hint-caption" style={{ padding: 0 }}>
-          {tr(lang, 'Чаты, проекты, память, навыки и настройки сохраняются в файл. По желанию задайте пароль (от 4 символов, одинаково дважды).')} </div>
+          {tr(lang, 'Чаты, проекты, память, навыки и настройки сохраняются в архив .zip (совместим с телефоном). По желанию задайте пароль (от 4 символов, одинаково дважды), чтобы зашифровать ключи API.')} </div>
         <DevxField label={tr(lang, 'Пароль (необязательно)')} type="password" value={exportPass1} onChange={setExportPass1} />
         <DevxField label={tr(lang, 'Повторите пароль')} type="password" value={exportPass2} onChange={setExportPass2} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -865,17 +1019,109 @@ export function DataSecuritySection({
             variant="primary"
             fullWidth
             disabled={exporting || exportPass1.length < 4 || exportPass1 !== exportPass2}
-            onClick={() => void runExport()}
+            onClick={() => void runExport(true)}
           >
             {tr(lang, 'Копия с ключами')} </PillButton>
           <PillButton
             variant="outline"
             fullWidth
             disabled={exporting || !exportPwdValid}
-            onClick={() => void runExport()}
+            onClick={() => void runExport(false)}
           >
             {tr(lang, 'Копия без ключей')} </PillButton>
         </div>
+      </AndroidModal>
+
+      {/* Non-dismissible Export / Inspect Progress Modal (1:1 Android BackupProgressCard) */}
+      <AndroidModal
+        open={Boolean(backupProgressMode)}
+        title={
+          backupProgressMode === 'inspect'
+            ? tr(lang, 'Проверка архива')
+            : tr(lang, 'Создание резервной копии')
+        }
+        onClose={() => {}}
+        width={420}
+      >
+        {backupProgressMode && (
+          <BackupProgressCard
+            progress={backupProgress}
+            mode={backupProgressMode}
+            startedAt={backupStartedAt}
+          />
+        )}
+      </AndroidModal>
+
+      {/* Cross-Platform ZIP Import Preview & Progress Modal */}
+      <AndroidModal
+        open={Boolean(pendingZip)}
+        title={tr(lang, 'Восстановить из копии')}
+        onClose={() => {
+          if (!importing) setPendingZip(null);
+        }}
+        width={440}
+      >
+        {pendingZip && (
+          <div style={{ transition: 'opacity 220ms ease' }}>
+            {importing ? (
+              <BackupProgressCard
+                progress={backupProgress}
+                mode="restore"
+                startedAt={backupStartedAt}
+              />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div className="devx-hint-caption" style={{ padding: 0, whiteSpace: 'pre-line' }}>
+                  {tr(
+                    lang,
+                    'Создана {0} ({1}).\nЧатов: {2} · проектов: {3} · заметок памяти: {4} · навыков: {5}.',
+                    pendingZip.manifest.at
+                      ? new Date(pendingZip.manifest.at).toLocaleDateString(localeFor(lang))
+                      : tr(lang, 'ранее'),
+                    pendingZip.source === 'android' ? tr(lang, 'Android') : tr(lang, 'Desktop'),
+                    pendingZip.preview.chats ?? 0,
+                    pendingZip.preview.projects ?? 0,
+                    pendingZip.preview.memoryFiles ?? 0,
+                    pendingZip.preview.skills ?? 0,
+                  )}
+                </div>
+                {pendingZip.hasSecrets && (
+                  <DevxField
+                    label={tr(lang, 'Пароль для расшифровки ключей')}
+                    type="password"
+                    autoFocus
+                    value={importPass}
+                    onChange={(v) => {
+                      setImportPass(v);
+                      setImportError(null);
+                    }}
+                  />
+                )}
+                {importError && (
+                  <div className="devx-hint-caption" style={{ color: 'var(--devx-danger)', padding: 0 }}>
+                    {importError}
+                  </div>
+                )}
+                <div className="devx-hint-caption" style={{ padding: 0 }}>
+                  {tr(lang, 'Данные и ключи из архива вернутся на место; одноимённые будут заменены. После завершения приложение перезагрузится.')}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <PillButton
+                    variant="primary"
+                    fullWidth
+                    disabled={importing || (pendingZip.hasSecrets && importPass.length < 4)}
+                    onClick={() => void confirmImportZip()}
+                  >
+                    {tr(lang, 'Восстановить из копии')}
+                  </PillButton>
+                  <PillButton variant="outline" fullWidth onClick={() => setPendingZip(null)}>
+                    {tr(lang, 'Отмена')}
+                  </PillButton>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </AndroidModal>
 
       {/* Manual Import Confirm Modal */}

@@ -229,6 +229,14 @@ pub fn asr_model_status(
     Ok(compute_status(&app, &state))
 }
 
+struct DownloadingResetGuard<'a>(&'a AtomicBool);
+
+impl Drop for DownloadingResetGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub async fn asr_download_model(
     app: AppHandle,
@@ -237,6 +245,7 @@ pub async fn asr_download_model(
     if state.downloading.swap(true, Ordering::SeqCst) {
         return Err("Download already in progress".to_string());
     }
+    let _downloading_guard = DownloadingResetGuard(&state.downloading);
     state.download_cancel.store(false, Ordering::SeqCst);
 
     let dir = model_dir(&app);
@@ -403,7 +412,7 @@ pub async fn asr_download_model(
     .await
     .map_err(|e| format!("Task join error: {e}"))?;
 
-    state.downloading.store(false, Ordering::SeqCst);
+    drop(_downloading_guard);
     res?;
     Ok(compute_status(&app, &state))
 }
@@ -418,6 +427,9 @@ pub fn asr_delete_model(
     app: AppHandle,
     state: tauri::State<'_, AsrState>,
 ) -> Result<AsrModelStatus, String> {
+    if state.downloading.load(Ordering::SeqCst) {
+        return Err("Cannot delete model while download is in progress".to_string());
+    }
     stop_active_session(&state, true, None);
     if let Ok(mut guard) = state.models.lock() {
         *guard = None;
@@ -923,33 +935,34 @@ fn downmix_to_mono<T: cpal::Sample>(
 }
 
 #[tauri::command]
-pub fn asr_start_listening(
+pub async fn asr_start_listening(
     app: AppHandle,
-    state: tauri::State<'_, AsrState>,
     langs: Vec<String>,
     start_lang: Option<String>,
     session_id: String,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    stop_active_session(&state, true, None);
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let state = app.state::<AsrState>();
+        stop_active_session(&state, true, None);
 
-    let dir = model_dir(&app);
-    if !MODEL_FILES.iter().all(|s| is_file_ready(&dir, s)) {
-        return Err("Local speech model is not downloaded".to_string());
-    }
+        let dir = model_dir(&app);
+        if !MODEL_FILES.iter().all(|s| is_file_ready(&dir, s)) {
+            return Err("Local speech model is not downloaded".to_string());
+        }
 
-    let models = load_models(&dir, &state)?;
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    let stop_worker = Arc::clone(&stop_flag);
-    let cancel_worker = Arc::clone(&cancel_flag);
-    let app_worker = app.clone();
-    let sid_worker = session_id.clone();
-    let requested_dev = device_id;
+        let models = load_models(&dir, &state)?;
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let stop_worker = Arc::clone(&stop_flag);
+        let cancel_worker = Arc::clone(&cancel_flag);
+        let app_worker = app.clone();
+        let sid_worker = session_id.clone();
+        let requested_dev = device_id;
 
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
-    let handle = thread::Builder::new()
+        let handle = thread::Builder::new()
         .name("devx-local-asr".to_string())
         .spawn(move || {
             let open_cpal_stream = || -> Result<(CaptureGuard, u32, mpsc::Receiver<Vec<f32>>), String> {
@@ -1122,6 +1135,7 @@ pub fn asr_start_listening(
             let mut agc = DesktopAgc::new();
             let mut pcm_16k: Vec<f32> = Vec::with_capacity(chunk_samples * 2);
             let mut last_level = 0.0f32;
+            let mut last_level_emit: Option<Instant> = None;
 
             let apply_events = |events: Vec<tinyasr::Event>,
                                 confirmed: &mut String,
@@ -1208,7 +1222,11 @@ pub fn asr_start_listening(
                     }
                 }
 
-                if changed || count > 0 {
+                let level_due = count > 0
+                    && last_level_emit
+                        .map(|t| t.elapsed() >= Duration::from_millis(100))
+                        .unwrap_or(true);
+                if changed || level_due {
                     let _ = app_worker.emit(
                         "asr://update",
                         AsrUpdatePayload {
@@ -1221,6 +1239,7 @@ pub fn asr_start_listening(
                             level: last_level,
                         },
                     );
+                    last_level_emit = Some(Instant::now());
                 }
 
                 if stop_worker.load(Ordering::Relaxed) {
@@ -1270,28 +1289,31 @@ pub fn asr_start_listening(
         })
         .map_err(|e| format!("Cannot spawn ASR thread: {e}"))?;
 
-    match ready_rx.recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            let _ = handle.join();
-            return Err(e);
+        match ready_rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let _ = handle.join();
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = handle.join();
+                return Err("ASR thread exited unexpectedly".to_string());
+            }
         }
-        Err(_) => {
-            let _ = handle.join();
-            return Err("ASR thread exited unexpectedly".to_string());
+
+        if let Ok(mut guard) = state.session.lock() {
+            *guard = Some(ActiveSession {
+                session_id,
+                stop_flag,
+                cancel_flag,
+                handle: Some(handle),
+            });
         }
-    }
 
-    if let Ok(mut guard) = state.session.lock() {
-        *guard = Some(ActiveSession {
-            session_id,
-            stop_flag,
-            cancel_flag,
-            handle: Some(handle),
-        });
-    }
-
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("ASR start task failed: {e}"))?
 }
 
 #[tauri::command]
