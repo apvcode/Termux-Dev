@@ -50,6 +50,10 @@ import {
 import { SyncSection } from './SyncSection';
 import { VoiceSettingsSection } from './VoiceSettingsSection';
 import { useWorkspaceThemeStore } from '../../stores/workspaceThemeStore';
+import {
+  getWidgetVisibility,
+  useStandaloneWidgetStore,
+} from '../../stores/standaloneWidgetStore';
 
 export type SettingsSectionId =
   | 'profile'
@@ -331,6 +335,8 @@ export function SettingsView({
   };
 
   const customPresets = useWorkspaceThemeStore((st) => st.presets);
+  const standaloneWidgets = useStandaloneWidgetStore((st) => st.widgets);
+  const importWidgetRef = useRef<HTMLInputElement | null>(null);
   const activeCustomId = useWorkspaceThemeStore((st) => st.state?.activeCustomId ?? null);
   const hasCustomOverrides = useWorkspaceThemeStore((st) => {
     const c = st.config;
@@ -413,7 +419,6 @@ export function SettingsView({
       items: [
         { id: 'providers', title: s.tabProviders, icon: <IconCloud size={18} stroke={1.65} /> },
         { id: 'mcp', title: tr(lang, 'Возможности и MCP'), icon: <IconBrain size={18} stroke={1.65} /> },
-        { id: 'voice', title: tr(lang, 'Голосовой ввод'), icon: <IconMicrophone size={18} stroke={1.65} /> },
         {
           id: 'limits',
           title: tr(lang, 'Лимиты агента'),
@@ -448,6 +453,7 @@ export function SettingsView({
           icon: <IconWorld size={18} stroke={1.65} />,
           value: LANGUAGES.find((l) => l.id === lang)?.name,
         },
+        { id: 'voice', title: tr(lang, 'Голос и речь'), icon: <IconMicrophone size={18} stroke={1.65} /> },
         { id: 'notifications', title: tr(lang, 'Уведомления'), icon: <IconBell size={18} stroke={1.65} /> },
       ],
     },
@@ -843,6 +849,137 @@ export function SettingsView({
                             </span>
                             {active && <IconCheck size={14} className="devx-theme-check" />}
                           </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="devx-android-sec-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>{tr(lang, 'Виджеты (отдельно от тем)')}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="devx-sec-mini-btn"
+                      onClick={() => {
+                        useStandaloneWidgetStore.getState().setEditMode(true);
+                        onBack();
+                      }}
+                      title={tr(lang, 'Включить режим правки на экране (Ctrl+Shift+E)')}
+                    >
+                      <span>{tr(lang, 'Править на экране')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="devx-sec-mini-btn"
+                      onClick={() => importWidgetRef.current?.click()}
+                      title={tr(lang, 'Импорт виджета (.devx-widget.json)')}
+                    >
+                      <IconUpload size={13} />
+                      <span>{tr(lang, 'Импорт')}</span>
+                    </button>
+                    <input
+                      ref={importWidgetRef}
+                      type="file"
+                      accept=".json,application/json"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          void useStandaloneWidgetStore.getState().importWidget(f).then((imp) => {
+                            const err = useStandaloneWidgetStore.getState().error;
+                            if (err) showError(err);
+                            else if (imp) showNotice(`${tr(lang, 'Виджет импортирован')}: ${imp.name}`);
+                          });
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </div>
+                </div>
+                {standaloneWidgets.length === 0 ? (
+                  <div className="devx-custom-themes-empty">
+                    {tr(lang, 'Попросите ассистента создать отдельный виджет (например, снег на панели ввода) или импортируйте .devx-widget.json. Они сохраняются при смене и удалении тем.')}
+                  </div>
+                ) : (
+                  <div className="devx-android-group" style={{ marginBottom: 12 }}>
+                    {standaloneWidgets.map((w) => {
+                      const vis = getWidgetVisibility(w);
+                      const visTags = [
+                        vis.home ? tr(lang, 'Новый') : null,
+                        vis.chat ? tr(lang, 'Чат') : null,
+                        vis.agent ? tr(lang, 'Агент') : null,
+                        vis.settings ? tr(lang, 'Настр.') : null,
+                      ]
+                        .filter(Boolean)
+                        .join(', ');
+                      const anchorLabel =
+                        w.anchor === 'workspace'
+                          ? tr(lang, 'Рабочая область')
+                          : w.anchor === 'viewport'
+                            ? tr(lang, 'Окно')
+                            : w.anchor === 'composer'
+                              ? tr(lang, 'Панель ввода')
+                              : w.anchor === 'home-composer'
+                                ? tr(lang, 'Панель (новый чат)')
+                                : tr(lang, 'Шапка');
+                      return (
+                        <div key={w.id} className="devx-android-row" style={{ gap: 10 }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div className="devx-android-row-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {w.name}
+                            </div>
+                            <div className="devx-session-meta">
+                              {anchorLabel} · {visTags || tr(lang, 'скрыт везде')} · {w.transform.width && w.transform.width > 0 ? `${w.transform.width}px` : '100%'}×{w.transform.height}px
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="devx-sec-mini-btn"
+                            title={tr(lang, 'Настроить и двигать на экране')}
+                            onClick={() => {
+                              const st = useStandaloneWidgetStore.getState();
+                              st.setEditMode(true);
+                              st.select(w.id);
+                              st.setInspectorOpen(true);
+                              onBack();
+                            }}
+                          >
+                            <span>{tr(lang, 'Править')}</span>
+                          </button>
+                          <AndroidSwitch
+                            checked={w.enabled}
+                            label={w.name}
+                            onChange={(next) => void useStandaloneWidgetStore.getState().toggle(w.id, next)}
+                          />
+                          <button
+                            type="button"
+                            className="devx-sec-mini-btn"
+                            title={tr(lang, 'Экспорт виджета (.devx-widget.json)')}
+                            onClick={() => {
+                              void useStandaloneWidgetStore.getState().exportWidget(w.id).then((ok) => {
+                                const err = useStandaloneWidgetStore.getState().error;
+                                if (err) showError(err);
+                                else if (ok) showNotice(tr(lang, 'Виджет экспортирован.'));
+                              });
+                            }}
+                          >
+                            <IconDownload size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="devx-sec-mini-btn danger"
+                            title={tr(lang, 'Удалить виджет')}
+                            onClick={() => {
+                              void useStandaloneWidgetStore.getState().remove(w.id).then(() => {
+                                const err = useStandaloneWidgetStore.getState().error;
+                                if (err) showError(err);
+                                else showNotice(tr(lang, 'Виджет удалён.'));
+                              });
+                            }}
+                          >
+                            <IconTrash size={13} />
+                          </button>
                         </div>
                       );
                     })}

@@ -3,6 +3,7 @@ import {
   IconCheck,
   IconDownload,
   IconMicrophone,
+  IconPlayerPlay,
   IconPlayerStop,
   IconTrash,
 } from '@tabler/icons-react';
@@ -39,6 +40,24 @@ import {
   type VoiceWaveStyle,
 } from '../../api/localAsr';
 import { VoiceWaveDemoCard, VoiceWaveStage } from '../../components/VoiceWaveStage';
+import {
+  getLocalTtsVoiceId,
+  getTtsEngine,
+  getTtsSpeed,
+  playWavBase64,
+  setLocalTtsVoiceId,
+  setTtsEngine,
+  setTtsSpeed,
+  stopTtsPlayback,
+  ttsCancelDownload,
+  ttsDeleteModel,
+  ttsDownloadModel,
+  type TtsDownloadProgress,
+  type TtsEngine,
+  ttsModelStatus,
+  type TtsModelStatus,
+  ttsSynthesize,
+} from '../../api/localTts';
 import { tr, useAppLang } from '../../i18n';
 import { AndroidSwitch, PillButton } from './SettingsPrimitives';
 
@@ -61,6 +80,14 @@ export function VoiceSettingsSection({
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<AsrDownloadProgress | null>(null);
 
+  const [ttsEngine, setTtsEngineState] = useState<TtsEngine>(() => getTtsEngine());
+  const [ttsVoiceId, setTtsVoiceIdState] = useState<number>(() => getLocalTtsVoiceId());
+  const [ttsSpeed, setTtsSpeedState] = useState<number>(() => getTtsSpeed());
+  const [ttsStatus, setTtsStatus] = useState<TtsModelStatus | null>(null);
+  const [ttsDownloading, setTtsDownloading] = useState(false);
+  const [ttsProgress, setTtsProgress] = useState<TtsDownloadProgress | null>(null);
+  const [ttsTesting, setTtsTesting] = useState(false);
+
   const demoClockAnchor = useMemo(() => performance.now(), []);
   const testStartRef = useRef<number>(0);
   const testSessionIdRef = useRef<string | null>(null);
@@ -75,10 +102,18 @@ export function VoiceSettingsSection({
 
   const refresh = useCallback(async () => {
     try {
-      const [st, devs] = await Promise.all([asrModelStatus(), asrListInputDevices()]);
+      const [st, devs, tst] = await Promise.all([
+        asrModelStatus(),
+        asrListInputDevices(),
+        ttsModelStatus().catch(() => null),
+      ]);
       setStatus(st);
       setDownloading(st.downloading);
       setInputDevices(devs);
+      if (tst) {
+        setTtsStatus(tst);
+        setTtsDownloading(tst.downloading);
+      }
     } catch {}
   }, []);
 
@@ -100,6 +135,20 @@ export function VoiceSettingsSection({
           void refresh();
         }
       });
+      const uTtsProg = await tauriListen<TtsDownloadProgress>('tts://download-progress', (ev) => {
+        if (!active) return;
+        setTtsProgress(ev);
+        if (ev.phase === 'ready') {
+          setTtsDownloading(false);
+          void refresh();
+        }
+      });
+      const uTtsErr = await tauriListen<string>('tts://download-error', (msg) => {
+        if (!active) return;
+        setTtsDownloading(false);
+        if (msg !== 'cancelled') onError(msg);
+      });
+      unlisteners.push(uTtsProg, uTtsErr);
       const u2 = await tauriListen<AsrUpdateEvent>('asr://update', (ev) => {
         if (!active || !testSessionIdRef.current || ev.sessionId !== testSessionIdRef.current) return;
         setTestLevel(ev.level || 0);
@@ -226,9 +275,79 @@ export function VoiceSettingsSection({
       ? Math.min(100, Math.round((progress.done / progress.total) * 100))
       : 0;
 
+  const ttsPct =
+    ttsProgress && ttsProgress.total > 0
+      ? Math.min(100, Math.round((ttsProgress.done / ttsProgress.total) * 100))
+      : 0;
+
+  const handleTtsDownload = async () => {
+    try {
+      setTtsDownloading(true);
+      setTtsProgress({
+        file: 'sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2',
+        done: 0,
+        total: ttsStatus?.downloadBytes ?? 128_774_318,
+        phase: 'downloading',
+      });
+      await ttsDownloadModel();
+    } catch (err: any) {
+      setTtsDownloading(false);
+      onError(err?.message ?? tr(lang, 'Не удалось скачать модель озвучки'));
+    }
+  };
+
+  const handleTtsDelete = async () => {
+    try {
+      await ttsDeleteModel();
+      await refresh();
+      onNotice(tr(lang, 'Модель озвучки удалена'));
+    } catch (err: any) {
+      onError(err?.message ?? tr(lang, 'Не удалось удалить модель'));
+    }
+  };
+
+  const ttsCancelRef = useRef(false);
+
+  const handleTtsTest = async () => {
+    if (ttsTesting) {
+      ttsCancelRef.current = true;
+      stopTtsPlayback();
+      setTtsTesting(false);
+      return;
+    }
+    const sample = tr(
+      lang,
+      'Привет! Это локальная нейросеть для озвучки текста прямо в DVX. Работает полностью офлайн.',
+    );
+    ttsCancelRef.current = false;
+    setTtsTesting(true);
+    try {
+      if (ttsEngine === 'local' && ttsStatus?.ready) {
+        const res = await ttsSynthesize(sample, { sid: ttsVoiceId, speed: ttsSpeed });
+        if (ttsCancelRef.current) return;
+        await playWavBase64(res.wavBase64);
+      } else if ('speechSynthesis' in window) {
+        await new Promise<void>((resolve) => {
+          const u = new SpeechSynthesisUtterance(sample);
+          u.rate = ttsSpeed;
+          u.onend = () => resolve();
+          u.onerror = () => resolve();
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(u);
+        });
+      }
+    } catch (err: any) {
+      if (!ttsCancelRef.current) {
+        onError(err?.message ?? tr(lang, 'Не удалось воспроизвести тестовую фразу'));
+      }
+    } finally {
+      setTtsTesting(false);
+    }
+  };
+
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
-      <h2 className="devx-settings-page-title">{tr(lang, 'Голосовой ввод')}</h2>
+      <h2 className="devx-settings-page-title">{tr(lang, 'Голос и речь')}</h2>
 
       <div className="devx-android-group">
         <div className="devx-android-static-row">
@@ -447,6 +566,195 @@ export function VoiceSettingsSection({
           </div>
         </>
       )}
+
+      <div className="devx-android-sec-label">{tr(lang, 'Озвучка ответов (TTS)')}</div>
+      <div className="devx-android-group">
+        <div style={{ padding: '12px 16px' }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 6,
+              padding: 4,
+              borderRadius: 12,
+              background: 'var(--devx-bg, rgba(255,255,255,0.04))',
+              border: '1px solid var(--devx-outline, rgba(255,255,255,0.08))',
+            }}
+          >
+            {(
+              [
+                ['system', tr(lang, 'Система')],
+                ['local', tr(lang, 'Нейросеть · Supertonic 3')],
+              ] as const
+            ).map(([id, label]) => {
+              const active = ttsEngine === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    stopTtsPlayback();
+                    setTtsTesting(false);
+                    setTtsEngineState(id);
+                    setTtsEngine(id);
+                  }}
+                  style={{
+                    height: 34,
+                    borderRadius: 9,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 13,
+                    fontWeight: active ? 600 : 500,
+                    background: active ? 'var(--devx-text, #f5f5f5)' : 'transparent',
+                    color: active ? 'var(--devx-bg, #111)' : 'var(--devx-text-secondary, #a3a3a3)',
+                    transition: 'background 0.15s ease, color 0.15s ease',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {ttsEngine === 'local' && (
+          <>
+            <div className="devx-android-divider" />
+            <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="devx-android-row-title">Supertonic 3 INT8</div>
+                  <div className="devx-session-meta">
+                    {ttsStatus?.ready
+                      ? tr(lang, 'Готова · {0} на диске · офлайн', formatBytesMb(ttsStatus.diskBytes))
+                      : tr(
+                          lang,
+                          '31 язык · 10 голосов · {0}',
+                          formatBytesMb(ttsStatus?.downloadBytes ?? 174_325_814),
+                        )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                  {!supported ? (
+                    <span className="devx-android-row-val">{tr(lang, 'Только в приложении')}</span>
+                  ) : ttsDownloading ? (
+                    <PillButton onClick={() => void ttsCancelDownload()}>
+                      {tr(lang, 'Отмена')}
+                    </PillButton>
+                  ) : ttsStatus?.ready ? (
+                    <PillButton onClick={() => void handleTtsDelete()}>
+                      <IconTrash size={14} />
+                      <span>{tr(lang, 'Удалить')}</span>
+                    </PillButton>
+                  ) : (
+                    <PillButton variant="primary" onClick={() => void handleTtsDownload()}>
+                      <IconDownload size={14} />
+                      <span>{tr(lang, 'Скачать')}</span>
+                    </PillButton>
+                  )}
+                </div>
+              </div>
+
+              {ttsDownloading && (
+                <div>
+                  <div className="devx-voice-dl-bar">
+                    <div className="devx-voice-dl-fill" style={{ width: `${ttsPct}%` }} />
+                  </div>
+                  <div
+                    className="devx-session-meta"
+                    style={{ marginTop: 6, display: 'flex', justifyContent: 'space-between', fontVariantNumeric: 'tabular-nums' }}
+                  >
+                    <span>
+                      {ttsProgress?.phase === 'unpacking'
+                        ? tr(lang, 'Распаковка и проверка SHA-256…')
+                        : `${formatBytesMb(ttsProgress?.done ?? 0)} / ${formatBytesMb(ttsProgress?.total ?? 174_325_814)}`}
+                    </span>
+                    <span>{ttsPct}%</span>
+                  </div>
+                </div>
+              )}
+
+              {ttsStatus?.ready && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 }}>
+                  {(
+                    [
+                      [0, tr(lang, 'Женский 1')],
+                      [2, tr(lang, 'Женский 2')],
+                      [1, tr(lang, 'Мужской 1')],
+                      [5, tr(lang, 'Мужской 2')],
+                    ] as const
+                  ).map(([id, title]) => {
+                    const selected = ttsVoiceId === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          stopTtsPlayback();
+                          setTtsTesting(false);
+                          setTtsVoiceIdState(id);
+                          setLocalTtsVoiceId(id);
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 11,
+                          cursor: 'pointer',
+                          border: `1px solid ${selected ? 'var(--devx-text, #f5f5f5)' : 'var(--devx-outline, rgba(255,255,255,0.08))'}`,
+                          background: selected ? 'rgba(255,255,255,0.07)' : 'transparent',
+                          color: 'var(--devx-text, #f5f5f5)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
+                      >
+                        <span style={{ fontSize: 13, fontWeight: selected ? 600 : 500 }}>{title}</span>
+                        {selected && <IconCheck size={14} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        <div className="devx-android-divider" />
+        <div className="devx-android-static-row">
+          <div className="devx-android-row-title">{tr(lang, 'Скорость речи')}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <PillButton
+              onClick={() => {
+                const next = Math.max(0.6, Math.round((ttsSpeed - 0.05) * 20) / 20);
+                setTtsSpeedState(next);
+                setTtsSpeed(next);
+              }}
+            >
+              −
+            </PillButton>
+            <span className="devx-android-row-val" style={{ fontVariantNumeric: 'tabular-nums', minWidth: 44, textAlign: 'center' }}>
+              {ttsSpeed.toFixed(2)}×
+            </span>
+            <PillButton
+              onClick={() => {
+                const next = Math.min(1.8, Math.round((ttsSpeed + 0.05) * 20) / 20);
+                setTtsSpeedState(next);
+                setTtsSpeed(next);
+              }}
+            >
+              +
+            </PillButton>
+            <PillButton
+              variant={ttsTesting ? 'outline' : 'primary'}
+              onClick={() => void handleTtsTest()}
+            >
+              {ttsTesting ? <IconPlayerStop size={14} /> : <IconPlayerPlay size={14} />}
+              <span>{ttsTesting ? tr(lang, 'Остановить') : tr(lang, 'Послушать')}</span>
+            </PillButton>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

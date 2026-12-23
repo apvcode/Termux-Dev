@@ -2,10 +2,15 @@ mod asr;
 mod computer_use;
 mod sidecar;
 mod tray;
+mod tts;
 
 use asr::{
     asr_cancel_download, asr_cancel_listening, asr_delete_model, asr_download_model,
     asr_list_input_devices, asr_model_status, asr_start_listening, asr_stop_listening, AsrState,
+};
+use tts::{
+    tts_cancel_download, tts_delete_model, tts_download_model, tts_model_status, tts_synthesize,
+    TtsState,
 };
 use computer_use::{BridgeInfo, ComputerUseState, ScreenshotResult, WindowInfo};
 use sidecar::{ensure_core_running, CoreConnectionInfo, CoreState};
@@ -144,6 +149,12 @@ async fn computer_use_list_windows() -> Result<Vec<WindowInfo>, String> {
 }
 
 #[tauri::command]
+fn computer_use_pause(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
+    state.pause(Some(&app));
+    Ok(())
+}
+
+#[tauri::command]
 fn computer_use_stop(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
     state.stop(Some(&app));
     Ok(())
@@ -152,6 +163,23 @@ fn computer_use_stop(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseS
 #[tauri::command]
 fn computer_use_resume(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
     state.resume(Some(&app));
+    Ok(())
+}
+
+#[tauri::command]
+fn computer_use_get_state(state: tauri::State<'_, ComputerUseState>) -> computer_use::UiEventState {
+    state.ui_state()
+}
+
+#[tauri::command]
+fn computer_use_dismiss_overlay(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
+    state.dismiss_overlay(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn computer_use_end_overlay(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
+    state.end_session_overlay(&app);
     Ok(())
 }
 
@@ -622,6 +650,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(CoreState::new())
         .manage(AsrState::new())
+        .manage(TtsState::new())
         .manage(ComputerUseState::new())
         .manage(tray::TrayMenuState::new())
         .manage(TrayActive(AtomicBool::new(false)))
@@ -700,48 +729,57 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                let has_tray = window.app_handle().state::<TrayActive>().0.load(Ordering::Relaxed);
-                if has_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
             }
-            WindowEvent::DragDrop(drag_event) => match drag_event {
-                tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
-                    let _ = window.emit("desktop://drag-enter", ());
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let has_tray = window.app_handle().state::<TrayActive>().0.load(Ordering::Relaxed);
+                    if has_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
-                tauri::DragDropEvent::Leave => {
-                    let _ = window.emit("desktop://drag-leave", ());
-                }
-                tauri::DragDropEvent::Drop { paths, .. } => {
-                    let _ = window.emit("desktop://drag-leave", ());
-                    let dropped = window.app_handle().state::<DroppedFiles>();
-                    for p in paths {
-                        if let Ok(canon) = std::fs::canonicalize(p) {
-                            dropped.insert(canon);
+                WindowEvent::DragDrop(drag_event) => match drag_event {
+                    tauri::DragDropEvent::Enter { .. } | tauri::DragDropEvent::Over { .. } => {
+                        let _ = window.emit("desktop://drag-enter", ());
+                    }
+                    tauri::DragDropEvent::Leave => {
+                        let _ = window.emit("desktop://drag-leave", ());
+                    }
+                    tauri::DragDropEvent::Drop { paths, .. } => {
+                        let _ = window.emit("desktop://drag-leave", ());
+                        let dropped = window.app_handle().state::<DroppedFiles>();
+                        for p in paths {
+                            if let Ok(canon) = std::fs::canonicalize(p) {
+                                dropped.insert(canon);
+                            }
+                        }
+                        let list: Vec<String> = paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .collect();
+                        if !list.is_empty() {
+                            let _ = window.emit("desktop://file-drop", list);
                         }
                     }
-                    let list: Vec<String> = paths
-                        .iter()
-                        .map(|p| p.to_string_lossy().to_string())
-                        .collect();
-                    if !list.is_empty() {
-                        let _ = window.emit("desktop://file-drop", list);
-                    }
-                }
+                    _ => {}
+                },
                 _ => {}
-            },
-            _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             bootstrap_core,
             computer_use_bridge_info,
             computer_use_screenshot,
             computer_use_list_windows,
+            computer_use_pause,
             computer_use_stop,
             computer_use_resume,
+            computer_use_get_state,
+            computer_use_dismiss_overlay,
+            computer_use_end_overlay,
             read_dropped_file,
             stat_dropped_file,
             read_dropped_file_chunk,
@@ -759,6 +797,11 @@ pub fn run() {
             asr_stop_listening,
             asr_cancel_listening,
             asr_list_input_devices,
+            tts_model_status,
+            tts_download_model,
+            tts_cancel_download,
+            tts_delete_model,
+            tts_synthesize,
             tray::set_tray_language
         ])
         .build(context)
