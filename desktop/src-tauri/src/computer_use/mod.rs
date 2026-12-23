@@ -126,6 +126,7 @@ struct InnerState {
     active_depth: usize,
     paused: bool,
     cancelled: bool,
+    overlay_dismissed: bool,
     last_action: String,
     last_detail: String,
 }
@@ -159,10 +160,13 @@ impl<'a> Drop for ActiveActionGuard<'a> {
                 return;
             }
             guard.active = false;
+            if guard.paused || guard.cancelled {
+                return;
+            }
             UiEventState {
                 active: false,
-                paused: guard.paused,
-                action: guard.last_action.clone(),
+                paused: false,
+                action: "idle".to_string(),
                 detail: guard.last_detail.clone(),
             }
         };
@@ -184,6 +188,7 @@ impl ComputerUseState {
                 active_depth: 0,
                 paused: false,
                 cancelled: false,
+                overlay_dismissed: false,
                 last_action: String::new(),
                 last_detail: String::new(),
             })),
@@ -213,6 +218,40 @@ impl ComputerUseState {
         }
     }
 
+    pub fn ui_state(&self) -> UiEventState {
+        let guard = self.lock_inner();
+        UiEventState {
+            active: guard.active,
+            paused: guard.paused,
+            action: guard.last_action.clone(),
+            detail: guard.last_detail.clone(),
+        }
+    }
+
+    pub fn pause(&self, app: Option<&AppHandle>) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+        let payload = {
+            let mut guard = self.lock_inner();
+            guard.paused = true;
+            guard.cancelled = false;
+            guard.active = false;
+            guard.overlay_dismissed = false;
+            guard.last_action = "paused".to_string();
+            guard.last_detail = "Paused by user".to_string();
+            UiEventState {
+                active: false,
+                paused: true,
+                action: guard.last_action.clone(),
+                detail: guard.last_detail.clone(),
+            }
+        };
+        platform_release_all_buttons();
+        if let Some(a) = app {
+            let _ = a.emit("desktop://computer-use-state", payload);
+            show_cu_overlay(a);
+        }
+    }
+
     pub fn stop(&self, app: Option<&AppHandle>) {
         self.cancel_flag.store(true, Ordering::SeqCst);
         let payload = {
@@ -220,6 +259,7 @@ impl ComputerUseState {
             guard.paused = true;
             guard.cancelled = true;
             guard.active = false;
+            guard.overlay_dismissed = false;
             guard.last_action = "stopped".to_string();
             guard.last_detail = "Stopped by user".to_string();
             UiEventState {
@@ -232,6 +272,7 @@ impl ComputerUseState {
         platform_release_all_buttons();
         if let Some(a) = app {
             let _ = a.emit("desktop://computer-use-state", payload);
+            hide_cu_overlay(a);
         }
     }
 
@@ -241,6 +282,7 @@ impl ComputerUseState {
             let mut guard = self.lock_inner();
             guard.paused = false;
             guard.cancelled = false;
+            guard.overlay_dismissed = false;
             guard.last_action = "resumed".to_string();
             guard.last_detail = "Ready".to_string();
             UiEventState {
@@ -255,8 +297,28 @@ impl ComputerUseState {
         }
     }
 
+    pub fn dismiss_overlay(&self, app: &AppHandle) {
+        {
+            let mut guard = self.lock_inner();
+            guard.overlay_dismissed = true;
+        }
+        hide_cu_overlay(app);
+    }
+
+    pub fn end_session_overlay(&self, app: &AppHandle) {
+        {
+            let mut guard = self.lock_inner();
+            guard.overlay_dismissed = false;
+            if guard.paused && !guard.cancelled {
+                // Keep visible while explicitly paused by user.
+                return;
+            }
+        }
+        hide_cu_overlay(app);
+    }
+
     fn set_active_action(&self, app: &AppHandle, action: &str, detail: &str) {
-        let payload = {
+        let (payload, should_show) = {
             let mut guard = self.lock_inner();
             if guard.paused || guard.cancelled {
                 return;
@@ -264,14 +326,20 @@ impl ComputerUseState {
             guard.active = true;
             guard.last_action = action.to_string();
             guard.last_detail = detail.to_string();
-            UiEventState {
-                active: true,
-                paused: false,
-                action: guard.last_action.clone(),
-                detail: guard.last_detail.clone(),
-            }
+            (
+                UiEventState {
+                    active: true,
+                    paused: false,
+                    action: guard.last_action.clone(),
+                    detail: guard.last_detail.clone(),
+                },
+                !guard.overlay_dismissed,
+            )
         };
         let _ = app.emit("desktop://computer-use-state", payload);
+        if should_show {
+            show_cu_overlay(app);
+        }
     }
 
     fn check_input_allowed(&self, app: &AppHandle) -> Result<(), String> {
@@ -988,6 +1056,10 @@ fn dispatch_action(
                 "capabilities": guard.capabilities,
             }))
         }
+        "pause" => {
+            state.pause(Some(app));
+            Ok(json!({ "ok": true, "paused": true }))
+        }
         "stop" => {
             state.stop(Some(app));
             Ok(json!({ "ok": true, "stopped": true }))
@@ -1686,6 +1758,70 @@ fn platform_is_escape_pressed() -> bool {
 #[cfg(not(target_os = "windows"))]
 fn platform_is_escape_pressed() -> bool {
     false
+}
+
+pub fn show_cu_overlay(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+        const OVERLAY_LABEL: &str = "cu-overlay";
+        const OVERLAY_W: f64 = 420.0;
+        const OVERLAY_H: f64 = 52.0;
+
+        if let Some(win) = handle.get_webview_window(OVERLAY_LABEL) {
+            let _ = win.set_always_on_top(true);
+            let _ = win.show();
+            return;
+        }
+
+        let builder = WebviewWindowBuilder::new(
+            &handle,
+            OVERLAY_LABEL,
+            WebviewUrl::App("index.html?cu-overlay=1".into()),
+        )
+        .title("DevX Computer Use")
+        .inner_size(OVERLAY_W, OVERLAY_H)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(false)
+        .visible(false);
+
+        match builder.build() {
+            Ok(win) => {
+                if let Ok(Some(mon)) = handle.primary_monitor() {
+                    let scale = mon.scale_factor();
+                    let mon_pos = mon.position();
+                    let mon_size = mon.size();
+                    let w_px = OVERLAY_W * scale;
+                    let x = mon_pos.x as f64 + (mon_size.width as f64 - w_px) / 2.0;
+                    let y = mon_pos.y as f64 + 16.0 * scale;
+                    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+                        x: x.round() as i32,
+                        y: y.round() as i32,
+                    }));
+                }
+                let _ = win.set_always_on_top(true);
+                let _ = win.show();
+            }
+            Err(err) => {
+                eprintln!("[computer-use] failed to create overlay window: {err}");
+            }
+        }
+    });
+}
+
+pub fn hide_cu_overlay(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use tauri::Manager;
+        if let Some(win) = handle.get_webview_window("cu-overlay") {
+            let _ = win.hide();
+        }
+    });
 }
 
 #[cfg(test)]

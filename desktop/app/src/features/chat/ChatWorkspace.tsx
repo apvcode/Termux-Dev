@@ -21,6 +21,7 @@ import { DesktopCoreClient } from '../../api/coreClient';
 import { captureDesktopScreen, isComputerUseSupported } from '../../api/computerUse';
 import { ComposerAttachmentBar, DropZoneOverlay } from '../../components/ComposerAttachmentBar';
 import { ComposerDecorLayer } from '../../components/ComposerDecorLayer';
+import { ComposerResizeHandles, StandaloneWidgetsLayer } from '../../components/StandaloneWidgetsLayer';
 import {
   CommandPlusPopover,
   CommandPopoverSection,
@@ -996,6 +997,8 @@ const ChatComposerDock = memo(function ChatComposerDock({
             <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
           )}
           <ComposerDecorLayer />
+          <StandaloneWidgetsLayer anchor="composer" viewContext="chat" />
+          <ComposerResizeHandles />
           <ComposerAttachmentBar
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}
@@ -1237,6 +1240,7 @@ export function ChatWorkspace({
   const stickBottomRef = useRef(true);
   const showScrollBottomRef = useRef(false);
   const pinTurnRef = useRef(false);
+  const smoothPinRef = useRef(false);
   const pendingInstantScrollRef = useRef(false);
   const prevChatIdRef = useRef<string | null>(null);
   const lastScrollTopRef = useRef(0);
@@ -1270,6 +1274,7 @@ export function ChatWorkspace({
     setShowScrollBottom(false);
     const freshSend = consumeFreshSendPin();
     pinTurnRef.current = Boolean(activeChatId);
+    smoothPinRef.current = Boolean(activeChatId) && freshSend;
     pendingInstantScrollRef.current = Boolean(activeChatId) && !freshSend;
     lastScrollTopRef.current = 0;
     stableMsgKeysRef.current.clear();
@@ -1382,7 +1387,14 @@ export function ChatWorkspace({
     };
     const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
     const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 68)) : maxScroll;
-    if (desired > 0 && stickBottomRef.current && !pendingInstantScrollRef.current && Math.abs(target - feed.scrollTop) > 1) {
+    // Do NOT jump instantaneously while a smooth send-scroll animation is active.
+    if (
+      desired > 0 &&
+      stickBottomRef.current &&
+      !pendingInstantScrollRef.current &&
+      !smoothPinRef.current &&
+      Math.abs(target - feed.scrollTop) > 1
+    ) {
       markProgrammaticScroll(feed, target);
     }
     return { pinned: desired > 0, target };
@@ -1440,10 +1452,16 @@ export function ChatWorkspace({
     if (!el || !stickBottomRef.current || pendingInstantScrollRef.current) return;
     if (autoScrollRafRef.current) return;
 
-    const stepScroll = () => {
+    let lastFrameTime = performance.now();
+    const stepScroll = (now: number) => {
       autoScrollRafRef.current = 0;
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+      lastFrameTime = now;
       const feed = feedRef.current;
-      if (!feed || !stickBottomRef.current) return;
+      if (!feed || !stickBottomRef.current) {
+        smoothPinRef.current = false;
+        return;
+      }
       const userEl = lastUserRef.current;
       const spacer = spacerRef.current;
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
@@ -1465,6 +1483,7 @@ export function ChatWorkspace({
           lastScrollTopRef.current = feed.scrollTop;
           programmaticScrollRef.current = false;
         }
+        smoothPinRef.current = false;
         return;
       }
       if (Math.abs(diff) <= 0.8) {
@@ -1472,9 +1491,13 @@ export function ChatWorkspace({
         feed.scrollTop = target;
         lastScrollTopRef.current = feed.scrollTop;
         programmaticScrollRef.current = false;
+        smoothPinRef.current = false;
         return;
       }
-      const step = diff > 0 ? Math.max(0.8, diff * 0.16) : Math.min(-0.8, diff * 0.16);
+      // Frame-rate-independent exponential glide (smooth on 60Hz, 120Hz, 144Hz, 240Hz).
+      const rate = smoothPinRef.current ? 8.5 : 10.5;
+      const factor = 1 - Math.exp(-dt * rate);
+      const step = diff > 0 ? Math.max(0.6, diff * factor) : Math.min(-0.6, diff * factor);
       programmaticScrollRef.current = true;
       feed.scrollTop += step;
       lastScrollTopRef.current = feed.scrollTop;
@@ -1523,6 +1546,7 @@ export function ChatWorkspace({
       setSending(true);
       setErrorBanner(null);
       pinTurnRef.current = true;
+      smoothPinRef.current = true;
       stickBottomRef.current = true;
       const { tempUserId, tempAssistantId } = enqueueOptimisticTurn(activeChatId, text);
 
@@ -1866,7 +1890,7 @@ export function ChatWorkspace({
           roRaf = window.requestAnimationFrame(() => {
             roRaf = 0;
             const { pinned, target } = syncPinSpacer();
-            if (pinned && stickBottomRef.current && Math.abs(target - el.scrollTop) > 1) {
+            if (pinned && stickBottomRef.current && !smoothPinRef.current && Math.abs(target - el.scrollTop) > 1) {
               programmaticScrollRef.current = true;
               programmaticScrollUntilRef.current = performance.now() + 120;
               el.scrollTop = target;
@@ -1897,15 +1921,18 @@ export function ChatWorkspace({
     const el = feedRef.current;
     if (!el) return;
     stopAutoScroll();
-    pinTurnRef.current = false;
-    if (spacerRef.current && spacerRef.current.style.height !== '0px') {
-      spacerRef.current.style.height = '0px';
-    }
+    // Re-enable pin mode and reuse the same pinned target as entering the chat,
+    // so the latest user message stays pinned at the top instead of collapsing the spacer.
+    pinTurnRef.current = true;
     stickBottomRef.current = true;
+    const savedPending = pendingInstantScrollRef.current;
+    pendingInstantScrollRef.current = true;
+    const { target: targetTop } = syncPinSpacer();
+    pendingInstantScrollRef.current = savedPending;
+
     const startTop = el.scrollTop;
-    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
     const distance = targetTop - startTop;
-    if (distance <= 2) {
+    if (Math.abs(distance) <= 2) {
       programmaticScrollRef.current = true;
       el.scrollTop = targetTop;
       lastScrollTopRef.current = el.scrollTop;
@@ -1915,7 +1942,7 @@ export function ChatWorkspace({
       return;
     }
 
-    const duration = Math.min(560, Math.max(280, distance * 0.28));
+    const duration = Math.min(560, Math.max(280, Math.abs(distance) * 0.28));
     const startTime = performance.now();
 
     const tick = (now: number) => {
@@ -1927,7 +1954,10 @@ export function ChatWorkspace({
       const t = Math.min(1, (now - startTime) / duration);
       // Fast launch with smooth quartic ease-out deceleration near the end
       const eased = 1 - Math.pow(1 - t, 4);
-      const currentTarget = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      const prevPending = pendingInstantScrollRef.current;
+      pendingInstantScrollRef.current = true;
+      const currentTarget = syncPinSpacer().target;
+      pendingInstantScrollRef.current = prevPending;
       const nextTop = startTop + (currentTarget - startTop) * eased;
 
       programmaticScrollRef.current = true;

@@ -863,7 +863,7 @@ body,
   contain: layout style;
 }
 
-.devx-main > :where(*:not(.devx-aurora-layer):not(.devx-idle-cosmos-layer):not(.devx-workspace-backdrop)) {
+.devx-main > :where(*:not(.devx-aurora-layer):not(.devx-idle-cosmos-layer):not(.devx-workspace-backdrop):not(.devx-sw-host)) {
   position: relative;
   z-index: 1;
 }
@@ -1266,7 +1266,159 @@ body,
   );
 }
 
-.devx-pill-composer > :not(.devx-glass-clip):not(.devx-composer-decor-surface):not(.devx-composer-decor-cap):not(.devx-composer-decor-pixel):not(.devx-composer-decor-neon):not(.devx-composer-decor-fx) {
+.devx-sw-inline-svg > svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.devx-sw-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: none;
+  display: block;
+}
+
+.devx-sw-slider::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.devx-sw-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  margin-top: -5px;
+  background: var(--devx-accent, #8ab4ff);
+  border: 2px solid var(--devx-card, #161822);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 120ms ease;
+}
+
+.devx-sw-slider:hover::-webkit-slider-thumb,
+.devx-sw-slider:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+.devx-sw-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--devx-accent, #8ab4ff) 35%, transparent);
+}
+
+.devx-sw-inline-svg.interactive > svg {
+  pointer-events: visiblePainted;
+  cursor: pointer;
+}
+
+@keyframes devx-sw-tap-bounce {
+  0% { transform: scale(1) translateY(0); }
+  22% { transform: scale(1.06, 0.92) translateY(4px); }
+  52% { transform: scale(0.96, 1.05) translateY(-16px); }
+  78% { transform: scale(1.02, 0.98) translateY(2px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+.devx-sw-inline-svg.is-tapped {
+  animation: devx-sw-tap-bounce 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center bottom;
+}
+
+@keyframes devx-edit-bar-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -18px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@keyframes devx-edit-bar-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(0.96);
+  }
+}
+
+@keyframes devx-edit-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes devx-edit-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes devx-edit-handle-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.devx-edit-bar-anim {
+  animation: devx-edit-bar-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-edit-bar-anim.closing {
+  animation: devx-edit-bar-out 180ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+
+.devx-edit-panel-anim {
+  animation: devx-edit-panel-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-edit-outline-anim {
+  animation: devx-edit-fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.devx-edit-handle-anim {
+  animation: devx-edit-handle-pop 200ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .devx-edit-bar-anim,
+  .devx-edit-bar-anim.closing,
+  .devx-edit-panel-anim,
+  .devx-edit-outline-anim,
+  .devx-edit-handle-anim {
+    animation: none;
+  }
+}
+
+.devx-pill-composer > :not(.devx-glass-clip):not(.devx-composer-decor-surface):not(.devx-composer-decor-cap):not(.devx-composer-decor-pixel):not(.devx-composer-decor-neon):not(.devx-composer-decor-fx):not(.devx-sw-host):not(.devx-composer-resize-host) {
   position: relative;
   z-index: 1;
 }

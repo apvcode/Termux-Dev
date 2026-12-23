@@ -117,14 +117,16 @@ export const BUILTIN_SKILLS_DATA: BuiltinSkillSeed[] = [
     "id": "builtin-workspace-studio",
     "name": "workspace-studio",
     "slug": "workspace-studio",
-    "description": "Live-customize DevX Desktop themes, wallpapers (AI, SVG, gradient), fonts, glass effects, composer, Agent topbar, popovers, HUD widgets, and global custom CSS via workspace_theme, workspace_wallpaper, and workspace_widgets.",
+    "description": "Live-customize DevX Desktop themes, wallpapers, fonts, glass effects, composer, popovers, HUD & standalone draggable/resizable widgets, and custom CSS via workspace_theme, workspace_wallpaper, workspace_widgets, and workspace_custom_widget.",
     "slashCommand": "/theme",
     "instructionsMarkdown": `# DevX Workspace Studio — Complete Customization Guide for DevX Desktop
 
-You can customize the entire DevX Desktop UI **live in real time** (globally across both **Chat** and **Agent** modes) using three tools:
+You can customize the entire DevX Desktop UI **live in real time** (globally across both **Chat** and **Agent** modes) using five tools:
 - \`workspace_theme\` — base palette, 23 color tokens, Google Fonts & greeting font, sizing/layout, message styles, **composer decorations (\`composerDecor\`)**, glass/blur effects, **11 ambient FX modes (\`ambientFx\`)**, **global \`customCss\`** (up to 16 KiB, injected as a global \`<style>\` tag), presets, undo, and reset.
 - \`workspace_wallpaper\` — **5 wallpaper layers**: \`home\`, \`chat\`, \`chatColumn\` (full-width decorative side gutters), \`composerCap\` (overlay along composer top rim), \`composerSurface\` (texture inside the composer).
 - \`workspace_widgets\` — live HUD widgets in 8 UI slots.
+- \`workspace_custom_widget\` — **standalone external widgets** (decoupled from themes! They survive theme switches/resets/deletions). Users can visually drag, resize, hide/show without deleting, export, and import them (\`.devx-widget.json\`) via \`Ctrl+Shift+E\` or **Settings → Оформление → Виджеты**.
+- \`workspace_preview\` — **self-inspection screenshot** of **only the DevX Desktop window** (read-only; available in Chat mode even when full-screen vision is disabled). Supports \`capture\` and \`zoom\` to verify themes, SVGs, and widgets visually.
 
 > **Important:** You do **NOT** need to search the repository to find UI elements or CSS class names. Use the complete DOM & CSS Reference Map in Section 4 below directly. All changes apply live and deep-merge with user tweaks.
 
@@ -133,12 +135,21 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
 ## 1. Workflow
 
 1. **Always inspect first:** call \`workspace_theme({ action: "get" })\` to check the current config, active preset, and whether \`imageGenAvailable\` is \`true\`.
-2. **Apply theme/layout/CSS changes** with \`workspace_theme({ action: "update", ... })\` — pass a short \`historyLabel\` (shown in the Undo toast).
+2. **Apply theme/layout/CSS changes** with \`workspace_theme({ action: "update", ... })\` — pass a short \`historyLabel\` (shown in the Undo toast). **Always check \`applied\` (not just \`ok: true\`), \`note\`, and \`warnings\`.**
 3. **Set wallpapers** with \`workspace_wallpaper\`:
    - When \`imageGenAvailable === true\`, prefer \`action: "generate"\` for rich landscapes, Frutiger Aero, aurora, space, winter scenes, or detailed pixel art.
    - Otherwise, craft a rich animated SVG (\`action: "set_svg"\` with CSS \`@keyframes\`, no \`<script>\`/\`<!DOCTYPE>\`/\`<foreignObject>\`, <= 512 KiB) or CSS gradient (\`action: "set_gradient"\`).
-4. **Add/update widgets** with \`workspace_widgets\` when requested (1–3 clean widgets).
-5. Offer to save the look as a preset via \`workspace_theme({ action: "save_preset", presetName: "..." })\`.
+   - **Important:** Replacing a wallpaper source (\`set_svg\`/\`set_gradient\`/\`set_file\`/\`generate\`) clears \`blur\`, \`dim\`, \`rendering\`, \`heightPx\`, and \`offsetYPx\` unless re-passed in the same call!
+4. **Add/update widgets**:
+   - Use \`workspace_widgets\` for live HUD slots (1–3 clean widgets tied to the theme).
+   - Prefer \`workspace_custom_widget\` for standalone decorative/overlay elements (e.g. **snow on the prompt composer**, stickers, animated SVG ornaments, cursor-tracking characters, particle FX, badges) that stay saved independently of themes and can be dragged, resized, hidden, exported, and imported.
+   - To tweak an existing SVG widget, use \`read_svg({ id })\` + \`patch_svg({ id, edits: [...] })\` instead of rewriting the entire SVG from scratch.
+5. **Visually verify (when \`workspace_preview\` in Chat or \`computer_screenshot\` in Agent is available):**
+   - Call \`workspace_preview({ action: "capture", grid: true })\` (or \`png: true\` for crisp SVG/pixel art).
+   - For small details (composer rim, SVG eyes/edges, contrast, overlap), call \`workspace_preview({ action: "zoom", x1, y1, x2, y2 })\` using coordinates from the **latest full \`capture\`** (\`0..imageWidth × 0..imageHeight\`, not screen coords and not a prior zoom crop).
+   - If \`workspace_preview\` is unavailable (e.g. disconnected bridge), state clearly that you cannot visually verify instead of guessing alignment.
+   - Fix anything misaligned or low-contrast before finishing!
+6. Offer to save the look as a preset via \`workspace_theme({ action: "save_preset", presetName: "..." })\`.
 
 ---
 
@@ -148,7 +159,10 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
   - Note: \`apply_preset\` on a **built-in** theme performs a full reset to that theme (clearing custom overrides), whereas \`update({ baseTheme })\` preserves existing overrides.
   - \`save_preset\` with \`presetId\` overwrites an existing custom preset. \`apply_preset\`, \`delete_preset\`, \`rename_preset\`, and \`export_preset\` resolve presets by either ID or display name.
   - Use \`history\` to inspect saved snapshots (\`id\`, \`label\`, \`timestamp\`), and \`revert({ historyId, selective: true })\` to roll back only the fields changed by that snapshot while preserving later unrelated user edits.
-  - Always check the returned \`warnings\` array if any field, \`baseTheme\`, or CSS rule was rejected.
+  - Always check the returned \`applied\`, \`note\`, and \`warnings\` — an invalid patch still returns \`ok: true, applied: false\`.
+  - History keeps at most **15** snapshots (\`MAX_HISTORY = 15\`). Selective revert on the newest entry falls back to a full revert.
+  - Validation limits: named CSS colors (\`red\`, \`coral\`, \`cyan\`) are **rejected** (use hex, \`rgb/rgba/hsl/hsla/oklch/oklab/color-mix\`, \`var(--...)\`, \`transparent\`, \`white\`, \`black\`); \`googleFonts\` accepts max 4 plain names with NO \`:wght@...\` syntax; \`gradient\` ≤ 800 chars; \`dim\` \`0..0.92\`; \`blur\` \`0..48\`; SVG ≤ 512 KiB; raster images (\`.png\`, \`.jpg\`, \`.jpeg\`, \`.webp\`) ≤ 6 MiB.
+  - Raising \`layout.composerMinHeightPx\` also applies \`min-height\` directly to the \`textarea\` inside \`.devx-pill-composer\`.
   - Pass \`null\` (or \`""\` for strings) to clear individual nested fields in \`colors\`, \`typography\`, \`layout\`, \`effects\`, \`composerDecor\`, or wallpaper layer properties (\`blur\`, \`dim\`, \`rendering\`, \`heightPx\`, \`offsetYPx\`, \`fit\`, \`asset\`, \`gradient\`).
 - **baseTheme:** \`"black"\`, \`"gray"\`, \`"light"\`, \`"midnight"\`, \`"forest"\`, \`"dusk"\`, \`"ember"\`, \`"ocean"\`, \`"paper"\`, \`"sakura"\`, \`"mint"\`, \`"system"\`
 - **mode:** \`"dark"\` | \`"light"\`
@@ -195,6 +209,41 @@ You can customize the entire DevX Desktop UI **live in real time** (globally acr
 - **kinds:** \`context-meter\`, \`token-counter\`, \`model-pill\`, \`session-stats\`, \`clock-timer\` (\`mode: "clock" | "session" | "pomodoro"\`, defaults to \`"clock"\`), \`custom-banner\`
 - **slots:** \`top-left\`, \`top-center\`, \`top-right\`, \`above-composer\`, \`composer-footer\`, \`bottom-left\`, \`bottom-right\`, \`sidebar-footer\`
 - **options:** \`id\` (optional; auto-normalized to lowercase kebab-case ≤48 chars), \`scope\` (\`"all"\` | \`"chat"\` | \`"agent"\`), \`style\` (\`"pill"\` | \`"bar"\` | \`"card"\` | \`"minimal"\`), \`accentColor\`, \`bgOpacity\`, \`label\`, \`text\`, \`icon\`, \`showCost\`, \`showPercent\`, \`warnAtPercent\`, \`enabled\`
+
+### Standalone Widgets (\`workspace_custom_widget\`) — Independent from Themes
+Use this whenever the user asks for an overlay/decoration widget (snow on the prompt box, animated SVG sticker, cursor-tracking character, custom particles, gradient strip, badge) that should **persist even when themes are changed, reset, or deleted**, and that the user can tweak visually with **\`Ctrl+Shift+E\`** (drag to move, 8 resize handles, draggable inspector panel, opacity/filters, lock, front/back layer, hide/show eye, duplicate, export/import \`.devx-widget.json\`).
+- **actions:** \`list\`, \`create\`, \`update\`, \`read_svg\`, \`patch_svg\`, \`toggle\`, \`delete\`, \`export\`, \`import\`
+  - Prefer \`read_svg({ id })\` + \`patch_svg({ id, edits: [{ target, replacement }] })\` when tweaking an existing SVG widget instead of rewriting the whole SVG from scratch!
+  - **\`patch_svg\` pitfall:** uses global \`split(target).join(replacement)\` — **every occurrence** of \`target\` is replaced! Always pass enough surrounding context (full tag, unique \`id\`, or class rule) so \`target\` matches exactly once. It throws if \`target\` is missing, and validates the whole SVG after all edits.
+  - \`action: "update"\` does **not** accept \`filePath\` or change \`kind\` — delete and recreate to swap a raster image file. There is no \`duplicate\` tool action (UI only).
+- **kinds:** \`"svg"\` (animated CSS \`@keyframes\` allowed, no \`<script>\`), \`"image"\` (via local \`filePath\`: \`.png\`, \`.jpg\`, \`.jpeg\`, \`.webp\`, \`.svg\`), \`"gradient"\`, \`"particles"\` (\`fx\`: \`"snowfall"\` | \`"pixel-snowfall"\` | \`"sparkles"\` | \`"petals"\` | \`"embers"\`), \`"badge"\` (\`text\`, \`icon\`, \`accentColor\`)
+- **anchors:** \`"workspace"\` (recommended for free decorations like clouds/stickers — **moves automatically when sidebar opens/closes!**), \`"composer"\` (Chat & Agent prompt bar), \`"home-composer"\` (New Chat / Home prompt bar), \`"viewport"\` (fixed window coords). *(Note: \`"header"\` is accepted by the schema but currently NOT mounted in the UI — do not use it.)*
+- **visibility:** \`{ home?: bool, chat?: bool, agent?: bool, settings?: bool }\` (default for \`scope: "all"\`: \`{ home: true, chat: true, agent: true, settings: false }\`). Evaluation precedence is strict: \`settings\` → \`agent\` → \`home\` (no active chat or no messages) → \`chat\`. Empty screen in Agent mode uses \`agent\`, not \`home\`.
+- **locked:** \`true\` pins position/size so it cannot be accidentally dragged
+- **trackCursor:** \`true\` enables **live 60fps cursor tracking with NO JavaScript!** Sanitized \`svg\` widgets render inline inside \`.devx-sw-inline-svg\` and receive live CSS custom properties on their wrapper:
+  - \`--devx-cursor-x\` (-1..1 normalized left→right relative to widget center)
+  - \`--devx-cursor-y\` (-1..1 normalized top→bottom relative to widget center)
+  - \`--devx-cursor-angle\` (degrees 0..360 toward cursor)
+  - \`--devx-cursor-dist\` (0..1)
+  - **Inline SVG rules (critical):**
+    1. \`fit\` and \`rendering: "pixelated"\` are **ignored** on inline SVGs — control scaling via \`preserveAspectRatio\` on \`<svg>\`.
+    2. \`<style>\` inside an inline SVG is **global to the entire page** — **always prefix** every class, ID, and \`@keyframes\` name with the widget \`id\` (e.g. \`.axo-pupil\`, \`#axo-grad\`, \`@keyframes axo-blink\`) to prevent collisions!
+    3. Use \`transform-box: fill-box; transform-origin: center;\` on SVG child groups/shapes that rotate or scale.
+    4. Inline SVGs inherit DevX theme CSS vars (\`--devx-accent\`, \`--devx-on-accent\`, \`--devx-card\`, \`--devx-outline\`, \`--devx-text\`, \`--devx-glow-*\`) so you can style widgets to match all 11 themes automatically!
+- **transform:** \`{ x?: px (-2400..2400), y?: px (-1600..1600; negative sits above composer rim), width?: px (16..2600; omit or 0 for 100% width), height?: px (8..1600), opacity?: 0..1, zLayer?: "front" | "back", align?: "left" | "center" | "right", rotate?: -180..180, hueRotate?: -180..180, brightness?: 0.2..2.0, saturate?: 0..2.5, blur?: 0..24 }\`
+  - **\`align\` gotcha:** only works on \`workspace\` and \`viewport\` (ignored on \`composer\`/\`home-composer\`). For \`workspace\` + \`align: "center"\`, **always set an explicit pixel \`width\`**. For \`align: "right"\`, \`x\` is a right-edge offset.
+  - **Limits:** max 48 widgets, SVG ≤ 512 KiB, raster images ≤ 6 MiB.
+  - **z-index:** \`back\` = \`0\`; \`front\` = \`42\` on \`viewport\` (above Settings \`30\`, below modals \`50\` & popovers \`60\`), \`3\` on all other anchors.
+- **Recipe — full-width snow cap on composer:**
+  \`workspace_custom_widget({ action: "create", name: "Snow cap", kind: "svg", anchor: "composer", transform: { x: 0, y: -12, width: 0, height: 28, opacity: 0.96, zLayer: "front" }, svg: "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 800 28\\" preserveAspectRatio=\\"none\\">...</svg>" })\`
+- **Recipe — cursor-tracking character (e.g. peeking cat / axolotl):**
+  \`workspace_custom_widget({ action: "create", id: "peeker-cat", name: "Peeker cat", kind: "svg", anchor: "composer", trackCursor: true, transform: { x: 24, y: -34, width: 84, height: 56, opacity: 1, zLayer: "front" }, svg: "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 84 56\\" preserveAspectRatio=\\"xMidYMax meet\\"><style>.peeker-cat-head{transform:translate(calc(var(--devx-cursor-x,0)*3px),calc(var(--devx-cursor-y,0)*2px));transition:transform 110ms ease-out}.peeker-cat-pupil{transform:translate(calc(var(--devx-cursor-x,0)*4px),calc(var(--devx-cursor-y,0)*3px));transition:transform 70ms ease-out}.peeker-cat-ear{transform-box:fill-box;transform-origin:center bottom;animation:peeker-cat-tw 5s ease-in-out infinite}@keyframes peeker-cat-tw{0%,92%,100%{transform:rotate(0deg)}95%{transform:rotate(-8deg)}}</style><g class=\\"peeker-cat-head\\"><polygon class=\\"peeker-cat-ear\\" points=\\"18,22 24,4 34,18\\" fill=\\"#2a2d3a\\"/><polygon points=\\"50,18 60,4 66,22\\" fill=\\"#2a2d3a\\"/><ellipse cx=\\"42\\" cy=\\"36\\" rx=\\"28\\" ry=\\"20\\" fill=\\"#2a2d3a\\"/><circle cx=\\"32\\" cy=\\"33\\" r=\\"6.5\\" fill=\\"#fff\\"/><circle cx=\\"52\\" cy=\\"33\\" r=\\"6.5\\" fill=\\"#fff\\"/><circle class=\\"peeker-cat-pupil\\" cx=\\"32\\" cy=\\"33\\" r=\\"3.2\\" fill=\\"#111\\"/><circle class=\\"peeker-cat-pupil\\" cx=\\"52\\" cy=\\"33\\" r=\\"3.2\\" fill=\\"#111\\"/><ellipse cx=\\"42\\" cy=\\"40\\" rx=\\"3\\" ry=\\"2\\" fill=\\"#f4a6b8\\"/></g></svg>" })\`
+  After creating a widget, remind the user they can press \`Ctrl+Shift+E\` to move/stretch/hide/lock it or stretch the prompt composer edges directly.
+
+### Visual Self-Preview (\`workspace_preview\`) — Chat Mode Only
+- Only injected in Chat mode when the computer-use bridge is connected (in Agent mode use \`computer_screenshot\`/\`computer_zoom\`). Forces \`cursor: false\`, does not expose \`gridSpacing\`, and does not warn if the active model lacks vision.
+- \`workspace_preview({ action: "capture", maxDim?: 1280, png?: false, grid?: false })\` — takes a read-only screenshot of **only the DevX Desktop window** (never captures other apps). Only shows the screen currently open in DevX. Use \`grid: true\` when planning to zoom, and \`png: true\` for crisp SVG / pixel art.
+- \`workspace_preview({ action: "zoom", x1, y1, x2, y2 })\` — crops a sharp high-res PNG region from the **latest full \`capture\`** (\`0..imageWidth × 0..imageHeight\`, NOT screen pixels and NOT a prior zoom crop).
 
 ---
 
@@ -488,7 +537,7 @@ Use these exact selectors in \`customCss\` instead of searching the codebase.
 
 ### Move sidebar to the Right
 \`\`\`css
-.devx-workspace { flex-direction: row-reverse; }
+.devx-shell { flex-direction: row-reverse; }
 .devx-sidebar { border-right: none; border-left: 1px solid var(--devx-outline); }
 .devx-sidebar::before,
 .devx-sidebar::after { left: 0; right: auto; }
@@ -496,7 +545,7 @@ Use these exact selectors in \`customCss\` instead of searching the codebase.
 
 ### Floating Card Sidebar
 \`\`\`css
-.devx-workspace { gap: 10px; padding: 10px; }
+.devx-shell { gap: 10px; padding: 10px; }
 .devx-sidebar { border-radius: 18px; border: 1px solid var(--devx-outline); overflow: hidden; }
 \`\`\`
 
@@ -546,7 +595,10 @@ Use these exact selectors in \`customCss\` instead of searching the codebase.
 
 DevX Desktop renders on **WebKitGTK**, where expensive compositing effects drop FPS drastically:
 - **Animated SVG craft:** Always include a clean \`viewBox\` and \`preserveAspectRatio\` (\`"xMidYMid slice"\` for full-bleed backgrounds, \`"none"\` for stretched caps). Animate only GPU-composited \`transform\` and \`opacity\` with CSS \`@keyframes\` (or subtle SMIL \`<animate>\`). Avoid \`<filter>\` / \`feGaussianBlur\` and complex \`<mask>\` layers inside animated SVGs. No \`<script>\`, \`<foreignObject>\`, \`<!DOCTYPE>\`, or inline \`on*=\` handlers (rejected by the validator).
-- **Never set \`blur > 0\` on animated SVGs** in \`workspace_wallpaper\` — static SVGs are baked once to a crisp raster bitmap, while animated SVGs stay live blob URLs, so \`blur > 0\` falls back to CSS \`filter: blur(...)\` and tanks FPS.
+- **Never set \`blur > 0\` on animated SVGs** in \`workspace_wallpaper\` or \`workspace_custom_widget\` — live CSS \`filter: blur(...)\` on animated SVGs tanks FPS.
+- **Avoid \`contain: strict\`, forced \`translateZ(0)\`, and \`backface-visibility\`** on backdrop, wallpaper, and scrolling feed layers — these trigger WebKitGTK 2.54 Skia/DMA-BUF black-tile swaps.
+- **Sidebar motion & reduced motion:** DevX automatically pauses \`.devx-ambient-fx *\` and \`.devx-composer-decor-fx *\` while \`html[data-sidebar-animating='1']\`; respect the same pause rule and \`prefers-reduced-motion: reduce\` for heavy custom CSS animations.
+- **Extra shell & widget selectors:** \`.devx-app-layers\`, \`.devx-shell\` (\`.settings-behind\`, \`.entering\`, \`.is-idle-cosmos\`), \`.devx-main\`, \`.devx-workspace-backdrop\`, \`.devx-backdrop-chatColumn\`, \`.devx-sw-host\`, \`.devx-sw-inline-svg\`, \`.devx-composer-resize-host\`, \`.devx-pill-composer:has(.devx-popover-menu, .devx-slash-menu)\` (\`z-index: 45\`).
 - **Contrast rules:** Match \`mode\` (\`"dark"\` / \`"light"\`) with your \`bg\` and \`text\` polarity. Keep body \`text\` clearly legible against \`bg\`/\`card\` (target ≥4.5:1 contrast), set \`onAccent\` for crisp button labels on \`accent\`, and keep \`chat\` wallpapers subtle (\`opacity: 0.35–0.65\`, \`dim: 0.25–0.55\`) so messages remain effortless to read.
 - **Avoid heavy stacked \`backdrop-filter: blur(...)\`** — never put large blur radii on multiple overlapping layers or on large scrolling containers.
 - **Avoid large \`box-shadow\` animations** — animate \`transform\` and \`opacity\` instead.

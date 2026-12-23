@@ -12,8 +12,11 @@ import {
   type WorkspaceWidget,
 } from '../serve/theme-store.js';
 
+import type { StandaloneWidgetStore } from '../serve/standalone-widget-store.js';
+
 export interface WorkspaceStudioBridge {
   themeStore: ThemeStore;
+  widgetStore?: StandaloneWidgetStore;
   broadcast: (ev: any) => void;
   isEnabled: () => boolean;
   isImageGenEnabled: () => boolean;
@@ -722,8 +725,273 @@ export const workspaceWidgetsTool: Tool = {
   },
 };
 
+export const workspaceCustomWidgetTool: Tool = {
+  name: 'workspace_custom_widget',
+  definition: {
+    name: 'workspace_custom_widget',
+    description:
+      'Create, update, toggle, list, delete, export, or import STANDALONE custom overlay widgets in DevX Desktop (completely decoupled from themes!). Use this whenever the user wants a decorative or overlay widget — e.g. snow cap sitting on top of the prompt composer, animated SVG sticker, particle FX, custom gradient strip, image overlay, or badge — that MUST stay saved when switching/deleting themes, and that the user can visually drag, resize, hide/show, export, and import as .devx-widget.json.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'create', 'update', 'read_svg', 'patch_svg', 'toggle', 'delete', 'export', 'import'],
+          description: 'Action to perform. Use "read_svg" to inspect an existing SVG widget code and "patch_svg" to make targeted edits without rewriting the whole SVG!',
+        },
+        target: { type: 'string', description: 'Exact substring to replace inside the SVG (for action="patch_svg").' },
+        replacement: { type: 'string', description: 'Replacement string (for action="patch_svg").' },
+        edits: {
+          type: 'array',
+          description: 'Batch of { target, replacement } edits (for action="patch_svg").',
+          items: {
+            type: 'object',
+            properties: {
+              target: { type: 'string' },
+              replacement: { type: 'string' },
+            },
+            required: ['target', 'replacement'],
+          },
+        },
+        id: { type: 'string', description: 'Widget ID (for update/toggle/delete/export).' },
+        name: { type: 'string', description: 'Human-readable widget name (e.g. "Снег на панели ввода").' },
+        description: { type: 'string', description: 'Optional short description.' },
+        enabled: { type: 'boolean', description: 'Whether the widget is visible (false hides without deleting).' },
+        locked: { type: 'boolean', description: 'Pin/lock position and size so the user does not drag it accidentally.' },
+        trackCursor: {
+          type: 'boolean',
+          description: 'Enable live cursor tracking (60fps, ZERO JavaScript!). When true, safe sanitized SVG widgets render inline and receive live CSS variables on their wrapper: --devx-cursor-x (-1..1), --devx-cursor-y (-1..1), --devx-cursor-angle (deg), --devx-cursor-dist (0..1). Use CSS transform: translate(calc(var(--devx-cursor-x, 0) * 5px), calc(var(--devx-cursor-y, 0) * 4px)) on eye pupils/heads/ears so characters like axolotls or cats follow the cursor!',
+        },
+        kind: {
+          type: 'string',
+          enum: ['svg', 'image', 'gradient', 'particles', 'badge'],
+          description: 'Widget content type.',
+        },
+        anchor: {
+          type: 'string',
+          enum: ['composer', 'home-composer', 'workspace', 'viewport', 'header'],
+          description: 'Where the widget is anchored ("workspace" moves automatically when the sidebar opens/closes!, "composer" for Chat & Agent prompt bar, "home-composer" for New Chat composer, "viewport" for fixed window coordinates, "header" for top bar).',
+        },
+        scope: {
+          type: 'string',
+          enum: ['all', 'chat', 'agent', 'home'],
+          description: 'Legacy screen filter (prefer visibility).',
+        },
+        visibility: {
+          type: 'object',
+          description: 'Fine-grained per-screen visibility: { home?: bool (new empty chat), chat?: bool (chat with messages), agent?: bool (agent mode), settings?: bool (settings screen) }.',
+          properties: {
+            home: { type: 'boolean' },
+            chat: { type: 'boolean' },
+            agent: { type: 'boolean' },
+            settings: { type: 'boolean' },
+          },
+        },
+        transform: {
+          type: 'object',
+          description: 'Position, size, alignment & color filters: { x?: px, y?: px, width?: px (omit or 0 for 100%), height?: px, opacity?: 0..1, zLayer?: "front" | "back", align?: "left" | "center" | "right", rotate?: -180..180, hueRotate?: -180..180, brightness?: 0.2..2.0, saturate?: 0..2.5, blur?: 0..24 }.',
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+            opacity: { type: 'number' },
+            zLayer: { type: 'string', enum: ['front', 'back'] },
+            align: { type: 'string', enum: ['left', 'center', 'right'] },
+            rotate: { type: 'number' },
+            hueRotate: { type: 'number' },
+            brightness: { type: 'number' },
+            saturate: { type: 'number' },
+            blur: { type: 'number' },
+          },
+        },
+        svg: {
+          type: 'string',
+          description: 'Safe SVG markup for kind="svg" (supports CSS @keyframes animations; no <script>, DOCTYPE, or foreignObject; <= 512 KiB).',
+        },
+        filePath: {
+          type: 'string',
+          description: 'Local image file path for kind="image" (.png, .jpg, .webp, .svg).',
+        },
+        gradient: {
+          type: 'string',
+          description: 'CSS gradient string for kind="gradient".',
+        },
+        fit: { type: 'string', enum: ['cover', 'contain', 'fill'] },
+        rendering: { type: 'string', enum: ['auto', 'pixelated'] },
+        fx: {
+          type: 'string',
+          enum: ['snowfall', 'pixel-snowfall', 'sparkles', 'petals', 'embers'],
+          description: 'Particle effect preset for kind="particles".',
+        },
+        tint: { type: 'string', description: 'Optional color tint for particles/svg.' },
+        text: { type: 'string', description: 'Badge text for kind="badge".' },
+        icon: { type: 'string', description: 'Optional emoji/icon for kind="badge".' },
+        accentColor: { type: 'string', description: 'Accent color for kind="badge".' },
+        package: { type: 'object', description: 'Widget package object (devx-widget-v1) for action="import".' },
+      },
+      required: ['action'],
+    },
+  },
+  validateArgs(args: any): void {
+    if (!args || !args.action) throw new Error('workspace_custom_widget requires "action"');
+  },
+  async execute(args: any): Promise<string> {
+    if (activeProxy) {
+      if (!activeProxy.isEnabled()) {
+        throw new Error('Кастомизация рабочей области отключена в Настройках → Возможности агента.');
+      }
+      return activeProxy.execute('workspace_custom_widget', args);
+    }
+    const bridge = requireBridge();
+    const wStore = bridge.widgetStore;
+    if (!wStore) {
+      throw new Error('Standalone widget store is not initialized in this session.');
+    }
+
+    const emit = (label: string) => {
+      const payload = wStore.getPayload();
+      bridge.broadcast({
+        e: 'workspace.widgets',
+        ...payload,
+        lastChange: { label, source: 'ai', timestamp: Date.now() },
+      });
+      return payload;
+    };
+
+    const action = String(args.action);
+    if (action === 'list') {
+      const payload = wStore.getPayload();
+      return JSON.stringify({ ok: true, count: payload.widgets.length, widgets: payload.widgets });
+    }
+
+    if (action === 'create') {
+      const kind = String(args.kind || 'svg') as any;
+      let imageBuffer: Buffer | undefined;
+      let imageName: string | undefined;
+      if (kind === 'image') {
+        const fp = String(args.filePath || '').trim();
+        if (!fp || !fs.existsSync(fp)) {
+          throw new Error('kind="image" requires an existing local filePath.');
+        }
+        imageBuffer = fs.readFileSync(fp);
+        imageName = path.basename(fp);
+      }
+      const created = wStore.create({
+        id: args.id,
+        name: String(args.name || 'Виджет'),
+        description: args.description,
+        enabled: args.enabled !== false,
+        locked: args.locked === true,
+        trackCursor: args.trackCursor === true,
+        kind,
+        anchor: args.anchor || 'composer',
+        scope: args.scope || 'all',
+        visibility: args.visibility,
+        transform: args.transform,
+        svg: args.svg,
+        imageBuffer,
+        imageName,
+        gradient: args.gradient,
+        fit: args.fit,
+        rendering: args.rendering,
+        fx: args.fx,
+        tint: args.tint,
+        text: args.text,
+        icon: args.icon,
+        accentColor: args.accentColor,
+      });
+      emit(`Создан виджет «${created.name}»`);
+      return JSON.stringify({
+        ok: true,
+        widget: created,
+        hint: 'Widget is saved independently of themes. The user can drag, resize, hide, export, or import it anytime via Ctrl+Shift+E or Settings → Оформление → Виджеты.',
+      });
+    }
+
+    if (action === 'update') {
+      const id = String(args.id || '').trim();
+      if (!id) throw new Error('update requires widget id');
+      const updated = wStore.update(id, {
+        name: args.name,
+        description: args.description,
+        enabled: args.enabled,
+        locked: args.locked,
+        trackCursor: args.trackCursor,
+        anchor: args.anchor,
+        scope: args.scope,
+        visibility: args.visibility,
+        transform: args.transform,
+        svg: args.svg,
+        gradient: args.gradient,
+        fit: args.fit,
+        rendering: args.rendering,
+        fx: args.fx,
+        tint: args.tint,
+        text: args.text,
+        icon: args.icon,
+        accentColor: args.accentColor,
+      });
+      emit(`Обновлён виджет «${updated.name}»`);
+      return JSON.stringify({ ok: true, widget: updated });
+    }
+
+    if (action === 'read_svg') {
+      const id = String(args.id || '').trim();
+      if (!id) throw new Error('read_svg requires widget id');
+      const svg = wStore.getSvg(id);
+      return JSON.stringify({ ok: true, id, svg });
+    }
+
+    if (action === 'patch_svg') {
+      const id = String(args.id || '').trim();
+      if (!id) throw new Error('patch_svg requires widget id');
+      const edits = Array.isArray(args.edits) && args.edits.length > 0
+        ? args.edits
+        : typeof args.target === 'string' && typeof args.replacement === 'string'
+          ? [{ target: args.target, replacement: args.replacement }]
+          : [];
+      const res = wStore.patchSvg(id, edits);
+      emit(`Обновлён SVG виджета «${res.widget.name}»`);
+      return JSON.stringify({ ok: true, widget: res.widget, applied: res.applied });
+    }
+
+    if (action === 'toggle') {
+      const id = String(args.id || '').trim();
+      if (!id) throw new Error('toggle requires widget id');
+      const updated = wStore.toggle(id, typeof args.enabled === 'boolean' ? args.enabled : undefined);
+      emit(updated.enabled ? `Показан виджет «${updated.name}»` : `Скрыт виджет «${updated.name}»`);
+      return JSON.stringify({ ok: true, widget: updated });
+    }
+
+    if (action === 'delete') {
+      const id = String(args.id || '').trim();
+      if (!id) throw new Error('delete requires widget id');
+      const removed = wStore.remove(id);
+      emit(`Удалён виджет «${removed.name}»`);
+      return JSON.stringify({ ok: true, removedId: removed.id });
+    }
+
+    if (action === 'export') {
+      const id = String(args.id || '').trim();
+      if (!id) throw new Error('export requires widget id');
+      const pkg = wStore.exportPackage(id);
+      return JSON.stringify({ ok: true, package: pkg });
+    }
+
+    if (action === 'import') {
+      const imported = wStore.importPackage(args.package);
+      emit(`Импортирован виджет «${imported.name}»`);
+      return JSON.stringify({ ok: true, widget: imported });
+    }
+
+    throw new Error(`Unknown workspace_custom_widget action: ${action}`);
+  },
+};
+
 export const WORKSPACE_STUDIO_TOOLS: Tool[] = [
   workspaceThemeTool,
   workspaceWallpaperTool,
   workspaceWidgetsTool,
+  workspaceCustomWidgetTool,
 ];

@@ -21,6 +21,7 @@ import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { ComposerAttachmentBar } from '../../components/ComposerAttachmentBar';
 import { ComposerDecorLayer } from '../../components/ComposerDecorLayer';
+import { ComposerResizeHandles, StandaloneWidgetsLayer } from '../../components/StandaloneWidgetsLayer';
 import { FrostedGlassCanvas } from '../../components/FrostedGlassCanvas';
 import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import {
@@ -544,6 +545,8 @@ export function Composer({
             <FrostedGlassCanvas feedRef={feedRef} pillRef={pillRef} contentKey={contentKey} />
           )}
           <ComposerDecorLayer />
+          <StandaloneWidgetsLayer anchor="composer" viewContext="agent" />
+          <ComposerResizeHandles />
           <ComposerAttachmentBar
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}

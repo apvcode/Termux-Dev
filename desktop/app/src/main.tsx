@@ -1,7 +1,12 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ComputerUseOverlay } from './components/ComputerUseOverlay';
 import './styles/global.css';
+
+const isCuOverlay =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).has('cu-overlay');
 
 // Suppress the native WebView "Back / Forward / Stop / Reload" context menu,
 // while preserving Cut/Copy/Paste inside text inputs and custom React context menus.
@@ -22,7 +27,5 @@ document.addEventListener('contextmenu', (e) => {
 });
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+  <StrictMode>{isCuOverlay ? <ComputerUseOverlay /> : <App />}</StrictMode>,
 );

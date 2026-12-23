@@ -23,8 +23,10 @@ import {
   COMPUTER_USE_VISION_TOOLS,
   COMPUTER_USE_VISION_TOOL_NAMES,
   executeComputerUseTool,
+  getComputerUseBridge,
   isComputerUseVisionAvailable,
 } from '../tools/computer-use.js';
+import { isWorkspaceStudioAvailable } from '../tools/workspace-studio.js';
 
 export interface ChatToolContext {
   chatId: string;
@@ -509,6 +511,41 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
     defs.push(...COMPUTER_USE_VISION_TOOLS.map((t) => t.definition));
   }
 
+  if (isWorkspaceStudioAvailable() && Boolean(getComputerUseBridge())) {
+    defs.push({
+      name: 'workspace_preview',
+      description:
+        'Capture a read-only screenshot of ONLY the DevX Desktop window (action: "capture") or zoom into a region from the latest preview (action: "zoom") to visually inspect themes, SVG wallpapers, and custom widgets. Available in Chat mode even when full-screen vision is disabled. Never captures other apps or controls the mouse/keyboard.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['capture', 'zoom'],
+            description: '"capture" takes a fresh screenshot of the DevX Desktop window; "zoom" crops a high-res region from the latest capture.',
+          },
+          maxDim: {
+            type: 'number',
+            description: 'Max image edge in px for "capture" (default 1280).',
+          },
+          png: {
+            type: 'boolean',
+            description: 'Use crisp lossless PNG mode (good for inspecting SVG/pixel art details).',
+          },
+          grid: {
+            type: 'boolean',
+            description: 'Overlay a coordinate grid to make picking zoom coordinates easy.',
+          },
+          x1: { type: 'number', description: 'Left X coordinate in image px (for action: "zoom").' },
+          y1: { type: 'number', description: 'Top Y coordinate in image px (for action: "zoom").' },
+          x2: { type: 'number', description: 'Right X coordinate in image px (for action: "zoom").' },
+          y2: { type: 'number', description: 'Bottom Y coordinate in image px (for action: "zoom").' },
+        },
+        required: ['action'],
+      },
+    });
+  }
+
   return defs;
 }
 
@@ -519,6 +556,56 @@ export async function executeChatTool(
 ): Promise<string | null> {
   const nbStore = ctx.notebookStore;
   const pStore = ctx.personalStore;
+
+  if (name === 'workspace_preview') {
+    const action = String(args?.action || 'capture');
+    if (action === 'zoom') {
+      const res = await executeComputerUseTool(
+        'computer_zoom',
+        {
+          x1: Number(args?.x1),
+          y1: Number(args?.y1),
+          x2: Number(args?.x2),
+          y2: Number(args?.y2),
+        },
+        { allowControl: false },
+      );
+      if (res.images && ctx.attachImage) {
+        for (const img of res.images) ctx.attachImage(img);
+      }
+      return res.text;
+    }
+
+    // Resolve the DevX Desktop window itself so we never capture unrelated apps.
+    let targetWindow = 'DevX Desktop';
+    const bridge = getComputerUseBridge();
+    if (bridge) {
+      try {
+        const res = await bridge.call('list_windows', {}, { timeoutMs: 8000 });
+        const wins: Array<{ title?: string; app?: string; isSelf?: boolean }> = Array.isArray(res?.windows)
+          ? res.windows
+          : [];
+        const selfWin = wins.find((w) => w.isSelf) || wins.find((w) => /devx/i.test(w.title || '') || /devx/i.test(w.app || ''));
+        if (selfWin?.title) targetWindow = selfWin.title;
+      } catch {}
+    }
+
+    const res = await executeComputerUseTool(
+      'computer_screenshot',
+      {
+        window: targetWindow,
+        maxDim: typeof args?.maxDim === 'number' ? args.maxDim : 1280,
+        png: args?.png === true,
+        grid: args?.grid === true,
+        cursor: false,
+      },
+      { allowControl: false },
+    );
+    if (res.images && ctx.attachImage) {
+      for (const img of res.images) ctx.attachImage(img);
+    }
+    return res.text;
+  }
 
   if (COMPUTER_USE_VISION_TOOL_NAMES.has(name)) {
     const res = await executeComputerUseTool(name, args, { allowControl: false });

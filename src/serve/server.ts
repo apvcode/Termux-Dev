@@ -23,8 +23,10 @@ import {
   resumePendingImageJob,
 } from './image-gen.js';
 import { ThemeStore } from './theme-store.js';
+import { StandaloneWidgetStore } from './standalone-widget-store.js';
 import {
   registerWorkspaceStudioBridge,
+  workspaceCustomWidgetTool,
   workspaceThemeTool,
   workspaceWallpaperTool,
   workspaceWidgetsTool,
@@ -173,6 +175,7 @@ export class CoreServer {
   readonly personalStore: PersonalStore;
   readonly imageJobStore: ImageJobStore;
   readonly themeStore: ThemeStore;
+  readonly widgetStore: StandaloneWidgetStore;
   readonly syncEngine: SyncEngine;
   readonly chatEngine: ChatEngine;
 
@@ -307,8 +310,10 @@ export class CoreServer {
     this.personalStore = new PersonalStore(this.devxDir, this.chatStore, this.notebookStore);
     this.imageJobStore = new ImageJobStore(this.devxDir);
     this.themeStore = new ThemeStore(this.devxDir);
+    this.widgetStore = new StandaloneWidgetStore(this.devxDir);
     registerWorkspaceStudioBridge({
       themeStore: this.themeStore,
+      widgetStore: this.widgetStore,
       broadcast: (ev) => this.host.broadcastLocal(ev),
       isEnabled: () => this.isUiCustomizeEnabled(),
       isImageGenEnabled: () => this.isImageGenEnabledForStudio(),
@@ -2236,6 +2241,111 @@ export class CoreServer {
           result: this.readWorkspaceThemePayload(),
         };
       }
+      case 'widget.list': {
+        return {
+          handled: true,
+          result: this.widgetStore.getPayload(),
+        };
+      }
+      case 'widget.create': {
+        const raw = params?.widget && typeof params.widget === 'object' ? params.widget : params;
+        const created = this.widgetStore.create({
+          id: raw?.id,
+          name: String(raw?.name || 'Виджет'),
+          description: raw?.description,
+          enabled: raw?.enabled !== false,
+          locked: raw?.locked === true,
+          trackCursor: raw?.trackCursor === true,
+          kind: raw?.kind,
+          anchor: raw?.anchor,
+          scope: raw?.scope,
+          visibility: raw?.visibility,
+          transform: raw?.transform,
+          svg: raw?.svg,
+          imageBuffer: raw?.imageBase64 ? Buffer.from(String(raw.imageBase64), 'base64') : undefined,
+          imageMime: raw?.imageMime,
+          imageName: raw?.imageName,
+          gradient: raw?.gradient,
+          fit: raw?.fit,
+          rendering: raw?.rendering,
+          fx: raw?.fx,
+          tint: raw?.tint,
+          text: raw?.text,
+          icon: raw?.icon,
+          accentColor: raw?.accentColor,
+        });
+        const payload = this.widgetStore.getPayload();
+        this.host.broadcastLocal({
+          e: 'workspace.widgets',
+          ...payload,
+          lastChange: { label: `Создан виджет «${created.name}»`, source: 'user', timestamp: Date.now() },
+        });
+        return { handled: true, result: { ...payload, widget: created } };
+      }
+      case 'widget.update': {
+        const id = String(params?.id || '').trim();
+        const patch = params?.patch && typeof params.patch === 'object' ? params.patch : {};
+        const updated = this.widgetStore.update(id, patch);
+        const payload = this.widgetStore.getPayload();
+        this.host.broadcastLocal({
+          e: 'workspace.widgets',
+          ...payload,
+          lastChange: { label: `Обновлён виджет «${updated.name}»`, source: 'user', timestamp: Date.now() },
+        });
+        return { handled: true, result: { ...payload, widget: updated } };
+      }
+      case 'widget.toggle': {
+        const id = String(params?.id || '').trim();
+        const updated = this.widgetStore.toggle(id, typeof params?.enabled === 'boolean' ? params.enabled : undefined);
+        const payload = this.widgetStore.getPayload();
+        this.host.broadcastLocal({
+          e: 'workspace.widgets',
+          ...payload,
+          lastChange: {
+            label: updated.enabled ? `Показан виджет «${updated.name}»` : `Скрыт виджет «${updated.name}»`,
+            source: 'user',
+            timestamp: Date.now(),
+          },
+        });
+        return { handled: true, result: { ...payload, widget: updated } };
+      }
+      case 'widget.delete': {
+        const id = String(params?.id || '').trim();
+        const removed = this.widgetStore.remove(id);
+        const payload = this.widgetStore.getPayload();
+        this.host.broadcastLocal({
+          e: 'workspace.widgets',
+          ...payload,
+          lastChange: { label: `Удалён виджет «${removed.name}»`, source: 'user', timestamp: Date.now() },
+        });
+        return { handled: true, result: { ...payload, removedId: removed.id } };
+      }
+      case 'widget.duplicate': {
+        const id = String(params?.id || '').trim();
+        const copy = this.widgetStore.duplicate(id);
+        const payload = this.widgetStore.getPayload();
+        this.host.broadcastLocal({
+          e: 'workspace.widgets',
+          ...payload,
+          lastChange: { label: `Дублирован виджет «${copy.name}»`, source: 'user', timestamp: Date.now() },
+        });
+        return { handled: true, result: { ...payload, widget: copy } };
+      }
+      case 'widget.export': {
+        const id = String(params?.id || '').trim();
+        const pkg = this.widgetStore.exportPackage(id);
+        return { handled: true, result: { package: pkg } };
+      }
+      case 'widget.import': {
+        const imported = this.widgetStore.importPackage(params?.package);
+        const payload = this.widgetStore.getPayload();
+        this.host.broadcastLocal({
+          e: 'workspace.widgets',
+          ...payload,
+          lastChange: { label: `Импортирован виджет «${imported.name}»`, source: 'user', timestamp: Date.now() },
+        });
+        return { handled: true, result: { ...payload, imported } };
+      }
       case 'theme.patch': {
         const patch = params?.patch && typeof params.patch === 'object' ? params.patch : {};
         const label = typeof params?.label === 'string' && params.label.trim() ? params.label.trim() : 'Настройки пользователя';
@@ -3494,7 +3604,9 @@ export class CoreServer {
             ? workspaceWallpaperTool
             : toolName === 'workspace_widgets'
               ? workspaceWidgetsTool
-              : null;
+              : toolName === 'workspace_custom_widget'
+                ? workspaceCustomWidgetTool
+                : null;
       if (!tool) throw new Error(`Unknown workspace studio tool: ${toolName}`);
       tool.validateArgs(args);
       const result = await tool.execute(args);

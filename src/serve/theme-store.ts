@@ -397,7 +397,7 @@ export function validateSvgContent(svgText: string): { ok: true; svg: string } |
   return { ok: true, svg: out };
 }
 
-function sanitizeColor(v: unknown): string | undefined {
+export function sanitizeColor(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
   const s = v.trim();
   if (!s) return undefined;

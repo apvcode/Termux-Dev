@@ -2,6 +2,11 @@ import { CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState 
 import { AnimatedChatTitle } from './components/AnimatedChatTitle';
 import { AnimatedSidebarChatList } from './components/AnimatedSidebarChatList';
 import { ComposerDecorLayer } from './components/ComposerDecorLayer';
+import {
+  ComposerResizeHandles,
+  LayoutEditBar,
+  StandaloneWidgetsLayer,
+} from './components/StandaloneWidgetsLayer';
 import { ConfirmDeleteModal, ConfirmDeleteTarget } from './components/ConfirmDeleteModal';
 import {
   IconArchive,
@@ -26,6 +31,8 @@ import {
   IconPalette,
   IconPaperclip,
   IconPin,
+  IconPlayerPause,
+  IconPlayerPlay,
   IconPlayerStop,
   IconPlus,
   IconSettings2,
@@ -36,12 +43,16 @@ import {
 import { DesktopCoreClient, ServeStatus, SessionListItem } from './api/coreClient';
 import {
   type ComputerUseLiveState,
+  dismissComputerUseOverlay,
+  endComputerUseOverlay,
   getComputerBridgeInfo,
+  pauseComputerUse,
   resumeComputerUse,
   stopComputerUse,
 } from './api/computerUse';
 import { initNotificationAudioUnlock } from './utils/notify';
 import { useWorkspaceThemeStore } from './stores/workspaceThemeStore';
+import { useStandaloneWidgetStore, type WidgetViewContext } from './stores/standaloneWidgetStore';
 import { preloadArtifactImage } from './components/blocks/RichAnswerBlocks';
 import { ComposerAttachmentBar, DropZoneOverlay } from './components/ComposerAttachmentBar';
 import {
@@ -515,6 +526,8 @@ const HomeComposer = memo(function HomeComposer({
 
       <div className={`devx-pill-composer ${sendingHome ? 'generating' : ''}${sendPulse ? ' send-pulse' : ''}${voice.listening || voice.finishing || voice.settling ? ' voice-stage-open' : ''}`}>
         <ComposerDecorLayer />
+        <StandaloneWidgetsLayer anchor="home-composer" viewContext={mode === 'agent' ? 'agent' : 'home'} />
+        <ComposerResizeHandles isHome />
         <ComposerAttachmentBar
           items={homeAttachments}
           onRemove={(id) => setHomeAttachments((prev) => prev.filter((x) => x.id !== id))}
@@ -666,12 +679,14 @@ const HomeComposer = memo(function HomeComposer({
 function ComputerUseStatusPill({
   state,
   lang,
+  onPause,
   onResume,
   onStop,
   onHide,
 }: {
   state: ComputerUseLiveState;
   lang: LangId;
+  onPause: () => Promise<void> | void;
   onResume: () => Promise<void> | void;
   onStop: () => Promise<void> | void;
   onHide: () => void;
@@ -760,6 +775,21 @@ function ComputerUseStatusPill({
       observer?.disconnect();
     };
   }, [clampAndSnap]);
+
+  const handlePauseClick = async () => {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await onPause();
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      console.warn('[computer-use] pause failed:', err);
+      setActionError(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleResumeClick = async () => {
     if (busy) return;
@@ -906,19 +936,23 @@ function ComputerUseStatusPill({
             fontSize: 11,
             cursor: busy ? 'wait' : 'pointer',
             opacity: busy ? 0.65 : 1,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
           }}
         >
+          <IconPlayerPlay size={12} />
           {tr(lang, 'Продолжить')}
         </button>
       ) : (
         <button
           type="button"
           disabled={busy}
-          onClick={() => void handleStopClick()}
+          onClick={() => void handlePauseClick()}
           style={{
-            border: '1px solid var(--devx-danger-border, #7f2a2a)',
-            background: 'var(--devx-danger-bg, #3d1c1c)',
-            color: 'var(--devx-danger-text, #fecaca)',
+            border: '1px solid var(--devx-warning, #856b1d)',
+            background: 'rgba(133, 107, 29, 0.25)',
+            color: 'var(--devx-text, #fef08a)',
             borderRadius: 999,
             padding: '2px 10px',
             fontSize: 11,
@@ -929,10 +963,31 @@ function ComputerUseStatusPill({
             gap: 4,
           }}
         >
-          <IconPlayerStop size={12} />
-          {tr(lang, 'Стоп')}
+          <IconPlayerPause size={12} />
+          {tr(lang, 'Пауза')}
         </button>
       )}
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void handleStopClick()}
+        style={{
+          border: '1px solid var(--devx-danger-border, #7f2a2a)',
+          background: 'var(--devx-danger-bg, #3d1c1c)',
+          color: 'var(--devx-danger-text, #fecaca)',
+          borderRadius: 999,
+          padding: '2px 10px',
+          fontSize: 11,
+          cursor: busy ? 'wait' : 'pointer',
+          opacity: busy ? 0.65 : 1,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+        }}
+      >
+        <IconPlayerStop size={12} />
+        {tr(lang, 'Стоп')}
+      </button>
       <button
         type="button"
         onClick={onHide}
@@ -1152,6 +1207,20 @@ export function App() {
   const isAgentStreamAwaiting = useAgentStore((s) =>
     Boolean(s.activeSessionId && s.sessionState?.running && !s.liveText && !s.liveReasoning),
   );
+  const isAgentRunning = useAgentStore((s) => Boolean(s.sessionState?.running));
+  const wasAgentRunningRef = useRef(false);
+  useEffect(() => {
+    const prev = wasAgentRunningRef.current;
+    wasAgentRunningRef.current = isAgentRunning;
+    if (prev && !isAgentRunning) {
+      setComputerUseLive((cur) => {
+        if (cur?.paused) return cur;
+        return null;
+      });
+      setComputerUseDismissed(false);
+      void endComputerUseOverlay().catch(() => {});
+    }
+  }, [isAgentRunning]);
   const setSessions = useAgentStore((s) => s.setSessions);
   const setLoadingSession = useAgentStore((s) => s.setLoadingSession);
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
@@ -1218,7 +1287,12 @@ export function App() {
   }, [lastAiThemeChange]);
   useEffect(() => {
     if (!clientRef.current || connState !== 'connected') return;
-    return useWorkspaceThemeStore.getState().init(clientRef.current);
+    const unsubTheme = useWorkspaceThemeStore.getState().init(clientRef.current);
+    const unsubWidgets = useStandaloneWidgetStore.getState().init(clientRef.current);
+    return () => {
+      unsubTheme();
+      unsubWidgets();
+    };
   }, [connState]);
   useEffect(() => {
     if (wsBaseTheme && (wsBaseTheme === 'system' || wsBaseTheme in PALETTES) && wsBaseTheme !== theme) {
@@ -1231,6 +1305,9 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === '0' || e.code === 'Digit0')) {
         e.preventDefault();
         void useWorkspaceThemeStore.getState().reset();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyE' || e.key.toLowerCase() === 'e')) {
+        e.preventDefault();
+        useStandaloneWidgetStore.getState().toggleEditMode();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1976,14 +2053,30 @@ export function App() {
 
           const u2 = await listen<ComputerUseLiveState>('desktop://computer-use-state', (ev) => {
             if (!ev.payload) return;
-            if (ev.payload.action === 'stopped' || (!ev.payload.active && !ev.payload.paused)) {
+            if (ev.payload.action === 'stopped') {
               setComputerUseLive(null);
               setComputerUseDismissed(false);
+              const agentState = useAgentStore.getState();
+              const sid = agentState.activeSessionId;
+              if (sid && agentState.sessionState?.running && clientRef.current) {
+                void clientRef.current.call('session.stop', { s: sid }).catch(() => {});
+              }
+              return;
+            }
+            if (ev.payload.action === 'idle') {
+              // Keep the pill visible between individual actions during a Computer Use run.
+              setComputerUseLive((prev) =>
+                prev ? { ...prev, active: false, detail: ev.payload.detail || prev.detail } : prev,
+              );
+              return;
+            }
+            if (!ev.payload.active && !ev.payload.paused && ev.payload.action !== 'resumed') {
               return;
             }
             setComputerUseLive((prev) => {
-              const becameActive = !prev || (!prev.active && ev.payload.active) || ev.payload.action === 'start';
-              if (becameActive) setComputerUseDismissed(false);
+              const becamePaused = ev.payload.paused && !prev?.paused;
+              const becameStarted = !prev && ev.payload.active;
+              if (becamePaused || becameStarted) setComputerUseDismissed(false);
               return ev.payload;
             });
           });
@@ -2437,6 +2530,19 @@ export function App() {
         ? !activeChatId || !hasChatMessages
         : !activeSessionId || !hasAgentContent;
 
+  const widgetViewContext: WidgetViewContext =
+    settingsPhase === 'open'
+      ? 'settings'
+      : mode === 'agent'
+        ? 'agent'
+        : !activeChatId || !hasChatMessages
+          ? 'home'
+          : 'chat';
+
+  useEffect(() => {
+    useStandaloneWidgetStore.getState().setActiveContext(widgetViewContext);
+  }, [widgetViewContext]);
+
   const mainContent = (
     <div className="devx-app-layers">
       <div
@@ -2847,6 +2953,7 @@ export function App() {
 
       <main className="devx-main">
         {screen === 'workspace' && <WorkspaceBackdrop isHome={isBackdropHome} />}
+        <StandaloneWidgetsLayer anchor="workspace" viewContext={widgetViewContext} />
         <ChatAuroraGlow
           active={welcomeGlow || isChatAwaiting || isAgentAwaiting}
           ambient={isHomeAmbient}
@@ -3575,10 +3682,16 @@ export function App() {
 
       {splashPhase !== 'done' && <SplashOverlay leaving={splashPhase === 'leaving'} />}
 
-      {computerUseLive && !computerUseDismissed && (computerUseLive.active || computerUseLive.paused) && (
+      <StandaloneWidgetsLayer anchor="viewport" viewContext={widgetViewContext} />
+      <LayoutEditBar />
+
+      {computerUseLive && !computerUseDismissed && (
         <ComputerUseStatusPill
           state={computerUseLive}
           lang={lang}
+          onPause={async () => {
+            await pauseComputerUse();
+          }}
           onResume={async () => {
             await resumeComputerUse();
           }}
@@ -3592,7 +3705,10 @@ export function App() {
               void clientRef.current.call('session.stop', { s: sid }).catch(() => {});
             }
           }}
-          onHide={() => setComputerUseDismissed(true)}
+          onHide={() => {
+            setComputerUseDismissed(true);
+            void dismissComputerUseOverlay().catch(() => {});
+          }}
         />
       )}
 

@@ -13,6 +13,7 @@ import { isComputerUseVisionAvailable } from '../tools/computer-use.js';
 import {
   WORKSPACE_STUDIO_TOOLS,
   isWorkspaceStudioAvailable,
+  workspaceCustomWidgetTool,
   workspaceThemeTool,
   workspaceWallpaperTool,
   workspaceWidgetsTool,
@@ -208,8 +209,8 @@ function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
   if (name === 'pdf_create' || name === 'pdf_edit') return 'doc_pdf';
   if (name === 'doc_inspect' || name === 'doc_render_preview' || name === 'doc_diff' || name === 'doc_convert') return 'doc_inspect';
   if (name === 'web_search' || name === 'image_search') return 'search';
-  if (name === 'computer_screenshot' || name === 'computer_zoom' || name === 'computer_list_windows') return 'read';
-  if (name === 'workspace_theme' || name === 'workspace_wallpaper' || name === 'workspace_widgets') return 'file';
+  if (name === 'computer_screenshot' || name === 'computer_zoom' || name === 'computer_list_windows' || name === 'workspace_preview') return 'read';
+  if (name === 'workspace_theme' || name === 'workspace_wallpaper' || name === 'workspace_widgets' || name === 'workspace_custom_widget') return 'file';
   if (name === 'fetch_url' || name === 'source_add_sites') return 'read';
   if (name.startsWith('memory_')) return 'memory';
   if (name === 'search_chats' || name === 'read_chat') return 'history';
@@ -330,6 +331,12 @@ function toolLabel(name: string, args: any): string {
   }
   if (name === 'workspace_widgets') {
     return args?.widget?.kind ? `Виджет · ${String(args.widget.kind)}` : 'Виджеты';
+  }
+  if (name === 'workspace_custom_widget') {
+    return args?.name ? `Виджет · ${String(args.name).slice(0, 48)}` : 'Виджет (отдельный)';
+  }
+  if (name === 'workspace_preview') {
+    return args?.action === 'zoom' ? 'Приближаю область DevX' : 'Смотрю окно DevX';
   }
   if (name === 'fetch_url') {
     return args?.url ? `Читаю сайт · ${extractUrlHost(String(args.url))}` : 'Читаю сайт';
@@ -452,8 +459,10 @@ export class ChatEngine {
     if (isWorkspaceStudioAvailable()) {
       sections.push(
         `## Workspace Studio (Desktop live customization)
-Tools \`workspace_theme\`, \`workspace_wallpaper\`, and \`workspace_widgets\` are ACTIVE in this session.
+Tools \`workspace_theme\`, \`workspace_wallpaper\`, \`workspace_widgets\`, and \`workspace_custom_widget\` are ACTIVE in this session.
 When the user asks to change the DevX Desktop look (theme, colors, wallpapers, fonts, chat width, corner radius, composer, glass effect, ambient FX, or HUD widgets), call these tools directly — NEVER say they are unavailable and NEVER ask the user to edit CSS files manually.
+For standalone movable/resizable/hideable/exportable widgets (like snow on the composer, stickers, animated SVG decorations, particles, or badges that MUST stay even when themes are changed or deleted), prefer \`workspace_custom_widget\`.
+If \`workspace_preview\` is available, use \`workspace_preview({ action: "capture" })\` after editing themes, SVG wallpapers, or widgets to visually inspect the DevX Desktop window — and \`action: "zoom"\` with \`x1, y1, x2, y2\` to inspect fine details up close!
 Always call \`workspace_theme({ action: "get" })\` first, then apply changes live (they merge cleanly with user edits). Read the builtin skill \`workspace-studio\` via \`skill_read\` for full recipes, all 23 color keys, animated SVG craft, and contrast rules.`,
       );
     }
@@ -1559,7 +1568,7 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
             continue;
           }
 
-          if (call.name === 'workspace_theme' || call.name === 'workspace_wallpaper' || call.name === 'workspace_widgets') {
+          if (call.name === 'workspace_theme' || call.name === 'workspace_wallpaper' || call.name === 'workspace_widgets' || call.name === 'workspace_custom_widget') {
             const step: ChatStep = {
               id: call.id || `step-${steps.length + 1}`,
               name: call.name,
@@ -1583,6 +1592,10 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
                 workspaceWallpaperTool.validateArgs(args);
                 resultText = await workspaceWallpaperTool.execute(args);
                 step.note = `${String(args?.layer || 'chat')} · ${String(args?.action || '')}`;
+              } else if (call.name === 'workspace_custom_widget') {
+                workspaceCustomWidgetTool.validateArgs(args);
+                resultText = await workspaceCustomWidgetTool.execute(args);
+                step.note = args?.name ? String(args.name).slice(0, 60) : String(args?.action || '');
               } else {
                 workspaceWidgetsTool.validateArgs(args);
                 resultText = await workspaceWidgetsTool.execute(args);

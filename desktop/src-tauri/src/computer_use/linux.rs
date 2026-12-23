@@ -14,22 +14,44 @@ static CACHED_YDOTOOL_SOCKET: Mutex<Option<String>> = Mutex::new(None);
 static CACHED_YDOTOOL_SCALE: Mutex<Option<(String, (f64, f64))>> = Mutex::new(None);
 
 fn run_cmd_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+    use std::io::Read;
+
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn command: {e}"))?;
+
+    // Drain stdout and stderr concurrently so large outputs (like `grim -` PNGs > 64 KiB)
+    // never fill the OS pipe buffer and deadlock `try_wait()`.
+    let stdout_handle = child.stdout.take().map(|mut stdout| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        })
+    });
+
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_status)) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("Failed to collect command output: {e}"));
-            }
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err(format!("Command timed out after {} ms", timeout.as_millis()));
                 }
                 thread::sleep(Duration::from_millis(10));
@@ -37,10 +59,29 @@ fn run_cmd_with_timeout(cmd: &mut Command, timeout: Duration) -> Result<Output, 
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err(format!("Failed waiting for command: {e}"));
             }
         }
-    }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn monitor_signature() -> String {
@@ -1354,4 +1395,19 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_cmd_with_timeout_handles_large_stdout_without_deadlock() {
+        let mut cmd = Command::new("head");
+        cmd.args(["-c", "524288", "/dev/zero"]);
+        let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(3))
+            .expect("should not time out on output > 64 KiB");
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 524288);
+    }
 }

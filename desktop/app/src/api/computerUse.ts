@@ -94,6 +94,11 @@ export async function listDesktopWindows(): Promise<ComputerUseWindowInfo[]> {
   return invoke<ComputerUseWindowInfo[]>('computer_use_list_windows');
 }
 
+export async function pauseComputerUse(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('computer_use_pause');
+}
+
 export async function stopComputerUse(): Promise<void> {
   if (!isTauri()) return;
   await invoke('computer_use_stop');
@@ -102,4 +107,23 @@ export async function stopComputerUse(): Promise<void> {
 export async function resumeComputerUse(): Promise<void> {
   if (!isTauri()) return;
   await invoke('computer_use_resume');
+}
+
+export async function getComputerUseState(): Promise<ComputerUseLiveState | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<ComputerUseLiveState>('computer_use_get_state');
+  } catch {
+    return null;
+  }
+}
+
+export async function dismissComputerUseOverlay(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('computer_use_dismiss_overlay');
+}
+
+export async function endComputerUseOverlay(): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('computer_use_end_overlay');
 }
