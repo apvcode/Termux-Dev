@@ -3,10 +3,66 @@ import { invoke } from '@tauri-apps/api/core';
 export type SoundTheme = 'crystal' | 'marimba' | 'aurora';
 export type NotifyMode = 'chat' | 'agent';
 
+export interface ActiveNotifyContext {
+  mode: 'chat' | 'agent' | 'other';
+  chatId?: string | null;
+  sessionId?: string | null;
+}
+
+export interface InAppNotification {
+  id: string;
+  mode: NotifyMode;
+  title: string;
+  body: string;
+  targetId?: string;
+  model?: string | null;
+  provider?: string | null;
+  orchestrator?: boolean;
+  createdAt: number;
+}
+
 const KEY_NOTIFY = 'devx.notify';
 const KEY_ONLY_UNFOCUSED = 'devx.notifyOnlyUnfocused';
 const KEY_SOUND = 'devx.notifySound';
 const KEY_SOUND_THEME = 'devx.notifySoundTheme';
+
+let activeCtx: ActiveNotifyContext = { mode: 'chat', chatId: null, sessionId: null };
+let inAppSeq = 0;
+let inAppItems: InAppNotification[] = [];
+const inAppListeners = new Set<(items: InAppNotification[]) => void>();
+
+function emitInApp(): void {
+  const snapshot = inAppItems.slice();
+  inAppListeners.forEach((fn) => fn(snapshot));
+}
+
+export function setActiveNotifyContext(ctx: ActiveNotifyContext): void {
+  activeCtx = ctx;
+}
+
+export function subscribeInAppNotifications(listener: (items: InAppNotification[]) => void): () => void {
+  inAppListeners.add(listener);
+  listener(inAppItems.slice());
+  return () => {
+    inAppListeners.delete(listener);
+  };
+}
+
+export function dismissInAppNotification(id: string): void {
+  const next = inAppItems.filter((it) => it.id !== id);
+  if (next.length !== inAppItems.length) {
+    inAppItems = next;
+    emitInApp();
+  }
+}
+
+export function pushInAppNotification(item: Omit<InAppNotification, 'id' | 'createdAt'>): string {
+  const id = `devx_toast_${++inAppSeq}_${Date.now()}`;
+  const full: InAppNotification = { ...item, id, createdAt: Date.now() };
+  inAppItems = [full, ...inAppItems].slice(0, 4);
+  emitInApp();
+  return id;
+}
 
 function readBool(key: string, fallback: boolean): boolean {
   try {
@@ -157,7 +213,6 @@ export function playNotificationSound(mode: NotifyMode, themeOverride?: SoundThe
 
   if (theme === 'crystal') {
     if (mode === 'chat') {
-      // Airy bell fifth: E5 -> B5 with gentle shimmer
       scheduleTones(
         ctx,
         [
@@ -168,7 +223,6 @@ export function playNotificationSound(mode: NotifyMode, themeOverride?: SoundThe
         0.2,
       );
     } else {
-      // Rising crystalline triad: C5 -> G5 -> D6 with warm bloom
       scheduleTones(
         ctx,
         [
@@ -185,7 +239,6 @@ export function playNotificationSound(mode: NotifyMode, themeOverride?: SoundThe
 
   if (theme === 'marimba') {
     if (mode === 'chat') {
-      // Warm wooden two-note: G4 -> D5
       scheduleTones(
         ctx,
         [
@@ -196,7 +249,6 @@ export function playNotificationSound(mode: NotifyMode, themeOverride?: SoundThe
         0.22,
       );
     } else {
-      // Gentle four-note marimba cascade: F4 -> A4 -> C5 -> G5
       scheduleTones(
         ctx,
         [
@@ -212,7 +264,6 @@ export function playNotificationSound(mode: NotifyMode, themeOverride?: SoundThe
     return;
   }
 
-  // 'aurora' — silky detuned chord swell
   if (mode === 'chat') {
     scheduleTones(
       ctx,
@@ -285,18 +336,50 @@ export function notifyCompletion(opts: {
   mode: NotifyMode;
   title?: string;
   text?: string;
+  targetId?: string;
+  model?: string | null;
+  provider?: string | null;
+  orchestrator?: boolean;
   forcePopup?: boolean;
 }): void {
-  if (isNotifySoundEnabled()) {
-    playNotificationSound(opts.mode);
-  }
-
-  if (!isNotifyEnabled()) return;
   const focused = typeof document !== 'undefined' && document.hasFocus() && !document.hidden;
-  if (!opts.forcePopup && isNotifyOnlyUnfocused() && focused) return;
-
   const title = (opts.title || '').trim() || (opts.mode === 'agent' ? 'DevX Agent' : 'DevX');
   const snippet = extractNotificationSnippet(opts.text || '');
   const body = snippet || (opts.mode === 'agent' ? 'Задача выполнена' : 'Ответ готов');
+
+  // Preview/test button in Settings explicitly passes forcePopup.
+  if (opts.forcePopup) {
+    if (isNotifySoundEnabled()) playNotificationSound(opts.mode);
+    if (isNotifyEnabled()) sendOsNotification(title, body);
+    return;
+  }
+
+  // While the user is inside the app, never fire OS notification or background sound.
+  // If work finished in another section/chat/session, show a sleek in-app toast instead.
+  if (focused) {
+    const isSameView =
+      opts.mode === 'agent'
+        ? activeCtx.mode === 'agent' && (!opts.targetId || !activeCtx.sessionId || activeCtx.sessionId === opts.targetId)
+        : activeCtx.mode === 'chat' && (!opts.targetId || !activeCtx.chatId || activeCtx.chatId === opts.targetId);
+
+    if (!isSameView) {
+      pushInAppNotification({
+        mode: opts.mode,
+        title,
+        body,
+        targetId: opts.targetId,
+        model: opts.model ?? null,
+        provider: opts.provider ?? null,
+        orchestrator: opts.orchestrator,
+      });
+    }
+    return;
+  }
+
+  // App is unfocused, minimized, or running in the background (tray).
+  if (isNotifySoundEnabled()) {
+    playNotificationSound(opts.mode);
+  }
+  if (!isNotifyEnabled()) return;
   sendOsNotification(title, body);
 }

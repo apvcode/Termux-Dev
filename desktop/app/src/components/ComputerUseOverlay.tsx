@@ -10,8 +10,10 @@ import {
   resumeComputerUse,
   stopComputerUse,
 } from '../api/computerUse';
+import { tr, useAppLang } from '../i18n';
 
 export function ComputerUseOverlay() {
+  const lang = useAppLang();
   const [state, setState] = useState<ComputerUseLiveState>({
     active: false,
     paused: false,
@@ -74,8 +76,8 @@ export function ComputerUseOverlay() {
   };
 
   const label = state.paused
-    ? 'Пауза'
-    : state.detail || (state.action === 'idle' ? 'Активен' : state.action);
+    ? tr(lang, 'Пауза')
+    : state.detail || (state.action === 'idle' ? tr(lang, 'Активен') : state.action);
 
   return (
     <div
@@ -103,10 +105,8 @@ export function ComputerUseOverlay() {
           maxWidth: '100%',
           padding: '6px 12px',
           borderRadius: 999,
-          background: 'rgba(20, 22, 30, 0.94)',
-          border: state.paused
-            ? '1px solid rgba(217, 169, 43, 0.7)'
-            : '1px solid rgba(110, 130, 180, 0.45)',
+          background: 'rgba(20, 20, 22, 0.94)',
+          border: '1px solid rgba(255, 255, 255, 0.14)',
           color: '#f4f4f5',
           fontSize: 12,
           fontFamily: 'system-ui, -apple-system, sans-serif',
@@ -117,16 +117,11 @@ export function ComputerUseOverlay() {
         <span
           aria-hidden="true"
           style={{
-            width: 8,
-            height: 8,
+            width: 7,
+            height: 7,
             borderRadius: '50%',
             flexShrink: 0,
-            background: state.paused ? '#e5b832' : state.active ? '#22c55e' : '#60a5fa',
-            boxShadow: state.paused
-              ? '0 0 6px rgba(229, 184, 50, 0.7)'
-              : state.active
-                ? '0 0 8px rgba(34, 197, 94, 0.8)'
-                : '0 0 6px rgba(96, 165, 250, 0.6)',
+            background: state.paused ? '#d4d4d8' : state.active ? '#f4f4f5' : '#71717a',
           }}
         />
         <span
@@ -146,11 +141,11 @@ export function ComputerUseOverlay() {
             type="button"
             disabled={busy}
             onClick={() => void runAction(resumeComputerUse)}
-            title="Продолжить"
+            title={tr(lang, 'Продолжить')}
             style={{
-              border: '1px solid rgba(96, 165, 250, 0.45)',
-              background: 'rgba(37, 99, 235, 0.25)',
-              color: '#dbeafe',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
+              background: 'rgba(255, 255, 255, 0.12)',
+              color: '#f4f4f5',
               borderRadius: 999,
               padding: '3px 9px',
               fontSize: 11,
@@ -162,14 +157,14 @@ export function ComputerUseOverlay() {
             }}
           >
             <IconPlayerPlay size={12} />
-            Старт
+            {tr(lang, 'Старт')}
           </button>
         ) : (
           <button
             type="button"
             disabled={busy}
             onClick={() => void runAction(pauseComputerUse)}
-            title="Пауза"
+            title={tr(lang, 'Пауза')}
             style={{
               border: '1px solid rgba(229, 184, 50, 0.45)',
               background: 'rgba(133, 107, 29, 0.28)',
@@ -185,14 +180,14 @@ export function ComputerUseOverlay() {
             }}
           >
             <IconPlayerPause size={12} />
-            Пауза
+            {tr(lang, 'Пауза')}
           </button>
         )}
         <button
           type="button"
           disabled={busy}
           onClick={() => void runAction(stopComputerUse)}
-          title="Стоп"
+          title={tr(lang, 'Стоп')}
           style={{
             border: '1px solid rgba(220, 38, 38, 0.5)',
             background: 'rgba(127, 29, 29, 0.45)',
@@ -208,13 +203,13 @@ export function ComputerUseOverlay() {
           }}
         >
           <IconPlayerStop size={12} />
-          Стоп
+          {tr(lang, 'Стоп')}
         </button>
         <button
           type="button"
           onClick={() => void runAction(dismissComputerUseOverlay)}
-          aria-label="Скрыть"
-          title="Скрыть"
+          aria-label={tr(lang, 'Скрыть')}
+          title={tr(lang, 'Скрыть')}
           style={{
             border: 'none',
             background: 'transparent',

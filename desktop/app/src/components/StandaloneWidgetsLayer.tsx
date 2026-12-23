@@ -130,11 +130,57 @@ function buildBoxTransform(t: StandaloneWidgetTransform, align: StandaloneWidget
   return parts.length > 0 ? parts.join(' ') : undefined;
 }
 
-function isSafeInlineSvg(svg: string | undefined): svg is string {
-  if (!svg) return false;
-  if (svg.length > 512 * 1024) return false;
-  if (/<script\b|<foreignObject\b|<!DOCTYPE|javascript\s*:|\son[a-z]+\s*=/i.test(svg)) return false;
-  return /<svg[\s>]/i.test(svg);
+const BLOCKED_SVG_TAGS = new Set([
+  'script',
+  'style',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'animate',
+  'animatetransform',
+  'animatemotion',
+  'set',
+  'handler',
+]);
+
+function sanitizeInlineSvg(svg: string | undefined): string | null {
+  if (!svg || svg.length > 512 * 1024) return null;
+  if (typeof DOMParser === 'undefined') return null;
+  try {
+    const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    if (doc.querySelector('parsererror')) return null;
+    const root = doc.documentElement;
+    if (!root || root.tagName.toLowerCase() !== 'svg') return null;
+    const walk = (el: Element) => {
+      const children = Array.from(el.children);
+      for (const child of children) {
+        const tag = child.tagName.toLowerCase();
+        if (BLOCKED_SVG_TAGS.has(tag)) {
+          child.remove();
+          continue;
+        }
+        walk(child);
+      }
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim().toLowerCase();
+        if (name.startsWith('on')) {
+          el.removeAttribute(attr.name);
+        } else if (name === 'href' || name === 'xlink:href') {
+          if (val && !val.startsWith('#')) {
+            el.removeAttribute(attr.name);
+          }
+        } else if (name === 'style' && /url\s*\(|expression\s*\(|javascript\s*:/i.test(attr.value)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    };
+    walk(root);
+    return new XMLSerializer().serializeToString(root);
+  } catch {
+    return null;
+  }
 }
 
 function renderWidgetBody(
@@ -143,7 +189,8 @@ function renderWidgetBody(
   inlineSvg: string | undefined,
   opts?: { editMode?: boolean; tapped?: boolean; onTap?: () => void },
 ): React.ReactNode {
-  if (widget.kind === 'svg' && widget.trackCursor && isSafeInlineSvg(inlineSvg)) {
+  const safeSvg = widget.kind === 'svg' && widget.trackCursor ? sanitizeInlineSvg(inlineSvg) : null;
+  if (safeSvg) {
     const interactive = !opts?.editMode;
     return (
       <div
@@ -163,7 +210,7 @@ function renderWidgetBody(
               }
             : undefined
         }
-        dangerouslySetInnerHTML={{ __html: inlineSvg }}
+        dangerouslySetInnerHTML={{ __html: safeSvg }}
       />
     );
   }

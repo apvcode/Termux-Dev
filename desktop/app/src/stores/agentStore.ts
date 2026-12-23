@@ -1028,8 +1028,19 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           const sessionTitle =
             state.sessions.find((s) => s.id === sessionId)?.title ||
             (cwdName ? `DevX Agent · ${cwdName}` : 'DevX Agent');
+          const mainModel = sessionState?.model ?? null;
+          const mainProvider = sessionState?.provider ?? null;
+          const isOrchestrator = Boolean(sessionState?.orchestra?.enabled);
           queueMicrotask(() => {
-            notifyCompletion({ mode: 'agent', title: sessionTitle, text: lastReply });
+            notifyCompletion({
+              mode: 'agent',
+              title: sessionTitle,
+              text: lastReply,
+              targetId: sessionId,
+              model: mainModel,
+              provider: mainProvider,
+              orchestrator: isOrchestrator,
+            });
           });
         }
         break;

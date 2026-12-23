@@ -9,8 +9,8 @@ use asr::{
     asr_list_input_devices, asr_model_status, asr_start_listening, asr_stop_listening, AsrState,
 };
 use tts::{
-    tts_cancel_download, tts_delete_model, tts_download_model, tts_model_status, tts_synthesize,
-    TtsState,
+    tts_cancel_download, tts_cancel_synthesis, tts_delete_model, tts_download_model,
+    tts_model_status, tts_synthesize, TtsState,
 };
 use computer_use::{BridgeInfo, ComputerUseState, ScreenshotResult, WindowInfo};
 use sidecar::{ensure_core_running, CoreConnectionInfo, CoreState};
@@ -800,6 +800,7 @@ pub fn run() {
             tts_model_status,
             tts_download_model,
             tts_cancel_download,
+            tts_cancel_synthesis,
             tts_delete_model,
             tts_synthesize,
             tray::set_tray_language

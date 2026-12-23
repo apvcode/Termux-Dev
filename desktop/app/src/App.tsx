@@ -50,7 +50,8 @@ import {
   resumeComputerUse,
   stopComputerUse,
 } from './api/computerUse';
-import { initNotificationAudioUnlock } from './utils/notify';
+import { initNotificationAudioUnlock, setActiveNotifyContext } from './utils/notify';
+import { InAppNotificationHost } from './components/InAppNotificationHost';
 import { useWorkspaceThemeStore } from './stores/workspaceThemeStore';
 import { useStandaloneWidgetStore, type WidgetViewContext } from './stores/standaloneWidgetStore';
 import { preloadArtifactImage } from './components/blocks/RichAnswerBlocks';
@@ -1317,6 +1318,10 @@ export function App() {
   const chats = useChatStore((st) => st.chats);
   const projects = useChatStore((st) => st.projects);
   const activeChatId = useChatStore((st) => st.activeChatId);
+  useEffect(() => {
+    const notifyMode = settingsPhase === 'open' || screen !== 'workspace' ? 'other' : mode;
+    setActiveNotifyContext({ mode: notifyMode, chatId: activeChatId, sessionId: activeSessionId });
+  }, [mode, screen, settingsPhase, activeChatId, activeSessionId]);
   const isHomeDropEnabled =
     screen === 'workspace' &&
     !(mode === 'chat' && Boolean(activeChatId)) &&
@@ -3683,6 +3688,19 @@ export function App() {
       {splashPhase !== 'done' && <SplashOverlay leaving={splashPhase === 'leaving'} />}
 
       <StandaloneWidgetsLayer anchor="viewport" viewContext={widgetViewContext} />
+      <InAppNotificationHost
+        onOpen={(item) => {
+          if (settingsPhase === 'open') closeSettings();
+          setScreen('workspace');
+          if (item.mode === 'agent') {
+            switchWorkspaceMode('agent');
+            if (item.targetId) void openSession({ id: item.targetId });
+          } else {
+            switchWorkspaceMode('chat');
+            if (item.targetId) void openChat(item.targetId);
+          }
+        }}
+      />
       <LayoutEditBar />
 
       {computerUseLive && !computerUseDismissed && (

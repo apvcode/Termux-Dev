@@ -605,14 +605,21 @@ export const useChatStore = create<ChatStoreState>((set) => ({
       const chatId = String(ev.chatId || '');
       const messageId = String(ev.messageId || '');
       if (ev.kind === 'done' && chatId) {
-        const chatTitle =
-          (state.activeChat?.id === chatId ? state.activeChat.title : state.chats.find((c) => c.id === chatId)?.title) ||
-          'DevX';
+        const chatRec = state.activeChat?.id === chatId ? state.activeChat : state.chats.find((c) => c.id === chatId);
+        const chatTitle = chatRec?.title || 'DevX';
         const finalMsg = ev.message as MessageRecord | undefined;
         const replyText = finalMsg?.content || (state.streaming?.chatId === chatId ? state.streaming.content : '');
         if (replyText || state.streaming?.chatId === chatId) {
+          const modelRef = chatRec?.model || state.activeChat?.model || null;
           queueMicrotask(() => {
-            notifyCompletion({ mode: 'chat', title: chatTitle, text: replyText });
+            notifyCompletion({
+              mode: 'chat',
+              title: chatTitle,
+              text: replyText,
+              targetId: chatId,
+              model: modelRef?.model ?? null,
+              provider: modelRef?.provider ?? null,
+            });
           });
         }
       }

@@ -50,6 +50,7 @@ import {
   setTtsSpeed,
   stopTtsPlayback,
   ttsCancelDownload,
+  ttsCancelSynthesis,
   ttsDeleteModel,
   ttsDownloadModel,
   type TtsDownloadProgress,
@@ -146,9 +147,9 @@ export function VoiceSettingsSection({
       const uTtsErr = await tauriListen<string>('tts://download-error', (msg) => {
         if (!active) return;
         setTtsDownloading(false);
+        setTtsProgress(null);
         if (msg !== 'cancelled') onError(msg);
       });
-      unlisteners.push(uTtsProg, uTtsErr);
       const u2 = await tauriListen<AsrUpdateEvent>('asr://update', (ev) => {
         if (!active || !testSessionIdRef.current || ev.sessionId !== testSessionIdRef.current) return;
         setTestLevel(ev.level || 0);
@@ -184,12 +185,14 @@ export function VoiceSettingsSection({
       });
       if (!active) {
         u1();
+        uTtsProg();
+        uTtsErr();
         u2();
         u3();
         u4();
         u5();
       } else {
-        unlisteners.push(u1, u2, u3, u4, u5);
+        unlisteners.push(u1, uTtsProg, uTtsErr, u2, u3, u4, u5);
       }
     })();
 
@@ -286,18 +289,23 @@ export function VoiceSettingsSection({
       setTtsProgress({
         file: 'sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2',
         done: 0,
-        total: ttsStatus?.downloadBytes ?? 128_774_318,
+        total: ttsStatus?.downloadBytes ?? 174_325_814,
         phase: 'downloading',
       });
       await ttsDownloadModel();
     } catch (err: any) {
       setTtsDownloading(false);
+      setTtsProgress(null);
       onError(err?.message ?? tr(lang, 'Не удалось скачать модель озвучки'));
     }
   };
 
   const handleTtsDelete = async () => {
     try {
+      ttsEpochRef.current += 1;
+      stopTtsPlayback();
+      void ttsCancelSynthesis().catch(() => {});
+      setTtsTesting(false);
       await ttsDeleteModel();
       await refresh();
       onNotice(tr(lang, 'Модель озвучки удалена'));
@@ -306,25 +314,38 @@ export function VoiceSettingsSection({
     }
   };
 
-  const ttsCancelRef = useRef(false);
+  const ttsEpochRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      ttsEpochRef.current += 1;
+      stopTtsPlayback();
+      void ttsCancelSynthesis().catch(() => {});
+    };
+  }, []);
 
   const handleTtsTest = async () => {
     if (ttsTesting) {
-      ttsCancelRef.current = true;
+      ttsEpochRef.current += 1;
       stopTtsPlayback();
+      void ttsCancelSynthesis().catch(() => {});
       setTtsTesting(false);
+      return;
+    }
+    if (ttsEngine === 'local' && !ttsStatus?.ready) {
+      onError(tr(lang, 'Сначала скачайте модель озвучки'));
       return;
     }
     const sample = tr(
       lang,
       'Привет! Это локальная нейросеть для озвучки текста прямо в DVX. Работает полностью офлайн.',
     );
-    ttsCancelRef.current = false;
+    const epoch = ++ttsEpochRef.current;
     setTtsTesting(true);
     try {
       if (ttsEngine === 'local' && ttsStatus?.ready) {
         const res = await ttsSynthesize(sample, { sid: ttsVoiceId, speed: ttsSpeed });
-        if (ttsCancelRef.current) return;
+        if (ttsEpochRef.current !== epoch) return;
         await playWavBase64(res.wavBase64);
       } else if ('speechSynthesis' in window) {
         await new Promise<void>((resolve) => {
@@ -337,11 +358,16 @@ export function VoiceSettingsSection({
         });
       }
     } catch (err: any) {
-      if (!ttsCancelRef.current) {
-        onError(err?.message ?? tr(lang, 'Не удалось воспроизвести тестовую фразу'));
+      if (ttsEpochRef.current === epoch) {
+        const msg = String(err?.message ?? err ?? '');
+        if (!msg.includes('cancelled')) {
+          onError(msg || tr(lang, 'Не удалось воспроизвести тестовую фразу'));
+        }
       }
     } finally {
-      setTtsTesting(false);
+      if (ttsEpochRef.current === epoch) {
+        setTtsTesting(false);
+      }
     }
   };
 
@@ -593,7 +619,9 @@ export function VoiceSettingsSection({
                   key={id}
                   type="button"
                   onClick={() => {
+                    ttsEpochRef.current += 1;
                     stopTtsPlayback();
+                    void ttsCancelSynthesis().catch(() => {});
                     setTtsTesting(false);
                     setTtsEngineState(id);
                     setTtsEngine(id);
@@ -690,7 +718,9 @@ export function VoiceSettingsSection({
                         key={id}
                         type="button"
                         onClick={() => {
+                          ttsEpochRef.current += 1;
                           stopTtsPlayback();
+                          void ttsCancelSynthesis().catch(() => {});
                           setTtsTesting(false);
                           setTtsVoiceIdState(id);
                           setLocalTtsVoiceId(id);
@@ -727,6 +757,10 @@ export function VoiceSettingsSection({
             <PillButton
               onClick={() => {
                 const next = Math.max(0.6, Math.round((ttsSpeed - 0.05) * 20) / 20);
+                ttsEpochRef.current += 1;
+                stopTtsPlayback();
+                void ttsCancelSynthesis().catch(() => {});
+                setTtsTesting(false);
                 setTtsSpeedState(next);
                 setTtsSpeed(next);
               }}
@@ -739,6 +773,10 @@ export function VoiceSettingsSection({
             <PillButton
               onClick={() => {
                 const next = Math.min(1.8, Math.round((ttsSpeed + 0.05) * 20) / 20);
+                ttsEpochRef.current += 1;
+                stopTtsPlayback();
+                void ttsCancelSynthesis().catch(() => {});
+                setTtsTesting(false);
                 setTtsSpeedState(next);
                 setTtsSpeed(next);
               }}

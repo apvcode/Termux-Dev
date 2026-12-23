@@ -99,6 +99,10 @@ export function ttsCancelDownload(): Promise<void> {
   return tauriInvoke<void>('tts_cancel_download');
 }
 
+export function ttsCancelSynthesis(): Promise<void> {
+  return tauriInvoke<void>('tts_cancel_synthesis');
+}
+
 export function ttsDeleteModel(): Promise<void> {
   return tauriInvoke<void>('tts_delete_model');
 }
@@ -153,19 +157,21 @@ export async function playWavBase64(b64: string): Promise<void> {
   activeUrl = url;
   const audio = new Audio(url);
   activeAudio = audio;
+  let localResolve: (() => void) | null = null;
   try {
     await new Promise<void>((resolve, reject) => {
+      localResolve = resolve;
       activeStopResolve = resolve;
       audio.onended = () => {
-        activeStopResolve = null;
+        if (activeStopResolve === resolve) activeStopResolve = null;
         resolve();
       };
       audio.onerror = () => {
-        activeStopResolve = null;
+        if (activeStopResolve === resolve) activeStopResolve = null;
         reject(new Error('Audio playback failed'));
       };
       void audio.play().catch((err) => {
-        activeStopResolve = null;
+        if (activeStopResolve === resolve) activeStopResolve = null;
         reject(err);
       });
     });
@@ -175,6 +181,8 @@ export async function playWavBase64(b64: string): Promise<void> {
       URL.revokeObjectURL(url);
       activeUrl = null;
     }
-    activeStopResolve = null;
+    if (localResolve && activeStopResolve === localResolve) {
+      activeStopResolve = null;
+    }
   }
 }
