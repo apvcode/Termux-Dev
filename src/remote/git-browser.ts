@@ -175,6 +175,7 @@ async function runGit(
       cwd,
       timeout,
       maxBuffer: GIT_MAX_BUFFER,
+      windowsHide: true,
       env: {
         ...process.env,
         GIT_TERMINAL_PROMPT: '0',

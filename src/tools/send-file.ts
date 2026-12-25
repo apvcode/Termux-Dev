@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import { Tool } from '../core/types.js';
 import { MAX_MEDIA_BYTES, mimeFor } from '../remote/media.js';
 
@@ -31,7 +32,7 @@ export const sendFileTool: Tool = {
     if (typeof args?.path !== 'string' || !args.path.trim()) throw new Error('path is required');
   },
   async execute(args: any): Promise<string> {
-    const raw = String(args.path).trim().replace(/^~(?=\/|$)/, process.env.HOME ?? '~');
+    const raw = String(args.path).trim().replace(/^~(?=[\\/]|$)/, os.homedir());
     const abs = path.resolve(process.cwd(), raw);
     let st: fs.Stats;
     try { st = fs.statSync(abs); } catch { return `Error: no such file: ${abs}`; }

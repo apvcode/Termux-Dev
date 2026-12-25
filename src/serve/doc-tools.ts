@@ -99,7 +99,7 @@ function resolveDocumentBuffer(
   }
 
   // 3. Local file path
-  const resolved = path.resolve(process.cwd(), raw.replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
+  const resolved = path.resolve(process.cwd(), raw.replace(/^~(?=[\\/]|$)/, os.homedir()));
   if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
     return { buffer: fs.readFileSync(resolved), filename: path.basename(resolved) };
   }
@@ -3210,17 +3210,20 @@ export async function executeDocTool(
     const maxPages = Math.min(8, Math.max(1, Number(args?.maxPages) || 4));
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-doc-preview-'));
     try {
-      const inPath = path.join(tmpDir, resolved.filename);
+      const safeFilename = resolved.filename
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+        .replace(/[. ]+$/, '') || 'document';
+      const inPath = path.join(tmpDir, safeFilename);
       fs.writeFileSync(inPath, resolved.buffer);
       let pdfPath = inPath;
-      const ext = path.extname(resolved.filename).toLowerCase();
+      const ext = path.extname(safeFilename).toLowerCase();
       if (ext !== '.pdf') {
         try {
           await execFileAsync('soffice', ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, inPath], {
             timeout: 20_000,
             windowsHide: true,
           });
-          const candidate = path.join(tmpDir, `${path.basename(resolved.filename, ext)}.pdf`);
+          const candidate = path.join(tmpDir, `${path.basename(safeFilename, ext)}.pdf`);
           if (fs.existsSync(candidate)) pdfPath = candidate;
         } catch {
           return `LibreOffice (soffice) is not installed for rendering ${ext}; use doc_inspect to verify structure.`;

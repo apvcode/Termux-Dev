@@ -622,14 +622,14 @@ export class SubagentManager extends EventEmitter {
   private async prepareWorktree(rec: InternalSubagent, baseCwd: string): Promise<string | undefined> {
     if (rec.mode !== 'full' || rec.isolation !== 'worktree') return undefined;
     try {
-      const { stdout: topRaw } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd: baseCwd });
+      const { stdout: topRaw } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], { cwd: baseCwd, windowsHide: true });
       const top = topRaw.trim();
       if (!top) return undefined;
 
       const sessionTag = (this.opts.sessionId || 'cli').replace(/[^a-zA-Z0-9_-]/g, '_');
       const wtDir = path.join(os.homedir(), '.devx', 'worktrees', sessionTag, rec.id);
       await fs.mkdir(path.dirname(wtDir), { recursive: true });
-      await execFileAsync('git', ['worktree', 'add', '--detach', wtDir, 'HEAD'], { cwd: top });
+      await execFileAsync('git', ['worktree', 'add', '--detach', wtDir, 'HEAD'], { cwd: top, windowsHide: true });
       rec.worktreePath = wtDir;
       this.pushLog(rec, { at: Date.now(), kind: 'system', text: `Isolated git worktree created at ${wtDir}` });
       return wtDir;
@@ -643,8 +643,8 @@ export class SubagentManager extends EventEmitter {
   private async collectWorktreeSummary(rec: InternalSubagent): Promise<string> {
     if (!rec.worktreePath) return '';
     try {
-      const { stdout: statusOut } = await execFileAsync('git', ['status', '--short'], { cwd: rec.worktreePath });
-      const { stdout: diffStat } = await execFileAsync('git', ['diff', '--stat', 'HEAD'], { cwd: rec.worktreePath });
+      const { stdout: statusOut } = await execFileAsync('git', ['status', '--short'], { cwd: rec.worktreePath, windowsHide: true });
+      const { stdout: diffStat } = await execFileAsync('git', ['diff', '--stat', 'HEAD'], { cwd: rec.worktreePath, windowsHide: true });
       const lines = [
         `[Isolated worktree: ${rec.worktreePath}]`,
         statusOut.trim() ? `Git status:\n${statusOut.trim()}` : 'Git status: clean',
@@ -1058,6 +1058,7 @@ export class SubagentManager extends EventEmitter {
       if (rec.worktreePath) {
         await execFileAsync('git', ['worktree', 'remove', '--force', rec.worktreePath], {
           cwd: this.opts.getCwd(),
+          windowsHide: true,
         }).catch(() => undefined);
       }
     }

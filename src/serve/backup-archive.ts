@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
+import { renameSyncRetry } from '../core/atomic-file.js';
 
 export const BACKUP_APP = 'devx-android' as const;
 export const MANIFEST_ENTRY = 'manifest.json';
@@ -478,7 +479,7 @@ export function writeFileAtomic(targetPath: string, data: Buffer): void {
   const tmpPath = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${Date.now()}.tmp`);
   try {
     fs.writeFileSync(tmpPath, data);
-    fs.renameSync(tmpPath, resolved);
+    renameSyncRetry(tmpPath, resolved);
   } catch (err) {
     try {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);

@@ -24,6 +24,7 @@ import { RELAY_MEDIA_CHUNK_BYTES } from './media.js';
 import { createWorkerApi } from './worker-api.js';
 import { plainLine } from '../core/plain-text.js';
 import * as gitBrowser from './git-browser.js';
+import { PhoneBridge, type ConnectedPhoneSnapshot } from './phone-bridge.js';
 
 // ───────────────────────── workers ─────────────────────────
 
@@ -39,10 +40,26 @@ export interface Worker {
 
 export type WorkerFactory = (cwd: string) => Promise<Worker>;
 
-const workerEntry = () => process.env.DEVX_WORKER_ENTRY || fileURLToPath(new URL('./worker-main.js', import.meta.url));
+const workerEntry = () => {
+  const raw = process.env.DEVX_WORKER_ENTRY || fileURLToPath(new URL('./worker-main.js', import.meta.url));
+  return process.platform === 'win32' ? raw.replace(/^\\\\\?\\/, '') : raw;
+};
 
 export const spawnProcessWorker: WorkerFactory = (cwd) => new Promise((resolve, reject) => {
-  const proc: ChildProcess = fork(workerEntry(), [], { cwd, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: { ...process.env, DEVX_REMOTE_WORKER: '1' } });
+  const proc: ChildProcess = fork(workerEntry(), [], {
+    cwd,
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    env: { ...process.env, DEVX_REMOTE_WORKER: '1' },
+    windowsHide: true,
+  } as any);
+  let stderrBuf = '';
+  if (proc.stderr) {
+    proc.stderr.on('data', (chunk: Buffer | string) => {
+      if (!ready && stderrBuf.length < 2048) {
+        stderrBuf += String(chunk).slice(0, 2048 - stderrBuf.length);
+      }
+    });
+  }
   let next = 0;
   const waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   const safeSend = (m: any) => { try { if (proc.connected) proc.send(m); } catch {} };
@@ -60,7 +77,11 @@ export const spawnProcessWorker: WorkerFactory = (cwd) => new Promise((resolve, 
   };
   let ready = false;
   proc.on('message', (msg: any) => {
-    if (msg?.ready) { ready = true; return resolve(w); }
+    if (msg?.ready) {
+      ready = true;
+      proc.stderr?.resume();
+      return resolve(w);
+    }
     if (msg?.ev) return w.onEvent(msg.ev);
     if (typeof msg?.rpc === 'number') {
       w.onRpc(msg.m, msg.p).then(
@@ -80,7 +101,10 @@ export const spawnProcessWorker: WorkerFactory = (cwd) => new Promise((resolve, 
   proc.on('exit', () => {
     for (const c of waiting.values()) { clearTimeout(c.timer); c.reject(new Error('the session process ended')); }
     waiting.clear();
-    if (!ready) reject(new Error('the session process did not start'));
+    if (!ready) {
+      const detail = stderrBuf.trim();
+      reject(new Error(detail ? `the session process did not start: ${detail}` : 'the session process did not start'));
+    }
     w.onExit();
   });
   proc.on('error', (e) => { if (!ready) reject(e); });
@@ -138,8 +162,17 @@ export interface PeerCtx {
   clientType: PeerClientType;
   trusted: boolean;
   connectedAt: number;
-  /** What the phone says about its owner (name, and whether its memory may be read). */
-  profile: { name?: string; memory?: boolean };
+  /** What the phone says about its owner and capabilities. */
+  profile: {
+    name?: string;
+    memory?: boolean;
+    allowMessages?: boolean;
+    allowCalls?: boolean;
+    asrReady?: boolean;
+    wakeConfigured?: boolean;
+    ttsCodec?: string;
+    protocolVersion?: number;
+  };
   attached: Set<OpenSession>;
   rpcWaiting: Map<string, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>;
 }
@@ -240,6 +273,8 @@ export type ConfirmAnswer = 'yes' | 'no' | 'nobody' | 'timeout' | 'busy';
 /** The program that holds the phones' connections and the sessions they work in. */
 export class RemoteHost {
   readonly store: RemoteStore;
+  readonly phoneBridge: PhoneBridge;
+  private phoneConnectWaiters = new Set<{ targetDid?: string; resolve: (snap: ConnectedPhoneSnapshot | null) => void; timer: NodeJS.Timeout }>();
   private opts: HostOptions;
   private direct: DirectServer | null = null;
   private relay: RelayHost | null = null;
@@ -265,6 +300,36 @@ export class RemoteHost {
     this.store = store;
     this.opts = opts;
     this.workerFactory = opts.workerFactory ?? spawnProcessWorker;
+    this.phoneBridge = new PhoneBridge({
+      getSettings: () => this.store.settings,
+      getPairedCount: () => this.store.listDevices().length,
+      connectedPhoneProfiles: () => this.connectedPhoneProfiles(),
+      isWakeConfigured: () => this.isWakeConfigured(),
+      triggerWakePush: (kind, sessionId) => this.triggerWakePush(kind, sessionId),
+      waitForPhoneConnect: (targetDid, timeoutMs) => this.waitForPhoneConnect(targetDid, timeoutMs),
+      sendPeerRpc: (did, method, params, timeoutMs) => this.sendPeerRpc(did, method, params, timeoutMs),
+      sendPeerGlobal: (did, event) => this.sendPeerGlobal(did, event),
+      broadcastLocal: (event) => this.broadcastLocal(event),
+      onMessageReplyToSession: (sessionId, text) => {
+        const s = this.byId(sessionId);
+        if (s && text) {
+          void s.worker.call('send', { text: `[Phone reply] ${text}`, files: [] }).catch(() => null);
+        }
+      },
+      onCallTranscript: (sessionId, entry) => {
+        const s = this.byId(sessionId);
+        if (!s || !entry.text) return;
+        const line = entry.speaker === 'agent'
+          ? `Агент: ${entry.text}`
+          : entry.speaker === 'user'
+            ? `Вы: ${entry.text}`
+            : entry.text;
+        this.send(s, { e: 'note', kind: 'call', text: line });
+        if (s.terminal) {
+          (s.worker as any).sendRaw?.({ t: 'call_transcript', callId: entry.callId, speaker: entry.speaker, text: entry.text, line });
+        }
+      },
+    });
     try {
       const raw = JSON.parse(fsSync.readFileSync(path.join(this.store.dir, 'marks.json'), 'utf8'));
       for (const [id, kind] of Object.entries<any>(raw)) if (kind === 'unread' || kind === 'error') this.marks.set(id, kind);
@@ -393,6 +458,12 @@ export class RemoteHost {
     this.relay = null;
     try { await this.direct?.close(); } catch {}
     this.direct = null;
+    for (const w of [...this.phoneConnectWaiters]) {
+      clearTimeout(w.timer);
+      w.resolve(null);
+    }
+    this.phoneConnectWaiters.clear();
+    this.phoneBridge.cancelAll('reset');
 
     const devices = this.store.clearAll();
     clearChatIndexCache();
@@ -455,6 +526,23 @@ export class RemoteHost {
   // ───────────────────────── peers ─────────────────────────
 
   private attachPeer(peer: Peer): void {
+    // Replace any existing zombie sockets for the same device ID so RPCs (calls/messages) always target the live link.
+    for (const old of [...this.peers]) {
+      if (old.clientType === 'phone' && old.did === peer.did) {
+        this.peers.delete(old);
+        for (const s of old.attached) {
+          s.peers.delete(old);
+        }
+        old.attached.clear();
+        for (const w of old.rpcWaiting.values()) {
+          clearTimeout(w.timer);
+          w.reject(new Error('replaced by newer connection'));
+        }
+        old.rpcWaiting.clear();
+        try { old.peer.close(); } catch {}
+        this.log(`replaced stale phone socket: ${old.name}`);
+      }
+    }
     const ctx: PeerCtx = {
       peer, did: peer.did, name: peer.name, clientType: 'phone', trusted: false, connectedAt: Date.now(),
       profile: {}, attached: new Set(), rpcWaiting: new Map(),
@@ -465,6 +553,7 @@ export class RemoteHost {
     this.onChange();
     peer.onMessage = (msg) => void this.onMessage(ctx, msg);
     peer.onClose = () => {
+      if (!this.peers.has(ctx)) return;
       this.peers.delete(ctx);
       this.store.touch(ctx.did, true);
       for (const s of ctx.attached) {
@@ -473,6 +562,9 @@ export class RemoteHost {
         this.dropIfEmpty(s);
       }
       for (const w of ctx.rpcWaiting.values()) { clearTimeout(w.timer); w.reject(new Error('the phone disconnected')); }
+      if (![...this.peers].some((p) => p.did === ctx.did && p.clientType === 'phone')) {
+        this.phoneBridge.handlePhoneDisconnected(ctx.did);
+      }
       this.log(`phone left: ${ctx.name}`);
       this.onChange();
     };
@@ -513,6 +605,99 @@ export class RemoteHost {
     return [...this.peers]
       .filter((p) => p.clientType === 'phone')
       .map((p) => ({ did: p.did, name: p.name, via: p.peer.link?.kind ?? 'relay' }));
+  }
+
+  connectedPhoneProfiles(): ConnectedPhoneSnapshot[] {
+    const devs = new Map(this.store.listDevices().map((d) => [d.did, d]));
+    return [...this.peers]
+      .filter((p) => p.clientType === 'phone')
+      .map((p) => ({
+        did: p.did,
+        name: p.name,
+        via: p.peer.link?.kind ?? 'relay',
+        lastSeen: devs.get(p.did)?.lastSeen ?? p.connectedAt,
+        profile: { ...p.profile },
+      }));
+  }
+
+  isWakeConfigured(): boolean {
+    return Boolean(this.readPushUrl());
+  }
+
+  async triggerWakePush(kind: 'call' | 'message', sessionId: string): Promise<boolean> {
+    if (!this.readPushUrl()) return false;
+    await this.sendWakePush(kind, sessionId);
+    return true;
+  }
+
+  private notifyPhoneConnected(ctx: PeerCtx): void {
+    if (ctx.clientType !== 'phone') return;
+    const snap: ConnectedPhoneSnapshot = {
+      did: ctx.did,
+      name: ctx.name,
+      via: ctx.peer.link?.kind ?? 'relay',
+      lastSeen: Date.now(),
+      profile: { ...ctx.profile },
+    };
+    for (const w of [...this.phoneConnectWaiters]) {
+      if (!w.targetDid || w.targetDid === ctx.did) {
+        this.phoneConnectWaiters.delete(w);
+        clearTimeout(w.timer);
+        w.resolve(snap);
+      }
+    }
+  }
+
+  waitForPhoneConnect(targetDid?: string, timeoutMs = 20_000): Promise<ConnectedPhoneSnapshot | null> {
+    const existing = this.connectedPhoneProfiles().find((p) =>
+      (!targetDid || p.did === targetDid)
+      && (p.profile.protocolVersion !== undefined || p.profile.allowMessages !== undefined || p.profile.allowCalls !== undefined)
+    );
+    if (existing) return Promise.resolve(existing);
+    return new Promise((resolve) => {
+      const waiter = {
+        targetDid,
+        resolve,
+        timer: setTimeout(() => {
+          this.phoneConnectWaiters.delete(waiter);
+          resolve(null);
+        }, timeoutMs),
+      };
+      waiter.timer.unref?.();
+      this.phoneConnectWaiters.add(waiter);
+    });
+  }
+
+  sendPeerRpc(did: string, method: string, params: any, timeoutMs = 15_000): Promise<any> {
+    const ctx = [...this.peers]
+      .filter((p) => p.did === did && p.clientType === 'phone')
+      .sort((a, b) => b.connectedAt - a.connectedAt)[0];
+    if (!ctx) return Promise.reject(new Error('Phone is not connected.'));
+    return new Promise((resolve, reject) => {
+      const id = crypto.randomBytes(4).toString('hex');
+      const timer = setTimeout(() => {
+        ctx.rpcWaiting.delete(id);
+        reject(new Error(`${method}: phone did not answer in time`));
+      }, timeoutMs);
+      timer.unref?.();
+      ctx.rpcWaiting.set(id, { resolve, reject, timer });
+      ctx.peer.send({ k: 'rpc', id, m: method, p: params });
+    });
+  }
+
+  sendPeerGlobal(did: string, event: RtEvent): boolean {
+    const ctx = [...this.peers]
+      .filter((p) => p.did === did && p.clientType === 'phone')
+      .sort((a, b) => b.connectedAt - a.connectedAt)[0];
+    if (!ctx) return false;
+    ctx.peer.send({ k: 'g', e: event });
+    return true;
+  }
+
+  broadcastPhoneSettingsChanged(): void {
+    for (const s of this.sessions) {
+      if (s.peers.size > 0) void s.worker.call('profile', this.profileFor(s)).catch(() => null);
+    }
   }
 
   connectedClients(): Array<{ id: string; type: PeerClientType; name: string; connectedAt: number; via: string }> {
@@ -575,10 +760,52 @@ export class RemoteHost {
     }
     switch (m) {
       case 'hello': {
-        ctx.profile = { name: typeof p.name === 'string' ? plainLine(p.name, 60) : undefined, memory: p.memory === true };
+        ctx.profile = {
+          name: typeof p.name === 'string' ? plainLine(p.name, 60) : undefined,
+          memory: p.memory === true,
+          allowMessages: p.allowMessages === true,
+          allowCalls: p.allowCalls === true,
+          asrReady: p.asrReady === true,
+          wakeConfigured: p.wakeConfigured === true,
+          ttsCodec: typeof p.ttsCodec === 'string' ? plainLine(p.ttsCodec, 16) : undefined,
+          protocolVersion: typeof p.protocolVersion === 'number' ? p.protocolVersion : undefined,
+        };
         for (const s of ctx.attached) void s.worker.call('profile', this.profileFor(s)).catch(() => null);
+        this.notifyPhoneConnected(ctx);
+        this.onChange();
         return { host: this.hostInfo(), sessions: this.openSessions() };
       }
+      case 'profile.update': {
+        ctx.profile = {
+          ...ctx.profile,
+          ...(typeof p.name === 'string' ? { name: plainLine(p.name, 60) } : {}),
+          ...(typeof p.memory === 'boolean' ? { memory: p.memory } : {}),
+          ...(typeof p.allowMessages === 'boolean' ? { allowMessages: p.allowMessages } : {}),
+          ...(typeof p.allowCalls === 'boolean' ? { allowCalls: p.allowCalls } : {}),
+          ...(typeof p.asrReady === 'boolean' ? { asrReady: p.asrReady } : {}),
+          ...(typeof p.wakeConfigured === 'boolean' ? { wakeConfigured: p.wakeConfigured } : {}),
+          ...(typeof p.ttsCodec === 'string' ? { ttsCodec: plainLine(p.ttsCodec, 16) } : {}),
+          ...(typeof p.protocolVersion === 'number' ? { protocolVersion: p.protocolVersion } : {}),
+        };
+        for (const s of ctx.attached) void s.worker.call('profile', this.profileFor(s)).catch(() => null);
+        this.notifyPhoneConnected(ctx);
+        this.onChange();
+        return { ok: true };
+      }
+      case 'phone.message.reply':
+        return this.phoneBridge.handleMessageReply(ctx.did, p);
+      case 'call.accept':
+        return this.phoneBridge.handleCallAccept(p);
+      case 'call.decline':
+        return this.phoneBridge.handleCallDecline(p);
+      case 'call.playback_done':
+        return this.phoneBridge.handleCallPlaybackDone(p);
+      case 'call.transcript':
+        return this.phoneBridge.handleCallTranscript(p);
+      case 'call.end':
+        return this.phoneBridge.handleCallEndFromPhone(p);
+      case 'call.audio.get':
+        return this.phoneBridge.getCallAudioChunk(p, ctx.peer.link?.kind === 'relay');
       case 'sessions.list': return this.listSessions(p);
       case 'attention': return this.attention();
       case 'session.open': return this.openSession(ctx, p);
@@ -823,6 +1050,7 @@ export class RemoteHost {
       case 'session.send': {
         s.used = true;
         this.setMark(s.id, null);
+        if (ctx.trusted) this.phoneBridge.cancelCallForSession(s.id, 'cancelled_by_pc');
         const files = await this.takeUploads(ctx, s, Array.isArray(p.files) ? p.files : []);
         // A chat that runs in a terminal has no file block of the host's: its prompt reads `@path` mentions, so the files the
         // phone sent become mentions in the text (they are already in the chat's folder, see takeUploads).
@@ -957,13 +1185,14 @@ export class RemoteHost {
     );
   }
 
-  private profileFor(s: OpenSession): { name?: string; memory?: boolean; clientType: PeerClientType; phone: boolean } {
+  private profileFor(s: OpenSession): { name?: string; memory?: boolean; clientType: PeerClientType; phone: boolean; phoneTools?: boolean } {
     const hasPhone = [...s.peers].some((p) => p.clientType === 'phone');
     const hasDesktop = [...s.peers].some((p) => p.clientType === 'desktop');
     const clientType: PeerClientType = hasPhone ? 'phone' : hasDesktop ? 'desktop' : 'cli';
     const holders = [...s.peers].filter((p) => p.profile.name || p.profile.memory);
     const last = holders[holders.length - 1];
-    return { name: last?.profile.name, memory: hasPhone && holders.some((p) => p.profile.memory), clientType, phone: hasPhone };
+    const phoneTools = Boolean(this.store.settings.allowPhoneMessages || this.store.settings.allowPhoneCalls);
+    return { name: last?.profile.name, memory: hasPhone && holders.some((p) => p.profile.memory), clientType, phone: hasPhone, phoneTools };
   }
 
   // ───────────────────────── sessions ─────────────────────────
@@ -1363,6 +1592,18 @@ export class RemoteHost {
   }
 
   private async onWorkerRpc(s: OpenSession, method: string, params: any): Promise<any> {
+    if (method === 'phone_check') {
+      return this.phoneBridge.checkReachability(params?.did);
+    }
+    if (method === 'phone_message') {
+      return this.phoneBridge.sendMessage(s.id, params ?? {});
+    }
+    if (method === 'phone_call') {
+      return this.phoneBridge.callPhone(s.id, params ?? {});
+    }
+    if (method === 'phone_call_end') {
+      return this.phoneBridge.endCall(params?.callId, params?.reason || 'agent_done');
+    }
     if (method !== 'phone_memory') {
       if (this.opts.onWorkerRpc) {
         const hasUntrustedPeer = [...s.peers].some((p) => !p.trusted);
@@ -1461,7 +1702,7 @@ export class RemoteHost {
     const str = String(raw ?? '').trim();
     if (!str) throw new Error('Directory path is required.');
     const home = os.homedir();
-    const expanded = str.replace(/^~(?=\/|$)/, home);
+    const expanded = str.replace(/^~(?=[\\/]|$)/, home);
     if (!path.isAbsolute(expanded)) throw new Error(`Path must be absolute: ${str}`);
     const resolved = path.resolve(expanded);
     const stat = await fs.stat(resolved).catch(() => null);
@@ -1471,7 +1712,7 @@ export class RemoteHost {
     const realResolved = await fs.realpath(resolved).catch(() => resolved);
     const startIn = this.store.settings.startIn?.trim();
     if (startIn) {
-      const base = path.resolve(startIn.replace(/^~(?=\/|$)/, home));
+      const base = path.resolve(startIn.replace(/^~(?=[\\/]|$)/, home));
       const realBase = await fs.realpath(base).catch(() => base);
       if (gitBrowser.isInside(realBase, realResolved)) {
         return resolved;
@@ -1500,9 +1741,9 @@ export class RemoteHost {
     const home = os.homedir();
     const startIn = this.store.settings.startIn?.trim();
     const defaultDir = !ctx.trusted && startIn
-      ? path.resolve(startIn.replace(/^~(?=\/|$)/, home))
+      ? path.resolve(startIn.replace(/^~(?=[\\/]|$)/, home))
       : home;
-    const dir = path.resolve(String(raw || defaultDir).replace(/^~(?=\/|$)/, home));
+    const dir = path.resolve(String(raw || defaultDir).replace(/^~(?=[\\/]|$)/, home));
     if (!ctx.trusted && !(await this.isAllowedPath(dir))) {
       throw new Error(`Directory is not allowed: ${dir}`);
     }

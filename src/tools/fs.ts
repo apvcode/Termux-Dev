@@ -170,7 +170,7 @@ export const writeFileTool: Tool = {
       await globalSnapshotManager.recordFileBeforeChange(targetPath);
 
       const parentDir = path.dirname(targetPath);
-      if (parentDir && parentDir !== '.' && parentDir !== '/') {
+      if (parentDir && parentDir !== '.' && parentDir !== path.parse(parentDir).root) {
         await fs.mkdir(parentDir, { recursive: true });
       }
 

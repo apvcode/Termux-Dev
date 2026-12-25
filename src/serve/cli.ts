@@ -180,6 +180,7 @@ export async function runServeCli(args: string[]): Promise<number> {
         const child = spawn(process.execPath, [entry, 'serve', ...rest], {
           detached: true,
           stdio: 'ignore',
+          windowsHide: true,
           env: process.env,
         });
         child.unref();

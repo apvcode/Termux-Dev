@@ -46,10 +46,14 @@ function pickCommand(file?: string, cwd: string = process.cwd()): string | null 
     if (file.endsWith('.rs')) return 'cargo check';
     if (file.endsWith('.go')) return 'go build ./...';
     if (file.endsWith('.kt') || file.endsWith('.kts') || file.endsWith('.java')) {
-      if (fsSync.existsSync(path.join(cwd, 'gradlew'))) {
+      const isWin = process.platform === 'win32';
+      const wrapper = isWin
+        ? (fsSync.existsSync(path.join(cwd, 'gradlew.bat')) ? '.\\gradlew.bat' : fsSync.existsSync(path.join(cwd, 'gradlew')) ? './gradlew' : null)
+        : (fsSync.existsSync(path.join(cwd, 'gradlew')) ? './gradlew' : null);
+      if (wrapper) {
         return fsSync.existsSync(path.join(cwd, 'app'))
-          ? './gradlew :app:compileDebugKotlin --no-daemon'
-          : './gradlew compileKotlin --no-daemon';
+          ? `${wrapper} :app:compileDebugKotlin --no-daemon`
+          : `${wrapper} compileKotlin --no-daemon`;
       }
     }
   }
@@ -57,10 +61,16 @@ function pickCommand(file?: string, cwd: string = process.cwd()): string | null 
   if (fsSync.existsSync(path.join(cwd, 'tsconfig.json'))) return 'npx --no-install tsc --noEmit';
   if (fsSync.existsSync(path.join(cwd, 'Cargo.toml'))) return 'cargo check';
   if (fsSync.existsSync(path.join(cwd, 'go.mod'))) return 'go build ./...';
-  if (fsSync.existsSync(path.join(cwd, 'gradlew')) && (fsSync.existsSync(path.join(cwd, 'build.gradle.kts')) || fsSync.existsSync(path.join(cwd, 'build.gradle')))) {
-    return fsSync.existsSync(path.join(cwd, 'app'))
-      ? './gradlew :app:compileDebugKotlin --no-daemon'
-      : './gradlew compileKotlin --no-daemon';
+  if (fsSync.existsSync(path.join(cwd, 'build.gradle.kts')) || fsSync.existsSync(path.join(cwd, 'build.gradle'))) {
+    const isWin = process.platform === 'win32';
+    const wrapper = isWin
+      ? (fsSync.existsSync(path.join(cwd, 'gradlew.bat')) ? '.\\gradlew.bat' : fsSync.existsSync(path.join(cwd, 'gradlew')) ? './gradlew' : null)
+      : (fsSync.existsSync(path.join(cwd, 'gradlew')) ? './gradlew' : null);
+    if (wrapper) {
+      return fsSync.existsSync(path.join(cwd, 'app'))
+        ? `${wrapper} :app:compileDebugKotlin --no-daemon`
+        : `${wrapper} compileKotlin --no-daemon`;
+    }
   }
   const pkgPath = path.join(cwd, 'package.json');
   if (fsSync.existsSync(pkgPath)) {

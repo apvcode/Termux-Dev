@@ -1,4 +1,4 @@
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, spawnSync, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import { StringDecoder } from 'string_decoder';
 import { shellInvocation } from '../tools/bash.js';
@@ -425,10 +425,22 @@ export class BackgroundManager extends EventEmitter {
     this.emit('note', note);
   }
 
-  private killTree(task: Task, force: boolean) {
+  private killTree(task: Task, force: boolean, sync = false) {
     const pid = task.proc.pid;
     if (!pid || task.info.status !== 'running') return;
     if (process.platform === 'win32') {
+      if (sync) {
+        try {
+          spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 3000,
+          });
+        } catch {
+          try { task.proc.kill(); } catch {}
+        }
+        return;
+      }
       const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
       killer.on('error', () => task.proc.kill());
       return;
@@ -455,7 +467,7 @@ export class BackgroundManager extends EventEmitter {
   /** Synchronous: used when the process is exiting. */
   private killAllNow() {
     for (const task of this.tasks.values()) {
-      if (task.info.status === 'running') this.killTree(task, true);
+      if (task.info.status === 'running') this.killTree(task, true, true);
     }
   }
 }

@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import fsSync from 'fs';
+import path from 'path';
 import { Tool } from '../core/types.js';
 
 export const installPackageTool: Tool = {
@@ -36,16 +37,18 @@ export const installPackageTool: Tool = {
       throw new Error(`Unsupported package manager: "${args.manager}".`);
     }
   },
-  async execute(args: { package: string; dev?: boolean; manager?: string }) {
+  async execute(args: { package: string; dev?: boolean; manager?: string }, _config?: any, context?: { cwd?: string }) {
+    const cwd = context?.cwd || process.cwd();
+    const has = (name: string) => fsSync.existsSync(path.join(cwd, name));
     let pkgManager = args.manager;
     if (!pkgManager) {
-      if (fsSync.existsSync('package.json')) {
-        if (fsSync.existsSync('pnpm-lock.yaml')) pkgManager = 'pnpm';
-        else if (fsSync.existsSync('yarn.lock')) pkgManager = 'yarn';
+      if (has('package.json')) {
+        if (has('pnpm-lock.yaml')) pkgManager = 'pnpm';
+        else if (has('yarn.lock')) pkgManager = 'yarn';
         else pkgManager = 'npm';
-      } else if (fsSync.existsSync('requirements.txt') || fsSync.existsSync('pyproject.toml')) {
+      } else if (has('requirements.txt') || has('pyproject.toml')) {
         pkgManager = 'pip';
-      } else if (fsSync.existsSync('Cargo.toml')) {
+      } else if (has('Cargo.toml')) {
         pkgManager = 'cargo';
       } else {
         pkgManager = 'npm';
@@ -92,7 +95,7 @@ export const installPackageTool: Tool = {
 
     const isWin = process.platform === 'win32';
     return new Promise((resolve) => {
-      const proc = spawn(executable, cmdArgs, { shell: isWin });
+      const proc = spawn(executable, cmdArgs, { shell: isWin, windowsHide: true, cwd });
       let output = '';
 
       proc.stdout.on('data', (d) => { output += d.toString(); });

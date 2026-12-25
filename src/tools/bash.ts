@@ -73,7 +73,9 @@ export interface ShellInvocation {
 export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | null {
   const dirs = (env.PATH || env.Path || '').split(platform === 'win32' ? ';' : ':').filter(Boolean);
   const exts = platform === 'win32' ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean) : [''];
-  for (const dir of dirs) {
+  for (const rawDir of dirs) {
+    const dir = rawDir.replace(/^"+|"+$/g, '');
+    if (!dir) continue;
     for (const ext of ['', ...exts]) {
       const candidate = path.join(dir, name + ext);
       try {
@@ -108,7 +110,7 @@ const PS_UTF8 = '[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding
  * that exited with 7 is reported as 1, and the model is told the wrong thing. The last exit code of a native command
  * is passed on as it is; when no native command ran (`$LASTEXITCODE` is empty), PowerShell's own code stays.
  */
-const PS_EXIT = '; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }';
+const PS_EXIT = '\n; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }';
 
 /** How a command written by the model is started on this platform. */
 export function shellInvocation(
@@ -151,6 +153,7 @@ export function runShell(command: string, options: ShellOptions = {}): Promise<S
       detached: !isWin,
       windowsHide: inv.windowsHide ?? true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(isWin ? { env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } } : {}),
     });
     const output = new OutputBuffer();
     const stdoutDecoder = new StringDecoder('utf8');
@@ -248,7 +251,9 @@ export const bashTool: Tool = {
     // A tool description is not part of the system prompt, so this line may say what the prompt has no room for.
     description:
       `Execute a ${shellName()} command. stdin is closed (no interactive input). ` +
-      (process.platform === 'win32' ? `This is PowerShell, not bash: 2>/dev/null, heredocs and $(...) do not work. ` : '') +
+      (process.platform === 'win32'
+        ? `This is PowerShell, not bash: use ';' instead of '&&'/'||', no 2>/dev/null or heredocs, and use 'curl.exe' (not 'curl', which is an alias for Invoke-WebRequest). `
+        : '') +
       `Commands are stopped after ${DEFAULT_TIMEOUT_SECONDS}s by default; ` +
       `for long builds/installs pass "timeout_seconds" (max ${MAX_TIMEOUT_SECONDS}). ` +
       `Very long output is shortened in the middle, the end is always kept.`,

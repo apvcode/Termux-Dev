@@ -1212,7 +1212,7 @@ export class SyncEngine {
     fs.mkdirSync(path.dirname(this.globalConfigPath), { recursive: true, mode: 0o700 });
     const tmp = `${this.globalConfigPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     await writeSecureFile(tmp, JSON.stringify(cur, null, 2));
-    fs.renameSync(tmp, this.globalConfigPath);
+    renameSyncRetry(tmp, this.globalConfigPath);
   }
 
   private readApiKeyForProvider(pid: string): string {

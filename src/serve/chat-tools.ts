@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import type { ToolDefinition } from '../core/types.js';
 import { fetchUrlTool } from '../tools/web.js';
+import { shellInvocation } from '../tools/bash.js';
 import type { ChatStore } from './chat-store.js';
 import type { NotebookStore } from './notebook-store.js';
 import type { PersonalStore } from './personal-store.js';
@@ -27,6 +28,7 @@ import {
   isComputerUseVisionAvailable,
 } from '../tools/computer-use.js';
 import { isWorkspaceStudioAvailable } from '../tools/workspace-studio.js';
+import type { PhoneBridge } from '../remote/phone-bridge.js';
 
 export interface ChatToolContext {
   chatId: string;
@@ -40,6 +42,7 @@ export interface ChatToolContext {
   personalStore?: PersonalStore;
   imageJobStore?: ImageJobStore;
   imageGenSettings?: ImageGenSettings;
+  phoneBridge?: PhoneBridge;
   onGeneratedImageBlock?: (blockMarkdown: string) => void;
   onGeneratedFileBlock?: (blockMarkdown: string) => void;
   attachImage?: (image: { path: string; dataUrl: string }) => void;
@@ -194,11 +197,14 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
       {
         name: 'run_terminal',
         description:
-          'Run a shell command or Python snippet inside this chat sandbox workspace. All files attached to this conversation are automatically placed in ./uploads/ inside the working directory. Any output file you create can be sent to the user as a card with attach_file.',
+          'Run a shell command or Python snippet inside this chat sandbox workspace. All files attached to this conversation are automatically placed in ./uploads/ inside the working directory. Any output file you create can be sent to the user as a card with attach_file.' +
+          (process.platform === 'win32'
+            ? " On Windows this runs in PowerShell: use ';' instead of '&&'/'||', no 2>/dev/null or heredocs, and use 'curl.exe' instead of 'curl'."
+            : ''),
         parameters: {
           type: 'object',
           properties: {
-            command: { type: 'string', description: 'Shell command (e.g. python3 -c "...")' },
+            command: { type: 'string', description: process.platform === 'win32' ? 'PowerShell command (e.g. python -c "...")' : 'Shell command (e.g. python3 -c "...")' },
           },
           required: ['command'],
         },
@@ -438,6 +444,63 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
         },
       },
     );
+  }
+
+  if (ctx.phoneBridge) {
+    const r = ctx.phoneBridge.checkReachability();
+    if (r.pcMessagesEnabled || r.pcCallsEnabled) {
+      defs.push(
+        {
+          name: 'phone_check',
+          description: "Checks whether the user's paired phone is reachable and allows messages or voice calls from the PC agent.",
+          parameters: {
+            type: 'object',
+            properties: { did: { type: 'string', description: 'Optional specific phone DID' } },
+          },
+        },
+        {
+          name: 'phone_message',
+          description: "Sends a notification message to the user's paired phone with optional inline reply.",
+          parameters: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: 'Message text for the phone notification' },
+              priority: { type: 'string', enum: ['normal', 'high'] },
+              replyHint: { type: 'string' },
+              waitForReplySec: { type: 'number' },
+              did: { type: 'string' },
+            },
+            required: ['text'],
+          },
+        },
+        {
+          name: 'phone_call',
+          description: "Calls the user's paired phone with PC-synthesized TTS audio. Write short natural spoken sentences without markdown or code.",
+          parameters: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: 'Spoken text for the call' },
+              reason: { type: 'string', description: 'Short call summary shown on the incoming call screen' },
+              callId: { type: 'string', description: 'Active callId to continue an ongoing call' },
+              endAfter: { type: 'boolean', description: 'Hang up after playing this turn' },
+              did: { type: 'string' },
+            },
+            required: ['text'],
+          },
+        },
+        {
+          name: 'phone_call_end',
+          description: 'Ends the active agent phone call.',
+          parameters: {
+            type: 'object',
+            properties: {
+              callId: { type: 'string' },
+              reason: { type: 'string' },
+            },
+          },
+        },
+      );
+    }
   }
 
   if (!ctx.spaceId && ctx.notebookStore) {
@@ -1007,7 +1070,9 @@ export async function executeChatTool(
         const usedNames = new Set<string>();
         for (const att of Object.values(full.attachments)) {
           if (!att?.blobHash || att.mime === 'text/x-devx-quote') continue;
-          const rawBase = path.basename(att.name || att.id || 'file').replace(/[\\/\0]/g, '_') || 'file';
+          const rawBase = path.basename(att.name || att.id || 'file')
+            .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+            .replace(/[. ]+$/, '') || 'file';
           let targetName = rawBase;
           let suffix = 1;
           while (usedNames.has(targetName.toLowerCase())) {
@@ -1026,7 +1091,11 @@ export async function executeChatTool(
           } catch {
             // file does not exist yet
           }
-          fs.writeFileSync(destPath, buf);
+          try {
+            fs.writeFileSync(destPath, buf);
+          } catch {
+            // ignore individual attachment errors so others still materialize
+          }
         }
       }
     } catch {
@@ -1034,15 +1103,16 @@ export async function executeChatTool(
     }
     return await new Promise<string>((resolve) => {
       const isWin = process.platform === 'win32';
+      const inv = isWin ? shellInvocation(command, 'win32') : null;
       execFile(
-        isWin ? 'cmd.exe' : '/bin/bash',
-        isWin ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command],
+        inv ? inv.file : '/bin/bash',
+        inv ? inv.args : ['-lc', command],
         {
           cwd: sandboxDir,
           timeout: 60_000,
           maxBuffer: 256 * 1024,
           windowsHide: true,
-          ...(isWin ? { windowsVerbatimArguments: true } : {}),
+          ...(isWin ? { env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } } : {}),
         },
         (err, stdout, stderr) => {
           const out = [stdout, stderr, err ? `Exit: ${err.message}` : '']
@@ -1064,8 +1134,9 @@ export async function executeChatTool(
       return `File not found: ${resolved}`;
     }
     const stat = fs.statSync(resolved);
-    if (stat.size > 100 * 1024 * 1024) {
-      return `File is too large (${Math.round(stat.size / (1024 * 1024))} MB; max 100 MB).`;
+    const MAX_ATTACH_BYTES = 5 * 1024 * 1024 * 1024;
+    if (stat.size > MAX_ATTACH_BYTES) {
+      return `File is too large (${(stat.size / 1073741824).toFixed(2)} GB; max 5 GB).`;
     }
     const displayName = path.basename(String(args?.title || resolved).trim() || path.basename(resolved));
     const ext = path.extname(displayName).toLowerCase().slice(1);
@@ -1086,12 +1157,21 @@ export async function executeChatTool(
     };
     const mime = mimeMap[ext] || 'application/octet-stream';
     if (pStore) {
-      const buf = fs.readFileSync(resolved);
-      const item = pStore.uploadLibraryFile({
-        name: displayName,
-        mime,
-        dataBase64: buf.toString('base64'),
-      });
+      fs.mkdirSync(ctx.chatStore.blobsDir, { recursive: true, mode: 0o700 });
+      const tmpCopy = path.join(ctx.chatStore.blobsDir, `.attach-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`);
+      let item;
+      try {
+        await fs.promises.copyFile(resolved, tmpCopy);
+        const saved = ctx.chatStore.saveBlobFromFile(tmpCopy);
+        item = pStore.uploadLibraryFile({
+          name: displayName,
+          mime,
+          blobHash: saved.hash,
+        });
+      } catch (err) {
+        try { fs.rmSync(tmpCopy, { force: true }); } catch {}
+        throw err;
+      }
       ctx.onGeneratedFileBlock?.(`\`\`\`devx-file\n${item.id}\n\`\`\``);
       return `Attached "${displayName}" (artifact:${item.id}, ${stat.size} bytes) as a file card in the chat.`;
     }
@@ -1354,6 +1434,21 @@ export async function executeChatTool(
     ctx.broadcast({ e: 'notebook.updated', notebookId: nbId });
     const pct = Math.round((correct / total) * 100);
     return `Recorded exam "${title}": ${correct} of ${total} (${pct}%). Created ${added.length} review card(s) from mistakes.`;
+  }
+
+  if (ctx.phoneBridge) {
+    if (name === 'phone_check') {
+      return JSON.stringify(ctx.phoneBridge.checkReachability(args?.did));
+    }
+    if (name === 'phone_message') {
+      return JSON.stringify(await ctx.phoneBridge.sendMessage(ctx.chatId, args ?? {}));
+    }
+    if (name === 'phone_call') {
+      return JSON.stringify(await ctx.phoneBridge.callPhone(ctx.chatId, args ?? {}));
+    }
+    if (name === 'phone_call_end') {
+      return JSON.stringify(await ctx.phoneBridge.endCall(args?.callId, args?.reason || 'agent_done'));
+    }
   }
 
   return null;

@@ -34,7 +34,7 @@ const REF = 'refs/devx/checkpoint';
 
 function git(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, env: { ...process.env, ...env }, timeout: GIT_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, encoding: 'buffer' }, (err, stdout) => {
+    execFile('git', args, { cwd, env: { ...process.env, ...env }, timeout: GIT_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, encoding: 'buffer', windowsHide: true }, (err, stdout) => {
       if (err) reject(err);
       else resolve(stdout as unknown as Buffer);
     });
@@ -56,8 +56,9 @@ async function snapshotTree(root: string): Promise<string> {
 /** Takes a snapshot, or returns null when the folder is not in a git repository or git is too slow or missing. */
 export async function createCheckpoint(cwd: string, parent?: string): Promise<Checkpoint | null> {
   try {
-    const root = (await git(cwd, ['rev-parse', '--show-toplevel'])).toString().trim();
-    if (!root) return null;
+    const rawRoot = (await git(cwd, ['rev-parse', '--show-toplevel'])).toString().trim();
+    if (!rawRoot) return null;
+    const root = path.resolve(rawRoot);
     const tree = await snapshotTree(root);
     const author = { GIT_AUTHOR_NAME: 'devx', GIT_AUTHOR_EMAIL: 'devx@localhost', GIT_COMMITTER_NAME: 'devx', GIT_COMMITTER_EMAIL: 'devx@localhost' };
     const sha = (await git(root, ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'devx checkpoint'], author)).toString().trim();

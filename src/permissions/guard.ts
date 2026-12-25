@@ -10,8 +10,14 @@ import { COMPUTER_USE_CONTROL_TOOL_NAMES } from '../tools/computer-use.js';
 
 // ───────────────────────── path helpers ─────────────────────────
 
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 function isInside(base: string, target: string): boolean {
-  const rel = path.relative(base, target);
+  const b = process.platform === 'win32' ? base.toLowerCase() : base;
+  const t = process.platform === 'win32' ? target.toLowerCase() : target;
+  const rel = path.relative(b, t);
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
 }
 
@@ -67,7 +73,7 @@ export function isCredentialStore(targetPath?: string): boolean {
     try { home = fsSync.realpathSync(home); } catch {}
     return (
       HOME_SENSITIVE_DIRS.some(d => isInside(path.join(home, d), abs)) ||
-      HOME_SENSITIVE_FILES.some(f => abs === path.join(home, f))
+      HOME_SENSITIVE_FILES.some(f => samePath(abs, path.join(home, f)))
     );
   } catch {
     return false;
@@ -90,12 +96,20 @@ export function isSecretFile(targetPath?: string): boolean {
 
 type TargetKind = 'root' | 'outside' | 'cwd' | 'inside' | 'unknown';
 
+function expandHomeVars(input: string, home: string): string {
+  return input
+    .replace(/^~(?=[\\/]|$)/, home)
+    .replace(/^\$\{?HOME\}?(?=[\\/]|$)/i, home)
+    .replace(/^\$env:USERPROFILE(?=[\\/]|$)/i, home)
+    .replace(/^%USERPROFILE%(?=[\\/]|$)/i, home);
+}
+
 /** Classifies a path argument of a shell command relative to the project directory. */
 function classifyTarget(raw: string): TargetKind {
   let t = raw.trim().replace(/^["']|["']$/g, '');
   if (!t) return 'unknown';
   const home = os.homedir();
-  t = t.replace(/^~(?=\/|\\|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  t = expandHomeVars(t, home);
   if (process.env.PREFIX) {
     t = t.replace(/^\$\{?PREFIX\}?(?=\/|$)/, process.env.PREFIX);
   }
@@ -105,17 +119,17 @@ function classifyTarget(raw: string): TargetKind {
   const globIdx = t.search(/[*?[]/);
   let dirPart = t;
   if (globIdx !== -1) {
-    const slash = t.lastIndexOf('/', globIdx);
+    const slash = Math.max(t.lastIndexOf('/', globIdx), t.lastIndexOf('\\', globIdx));
     dirPart = slash >= 0 ? t.slice(0, slash + 1) || '/' : '.';
   }
 
   const abs = path.resolve(process.cwd(), dirPart);
-  if (abs === path.parse(abs).root || abs === home) return 'root';
+  if (samePath(abs, path.parse(abs).root) || samePath(abs, home)) return 'root';
   const cwd = process.cwd();
-  if (abs === cwd) return 'cwd';
+  if (samePath(abs, cwd)) return 'cwd';
   if (isInside(cwd, abs)) return 'inside';
   const tmp = os.tmpdir();
-  if (abs !== tmp && isInside(tmp, abs)) return 'inside';
+  if (!samePath(abs, tmp) && isInside(tmp, abs)) return 'inside';
   return 'outside';
 }
 
@@ -133,34 +147,45 @@ function tokenize(segment: string): string[] {
 }
 
 const hasRecursiveFlag = (flags: string[]) =>
-  flags.some(f => f === '--recursive' || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(f));
+  flags.some(f => {
+    const fl = f.toLowerCase();
+    return fl === '--recursive' || fl === '-recurse' || fl === '/s' || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(f);
+  });
 
 const ALWAYS_DANGEROUS_COMMANDS = new Set([
   'sudo', 'su', 'doas', 'pkexec',
   'mke2fs', 'fdisk', 'sfdisk', 'cfdisk', 'parted', 'wipefs', 'diskpart',
   'shutdown', 'reboot', 'halt', 'poweroff',
+  'stop-computer', 'restart-computer', 'clear-disk', 'format-volume', 'remove-partition', 'bcdedit',
 ]);
 
 function analyzeSegment(tokens: string[]): boolean {
   for (let i = 0; i < tokens.length; i++) {
     const name = path.basename(tokens[i]).toLowerCase().replace(/\.exe$/, '');
     const args = tokens.slice(i + 1);
-    const flags = args.filter(a => a.startsWith('-') && a !== '-' && a !== '--');
-    const operands = args.filter(a => !a.startsWith('-'));
+    const flags = args.filter(a => (a.startsWith('-') && a !== '-' && a !== '--') || /^\/s$/i.test(a));
+    const isWinDeleteCmd = ['del', 'erase', 'rd', 'rmdir'].includes(name);
+    const operands = args.filter(a => !a.startsWith('-') && !(isWinDeleteCmd && /^\/[a-z]$/i.test(a)));
 
     if (ALWAYS_DANGEROUS_COMMANDS.has(name) || name === 'mkfs' || name.startsWith('mkfs.')) return true;
 
     switch (name) {
       case 'rm':
       case 'unlink':
-      case 'shred': {
+      case 'shred':
+      case 'remove-item':
+      case 'ri':
+      case 'del':
+      case 'erase':
+      case 'rd':
+      case 'rmdir': {
         if (flags.includes('--no-preserve-root')) return true;
         const recursive = hasRecursiveFlag(flags);
         for (const target of operands) {
           const kind = classifyTarget(target);
           if (kind === 'root') return true;
           if (recursive && RISKY_FOR_RECURSIVE_DELETE.has(kind)) return true;
-          if (isCredentialStore(target.replace(/^~(?=\/|$)/, os.homedir()))) return true;
+          if (isCredentialStore(expandHomeVars(target, os.homedir()))) return true;
         }
         break;
       }
@@ -219,16 +244,19 @@ function analyzeSegment(tokens: string[]): boolean {
 export function shellTouchesSecrets(commandStr?: string): boolean {
   if (!commandStr || typeof commandStr !== 'string') return false;
   const home = os.homedir();
+  const isWin = process.platform === 'win32';
+  const sensitiveNames = new Set(isWin ? HOME_SENSITIVE_FILES.map(f => f.toLowerCase()) : HOME_SENSITIVE_FILES);
   const tokens = commandStr.split(/[\s;|&<>()`]+/).filter(Boolean);
   return tokens.some((raw) => {
-    const t = raw.replace(/^["']+|["']+$/g, '').replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+    const t = expandHomeVars(raw.replace(/^["']+|["']+$/g, ''), home);
     if (!t || t.startsWith('-') || /[$*?]/.test(t)) return false;
+    const base = path.basename(t);
     // `cd ~ && cat .devxrc.json`: the folder is not in the token, so the file name alone counts.
-    return isCredentialStore(t) || isSecretFile(t) || HOME_SENSITIVE_FILES.includes(path.basename(t));
+    return isCredentialStore(t) || isSecretFile(t) || sensitiveNames.has(isWin ? base.toLowerCase() : base);
   });
 }
 
-const SHELL_INTERPRETER = '(?:\\S*\\/)?(?:ba|z|da|k|c|fi|a)?sh';
+const SHELL_INTERPRETER = '(?:\\S*[\\\\/])?(?:(?:ba|z|da|k|c|fi|a)?sh|pwsh(?:\\.exe)?|powershell(?:\\.exe)?|iex|invoke-expression)';
 
 /**
  * Detects destructive or remote-code-execution shell commands. This is a safety
@@ -244,13 +272,14 @@ export function isDangerousBashCommand(commandStr?: string): boolean {
   const patterns: RegExp[] = [
     /:\s*\(\s*\)\s*\{/, // fork bomb
     new RegExp(`\\|\\s*(?:sudo\\s+(?:-\\S+\\s+)*)?${SHELL_INTERPRETER}\\b`), // anything piped into a shell
-    /\b(?:curl|wget|fetch)\b[^|]*\|\s*(?:sudo\s+)?(?:python[0-9.]*|node|perl|ruby|php)\b/, // download | interpreter
+    /\b(?:curl|wget|fetch|irm|iwr|invoke-restmethod|invoke-webrequest)(?:\.exe)?\b[^|]*\|\s*(?:sudo\s+)?(?:python[0-9.]*|node|perl|ruby|php|iex|invoke-expression|pwsh(?:\.exe)?|powershell(?:\.exe)?)\b/, // download | interpreter
     /<\(\s*(?:curl|wget)\b/, // sh <(curl ...)
     /\$\(\s*(?:curl|wget)\b/, // sh -c "$(curl ...)"
     />\s*\/dev\/(?:sd|hd|vd|nvme|mmcblk|disk|rdisk)/, // overwrite a block device
-    />>?\s*["']?(?:~|\$\{?home\}?|\/home\/[^/\s]+|\/root|\/users\/[^/\s]+)\/\.(?:ssh|bashrc|zshrc|profile|bash_profile|zprofile|gnupg|aws|netrc)/, // plant keys / shell hooks
+    />>?\s*["']?(?:~|\$\{?home\}?|\/home\/[^/\s]+|\/root|\/users\/[^/\s]+)[\\/]\.(?:ssh|bashrc|zshrc|profile|bash_profile|zprofile|gnupg|aws|netrc)/, // plant keys / shell hooks
     /\b(?:rd|rmdir)\s+(?:\/[a-z]\s+)*\/s\b/, // Windows recursive delete
     /\bdel\b[^&|]*\s\/s\b/,
+    /\breg(?:\.exe)?\s+delete\b/,
   ];
   if (patterns.some(re => re.test(lower))) return true;
 

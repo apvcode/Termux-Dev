@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { buildChatTools, executeChatTool } from './chat-tools.js';
+import type { PhoneBridge } from '../remote/phone-bridge.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
 import { customProviders } from '../core/custom-providers.js';
 import { configureWebSearch } from '../core/web-search.js';
@@ -109,6 +110,7 @@ export interface ChatEngineOptions {
   store: ChatStore;
   notebookStore?: NotebookStore;
   personalStore?: PersonalStore;
+  phoneBridge?: PhoneBridge;
   broadcast: (event: any) => void;
   providerFactory?: (config: any, opts?: { light?: boolean }) => LLMProvider;
   log?: (line: string) => void;
@@ -361,6 +363,7 @@ export class ChatEngine {
   private store: ChatStore;
   private notebookStore?: NotebookStore;
   private personalStore?: PersonalStore;
+  private phoneBridge?: PhoneBridge;
   private broadcast: (event: any) => void;
   private providerFactory: (config: any, opts?: { light?: boolean }) => LLMProvider;
   private log: (line: string) => void;
@@ -397,6 +400,7 @@ export class ChatEngine {
     this.store = opts.store;
     this.notebookStore = opts.notebookStore;
     this.personalStore = opts.personalStore;
+    this.phoneBridge = opts.phoneBridge;
     this.broadcast = opts.broadcast;
     this.providerFactory = opts.providerFactory ?? ((cfg, pOpts) => createProvider(cfg, pOpts));
     this.log = opts.log ?? (() => {});
@@ -1305,6 +1309,7 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
         });
       },
       broadcast: this.broadcast,
+      phoneBridge: this.phoneBridge,
     };
     const tools: ToolDefinition[] = [
       ...(enableRichTools ? buildChatTools(toolCtx) : []),
