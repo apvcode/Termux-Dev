@@ -59,8 +59,8 @@ export interface HostHooks {
 }
 
 const IDLE_MS = 180_000;
-const PING_MS = 15_000;
-const PONG_TIMEOUT_MS = 45_000;
+const PING_MS = 20_000;
+const PONG_TIMEOUT_MS = 75_000;
 const HANDSHAKE_MS = 20_000;
 const pkt = (type: number, body: Buffer | string) => Buffer.concat([Buffer.from([type]), Buffer.isBuffer(body) ? body : Buffer.from(body)]);
 
@@ -121,10 +121,11 @@ export function acceptLink(link: Link, hooks: HostHooks): void {
       if (state === 'open' && type === PKT_DATA) {
         const plain = opener!.open(body);
         if (!plain) return; // forged or repeated: ignored
+        lastPongAt = Date.now();
         touch();
         const msg = JSON.parse(plain.toString('utf8'));
         if (msg.k === 'ping') return sendEnc({ k: 'pong', t: msg.t });
-        if (msg.k === 'pong') { lastPongAt = Date.now(); return; }
+        if (msg.k === 'pong') return;
         peer!.onMessage(msg);
       }
     } catch (err: any) {

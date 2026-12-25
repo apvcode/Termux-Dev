@@ -96,23 +96,137 @@ export function imagesToSend(messages: Message[]): Set<number> {
 }
 
 /**
+ * Escapes raw unescaped control characters (\n, \r, \t) inside quoted JSON string literals
+ * without altering structural whitespace or fabricating missing closing quotes/braces.
+ */
+function escapeControlCharsInStrings(raw: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        out += ch;
+        inString = false;
+        continue;
+      }
+      if (ch === '\n') { out += '\\n'; continue; }
+      if (ch === '\r') { out += '\\r'; continue; }
+      if (ch === '\t') { out += '\\t'; continue; }
+      const code = ch.charCodeAt(0);
+      if (code < 0x20) {
+        out += `\\u${code.toString(16).padStart(4, '0')}`;
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** Finds the end index (exclusive) of the first balanced JSON object starting at `{`. */
+function findFirstJsonObjectEnd(s: string): number {
+  const start = s.indexOf('{');
+  if (start === -1) return -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else {
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) return i + 1;
+      }
+    }
+  }
+  return -1;
+}
+
+function tryParseObject(candidate: string): { ok: true; value: any } | { ok: false; nonObject?: boolean } {
+  try {
+    const value = JSON.parse(candidate);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return { ok: true, value };
+    return { ok: false, nonObject: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
  * Parses the JSON arguments of a tool call. Invalid JSON is reported instead of being
  * silently replaced by `{}` (a truncated write_file would otherwise look like an empty call).
  */
 export function parseToolArguments(raw: string | undefined | null): { args: any; error?: string } {
   if (!raw || !raw.trim()) return { args: {} };
-  try {
-    const value = JSON.parse(raw);
-    if (value && typeof value === 'object' && !Array.isArray(value)) return { args: value };
-    return { args: {}, error: 'Tool arguments must be a JSON object.' };
-  } catch {
-    return {
-      args: {},
-      error:
-        'The tool arguments were not valid JSON - the response was most likely cut off by the output token limit. ' +
-        'Nothing was executed. Retry with a smaller payload (for example, split a large file into several smaller writes).'
-    };
+
+  // 1. Fast path: valid JSON as-is.
+  const direct = tryParseObject(raw);
+  if (direct.ok) return { args: direct.value };
+  if (direct.nonObject) return { args: {}, error: 'Tool arguments must be a JSON object.' };
+
+  // 2. Safe repairs ONLY when the JSON structure is complete (never fabricate missing closing braces/quotes).
+  let cleaned = raw.trim();
+  const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) cleaned = fenceMatch[1].trim();
+
+  const candidates = [cleaned];
+  const escaped = escapeControlCharsInStrings(cleaned);
+  if (escaped !== cleaned) candidates.push(escaped);
+
+  for (const c of candidates) {
+    const res = tryParseObject(c);
+    if (res.ok) return { args: res.value };
+    if (res.nonObject) return { args: {}, error: 'Tool arguments must be a JSON object.' };
+
+    // Handle a single extra trailing `}` or identical concatenated duplicate `{...}{...}` emitted by some gateways.
+    const start = c.indexOf('{');
+    if (start === 0) {
+      const end = findFirstJsonObjectEnd(c);
+      if (end > 0 && end < c.length) {
+        const firstSlice = c.slice(0, end);
+        const rest = c.slice(end).trim();
+        const firstParsed = tryParseObject(firstSlice);
+        if (firstParsed.ok && (rest === '}' || rest === '' || rest === firstSlice.trim())) {
+          return { args: firstParsed.value };
+        }
+      }
+    }
   }
+
+  const trimmed = raw.trim();
+  const looksTruncated = trimmed.startsWith('{') && findFirstJsonObjectEnd(trimmed) === -1;
+  const diag = looksTruncated
+    ? ` (received ${raw.length} chars, unterminated object)`
+    : ` (received ${raw.length} chars, malformed syntax)`;
+
+  return {
+    args: {},
+    error:
+      'The tool arguments were not valid JSON - the response was most likely cut off by the output token limit' +
+      diag +
+      '. Nothing was executed. Retry with a smaller payload (for example, split a large file into several smaller writes).'
+  };
 }
 
 /** What the user should see while a tool call is still being written: the path, command or query. */

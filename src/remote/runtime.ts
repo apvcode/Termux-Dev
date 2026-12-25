@@ -15,7 +15,7 @@ import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { PHONE_CONTACT_PROMPT, createPhoneTools } from '../tools/phone.js';
-import { getToolSource, lastPlanReady, resetPlanReady, getTools, getSubagentWorkerTools } from '../tools/index.js';
+import { getToolSource, lastPlanReady, resetPlanReady, resetTodoList, getTools, getSubagentWorkerTools } from '../tools/index.js';
 import { CLIConsoleGuard, buildPermissionRequest, isCredentialStore, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { PERMISSION_TIMEOUT_MS } from '../permissions/timeout.js';
 import { CostLedger } from '../core/cost.js';
@@ -24,7 +24,7 @@ import { contextBreakdown } from '../core/context-stats.js';
 import { getModelContextInfo } from '../core/models.js';
 import { refreshFormats } from '../core/formats.js';
 import { refreshCapabilities } from '../core/capabilities.js';
-import { MCPManager, readClaudeServers, saveUserServers } from '../mcp/manager.js';
+import { MCPManager, discoverProjectMcpServers, hashProjectMcpServers, readClaudeServers, saveUserServers } from '../mcp/manager.js';
 import { getBackgroundManager } from '../core/background.js';
 import { globalSnapshotManager } from '../core/snapshot.js';
 import { Checkpoint, createCheckpoint, diffCheckpoint, restoreCheckpoint } from '../core/checkpoint.js';
@@ -46,6 +46,28 @@ import { forProvider, loadRemoteConfig, patchGlobalConfig } from './config.js';
 import { configureWebSearch } from '../core/web-search.js';
 
 const execFileAsync = promisify(execFile);
+
+const USER_AFTER_SUBAGENT_MARK = '\n\n[devx · user]\n';
+
+/** Splits a user message that had internal `[devx · subagents]` notes prepended to it. */
+function splitSubagentNoteAndUser(text: string): { noteText: string; userText: string | null } {
+  const afterMark = text.slice(SUBAGENT_NOTE_MARK.length).trim();
+  const explicitIdx = text.indexOf(USER_AFTER_SUBAGENT_MARK);
+  if (explicitIdx >= 0) {
+    const noteText = text.slice(SUBAGENT_NOTE_MARK.length, explicitIdx).trim();
+    const userText = text.slice(explicitIdx + USER_AFTER_SUBAGENT_MARK.length).trim();
+    return { noteText, userText: userText || null };
+  }
+  // Backward compatibility for already-saved history entries without the explicit marker.
+  const sepIdx = afterMark.lastIndexOf('\n\n');
+  if (sepIdx >= 0) {
+    const tail = afterMark.slice(sepIdx + 2).trim();
+    if (tail && !tail.startsWith('- sub_')) {
+      return { noteText: afterMark.slice(0, sepIdx).trim(), userText: tail };
+    }
+  }
+  return { noteText: afterMark, userText: null };
+}
 
 /** True when [file] is [folder] itself or under it, with symlinks followed (a link out of the folder is not in it). */
 function insideFolder(folder: string, file: string): boolean {
@@ -312,7 +334,7 @@ export class SessionRuntime {
     if (!this.planMode) {
       const activePlan = this.activeTodoList();
       if (activePlan.length > 0) {
-        const lines = activePlan.map((t, i) => `${i + 1}. [${t.status}] ${t.content}`).join('\n');
+        const lines = activePlan.map((t, i) => `${i + 1}. [${t.status}] ${t.text || t.content || ''}`).join('\n');
         prompt += `\n\nACTIVE PLAN\nYou already created this checklist earlier in this session:\n${lines}\nWhen continuing, reviewing, or resuming this task, inspect these steps and call 'todo_list' right away with updated statuses so the user sees the active plan and progress.`;
       }
     }
@@ -320,7 +342,7 @@ export class SessionRuntime {
   }
 
   /** Latest incomplete todo_list saved in this session's history, if any. */
-  private activeTodoList(): Array<{ content: string; status: string }> {
+  private activeTodoList(): Array<{ text?: string; content?: string; status: string }> {
     const msgs = this.history.getMessages();
     for (let i = msgs.length - 1; i >= 0; i--) {
       const m = msgs[i];
@@ -518,11 +540,20 @@ export class SessionRuntime {
   }
 
   async trustFolder(): Promise<void> {
-    await patchGlobalConfig((c) => { c.trustedProjects = { ...(c.trustedProjects || {}), [this.opts.cwd]: true }; });
+    const projectServers = discoverProjectMcpServers(this.opts.cwd);
+    await patchGlobalConfig((c) => {
+      c.trustedProjects = { ...(c.trustedProjects || {}), [this.opts.cwd]: true };
+      if (projectServers.length > 0) {
+        c.trustedMcp = { ...(c.trustedMcp || {}), [this.opts.cwd]: hashProjectMcpServers(projectServers) };
+      }
+    });
     const loaded = await loadRemoteConfig(this.opts.cwd);
     this.config = { ...loaded.config, model: this.config.model, provider: this.config.provider, baseUrl: this.config.baseUrl, apiKey: this.config.apiKey, maxContextTokens: this.config.maxContextTokens };
     this.trusted = loaded.trusted;
     this.mcpPending = loaded.mcpPending;
+    if (projectServers.length > 0) {
+      await MCPManager.getInstance().init(undefined, true).catch(() => null);
+    }
     // A trusted project may set its own web search (a key of its own): the settings come from the fresh read.
     configureWebSearch(this.config);
     this.emitState();
@@ -846,7 +877,7 @@ export class SessionRuntime {
       if (this.subagents.hasNotes()) {
         const notes = this.subagents.takeNotes();
         if (notes) {
-          first = { ...first, content: `${notes}\n\n${first.content}` };
+          first = { ...first, content: `${notes}${USER_AFTER_SUBAGENT_MARK}${first.content}` };
         }
       }
     }
@@ -1036,6 +1067,7 @@ export class SessionRuntime {
       }
     } finally {
       this.endSegment(0);
+      this.live.reasoning = '';
       const aborted = abort.signal.aborted;
       this.abort = null;
       this.activeGuard = null;
@@ -1078,7 +1110,11 @@ export class SessionRuntime {
       void this.turn(next.message);
       return;
     }
-    if (!abort.signal.aborted && this.planMode) await this.planCheck();
+    if (abort.signal.aborted || failed !== null) {
+      resetPlanReady();
+    } else if (this.planMode) {
+      await this.planCheck();
+    }
   }
 
   /** The reasoning goes into the saved chat with the reply it came before. */
@@ -1264,7 +1300,17 @@ export class SessionRuntime {
     if (this.sessions.hasGeneratedTitle || this.titleAttempts >= 2 || this.opts.providerFactory) return;
     this.titleAttempts++;
     const msgs = this.history.getMessages();
-    const firstUser = msgs.find((m) => m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK) && !m.content.startsWith(SUBAGENT_NOTE_MARK))?.content ?? '';
+    const firstUserMsg = msgs.find((m) => {
+      if (m.role !== 'user' || m.content.startsWith(COMPACT_MARK) || m.content.startsWith(BG_NOTE_MARK)) return false;
+      if (m.content.startsWith(SUBAGENT_NOTE_MARK)) {
+        return Boolean(splitSubagentNoteAndUser(m.content).userText);
+      }
+      return true;
+    });
+    const firstUserRaw = firstUserMsg?.content ?? '';
+    const firstUser = firstUserRaw.startsWith(SUBAGENT_NOTE_MARK)
+      ? (splitSubagentNoteAndUser(firstUserRaw).userText ?? '')
+      : firstUserRaw;
     const reply = [...msgs].reverse().find((m) => m.role === 'assistant' && m.content?.trim())?.content ?? '';
     if (!firstUser.trim() || !reply.trim()) return;
     const forSession = this.sessions.getSession().id;
@@ -1309,6 +1355,8 @@ export class SessionRuntime {
     this.btwChat?.reset();
     this.titleAttempts = 0;
     this.history = new History();
+    resetPlanReady();
+    resetTodoList();
     MCPManager.getInstance().resetLoaded();
     this.history.addMessage({ role: 'system', content: await this.systemPrompt() });
     this.cost.reset();
@@ -1334,7 +1382,8 @@ export class SessionRuntime {
     const out: number[] = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
-      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK) && !m.content.startsWith(SUBAGENT_NOTE_MARK)) {
+      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK)) {
+        if (m.content.startsWith(SUBAGENT_NOTE_MARK) && !splitSubagentNoteAndUser(m.content).userText) continue;
         out.push(i);
       }
     }
@@ -2001,7 +2050,21 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
       const text = m.content.split('\n\n--- Attached Files ---')[0];
       if (text.startsWith(COMPACT_MARK)) { items.push({ k: 'compact', text: text.slice(COMPACT_MARK.length).trim() }); continue; }
       if (text.startsWith(BG_NOTE_MARK)) { items.push({ k: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); continue; }
-      if (text.startsWith(SUBAGENT_NOTE_MARK)) { items.push({ k: 'note', kind: 'subagent', text: text.slice(SUBAGENT_NOTE_MARK.length).trim() }); continue; }
+      if (text.startsWith(SUBAGENT_NOTE_MARK)) {
+        const { userText } = splitSubagentNoteAndUser(text);
+        if (userText) {
+          const imageUrls = (m.images ?? []).map((img) => img.dataUrl).filter(Boolean);
+          items.push({
+            k: 'user',
+            text: userText,
+            files: attachedNames(m.content),
+            images: m.images?.length ?? 0,
+            ...(imageUrls.length > 0 ? { imageUrls } : {}),
+            at: m.at,
+          });
+        }
+        continue;
+      }
       const imageUrls = (m.images ?? []).map((img) => img.dataUrl).filter(Boolean);
       items.push({
         k: 'user',

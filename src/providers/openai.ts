@@ -270,7 +270,9 @@ export class OpenAIProvider implements LLMProvider {
     return {
       content: choice.content || null,
       toolCalls: choice.tool_calls ? choice.tool_calls.map((tc: any) => {
-        const parsed = parseToolArguments(tc.function.arguments);
+        const rawArgs = tc.function?.arguments;
+        const argsStr = rawArgs && typeof rawArgs === 'object' ? JSON.stringify(rawArgs) : rawArgs;
+        const parsed = parseToolArguments(argsStr);
         return {
           id: tc.id || `call_${Math.random().toString(36).substring(2, 9)}`,
           name: tc.function.name,
@@ -320,6 +322,152 @@ export class OpenAIProvider implements LLMProvider {
     const toolMap = new Map<number, { id: string; name: string; argsStr: string }>();
     let usageData: any = null;
 
+    let lastFinishReason: string | null = null;
+    const processSseLine = function* (line: string): Generator<any, void, unknown> {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith(':')) return;
+      if (!trimmed.startsWith('data:')) return;
+      const dataPayload = trimmed.replace(/^data:\s*/, '');
+      if (dataPayload === '[DONE]') return;
+      try {
+        const json = JSON.parse(dataPayload);
+        if (json.error) {
+          const errMsg = json.error.message || json.error.code || JSON.stringify(json.error);
+          const err: any = new Error(`Provider Stream Error: ${errMsg}`);
+          const parsedStatus = Number(json.error.status || json.error.code);
+          if (Number.isFinite(parsedStatus) && parsedStatus > 0) err.status = parsedStatus;
+          if (json.error.code || json.error.type) err.code = String(json.error.code || json.error.type);
+          throw err;
+        }
+        if (json.usage) {
+          usageData = json.usage;
+        }
+        const choice = json.choices?.[0];
+        if (!choice) return;
+        if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
+          lastFinishReason = choice.finish_reason;
+        }
+
+        const delta = choice.delta || {};
+
+        // 1. Check reasoning_content (DeepSeek-R1 / OpenRouter / etc.)
+        const reasoningText = delta.reasoning_content || delta.reasoning || '';
+        if (reasoningText) {
+          accumulatedReasoning += reasoningText;
+          yield { type: 'reasoning_delta', delta: reasoningText };
+        }
+
+        // 2. Check content (and handle <think> tags if embedded in content)
+        if (delta.content) {
+          thinkBuffer += delta.content;
+
+          while (thinkBuffer.length > 0) {
+            if (inThinkTag) {
+              const closeIdx = thinkBuffer.indexOf('</think>');
+              if (closeIdx !== -1) {
+                const reasoning = thinkBuffer.slice(0, closeIdx);
+                if (reasoning) {
+                  accumulatedReasoning += reasoning;
+                  yield { type: 'reasoning_delta', delta: reasoning };
+                }
+                inThinkTag = false;
+                thinkBuffer = thinkBuffer.slice(closeIdx + 8);
+              } else {
+                const partialIdx = thinkBuffer.lastIndexOf('<');
+                if (partialIdx !== -1 && thinkBuffer.length - partialIdx < 8) {
+                  const reasoning = thinkBuffer.slice(0, partialIdx);
+                  if (reasoning) {
+                    accumulatedReasoning += reasoning;
+                    yield { type: 'reasoning_delta', delta: reasoning };
+                  }
+                  thinkBuffer = thinkBuffer.slice(partialIdx);
+                  break;
+                } else {
+                  accumulatedReasoning += thinkBuffer;
+                  yield { type: 'reasoning_delta', delta: thinkBuffer };
+                  thinkBuffer = '';
+                }
+              }
+            } else {
+              const openIdx = thinkBuffer.indexOf('<think>');
+              if (openIdx !== -1) {
+                const content = thinkBuffer.slice(0, openIdx);
+                if (content) {
+                  accumulatedContent += content;
+                  yield { type: 'content_delta', delta: content };
+                }
+                inThinkTag = true;
+                thinkBuffer = thinkBuffer.slice(openIdx + 7);
+              } else {
+                const partialIdx = thinkBuffer.lastIndexOf('<');
+                if (partialIdx !== -1 && thinkBuffer.length - partialIdx < 8) {
+                  const content = thinkBuffer.slice(0, partialIdx);
+                  if (content) {
+                    accumulatedContent += content;
+                    yield { type: 'content_delta', delta: content };
+                  }
+                  thinkBuffer = thinkBuffer.slice(partialIdx);
+                  break;
+                } else {
+                  accumulatedContent += thinkBuffer;
+                  yield { type: 'content_delta', delta: thinkBuffer };
+                  thinkBuffer = '';
+                }
+              }
+            }
+          }
+        }
+
+        // 3. Accumulate tool calls and yield live progress
+        if (delta.tool_calls) {
+          for (const tc of delta.tool_calls) {
+            let idx = tc.index;
+            if (idx === undefined || idx === null) {
+              const atZero = toolMap.get(0);
+              if (tc.id && atZero && atZero.id && atZero.id !== tc.id) {
+                idx = toolMap.size;
+              } else {
+                idx = 0;
+              }
+            }
+            const existing = toolMap.get(idx) || { id: '', name: '', argsStr: '' };
+            if (tc.id) existing.id = tc.id;
+            if (tc.function?.name) {
+              if (!existing.name || existing.name !== tc.function.name) {
+                existing.name += tc.function.name;
+              }
+            }
+            const rawArg = tc.function?.arguments;
+            if (rawArg !== undefined && rawArg !== null && rawArg !== '') {
+              const chunk = typeof rawArg === 'object' ? JSON.stringify(rawArg) : String(rawArg);
+              let skipDup = false;
+              if (existing.argsStr && chunk.startsWith('{') && chunk === existing.argsStr) {
+                try {
+                  JSON.parse(existing.argsStr);
+                  skipDup = true;
+                } catch {}
+              }
+              if (!skipDup) existing.argsStr += chunk;
+            }
+            toolMap.set(idx, existing);
+
+            const targetHint = toolTargetHint(existing.argsStr);
+
+            yield {
+              type: 'tool_generating',
+              name: existing.name || 'tool',
+              bytes: existing.argsStr.length,
+              targetHint
+            };
+          }
+        }
+      } catch (e: any) {
+        if (e.message && e.message.startsWith('Provider')) {
+          throw e;
+        }
+      }
+    };
+
     try {
       while (true) {
         if (request.signal?.aborted) break;
@@ -330,125 +478,22 @@ export class OpenAIProvider implements LLMProvider {
           UsageTracker.getInstance().recordResponseChunk(value.byteLength);
         }
         buffer += decoder.decode(value, { stream: true });
-        
+
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
 
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || trimmed.startsWith(':')) continue;
-          if (trimmed.startsWith('data:')) {
-            const dataPayload = trimmed.replace(/^data:\s*/, '');
-            if (dataPayload === '[DONE]') continue;
-            try {
-              const json = JSON.parse(dataPayload);
-              if (json.error) {
-                const errMsg = json.error.message || json.error.code || JSON.stringify(json.error);
-                throw new Error(`Provider Stream Error: ${errMsg}`);
-              }
-              if (json.usage) {
-                usageData = json.usage;
-              }
-              const choice = json.choices?.[0];
-              if (!choice) continue;
-
-              const delta = choice.delta || {};
-
-              // 1. Check reasoning_content (DeepSeek-R1 / OpenRouter / etc.)
-              const reasoningText = delta.reasoning_content || delta.reasoning || '';
-              if (reasoningText) {
-                accumulatedReasoning += reasoningText;
-                yield { type: 'reasoning_delta', delta: reasoningText };
-              }
-
-              // 2. Check content (and handle <think> tags if embedded in content)
-              if (delta.content) {
-                thinkBuffer += delta.content;
-
-                while (thinkBuffer.length > 0) {
-                  if (inThinkTag) {
-                    const closeIdx = thinkBuffer.indexOf('</think>');
-                    if (closeIdx !== -1) {
-                      const reasoning = thinkBuffer.slice(0, closeIdx);
-                      if (reasoning) {
-                        accumulatedReasoning += reasoning;
-                        yield { type: 'reasoning_delta', delta: reasoning };
-                      }
-                      inThinkTag = false;
-                      thinkBuffer = thinkBuffer.slice(closeIdx + 8);
-                    } else {
-                      const partialIdx = thinkBuffer.lastIndexOf('<');
-                      if (partialIdx !== -1 && thinkBuffer.length - partialIdx < 8) {
-                        const reasoning = thinkBuffer.slice(0, partialIdx);
-                        if (reasoning) {
-                          accumulatedReasoning += reasoning;
-                          yield { type: 'reasoning_delta', delta: reasoning };
-                        }
-                        thinkBuffer = thinkBuffer.slice(partialIdx);
-                        break;
-                      } else {
-                        accumulatedReasoning += thinkBuffer;
-                        yield { type: 'reasoning_delta', delta: thinkBuffer };
-                        thinkBuffer = '';
-                      }
-                    }
-                  } else {
-                    const openIdx = thinkBuffer.indexOf('<think>');
-                    if (openIdx !== -1) {
-                      const content = thinkBuffer.slice(0, openIdx);
-                      if (content) {
-                        accumulatedContent += content;
-                        yield { type: 'content_delta', delta: content };
-                      }
-                      inThinkTag = true;
-                      thinkBuffer = thinkBuffer.slice(openIdx + 7);
-                    } else {
-                      const partialIdx = thinkBuffer.lastIndexOf('<');
-                      if (partialIdx !== -1 && thinkBuffer.length - partialIdx < 8) {
-                        const content = thinkBuffer.slice(0, partialIdx);
-                        if (content) {
-                          accumulatedContent += content;
-                          yield { type: 'content_delta', delta: content };
-                        }
-                        thinkBuffer = thinkBuffer.slice(partialIdx);
-                        break;
-                      } else {
-                        accumulatedContent += thinkBuffer;
-                        yield { type: 'content_delta', delta: thinkBuffer };
-                        thinkBuffer = '';
-                      }
-                    }
-                  }
-                }
-              }
-
-              // 3. Accumulate tool calls and yield live progress
-              if (delta.tool_calls) {
-                for (const tc of delta.tool_calls) {
-                  const idx = tc.index ?? 0;
-                  const existing = toolMap.get(idx) || { id: '', name: '', argsStr: '' };
-                  if (tc.id) existing.id = tc.id;
-                  if (tc.function?.name) existing.name += tc.function.name;
-                  if (tc.function?.arguments) existing.argsStr += tc.function.arguments;
-                  toolMap.set(idx, existing);
-
-                  const targetHint = toolTargetHint(existing.argsStr);
-
-                  yield {
-                    type: 'tool_generating',
-                    name: existing.name || 'tool',
-                    bytes: existing.argsStr.length,
-                    targetHint
-                  };
-                }
-              }
-            } catch (e: any) {
-              if (e.message && e.message.startsWith('Provider')) {
-                throw e;
-              }
-            }
+          yield* processSseLine(line);
+        }
+      }
+      if (!request.signal?.aborted) {
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const tailLine of buffer.split('\n')) {
+            if (tailLine.trim()) yield* processSseLine(tailLine);
           }
         }
+        buffer = '';
       }
     } finally {
       reader.releaseLock();
@@ -468,11 +513,16 @@ export class OpenAIProvider implements LLMProvider {
 
     const toolCalls = Array.from(toolMap.values()).map(tc => {
       const parsed = parseToolArguments(tc.argsStr);
+      const argsError = parsed.error
+        ? (lastFinishReason === 'length' && !parsed.error.includes('finish_reason=length')
+            ? `${parsed.error} (finish_reason=length)`
+            : parsed.error)
+        : undefined;
       return {
         id: tc.id || `call_${Math.random().toString(36).substring(2, 9)}`,
         name: tc.name,
         arguments: parsed.args,
-        ...(parsed.error ? { argsError: parsed.error } : {})
+        ...(argsError ? { argsError } : {})
       };
     });
 

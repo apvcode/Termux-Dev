@@ -526,6 +526,17 @@ export class RemoteHost {
   // ───────────────────────── peers ─────────────────────────
 
   private attachPeer(peer: Peer): void {
+    // Defensive guard: if a fresh direct LAN link was just established for this phone, don't let a lagging relay handshake replace it.
+    if (peer.link.kind === 'relay') {
+      const freshDirect = [...this.peers].find(
+        (old) => old.clientType === 'phone' && old.did === peer.did && old.peer.link?.kind === 'direct' && Date.now() - old.connectedAt < 4000,
+      );
+      if (freshDirect) {
+        try { peer.close(); } catch {}
+        this.log(`dropped lagging relay socket for ${peer.name} (fresh direct active)`);
+        return;
+      }
+    }
     // Replace any existing zombie sockets for the same device ID so RPCs (calls/messages) always target the live link.
     for (const old of [...this.peers]) {
       if (old.clientType === 'phone' && old.did === peer.did) {

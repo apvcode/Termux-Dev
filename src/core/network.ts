@@ -38,7 +38,10 @@ export function isNetworkOrRetryableError(err: any): boolean {
     'und_err_headers_timeout',
     'und_err_body_timeout',
     'und_err_request_timeout',
-    'err_network'
+    'err_network',
+    'overloaded_error',
+    'api_error',
+    'rate_limit_error'
   ];
 
   if (networkCodes.some(c => code.includes(c))) {
@@ -64,10 +67,17 @@ export function isNetworkOrRetryableError(err: any): boolean {
     'enotfound',
     'dns lookup',
     'temporary failure',
+    'temporarily unavailable',
+    'model is temporarily',
+    'please retry',
+    'try again',
     'server error',
     'bad gateway',
     'gateway timeout',
+    'upstream error',
     'overloaded',
+    'overloaded_error',
+    'api_error',
     'service unavailable',
     'empty stream',
     'connection closed before receiving response',

@@ -461,8 +461,13 @@ export class AnthropicProvider implements LLMProvider {
         }
 
         switch (event.type) {
-          case 'error':
-            throw new Error(`Provider Stream Error: ${event.error?.message || JSON.stringify(event.error)}`);
+          case 'error': {
+            const err: any = new Error(`Provider Stream Error: ${event.error?.message || JSON.stringify(event.error)}`);
+            const parsedStatus = Number(event.error?.status || event.error?.status_code);
+            if (Number.isFinite(parsedStatus) && parsedStatus > 0) err.status = parsedStatus;
+            if (event.error?.type) err.code = String(event.error.type);
+            throw err;
+          }
 
           case 'message_start':
             readUsage(event.message?.usage);

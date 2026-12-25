@@ -53,7 +53,24 @@ export function listenDirect(port: number, onLink: (link: Link, remote: string) 
       hits.push(now);
       recent.set(ip, hits);
       if (hits.length > 30) { socket.destroy(); return; }
-      wss.handleUpgrade(req, socket, head, (ws) => onLink(wsLink(ws), ip));
+      req.socket.setKeepAlive(true, 15_000);
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        let alive = true;
+        ws.on('pong', () => { alive = true; });
+        const wsPing = setInterval(() => {
+          if (ws.readyState !== ws.OPEN) { clearInterval(wsPing); return; }
+          if (!alive) {
+            clearInterval(wsPing);
+            try { ws.terminate(); } catch {}
+            return;
+          }
+          alive = false;
+          try { ws.ping(); } catch {}
+        }, 25_000);
+        wsPing.unref?.();
+        ws.once('close', () => clearInterval(wsPing));
+        onLink(wsLink(ws), ip);
+      });
     });
     const sweep = setInterval(() => pruneRecent(Date.now()), 30_000);
     sweep.unref();
