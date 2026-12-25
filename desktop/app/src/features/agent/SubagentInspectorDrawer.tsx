@@ -2,12 +2,15 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconArrowUp,
   IconChevronRight,
-  IconFileCode,
+  IconFolder,
   IconLoader2,
   IconPlayerStopFilled,
+  IconSearch,
+  IconTerminal2,
   IconX,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { MarkdownView } from '../../components/MarkdownView';
 import { ModelBrandIcon } from '../../components/ModelBrandIcon';
 import { tr, useAppLang } from '../../i18n';
@@ -52,14 +55,45 @@ function statusText(lang: ReturnType<typeof useAppLang>, status: SubagentItem['s
   }
 }
 
+type StepKind = 'file' | 'dir' | 'search' | 'shell' | 'other';
+
+function extractSubagentFile(toolName: string, rawDesc: string, args?: string): string | undefined {
+  const low = (toolName || '').toLowerCase();
+  const isFileTool = /file|read|write|edit|view|patch/.test(low);
+  if (args) {
+    try {
+      const obj = JSON.parse(args);
+      const p = obj?.path || obj?.file || obj?.filePath || obj?.target_file || obj?.TargetFile || obj?.AbsolutePath;
+      if (typeof p === 'string' && p.trim()) return p.trim();
+    } catch {}
+  }
+  if (!isFileTool) return undefined;
+  const cleaned = (rawDesc || '')
+    .replace(/^[→\s]+/, '')
+    .replace(/^(Read|View|Edit|Write|Patch|Update)\s+/i, '')
+    .replace(/\s*\(lines?\s+[\d-]+\)\s*$/i, '')
+    .replace(/:\d+(?:-\d+)?$/, '')
+    .trim();
+  if (!cleaned) return undefined;
+  const m = cleaned.match(/([^\s"'`]+\.[a-z0-9]{1,10})/i);
+  if (m) return m[1];
+  const base = cleaned.split(/[\\/]/).pop() || '';
+  if (/^(dockerfile|makefile|procfile|rakefile|gemfile|license|readme|\.gitignore|\.env(?:\..+)?)$/i.test(base)) {
+    return cleaned;
+  }
+  return undefined;
+}
+
 function formatStepRow(
   lang: ReturnType<typeof useAppLang>,
   toolName: string,
   rawDesc: string,
   done: boolean,
-): { verb: string; target: string; fullTarget: string; isFile: boolean } {
+  args?: string,
+): { verb: string; target: string; fullTarget: string; isFile: boolean; filePath?: string; kind: StepKind } {
   const clean = (rawDesc || toolName || 'tool').replace(/^[→\s]+/, '').trim();
   const low = (toolName || '').toLowerCase();
+  const extractedFile = extractSubagentFile(toolName, rawDesc, args);
 
   if (low.includes('read') || low.includes('view')) {
     const full = clean.replace(/^(Read|View)\s+/i, '').trim();
@@ -68,6 +102,8 @@ function formatStepRow(
       target: shortTarget(full),
       fullTarget: full,
       isFile: true,
+      filePath: extractedFile || full,
+      kind: 'file',
     };
   }
   if (low.includes('list') || low === 'list_dir') {
@@ -77,6 +113,7 @@ function formatStepRow(
       target: shortTarget(full),
       fullTarget: full,
       isFile: false,
+      kind: 'dir',
     };
   }
   if (low.includes('search') || low.includes('grep') || low.includes('find')) {
@@ -86,6 +123,7 @@ function formatStepRow(
       target: shortTarget(full),
       fullTarget: full,
       isFile: false,
+      kind: 'search',
     };
   }
   if (low.includes('edit') || low.includes('write') || low.includes('patch')) {
@@ -95,6 +133,8 @@ function formatStepRow(
       target: shortTarget(full),
       fullTarget: full,
       isFile: true,
+      filePath: extractedFile || full,
+      kind: 'file',
     };
   }
   if (low.includes('bash') || low.includes('exec') || low.includes('run') || low.includes('shell')) {
@@ -104,9 +144,17 @@ function formatStepRow(
       target: shortTarget(full),
       fullTarget: full,
       isFile: false,
+      kind: 'shell',
     };
   }
-  return { verb: shortTarget(clean), target: '', fullTarget: clean, isFile: false };
+  return {
+    verb: shortTarget(clean),
+    target: '',
+    fullTarget: clean,
+    isFile: Boolean(extractedFile),
+    filePath: extractedFile,
+    kind: extractedFile ? 'file' : 'other',
+  };
 }
 
 type MergedDrawerEntry =
@@ -121,6 +169,8 @@ type MergedDrawerEntry =
       target: string;
       fullTarget: string;
       isFile: boolean;
+      filePath?: string;
+      stepKind: StepKind;
       result?: string;
       done: boolean;
     };
@@ -136,7 +186,7 @@ function buildMergedLogs(
   for (const entry of logs) {
     if (entry.kind === 'tool_start') {
       const tn = entry.toolName || 'tool';
-      const head = formatStepRow(lang, tn, entry.text || tn, subagentDone);
+      const head = formatStepRow(lang, tn, entry.text || tn, subagentDone, entry.args);
       const idx = out.length;
       out.push({
         kind: 'tool',
@@ -145,6 +195,8 @@ function buildMergedLogs(
         target: head.target,
         fullTarget: head.fullTarget,
         isFile: head.isFile,
+        filePath: head.filePath,
+        stepKind: head.kind,
         done: subagentDone,
       });
       pendingTools.push({ index: idx, toolName: tn });
@@ -169,6 +221,8 @@ function buildMergedLogs(
           target: head.target,
           fullTarget: head.fullTarget,
           isFile: head.isFile,
+          filePath: head.filePath,
+          stepKind: head.kind,
           result: entry.result,
           done: true,
         });
@@ -191,6 +245,7 @@ const FlatStepRow = memo(function FlatStepRow({
 }) {
   const [open, setOpen] = useState(false);
   const hasOutput = Boolean(item.result && item.result.trim());
+  const iconFile = item.isFile ? (item.filePath || item.target) : '';
 
   return (
     <div className="devx-subv-step">
@@ -201,8 +256,13 @@ const FlatStepRow = memo(function FlatStepRow({
         onClick={() => hasOutput && setOpen((v) => !v)}
         title={item.fullTarget}
       >
+        {!iconFile && item.stepKind === 'dir' && <IconFolder size={13} className="devx-subv-step-ico" />}
+        {!iconFile && item.stepKind === 'search' && <IconSearch size={13} className="devx-subv-step-ico" />}
+        {!iconFile && item.stepKind === 'shell' && <IconTerminal2 size={13} className="devx-subv-step-ico" />}
         <span className="devx-subv-step-verb">{item.verb}</span>
-        {item.isFile && item.target && <IconFileCode size={13} className="devx-subv-step-ico" />}
+        {iconFile && (
+          <FileTypeIcon name={iconFile} size={14} strokeWidth={1.9} className="devx-ag-file-ico" />
+        )}
         {item.target && <span className="devx-subv-step-target">{item.target}</span>}
         {hasOutput && (
           <IconChevronRight

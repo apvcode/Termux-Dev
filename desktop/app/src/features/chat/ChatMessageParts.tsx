@@ -1138,10 +1138,10 @@ function splitThoughtSegments(raw: string, baseKey: string): ThinkingTimelineIte
       i === lines.length - 1 ? line.match(/^\*\*([^*\n]{2,90})$/) : null;
     if (boldTitle) {
       if (curTitle || buf.length > 0) flush();
-      curTitle = boldTitle[1].trim();
+      curTitle = boldTitle[1].replace(/[`*_#]+/g, '').trim();
     } else if (unclosedTrailingTitle) {
       if (curTitle || buf.length > 0) flush();
-      curTitle = unclosedTrailingTitle[1].trim();
+      curTitle = unclosedTrailingTitle[1].replace(/[`*_#]+/g, '').trim();
     } else {
       buf.push(lines[i]);
     }

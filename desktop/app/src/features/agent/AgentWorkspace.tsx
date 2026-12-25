@@ -228,7 +228,7 @@ function extractReasoningHeading(reasoning: string): string | null {
   let last: string | null = null;
   let m: RegExpExecArray | null;
   while ((m = re.exec(tail)) !== null) {
-    last = m[1].trim().replace(/[:.…]+$/, '');
+    last = m[1].replace(/[`*_#]+/g, '').trim().replace(/[:.…]+$/, '');
   }
   return last;
 }
@@ -2366,7 +2366,7 @@ export function AgentWorkspace({
                 </p>
               </div>
             ) : (
-              <div key={activeSessionId || 'session'} className="devx-feed-switch-in">
+              <div key={activeSessionId || 'session'} className="devx-ag-turns devx-feed-switch-in">
                 {moreCount > 0 && (
                   <div className="devx-ag-load-more-wrap">
                     <button

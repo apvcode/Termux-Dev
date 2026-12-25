@@ -11,8 +11,8 @@ import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { type BackgroundTaskItem, useAgentStore } from '../../stores/agentStore';
 
-const DONE_AUTO_CLEAR_MS = 12_000;
-const FAILED_AUTO_CLEAR_MS = 35_000;
+const DONE_AUTO_CLEAR_MS = 8_000;
+const FAILED_AUTO_CLEAR_MS = 15_000;
 
 function OrbitalSpinner({ size = 14 }: { size?: number }) {
   return (
@@ -97,6 +97,7 @@ export function BackgroundTasksWidget({
 
   useEffect(() => {
     if (openSignal > 0) {
+      setDismissedIds({});
       setOpen(true);
     }
   }, [openSignal]);

@@ -1065,6 +1065,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           }
         }
         liveTools = [];
+        if (ev.aborted || (ev.failed && ev.failed !== 'null')) {
+          pendingPlan = null;
+        }
         turnStartedAt = null;
         workStartedAt = null;
         if (sessionState) sessionState = { ...sessionState, running: false };
@@ -1102,6 +1105,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       }
       case 'gone':
         if (sessionState) sessionState = { ...sessionState, running: false };
+        pendingPlan = null;
         turnStartedAt = null;
         workStartedAt = null;
         errorBanner = trStatic('Сессия была закрыта на сервере.');

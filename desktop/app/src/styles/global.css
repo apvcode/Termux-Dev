@@ -16717,6 +16717,12 @@ button.devx-rich-cite.clickable:hover {
   padding: 4px 0 12px;
 }
 
+.devx-ag-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
 .devx-ag-turn {
   contain: layout style;
   display: flex;
