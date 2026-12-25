@@ -28,7 +28,10 @@ function archiveSpec(triple) {
     case 'aarch64-unknown-linux-gnu':
       return { file: `node-${NODE_VERSION}-linux-arm64.tar.xz`, kind: 'tar.xz', inner: `node-${NODE_VERSION}-linux-arm64/bin/node`, ext: '' };
     case 'x86_64-pc-windows-msvc':
+    case 'x86_64-pc-windows-gnu':
       return { file: `node-${NODE_VERSION}-win-x64.zip`, kind: 'zip', inner: `node-${NODE_VERSION}-win-x64/node.exe`, ext: '.exe' };
+    case 'aarch64-pc-windows-msvc':
+      return { file: `node-${NODE_VERSION}-win-arm64.zip`, kind: 'zip', inner: `node-${NODE_VERSION}-win-arm64/node.exe`, ext: '.exe' };
     case 'aarch64-apple-darwin':
       return { file: `node-${NODE_VERSION}-darwin-arm64.tar.gz`, kind: 'tar.gz', inner: `node-${NODE_VERSION}-darwin-arm64/bin/node`, ext: '' };
     case 'x86_64-apple-darwin':

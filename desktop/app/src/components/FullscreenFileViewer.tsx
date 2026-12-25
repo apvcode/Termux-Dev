@@ -35,6 +35,7 @@ import {
   IconZoomReset,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../api/coreClient';
+import { openExternalUrl } from '../api/saveFile';
 import { tr, useAppLang } from '../i18n';
 import { FileTypeIcon } from './FileTypeIcon';
 import { MarkdownView } from './MarkdownView';
@@ -573,7 +574,7 @@ export function FullscreenFileViewer({
         handleRequestClose();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if ((e.ctrlKey || e.metaKey) && (e.code === 'KeyF' || e.key.toLowerCase() === 'f')) {
         if (searchInputRef.current) {
           e.preventDefault();
           searchInputRef.current.focus();
@@ -652,7 +653,7 @@ export function FullscreenFileViewer({
   // Text lines & search matches
   const textLines = useMemo(() => {
     if (!data?.text) return [];
-    return data.text.split('\n');
+    return data.text.replace(/\r\n?/g, '\n').split('\n');
   }, [data?.text]);
 
   const matchingLineIndices = useMemo(() => {
@@ -940,7 +941,7 @@ export function FullscreenFileViewer({
               <button
                 type="button"
                 className="devx-fv-action-btn"
-                onClick={() => window.open(file.url!, '_blank', 'noreferrer')}
+                onClick={() => openExternalUrl(file.url!)}
                 title={tr(lang, 'Открыть сайт')}
               >
                 <IconExternalLink size={16} />

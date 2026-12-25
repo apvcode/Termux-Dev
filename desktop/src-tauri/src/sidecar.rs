@@ -34,6 +34,41 @@ impl CoreState {
             child: Mutex::new(None),
         }
     }
+
+    pub fn stop_core(&self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let pid = child.id().to_string();
+                    let killed = Command::new("taskkill")
+                        .args(["/PID", &pid, "/T", "/F"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .creation_flags(0x08000000)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    if !killed {
+                        let _ = child.kill();
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+impl Drop for CoreState {
+    fn drop(&mut self) {
+        self.stop_core();
+    }
 }
 
 fn devx_dir() -> Result<PathBuf, String> {
@@ -77,16 +112,30 @@ fn probe_healthz(info: &ServeJson) -> bool {
     resp.starts_with("HTTP/1.1 200") && resp.contains("\"ok\":true")
 }
 
+fn strip_windows_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p
+}
+
 fn find_sidecar_paths(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
-    let resource_dir = app.path().resource_dir().ok()?;
+    let resource_dir = strip_windows_verbatim(app.path().resource_dir().ok()?);
     let core_dir = resource_dir.join("resources").join("core");
-    let serve_mjs = core_dir.join("serve.mjs");
-    let worker_mjs = core_dir.join("worker.mjs");
+    let serve_mjs = strip_windows_verbatim(core_dir.join("serve.mjs"));
+    let worker_mjs = strip_windows_verbatim(core_dir.join("worker.mjs"));
     if !serve_mjs.exists() {
         return None;
     }
 
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let exe_dir = strip_windows_verbatim(std::env::current_exe().ok()?.parent()?.to_path_buf());
     let bin_name = if cfg!(windows) { "node.exe" } else { "node" };
     let bundled_node = exe_dir.join(bin_name);
     let node_bin = if bundled_node.exists() {

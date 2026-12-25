@@ -4,6 +4,18 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+export function openExternalUrl(url: string): void {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return;
+  if (isTauriRuntime()) {
+    void invoke('open_external_url', { url: trimmed }).catch(() => {
+      window.open(trimmed, '_blank', 'noreferrer');
+    });
+    return;
+  }
+  window.open(trimmed, '_blank', 'noreferrer');
+}
+
 function inferExtension(filename: string): string | null {
   const dot = filename.lastIndexOf('.');
   if (dot < 0 || dot === filename.length - 1) return null;
@@ -11,11 +23,22 @@ function inferExtension(filename: string): string | null {
   return /^[a-z0-9]{1,12}$/.test(ext) ? ext : null;
 }
 
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+export function sanitizeWindowsFilename(name: string): string {
+  const cleaned = name
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/[. ]+$/, '')
+    .trim();
+  if (!cleaned) return 'file';
+  return WINDOWS_RESERVED_NAME_RE.test(cleaned) ? `_${cleaned}` : cleaned;
+}
+
 function triggerBrowserBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = sanitizeWindowsFilename(filename);
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -28,15 +51,16 @@ export async function pickSavePath(
   extensions?: string[],
 ): Promise<string | null> {
   if (!isTauriRuntime()) return null;
+  const safeName = sanitizeWindowsFilename(defaultName);
   const exts =
     extensions && extensions.length > 0
       ? extensions
       : (() => {
-          const inferred = inferExtension(defaultName);
+          const inferred = inferExtension(safeName);
           return inferred ? [inferred] : undefined;
         })();
   const path = await invoke<string | null>('pick_save_path', {
-    defaultName,
+    defaultName: safeName,
     filterName: filterName ?? null,
     extensions: exts ?? null,
   });

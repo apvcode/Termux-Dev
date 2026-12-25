@@ -26,9 +26,25 @@ const RUNTIME_BYTES: u64 = 45_551_496;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const RUNTIME_SHA256: &str = "941e4d2617bd6cc7a57c0b5db13d1066cecaf1972c500e885bbfd754d441f4d0";
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const RUNTIME_NAME: &str = "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release.tar.bz2";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const RUNTIME_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release.tar.bz2";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const RUNTIME_BYTES: u64 = 33_731_595;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const RUNTIME_SHA256: &str = "111d4a471e049b65137bef589837f4fdcab4d4732cc4e4a7f2412f16063d41bc";
+
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 const DISK_BYTES: u64 = 270_000_000;
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64")
+)))]
 const DISK_BYTES: u64 = 146_000_000;
 
 const SYNTH_TIMEOUT: Duration = Duration::from_secs(45);
@@ -109,11 +125,17 @@ impl Drop for TempFileGuard {
 }
 
 fn total_download_bytes() -> u64 {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     {
         ARCHIVE_BYTES + RUNTIME_BYTES
     }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    )))]
     {
         ARCHIVE_BYTES
     }
@@ -154,8 +176,13 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
 }
 
 fn find_tts_binary(app: &AppHandle) -> Option<(PathBuf, Option<PathBuf>)> {
+    let exe_name = if cfg!(windows) {
+        "sherpa-onnx-offline-tts.exe"
+    } else {
+        "sherpa-onnx-offline-tts"
+    };
     if let Ok(rdir) = runtime_dir(app) {
-        let bin = rdir.join("bin").join("sherpa-onnx-offline-tts");
+        let bin = rdir.join("bin").join(exe_name);
         if bin.is_file() {
             let lib = rdir.join("lib");
             return Some((bin, if lib.is_dir() { Some(lib) } else { None }));
@@ -393,12 +420,26 @@ fn download_and_unpack(
         cleanup();
         format!("Cannot create unpack dir: {e}")
     })?;
-    let status = Command::new("tar")
+    #[cfg(windows)]
+    let tar_bin = std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("tar"));
+    #[cfg(not(windows))]
+    let tar_bin = PathBuf::from("tar");
+    let mut tar_cmd = Command::new(tar_bin);
+    tar_cmd
         .arg("-xjf")
         .arg(&archive_part)
         .arg("-C")
         .arg(&unpack_dir)
-        .arg("--strip-components=1")
+        .arg("--strip-components=1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        tar_cmd.creation_flags(0x08000000);
+    }
+    let status = tar_cmd
         .status()
         .map_err(|e| {
             cleanup();
@@ -454,9 +495,17 @@ fn download_model_blocking(app: &AppHandle, cancel: &AtomicBool) -> Result<(), S
         )?;
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     if !runtime_ready(app) {
         let rdir = runtime_dir(app)?;
+        let exe_name = if cfg!(windows) {
+            "sherpa-onnx-offline-tts.exe"
+        } else {
+            "sherpa-onnx-offline-tts"
+        };
         download_and_unpack(
             app,
             cancel,
@@ -468,13 +517,14 @@ fn download_model_blocking(app: &AppHandle, cancel: &AtomicBool) -> Result<(), S
             &rdir,
             ARCHIVE_BYTES,
             overall_total,
-            |d| d.join("bin").join("sherpa-onnx-offline-tts").is_file(),
+            |d| d.join("bin").join(exe_name).is_file(),
         )?;
     }
 
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn build_ld_library_path(lib: &Path) -> std::ffi::OsString {
     match std::env::var_os("LD_LIBRARY_PATH") {
         Some(existing) if !existing.is_empty() => {
@@ -542,7 +592,25 @@ pub async fn tts_synthesize(
 
         let mut cmd = Command::new(&bin);
         if let Some(lib) = lib_dir {
-            cmd.env("LD_LIBRARY_PATH", build_ld_library_path(&lib));
+            #[cfg(windows)]
+            {
+                let mut paths = vec![lib];
+                if let Some(existing) = std::env::var_os("PATH") {
+                    paths.extend(std::env::split_paths(&existing));
+                }
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    cmd.env("PATH", joined);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                cmd.env("LD_LIBRARY_PATH", build_ld_library_path(&lib));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
         }
         let child = cmd
             .arg(format!(

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { saveBytesWithDialog, saveTextWithDialog } from '../../api/saveFile';
+import { useFileDrop } from '../../hooks/useFileDropAndPaste';
 import {
   IconArchive,
   IconArrowLeft,
@@ -128,8 +129,8 @@ function CountUpNumber({ value }: { value: number }) {
   return <>{shown}</>;
 }
 
-function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
-  void saveTextWithDialog(content, filename, mime);
+function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): Promise<boolean> {
+  return saveTextWithDialog(content, filename, mime);
 }
 
 export function UnifiedSpacePage({
@@ -541,12 +542,14 @@ export function UnifiedSpacePage({
         notebookId: space.id,
         format,
       });
-      downloadTextFile(
+      const saved = await downloadTextFile(
         res.filename,
         res.content,
         format === 'devxbook' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8',
       );
-      showToast(tr(lang, 'Экспортировано: {0}', res.filename));
+      if (saved) {
+        showToast(tr(lang, 'Экспортировано: {0}', res.filename));
+      }
     } catch (err: any) {
       showToast(err?.message || tr(lang, 'Ошибка экспорта'), 'error');
     }
@@ -564,7 +567,7 @@ export function UnifiedSpacePage({
     }
   };
 
-  const handleUploadFiles = async (files: FileList) => {
+  const handleUploadFiles = async (files: FileList | File[]) => {
     if (!files.length) return;
     try {
       const n = await uploadFilesToSpaceSources(client, space.id, files);
@@ -700,16 +703,14 @@ export function UnifiedSpacePage({
     [space.summary],
   );
 
+  const { dropProps: spaceDropProps } = useFileDrop((files) => {
+    void handleUploadFiles(files);
+  }, true);
+
   return (
     <section
       className="devx-sp-viewport"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        if (e.dataTransfer.files?.length) {
-          e.preventDefault();
-          void handleUploadFiles(e.dataTransfer.files);
-        }
-      }}
+      {...spaceDropProps}
     >
       <SettingsToast message={toast?.msg ?? null} kind={toast?.kind} onClear={() => setToast(null)} />
 

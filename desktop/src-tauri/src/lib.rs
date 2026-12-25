@@ -178,6 +178,16 @@ fn computer_use_dismiss_overlay(app: tauri::AppHandle, state: tauri::State<'_, C
 }
 
 #[tauri::command]
+fn computer_use_set_overlay_pinned(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, ComputerUseState>,
+    pinned: bool,
+) -> Result<(), String> {
+    state.set_overlay_pinned(&app, pinned);
+    Ok(())
+}
+
+#[tauri::command]
 fn computer_use_end_overlay(app: tauri::AppHandle, state: tauri::State<'_, ComputerUseState>) -> Result<(), String> {
     state.end_session_overlay(&app);
     Ok(())
@@ -225,11 +235,312 @@ fn stat_dropped_file(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "file".to_string());
+    let display_path = {
+        let s = canon.to_string_lossy();
+        #[cfg(windows)]
+        {
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{rest}")
+            } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                rest.to_string()
+            } else {
+                s.to_string()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            s.to_string()
+        }
+    };
     Ok(DroppedFileMeta {
-        path: canon.to_string_lossy().to_string(),
+        path: display_path,
         name,
         size: meta.len(),
     })
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum ClipboardPayload {
+    Text {
+        text: String,
+    },
+    Image {
+        mime: String,
+        name: String,
+        data_base64: String,
+    },
+    Files {
+        paths: Vec<String>,
+    },
+    Empty,
+}
+
+#[cfg(target_os = "linux")]
+fn run_clipboard_cmd(program: &str, args: &[&str], timeout_ms: u64, max_bytes: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let remain = max_bytes.saturating_sub(out.len());
+                    if remain == 0 {
+                        break;
+                    }
+                    let take = n.min(remain);
+                    out.extend_from_slice(&buf[..take]);
+                    if out.len() >= max_bytes {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        out
+    });
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let st = status?;
+    if !st.success() {
+        return None;
+    }
+    reader.join().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn percent_decode_file_uri(line: &str) -> Option<PathBuf> {
+    let raw = line.trim();
+    if raw.is_empty() || raw.starts_with('#') {
+        return None;
+    }
+    let after_scheme = raw.strip_prefix("file://")?;
+    let path_part = if let Some(rest) = after_scheme.strip_prefix("localhost/") {
+        format!("/{rest}")
+    } else if after_scheme.starts_with('/') {
+        after_scheme.to_string()
+    } else {
+        return None;
+    };
+    let bytes = path_part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = (bytes[i + 1] as char).to_digit(16);
+            let h2 = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(a), Some(b)) = (h1, h2) {
+                out.push(((a << 4) | b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    let path = PathBuf::from(decoded);
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_clipboard_blocking() -> ClipboardPayload {
+    use base64::Engine;
+
+    const MAX_TYPES_BYTES: usize = 64 * 1024;
+    const MAX_URI_BYTES: usize = 256 * 1024;
+    const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+    const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+
+    let read_types = || -> Vec<String> {
+        let raw = if wayland {
+            run_clipboard_cmd("wl-paste", &["--list-types"], 1000, MAX_TYPES_BYTES)
+        } else {
+            run_clipboard_cmd(
+                "xclip",
+                &["-selection", "clipboard", "-o", "-t", "TARGETS"],
+                1000,
+                MAX_TYPES_BYTES,
+            )
+        };
+        raw.map(|b| {
+            String::from_utf8_lossy(&b)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    };
+
+    let read_mime = |mime: &str, timeout_ms: u64, max_bytes: usize, no_newline: bool| -> Option<Vec<u8>> {
+        if wayland {
+            if no_newline {
+                run_clipboard_cmd("wl-paste", &["--no-newline", "--type", mime], timeout_ms, max_bytes)
+            } else {
+                run_clipboard_cmd("wl-paste", &["--type", mime], timeout_ms, max_bytes)
+            }
+        } else {
+            run_clipboard_cmd(
+                "xclip",
+                &["-selection", "clipboard", "-o", "-t", mime],
+                timeout_ms,
+                max_bytes,
+            )
+        }
+    };
+
+    let types = read_types();
+
+    // 1. Files (`text/uri-list`)
+    if types.iter().any(|t| t.eq_ignore_ascii_case("text/uri-list")) {
+        if let Some(bytes) = read_mime("text/uri-list", 1000, MAX_URI_BYTES, true) {
+            let text = String::from_utf8_lossy(&bytes);
+            let paths: Vec<String> = text
+                .lines()
+                .filter_map(percent_decode_file_uri)
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            if !paths.is_empty() {
+                return ClipboardPayload::Files { paths };
+            }
+        }
+    }
+
+    // 2. Images
+    for (mime, ext) in [
+        ("image/png", "png"),
+        ("image/webp", "webp"),
+        ("image/jpeg", "jpg"),
+        ("image/gif", "gif"),
+    ] {
+        if types.iter().any(|t| t.eq_ignore_ascii_case(mime)) {
+            if let Some(bytes) = read_mime(mime, 2500, MAX_IMAGE_BYTES, false) {
+                if !bytes.is_empty() {
+                    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    return ClipboardPayload::Image {
+                        mime: mime.to_string(),
+                        name: format!("clipboard.{ext}"),
+                        data_base64,
+                    };
+                }
+            }
+        }
+    }
+
+    // 3. Text
+    let preferred_text = [
+        "text/plain;charset=utf-8",
+        "text/plain",
+        "UTF8_STRING",
+        "STRING",
+        "TEXT",
+    ];
+    let text_mime = preferred_text
+        .iter()
+        .find(|cand| types.iter().any(|t| t.eq_ignore_ascii_case(cand)))
+        .map(|s| s.to_string())
+        .or_else(|| {
+            types
+                .iter()
+                .find(|t| {
+                    let low = t.to_ascii_lowercase();
+                    low.starts_with("text/") && low != "text/uri-list"
+                })
+                .cloned()
+        });
+
+    if let Some(mime) = text_mime {
+        if let Some(bytes) = read_mime(&mime, 1000, MAX_TEXT_BYTES, true) {
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            if !text.is_empty() {
+                return ClipboardPayload::Text { text };
+            }
+        }
+    } else if types.is_empty() {
+        let fallback = if wayland {
+            run_clipboard_cmd("wl-paste", &["--no-newline"], 1000, MAX_TEXT_BYTES)
+        } else {
+            run_clipboard_cmd("xclip", &["-selection", "clipboard", "-o"], 1000, MAX_TEXT_BYTES)
+        };
+        if let Some(bytes) = fallback {
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            if !text.is_empty() {
+                return ClipboardPayload::Text { text };
+            }
+        }
+    }
+
+    ClipboardPayload::Empty
+}
+
+#[tauri::command]
+async fn read_linux_clipboard(
+    dropped: tauri::State<'_, DroppedFiles>,
+) -> Result<ClipboardPayload, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let payload = tauri::async_runtime::spawn_blocking(read_linux_clipboard_blocking)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let ClipboardPayload::Files { paths } = payload {
+            let mut canonical = Vec::new();
+            for p in paths {
+                if let Ok(canon) = std::fs::canonicalize(&p) {
+                    if canon.is_file() {
+                        dropped.insert(canon.clone());
+                        canonical.push(canon.to_string_lossy().to_string());
+                    }
+                }
+            }
+            return Ok(ClipboardPayload::Files { paths: canonical });
+        }
+        Ok(payload)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = dropped;
+        Ok(ClipboardPayload::Empty)
+    }
 }
 
 #[tauri::command]
@@ -391,7 +702,7 @@ fn write_saved_file(
         tmp_file.write_all(&data).map_err(|e| e.to_string())?;
         tmp_file.sync_all().map_err(|e| e.to_string())?;
         drop(tmp_file);
-        std::fs::rename(&tmp_path, &target).map_err(|e| e.to_string())?;
+        rename_with_retry(&tmp_path, &target).map_err(|e| e.to_string())?;
         Ok(())
     })();
 
@@ -399,6 +710,67 @@ fn write_saved_file(
         let _ = std::fs::remove_file(&tmp_path);
     }
     write_res
+}
+
+pub(crate) fn rename_with_retry(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut last_err = None;
+    for attempt in 0..8 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                #[cfg(windows)]
+                {
+                    let retryable = matches!(
+                        e.raw_os_error(),
+                        Some(5) | Some(32) | Some(33) // ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
+                    ) || e.kind() == std::io::ErrorKind::PermissionDenied;
+                    if retryable && attempt < 7 {
+                        std::thread::sleep(std::time::Duration::from_millis(40 * (attempt + 1)));
+                        last_err = Some(e);
+                        continue;
+                    }
+                }
+                let _ = attempt;
+                return Err(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "rename failed")))
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http:// and https:// URLs are allowed".to_string());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed to open URL: {e}"))?;
+        return Ok(());
+    }
 }
 
 #[tauri::command]
@@ -463,10 +835,12 @@ $nodes.Item(1).AppendChild($xml.CreateTextNode($env:DEVX_NOTIFY_BODY)) | Out-Nul
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('dev.apvcode.devx.desktop').Show($toast)
 "#;
+            use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
                 .env("DEVX_NOTIFY_TITLE", &final_title)
                 .env("DEVX_NOTIFY_BODY", &safe_body)
+                .creation_flags(0x08000000)
                 .output();
         }
     });
@@ -696,6 +1070,11 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             ensure_linux_desktop_icon(app.handle());
 
+            #[cfg(windows)]
+            {
+                let _ = app.deep_link().register_all();
+            }
+
             let has_tray = tray::setup_tray(app.handle());
             app.state::<TrayActive>().0.store(has_tray, Ordering::Relaxed);
 
@@ -707,6 +1086,7 @@ pub fn run() {
                     computer_use::UiEventState {
                         active: false,
                         paused: true,
+                        pinned: false,
                         action: "bridge_error".to_string(),
                         detail: err,
                     },
@@ -714,6 +1094,16 @@ pub fn run() {
             }
 
             let args: Vec<String> = std::env::args().collect();
+            let start_minimized = args.iter().any(|a| a == "--minimized");
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    if has_tray {
+                        let _ = win.hide();
+                    } else {
+                        let _ = win.minimize();
+                    }
+                }
+            }
             dispatch_cli_args(app.handle(), &args);
 
             let handle = app.handle().clone();
@@ -779,15 +1169,18 @@ pub fn run() {
             computer_use_resume,
             computer_use_get_state,
             computer_use_dismiss_overlay,
+            computer_use_set_overlay_pinned,
             computer_use_end_overlay,
             read_dropped_file,
             stat_dropped_file,
             read_dropped_file_chunk,
             release_dropped_file,
+            read_linux_clipboard,
             pick_save_path,
             pick_open_path,
             write_saved_file,
             take_pending_launch_args,
+            open_external_url,
             send_desktop_notification,
             asr_model_status,
             asr_download_model,
@@ -811,6 +1204,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app_handle.state::<ComputerUseState>();
                 state.release_all();
+                let core = app_handle.state::<CoreState>();
+                core.stop_core();
             }
         });
 }

@@ -679,9 +679,21 @@ export const ThinkingOrb = memo(function ThinkingOrb({
     let lastTs = performance.now();
     const startTs = lastTs;
     let lastDpr = 0;
+    let lastDraw = 0;
+    let cachedRect: DOMRect | null = null;
+    let cachedRectAt = 0;
 
     const draw = (now: number) => {
-      const dt = Math.min(33, Math.max(4, now - lastTs)) * 0.001;
+      if (document.hidden) {
+        raf = requestAnimationFrame(draw);
+        return;
+      }
+      if (!reduced && lastDraw > 0 && now - lastDraw < 32) {
+        raf = requestAnimationFrame(draw);
+        return;
+      }
+      lastDraw = now;
+      const dt = Math.min(50, Math.max(4, now - lastTs)) * 0.001;
       lastTs = now;
       const dpr = window.devicePixelRatio || 1;
       if (lastDpr !== dpr) {
@@ -690,6 +702,7 @@ export const ThinkingOrb = memo(function ThinkingOrb({
         canvas.style.width = `${canvasCss}px`;
         canvas.style.height = `${canvasCss}px`;
         lastDpr = dpr;
+        cachedRect = null;
       }
       if (colorRef.current) {
         rgb = parseRgb(colorRef.current);
@@ -698,9 +711,12 @@ export const ThinkingOrb = memo(function ThinkingOrb({
       let localPy = -9999;
       const gOn = gravityRef.current && !reduced;
       if (gOn && globalPointer.active) {
-        const rect = canvas.getBoundingClientRect();
-        localPx = globalPointer.x - rect.left;
-        localPy = globalPointer.y - rect.top;
+        if (!cachedRect || now - cachedRectAt > 250) {
+          cachedRect = canvas.getBoundingClientRect();
+          cachedRectAt = now;
+        }
+        localPx = globalPointer.x - cachedRect.left;
+        localPy = globalPointer.y - cachedRect.top;
       }
 
       const t = reduced ? 0.6 : (now - startTs) * 0.001;

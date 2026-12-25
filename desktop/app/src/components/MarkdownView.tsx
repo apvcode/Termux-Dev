@@ -974,9 +974,10 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
 
     let raf = 0;
     let lastTick = performance.now();
+    let lastCommit = 0;
 
     const step = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.004, (now - lastTick) / 1000));
+      const dt = Math.min(0.08, Math.max(0.004, (now - lastTick) / 1000));
       lastTick = now;
 
       const targetLen = targetRef.current.length;
@@ -992,7 +993,9 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
 
         let next = Math.min(targetLen, Math.ceil(cur + speedRef.current * dt));
         next = snapPastAtomicFence(targetRef.current, next);
-        if (next !== cur) {
+        const shouldCommit = next >= targetLen || now - lastCommit >= 32;
+        if (next !== cur && shouldCommit) {
+          lastCommit = now;
           shownLenRef.current = next;
           setShownLen(next);
         }

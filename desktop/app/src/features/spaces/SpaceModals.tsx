@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { saveBytesWithDialog } from '../../api/saveFile';
+import { useFileDrop } from '../../hooks/useFileDropAndPaste';
 import {
   IconCheck,
   IconDownload,
@@ -133,7 +134,7 @@ export function SourcesManagerModal({
     );
   }, [search, space.sources]);
 
-  const handleUpload = async (files: FileList) => {
+  const handleUpload = async (files: FileList | File[]) => {
     if (!files.length) return;
     setBusy(true);
     try {
@@ -205,6 +206,10 @@ export function SourcesManagerModal({
     }
   };
 
+  const { dropProps: sourcesDropProps } = useFileDrop((files) => {
+    void handleUpload(files);
+  }, open);
+
   return (
     <AndroidModal
       open={open}
@@ -214,13 +219,7 @@ export function SourcesManagerModal({
     >
       <div
         className="devx-sp-modal-col"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          if (e.dataTransfer.files?.length) {
-            e.preventDefault();
-            void handleUpload(e.dataTransfer.files);
-          }
-        }}
+        {...sourcesDropProps}
       >
         <input
           ref={fileRef}

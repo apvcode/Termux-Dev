@@ -77,6 +77,7 @@ pub fn setup_tray(app: &tauri::AppHandle) -> bool {
             "show" => {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.show();
+                    let _ = win.unminimize();
                     let _ = win.set_focus();
                 }
             }
@@ -95,6 +96,7 @@ pub fn setup_tray(app: &tauri::AppHandle) -> bool {
                 let app = tray.app_handle();
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.show();
+                    let _ = win.unminimize();
                     let _ = win.set_focus();
                 }
             }

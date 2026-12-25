@@ -52,8 +52,22 @@ function splitBreadcrumbs(fullPath: string): Array<{ label: string; path: string
     }
     return out;
   }
-  const normalized = fullPath.replace(/\\+$/, '');
-  const parts = normalized.split('\\').filter(Boolean);
+  const winPath = fullPath.replace(/\//g, '\\').replace(/\\+$/, '');
+  if (winPath.startsWith('\\\\')) {
+    const parts = winPath.slice(2).split('\\').filter(Boolean);
+    if (parts.length < 2) {
+      return [{ label: winPath, path: winPath }];
+    }
+    const shareRoot = `\\\\${parts[0]}\\${parts[1]}`;
+    const out: Array<{ label: string; path: string }> = [{ label: shareRoot, path: shareRoot }];
+    let acc = shareRoot;
+    for (let i = 2; i < parts.length; i += 1) {
+      acc += `\\${parts[i]}`;
+      out.push({ label: parts[i], path: acc });
+    }
+    return out;
+  }
+  const parts = winPath.split('\\').filter(Boolean);
   const out: Array<{ label: string; path: string }> = [];
   let acc = '';
   parts.forEach((part, idx) => {
@@ -109,10 +123,13 @@ export function FolderPickerModal({
       if (res.home && quickLoadedForHomeRef.current !== res.home) {
         quickLoadedForHomeRef.current = res.home;
         const preferred = ['Projects', 'Desktop', 'Downloads', 'Documents'];
+        const findActualDir = (dirs: string[], name: string) =>
+          dirs.find((d) => d.toLowerCase() === name.toLowerCase()) ?? null;
         if (res.path === res.home) {
           setQuickFolders(
             preferred
-              .filter((n) => res.dirs.includes(n))
+              .map((n) => findActualDir(res.dirs, n))
+              .filter((n): n is string => n !== null)
               .map((n) => ({ name: n, path: joinDir(res.home, n) })),
           );
         } else {
@@ -121,7 +138,8 @@ export function FolderPickerModal({
             .then((homeRes) => {
               setQuickFolders(
                 preferred
-                  .filter((n) => homeRes.dirs.includes(n))
+                  .map((n) => findActualDir(homeRes.dirs, n))
+                  .filter((n): n is string => n !== null)
                   .map((n) => ({ name: n, path: joinDir(res.home, n) })),
               );
             })

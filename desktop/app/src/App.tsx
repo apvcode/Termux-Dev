@@ -1,4 +1,5 @@
 import { CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isTauriRuntime, openExternalUrl } from './api/saveFile';
 import { AnimatedChatTitle } from './components/AnimatedChatTitle';
 import { AnimatedSidebarChatList } from './components/AnimatedSidebarChatList';
 import { ComposerDecorLayer } from './components/ComposerDecorLayer';
@@ -48,6 +49,7 @@ import {
   getComputerBridgeInfo,
   pauseComputerUse,
   resumeComputerUse,
+  setComputerUseOverlayPinned,
   stopComputerUse,
 } from './api/computerUse';
 import { initNotificationAudioUnlock, setActiveNotifyContext } from './utils/notify';
@@ -275,7 +277,7 @@ const HomeComposer = memo(function HomeComposer({
     return () => registerAddDiskFiles(null);
   }, [addHomeDiskFiles, registerAddDiskFiles]);
 
-  useWindowPasteFiles(true, addHomeFiles);
+  useWindowPasteFiles(true, addHomeFiles, addHomeDiskFiles);
 
   const handleSubmit = () => {
     const text = homePrompt.trim();
@@ -683,6 +685,7 @@ function ComputerUseStatusPill({
   onPause,
   onResume,
   onStop,
+  onPin,
   onHide,
 }: {
   state: ComputerUseLiveState;
@@ -690,6 +693,7 @@ function ComputerUseStatusPill({
   onPause: () => Promise<void> | void;
   onResume: () => Promise<void> | void;
   onStop: () => Promise<void> | void;
+  onPin?: () => Promise<void> | void;
   onHide: () => void;
 }) {
   const pillRef = useRef<HTMLDivElement | null>(null);
@@ -705,6 +709,7 @@ function ComputerUseStatusPill({
   } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [hovered, setHovered] = useState<'pause' | 'stop' | 'pin' | 'close' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(() => {
     try {
@@ -896,11 +901,9 @@ function ComputerUseStatusPill({
         gap: 10,
         padding: '6px 12px',
         borderRadius: 999,
-        background: 'var(--devx-surface-elevated, var(--devx-surface, #16181f))',
-        border: state.paused
-          ? '1px solid var(--devx-warning, #856b1d)'
-          : '1px solid var(--devx-border-strong, var(--devx-border, #353b4d))',
-        color: 'var(--devx-text, #f4f4f5)',
+        background: '#141416',
+        border: '1px solid rgba(255, 255, 255, 0.10)',
+        color: '#e4e4e7',
         fontSize: 12,
         boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
         cursor: dragging ? 'grabbing' : 'grab',
@@ -921,22 +924,36 @@ function ComputerUseStatusPill({
           ? `${tr(lang, 'Computer Use')}: ${actionError}`
           : state.paused
             ? tr(lang, 'Computer Use: пауза')
-            : `${tr(lang, 'Computer Use')}: ${state.detail || state.action}`}
+            : `${tr(lang, 'Computer Use')}: ${
+                state.detail && !/^0x[0-9a-f]+$/i.test(state.detail.trim())
+                  ? state.detail
+                  : state.action && state.action !== 'idle'
+                    ? state.action
+                    : tr(lang, 'Активен')
+              }`}
       </span>
       {state.paused ? (
         <button
           type="button"
           disabled={busy}
+          onMouseEnter={() => setHovered('pause')}
+          onMouseLeave={() => setHovered((h) => (h === 'pause' ? null : h))}
           onClick={() => void handleResumeClick()}
           style={{
-            border: '1px solid var(--devx-border, #3d4354)',
-            background: 'var(--devx-surface-hover, #252936)',
-            color: 'var(--devx-text, #fff)',
-            borderRadius: 999,
-            padding: '2px 10px',
-            fontSize: 11,
+            appearance: 'none',
+            WebkitAppearance: 'none',
+            boxShadow: 'none',
+            outline: 'none',
+            margin: 0,
+            border: '1px solid rgba(255, 255, 255, 0.10)',
+            background: hovered === 'pause' ? 'rgba(255, 255, 255, 0.13)' : 'rgba(255, 255, 255, 0.06)',
+            color: '#e4e4e7',
+            borderRadius: 7,
+            padding: '3px 9px',
+            fontSize: 11.5,
+            fontWeight: 500,
             cursor: busy ? 'wait' : 'pointer',
-            opacity: busy ? 0.65 : 1,
+            opacity: busy ? 0.6 : 1,
             display: 'inline-flex',
             alignItems: 'center',
             gap: 4,
@@ -949,16 +966,24 @@ function ComputerUseStatusPill({
         <button
           type="button"
           disabled={busy}
+          onMouseEnter={() => setHovered('pause')}
+          onMouseLeave={() => setHovered((h) => (h === 'pause' ? null : h))}
           onClick={() => void handlePauseClick()}
           style={{
-            border: '1px solid var(--devx-warning, #856b1d)',
-            background: 'rgba(133, 107, 29, 0.25)',
-            color: 'var(--devx-text, #fef08a)',
-            borderRadius: 999,
-            padding: '2px 10px',
-            fontSize: 11,
+            appearance: 'none',
+            WebkitAppearance: 'none',
+            boxShadow: 'none',
+            outline: 'none',
+            margin: 0,
+            border: '1px solid rgba(255, 255, 255, 0.10)',
+            background: hovered === 'pause' ? 'rgba(255, 255, 255, 0.13)' : 'rgba(255, 255, 255, 0.06)',
+            color: '#e4e4e7',
+            borderRadius: 7,
+            padding: '3px 9px',
+            fontSize: 11.5,
+            fontWeight: 500,
             cursor: busy ? 'wait' : 'pointer',
-            opacity: busy ? 0.65 : 1,
+            opacity: busy ? 0.6 : 1,
             display: 'inline-flex',
             alignItems: 'center',
             gap: 4,
@@ -971,16 +996,24 @@ function ComputerUseStatusPill({
       <button
         type="button"
         disabled={busy}
+        onMouseEnter={() => setHovered('stop')}
+        onMouseLeave={() => setHovered((h) => (h === 'stop' ? null : h))}
         onClick={() => void handleStopClick()}
         style={{
-          border: '1px solid var(--devx-danger-border, #7f2a2a)',
-          background: 'var(--devx-danger-bg, #3d1c1c)',
-          color: 'var(--devx-danger-text, #fecaca)',
-          borderRadius: 999,
-          padding: '2px 10px',
-          fontSize: 11,
+          appearance: 'none',
+          WebkitAppearance: 'none',
+          boxShadow: 'none',
+          outline: 'none',
+          margin: 0,
+          border: '1px solid rgba(255, 255, 255, 0.15)',
+          background: hovered === 'stop' ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.13)',
+          color: '#ffffff',
+          borderRadius: 7,
+          padding: '3px 9px',
+          fontSize: 11.5,
+          fontWeight: 500,
           cursor: busy ? 'wait' : 'pointer',
-          opacity: busy ? 0.65 : 1,
+          opacity: busy ? 0.6 : 1,
           display: 'inline-flex',
           alignItems: 'center',
           gap: 4,
@@ -989,17 +1022,60 @@ function ComputerUseStatusPill({
         <IconPlayerStop size={12} />
         {tr(lang, 'Стоп')}
       </button>
+      {onPin && (
+        <button
+          type="button"
+          disabled={busy}
+          onMouseEnter={() => setHovered('pin')}
+          onMouseLeave={() => setHovered((h) => (h === 'pin' ? null : h))}
+          onClick={() => void onPin()}
+          aria-label={tr(lang, 'Закрепить поверх всех столов')}
+          title={tr(lang, 'Закрепить поверх всех столов')}
+          style={{
+            appearance: 'none',
+            WebkitAppearance: 'none',
+            boxShadow: 'none',
+            outline: 'none',
+            margin: 0,
+            border: 'none',
+            borderRadius: 7,
+            background: hovered === 'pin' ? 'rgba(255, 255, 255, 0.10)' : 'transparent',
+            color: hovered === 'pin' ? '#e4e4e7' : '#a1a1aa',
+            cursor: busy ? 'wait' : 'pointer',
+            width: 24,
+            height: 24,
+            padding: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <IconPin size={13} />
+        </button>
+      )}
       <button
         type="button"
+        onMouseEnter={() => setHovered('close')}
+        onMouseLeave={() => setHovered((h) => (h === 'close' ? null : h))}
         onClick={onHide}
         aria-label={tr(lang, 'Скрыть')}
         style={{
+          appearance: 'none',
+          WebkitAppearance: 'none',
+          boxShadow: 'none',
+          outline: 'none',
+          margin: 0,
           border: 'none',
-          background: 'transparent',
-          color: 'var(--devx-text-muted, #a1a1aa)',
+          borderRadius: 7,
+          background: hovered === 'close' ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
+          color: hovered === 'close' ? '#e4e4e7' : '#71717a',
           cursor: 'pointer',
+          width: 24,
+          height: 24,
           padding: 0,
           display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
         }}
       >
         <IconX size={13} />
@@ -1254,6 +1330,13 @@ export function App() {
     lines: string[];
     from?: string;
   } | null>(null);
+  const [activePhoneCall, setActivePhoneCall] = useState<{
+    callId: string;
+    state: string;
+    phoneName?: string;
+    summary?: string;
+    reason?: string;
+  } | null>(null);
   useEffect(() => {
     if (!pendingConfirm) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -1312,7 +1395,22 @@ export function App() {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onDocClick = (e: MouseEvent) => {
+      if (!isTauriRuntime() || e.defaultPrevented || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = anchor.getAttribute('href') || '';
+      if (anchor.target === '_blank' && /^https?:\/\//i.test(href)) {
+        e.preventDefault();
+        openExternalUrl(href);
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('click', onDocClick);
+    };
   }, []);
 
   const chats = useChatStore((st) => st.chats);
@@ -1913,8 +2011,57 @@ export function App() {
       if (merged !== null) applyChatEvent(merged);
     };
 
+    type PendingAgentDelta = {
+      sId: string;
+      n: number;
+      kind: 'text' | 'reasoning' | 'compact_delta';
+      d: string;
+    };
+    let agentDeltaRaf = 0;
+    let pendingAgentDeltas: PendingAgentDelta[] = [];
+    const flushPendingAgentDeltas = () => {
+      agentDeltaRaf = 0;
+      if (pendingAgentDeltas.length === 0) return;
+      const batch = pendingAgentDeltas;
+      pendingAgentDeltas = [];
+      let merged: PendingAgentDelta | null = null;
+      for (const item of batch) {
+        if (merged !== null && merged.sId === item.sId && merged.kind === item.kind) {
+          merged.d += item.d;
+          if (item.n > merged.n) merged.n = item.n;
+        } else {
+          if (merged !== null) {
+            applyEvent(merged.sId, merged.n, merged.kind === 'compact_delta' ? { e: merged.kind, delta: merged.d } : { e: merged.kind, d: merged.d });
+          }
+          merged = { ...item };
+        }
+      }
+      if (merged !== null) {
+        applyEvent(merged.sId, merged.n, merged.kind === 'compact_delta' ? { e: merged.kind, delta: merged.d } : { e: merged.kind, d: merged.d });
+      }
+    };
+
     client.onEvent = (sId, n, e) => {
-      if (e?.e === 'reload') {
+      const ek = e?.e;
+      if ((ek === 'text' || ek === 'reasoning') && typeof e.d === 'string') {
+        pendingAgentDeltas.push({ sId, n, kind: ek, d: e.d });
+        if (!agentDeltaRaf) {
+          agentDeltaRaf = window.requestAnimationFrame(flushPendingAgentDeltas);
+        }
+        return;
+      }
+      if (ek === 'compact_delta' && typeof e.delta === 'string') {
+        pendingAgentDeltas.push({ sId, n, kind: 'compact_delta', d: e.delta });
+        if (!agentDeltaRaf) {
+          agentDeltaRaf = window.requestAnimationFrame(flushPendingAgentDeltas);
+        }
+        return;
+      }
+      if (agentDeltaRaf) {
+        window.cancelAnimationFrame(agentDeltaRaf);
+        flushPendingAgentDeltas();
+      }
+      if (ek === 'reload') {
         const curId = useAgentStore.getState().activeSessionId;
         if (curId && curId === sId) {
           void client
@@ -2001,6 +2148,19 @@ export function App() {
           .call<NotebookFullData>('notebook.get', { notebookId: e.notebookId })
           .then((data) => setActiveNotebookData(data))
           .catch(() => {});
+      }
+      if (e?.e === 'call.state' && e.callId) {
+        if (e.state === 'ended') {
+          setActivePhoneCall((prev) => (prev?.callId === e.callId ? null : prev));
+        } else {
+          setActivePhoneCall({
+            callId: String(e.callId),
+            state: String(e.state || ''),
+            phoneName: typeof e.phoneName === 'string' ? e.phoneName : undefined,
+            summary: typeof e.summary === 'string' ? e.summary : undefined,
+            reason: typeof e.reason === 'string' ? e.reason : undefined,
+          });
+        }
       }
       if (e?.e === 'settings.updated' && e.settings) {
         if (e.settings.language) {
@@ -3703,7 +3863,7 @@ export function App() {
       />
       <LayoutEditBar />
 
-      {computerUseLive && !computerUseDismissed && (
+      {computerUseLive && !computerUseDismissed && !computerUseLive.pinned && (
         <ComputerUseStatusPill
           state={computerUseLive}
           lang={lang}
@@ -3723,6 +3883,13 @@ export function App() {
               void clientRef.current.call('session.stop', { s: sid }).catch(() => {});
             }
           }}
+          onPin={
+            typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+              ? async () => {
+                  await setComputerUseOverlayPinned(true);
+                }
+              : undefined
+          }
           onHide={() => {
             setComputerUseDismissed(true);
             void dismissComputerUseOverlay().catch(() => {});
@@ -3870,6 +4037,58 @@ export function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {activePhoneCall && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 20,
+            right: 20,
+            zIndex: 9500,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            padding: '10px 14px',
+            borderRadius: 14,
+            background: 'var(--devx-card)',
+            border: '1px solid var(--devx-outline)',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.35)',
+            maxWidth: 360,
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--devx-text)' }}>
+              {activePhoneCall.state === 'preparing_audio'
+                ? tr(lang, 'Подготовка озвучки…')
+                : activePhoneCall.state === 'waking'
+                  ? tr(lang, 'Будим телефон…')
+                  : activePhoneCall.state === 'ringing'
+                    ? tr(lang, 'Звонок на {0}…', activePhoneCall.phoneName || tr(lang, 'телефон'))
+                    : activePhoneCall.state === 'listening'
+                      ? tr(lang, 'Слушаем ответ…')
+                      : activePhoneCall.state === 'thinking'
+                        ? tr(lang, 'Обработка ответа…')
+                        : tr(lang, 'Идёт звонок на {0}', activePhoneCall.phoneName || tr(lang, 'телефон'))}
+            </div>
+            {activePhoneCall.summary && (
+              <div style={{ fontSize: 11.5, color: 'var(--devx-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activePhoneCall.summary}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="devx-theme-toast-btn"
+            style={{ color: '#ff5c5c' }}
+            onClick={() => {
+              const cid = activePhoneCall.callId;
+              setActivePhoneCall(null);
+              void clientRef.current?.call('phone.call.end', { callId: cid, reason: 'cancelled_by_pc' }).catch(() => {});
+            }}
+          >
+            {tr(lang, 'Сбросить')}
+          </button>
         </div>
       )}
     </div>

@@ -18,7 +18,8 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { DesktopCoreClient } from '../../api/coreClient';
-import { saveDataUrlWithDialog } from '../../api/saveFile';
+import { openExternalUrl, saveDataUrlWithDialog } from '../../api/saveFile';
+import { useFileDrop } from '../../hooks/useFileDropAndPaste';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { FullscreenFileViewer } from '../../components/FullscreenFileViewer';
 import { localeFor, tr, trStatic, useAppLang } from '../../i18n';
@@ -420,7 +421,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     };
   }, [renderedFiles, client, connected]);
 
-  const uploadFiles = async (fileList: FileList) => {
+  const uploadFiles = async (fileList: FileList | File[]) => {
     if (!client || !connected) return;
     setUploading(true);
     try {
@@ -581,16 +582,14 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
     }
   };
 
+  const { dropProps: libDropProps } = useFileDrop((files) => {
+    void uploadFiles(files);
+  }, true);
+
   return (
     <div
       className="devx-lib-screen"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        if (e.dataTransfer.files?.length) {
-          e.preventDefault();
-          void uploadFiles(e.dataTransfer.files);
-        }
-      }}
+      {...libDropProps}
     >
       <header className="devx-lib-header">
         <div>
@@ -848,7 +847,7 @@ export function LibraryView({ client, connected, onOpenChat }: LibraryViewProps)
               onClick={() => {
                 const targetUrl = menuState.item.url!;
                 setMenuState(null);
-                window.open(targetUrl, '_blank', 'noreferrer');
+                openExternalUrl(targetUrl);
               }}
             >
               <IconExternalLink size={16} />

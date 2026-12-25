@@ -1,6 +1,6 @@
 export function looksLikeDiff(text: string): boolean {
   if (!text || !text.includes('\n')) return false;
-  const lines = text.split('\n');
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
   let hasHunk = false;
   let hasHeader = false;
   let plusMinus = 0;
@@ -14,7 +14,7 @@ export function looksLikeDiff(text: string): boolean {
 }
 
 export function DiffBlock({ text }: { text: string }) {
-  const lines = text.split('\n');
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
 
   return (
     <div className="devx-diff">

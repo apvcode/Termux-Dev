@@ -1,6 +1,7 @@
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertCircle,
+  IconAlertTriangle,
   IconCheck,
   IconChevronRight,
   IconCircle,
@@ -12,6 +13,7 @@ import {
   IconListCheck,
   IconLoader2,
   IconMinimize,
+  IconPlayerStop,
   IconRefresh,
   IconTerminal2,
   IconX,
@@ -96,7 +98,7 @@ interface AgentTurnGroup {
 function countDiffLines(diff: string): { added: number; removed: number } {
   let added = 0;
   let removed = 0;
-  for (const line of diff.split('\n')) {
+  for (const line of diff.replace(/\r\n?/g, '\n').split('\n')) {
     if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
     if (line.startsWith('+')) added += 1;
     else if (line.startsWith('-')) removed += 1;
@@ -387,10 +389,14 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
       }
     }
 
+    let explicitDurationSec: number | null = null;
     for (let rawPos = 0; rawPos < turn.rawBody.length; rawPos++) {
       const entry = turn.rawBody[rawPos];
       const { item, idx } = entry;
       if (item.k === 'tool') {
+        if (typeof item.durationSec === 'number' && item.durationSec > 0) {
+          explicitDurationSec = item.durationSec;
+        }
         const parsedTasks = parseTodoTasks(item);
         if (parsedTasks) {
           latestTasks = parsedTasks;
@@ -419,6 +425,9 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
         }
         flowItems.push({ item, idx });
       } else if (item.k === 'assistant') {
+        if (typeof item.durationSec === 'number' && item.durationSec > 0) {
+          explicitDurationSec = item.durationSec;
+        }
         flowItems.push({ item, idx });
       } else {
         const specialEntry = {
@@ -447,11 +456,13 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
       }
     }
 
-    const cleanDuration = hasDuration
-      ? totalDurationSec >= 10
-        ? Math.round(totalDurationSec)
-        : Math.round(totalDurationSec * 10) / 10
-      : null;
+    const cleanDuration = explicitDurationSec !== null
+      ? explicitDurationSec
+      : hasDuration
+        ? totalDurationSec >= 10
+          ? Math.round(totalDurationSec)
+          : Math.round(totalDurationSec * 10) / 10
+        : null;
 
     return {
       key: turn.key,
@@ -1082,7 +1093,15 @@ function BackgroundNoteCard({ text }: { text: string }) {
       >
         <span className="devx-ag-bg-left">
           <span className="devx-ag-bg-ico" aria-hidden="true">
-            <IconTerminal2 size={14} stroke={1.9} />
+            {parsed.statusKind === 'ok' ? (
+              <IconCheck size={13} stroke={2.3} />
+            ) : parsed.statusKind === 'err' ? (
+              <IconAlertTriangle size={13} stroke={2.1} />
+            ) : parsed.statusKind === 'warn' ? (
+              <IconPlayerStop size={13} stroke={2.1} />
+            ) : (
+              <IconTerminal2 size={13} stroke={1.9} />
+            )}
           </span>
           <span className="devx-ag-bg-label" title={parsed.label}>
             {parsed.label}
@@ -1090,8 +1109,13 @@ function BackgroundNoteCard({ text }: { text: string }) {
           {parsed.id && <span className="devx-ag-bg-id">{parsed.id}</span>}
         </span>
         <span className="devx-ag-bg-meta">
-          {parsed.statusText && <span className="devx-ag-bg-pill">{parsed.statusText}</span>}
-          {parsed.duration && <span className="devx-ag-bg-dur">{parsed.duration}</span>}
+          {(parsed.statusText || parsed.duration) && (
+            <span className="devx-ag-bg-pill">
+              {parsed.statusText}
+              {parsed.statusText && parsed.duration ? ' · ' : ''}
+              {parsed.duration ? <span className="devx-ag-bg-dur">{parsed.duration}</span> : null}
+            </span>
+          )}
           {hasOutput && (
             <IconChevronRight
               size={14}
@@ -1429,14 +1453,11 @@ export function AgentWorkspace({
   }, [
     items.length,
     sessionState?.running,
-    liveText,
-    liveReasoning,
     liveTools.length,
     pendingPerm?.id,
     pendingAsk?.id,
     pendingPlan?.id,
     compacting?.startedAt,
-    compacting?.text.length,
     syncPinnedSpacerAndScroll,
   ]);
 
@@ -1457,10 +1478,13 @@ export function AgentWorkspace({
     if (!el || !stickBottomRef.current || pendingInstantScrollRef.current) return;
     if (autoScrollRafRef.current) return;
 
-    const stepScroll = () => {
+    let lastStepTs = performance.now();
+    const stepScroll = (now: number) => {
       autoScrollRafRef.current = 0;
       const feed = feedRef.current;
       if (!feed || !stickBottomRef.current) return;
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastStepTs) / 1000));
+      lastStepTs = now;
       const userEl = lastUserRef.current;
       const spacer = spacerRef.current;
       const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
@@ -1489,7 +1513,8 @@ export function AgentWorkspace({
         lastScrollTopRef.current = feed.scrollTop;
         return;
       }
-      const step = diff > 0 ? Math.max(0.8, diff * 0.16) : Math.min(-0.8, diff * 0.16);
+      const alpha = 1 - Math.exp(-dt * 10);
+      const step = diff > 0 ? Math.max(0.8, diff * alpha) : Math.min(-0.8, diff * alpha);
       markProgrammaticScroll(120);
       feed.scrollTop += step;
       lastScrollTopRef.current = feed.scrollTop;
@@ -1501,14 +1526,11 @@ export function AgentWorkspace({
     activeSessionId,
     items.length,
     sessionState?.running,
-    liveText,
-    liveReasoning,
     liveTools.length,
     pendingPerm?.id,
     pendingAsk?.id,
     pendingPlan?.id,
     compacting?.startedAt,
-    compacting?.text.length,
   ]);
 
   const hasFeed = Boolean(activeSessionId && sessionState);
@@ -1518,16 +1540,31 @@ export function AgentWorkspace({
     const inner = feedInnerRef.current;
     if (!hasFeed || !feed || typeof ResizeObserver === 'undefined') return;
 
+    let roRaf = 0;
     const ro = new ResizeObserver(() => {
-      if (pendingInstantScrollRef.current) return;
-      if (pinTurnRef.current) {
-        syncPinnedSpacerAndScroll(false);
-      }
+      if (pendingInstantScrollRef.current || roRaf) return;
+      roRaf = window.requestAnimationFrame(() => {
+        roRaf = 0;
+        if (pendingInstantScrollRef.current) return;
+        if (pinTurnRef.current) {
+          syncPinnedSpacerAndScroll(false);
+        } else if (stickBottomRef.current) {
+          const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+          if (maxScroll - feed.scrollTop > 1) {
+            markProgrammaticScroll(120);
+            feed.scrollTop = maxScroll;
+            lastScrollTopRef.current = feed.scrollTop;
+          }
+        }
+      });
     });
     ro.observe(feed);
     if (inner) ro.observe(inner);
-    return () => ro.disconnect();
-  }, [hasFeed, activeSessionId, syncPinnedSpacerAndScroll]);
+    return () => {
+      ro.disconnect();
+      if (roRaf) window.cancelAnimationFrame(roRaf);
+    };
+  }, [hasFeed, activeSessionId, syncPinnedSpacerAndScroll, markProgrammaticScroll]);
 
   useEffect(() => {
     const el = feedRef.current;
@@ -1763,6 +1800,9 @@ export function AgentWorkspace({
   }, [lastUserIdx, syncPinnedSpacerAndScroll]);
 
   const liveTurnThinking = useMemo(() => {
+    if (thinkingModalState?.kind !== 'live') {
+      return { reasoning: '', steps: [] };
+    }
     const lastTurn = turns[turns.length - 1];
     const base = buildTurnThinkingData(lastTurn?.workItems ?? [], liveReasoning);
     if (!lastTurn && liveTools.length > 0) {
@@ -1780,7 +1820,7 @@ export function AgentWorkspace({
       }
     }
     return base;
-  }, [turns, liveReasoning, liveTools]);
+  }, [thinkingModalState?.kind, turns, liveReasoning, liveTools]);
 
   const rawLiveStatus = useMemo(
     () => getLiveStatusInfo(lang, liveTools, liveReasoning),
@@ -2362,10 +2402,13 @@ export function AgentWorkspace({
                 {turns.map((turn, turnIdx) => {
                   const isLastTurn = turnIdx === turns.length - 1;
                   const isLiveTurn = isLastTurn && Boolean(sessionState.running);
-                  const turnThinking = buildTurnThinkingData(turn.workItems);
-                  const hasTurnThinking = Boolean(
-                    turnThinking.reasoning.trim() || turnThinking.steps.length > 0,
-                  );
+                  const hasTurnThinking =
+                    (isLiveTurn && Boolean(liveReasoning.trim())) ||
+                    turn.workItems.some(
+                      (e) =>
+                        (e.item.k === 'thought' && Boolean(e.item.text.trim())) ||
+                        (e.item.k === 'tool' && e.item.name !== 'todo_list'),
+                    );
                   const displayAssistantText = isLiveTurn
                     ? liveText
                     : (turn.finalAssistant?.item.text ?? '');
@@ -2520,14 +2563,15 @@ export function AgentWorkspace({
                         <CollapsibleTurnWork
                           turn={turn}
                           isLastTurn={isLastTurn}
-                          onOpenThinking={() =>
+                          onOpenThinking={() => {
+                            const tt = buildTurnThinkingData(turn.workItems);
                             setThinkingModalState({
                               kind: 'settled',
-                              reasoning: turnThinking.reasoning,
-                              steps: turnThinking.steps,
+                              reasoning: tt.reasoning,
+                              steps: tt.steps,
                               sec: turn.durationSec ? String(turn.durationSec) : undefined,
-                            })
-                          }
+                            });
+                          }}
                         />
                       )}
 
@@ -2539,12 +2583,16 @@ export function AgentWorkspace({
 
                       {displayAssistantText && (
                         <div className="devx-msg-assistant-wrap">
-                          <StreamingMarkdownView
-                            key="asst-stream"
-                            text={displayAssistantText}
-                            streaming={isLiveTurn}
-                            serif
-                          />
+                          {isLiveTurn ? (
+                            <StreamingMarkdownView
+                              key="asst-stream"
+                              text={displayAssistantText}
+                              streaming
+                              serif
+                            />
+                          ) : (
+                            <MarkdownView text={displayAssistantText} serif />
+                          )}
                           {!isLiveTurn && (
                             <div className="devx-msg-actions">
                               <AnimatedCopyButton
@@ -2565,14 +2613,15 @@ export function AgentWorkspace({
                               <AssistantOverflowMenu
                                 hasThinking={hasTurnThinking}
                                 hasSources={false}
-                                onOpenThinking={() =>
+                                onOpenThinking={() => {
+                                  const tt = buildTurnThinkingData(turn.workItems);
                                   setThinkingModalState({
                                     kind: 'settled',
-                                    reasoning: turnThinking.reasoning,
-                                    steps: turnThinking.steps,
+                                    reasoning: tt.reasoning,
+                                    steps: tt.steps,
                                     sec: turn.durationSec ? String(turn.durationSec) : undefined,
-                                  })
-                                }
+                                  });
+                                }}
                                 onOpenSources={() => { }}
                                 onSelectText={() => setSelectModalText(displayAssistantText)}
                                 onCopy={() => handleCopy(`asst-${turn.key}`, displayAssistantText)}

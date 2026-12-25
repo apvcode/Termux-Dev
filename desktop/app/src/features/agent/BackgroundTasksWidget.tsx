@@ -4,23 +4,17 @@ import {
   IconCheck,
   IconLoader2,
   IconPlayerStop,
-  IconTerminal2,
   IconTrash,
+  IconX,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import { type BackgroundTaskItem, useAgentStore } from '../../stores/agentStore';
-import { ThinkingOrb } from '../../components/ThinkingOrb';
-import { useOrbPrefs } from '../../lib/orbPrefs';
 
 const DONE_AUTO_CLEAR_MS = 12_000;
 const FAILED_AUTO_CLEAR_MS = 35_000;
 
 function OrbitalSpinner({ size = 14 }: { size?: number }) {
-  const orbPrefs = useOrbPrefs();
-  if (orbPrefs.mode !== 'classic') {
-    return <ThinkingOrb kind="working" size={Math.max(18, size)} respectPrefs />;
-  }
   return (
     <svg
       width={size}
@@ -79,6 +73,8 @@ export function BackgroundTasksWidget({
   const [dismissedIds, setDismissedIds] = useState<Record<string, boolean>>({});
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const finishedSeenAtRef = useRef<Record<string, number>>({});
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
 
   useEffect(() => {
     setDismissedIds({});
@@ -205,26 +201,40 @@ export function BackgroundTasksWidget({
   if (visibleTasks.length === 0) return null;
 
   const primaryRunning = runningTasks[runningTasks.length - 1];
+  const primaryFinished = finishedTasks[finishedTasks.length - 1];
+  const allStopped = !hasRunning && !hasFailed && finishedTasks.length > 0 && finishedTasks.every((t) => t.status === 'stopped');
   const pillStateClass = hasRunning
     ? 'running'
     : hasFailed
       ? 'failed'
-      : 'done';
+      : allStopped
+        ? 'stopped'
+        : 'done';
 
   const pillSummary = hasRunning
     ? runningTasks.length === 1
       ? primaryRunning.label || primaryRunning.command || primaryRunning.id
       : tr(lang, 'Фоновых: {0}', runningTasks.length)
-    : hasFailed
-      ? tr(lang, 'Ошибка задачи')
-      : tr(lang, 'Завершено: {0}', visibleTasks.length);
+    : visibleTasks.length === 1 && primaryFinished
+      ? primaryFinished.label || primaryFinished.command || primaryFinished.id
+      : hasFailed
+        ? tr(lang, 'Ошибка задачи')
+        : tr(lang, 'Завершено: {0}', visibleTasks.length);
+
+  const pillTimer = hasRunning
+    ? primaryRunning?.startedAt
+      ? formatElapsed(primaryRunning.startedAt, undefined, now)
+      : null
+    : visibleTasks.length === 1 && primaryFinished?.startedAt
+      ? formatElapsed(primaryFinished.startedAt, primaryFinished.endedAt, now)
+      : null;
 
   const handleStop = async (taskId: string) => {
     setStoppingIds((prev) => ({ ...prev, [taskId]: true }));
     try {
       await client.call('session.stopTask', { s: sessionId, id: taskId });
       const updated = await client.call<BackgroundTaskItem[]>('session.tasks', { s: sessionId });
-      if (Array.isArray(updated)) setBgTasks(updated);
+      if (sessionIdRef.current === sessionId && Array.isArray(updated)) setBgTasks(updated);
     } catch {
       // ignore; live events will reconcile
     } finally {
@@ -234,6 +244,10 @@ export function BackgroundTasksWidget({
         return next;
       });
     }
+  };
+
+  const handleDismiss = (taskId: string) => {
+    setDismissedIds((prev) => ({ ...prev, [taskId]: true }));
   };
 
   const handleClearFinished = () => {
@@ -258,6 +272,8 @@ export function BackgroundTasksWidget({
             <OrbitalSpinner size={13} />
           ) : hasFailed ? (
             <IconAlertTriangle size={13} stroke={2.1} />
+          ) : allStopped ? (
+            <IconPlayerStop size={12} stroke={2.1} />
           ) : (
             <IconCheck size={13} stroke={2.3} />
           )}
@@ -265,12 +281,10 @@ export function BackgroundTasksWidget({
 
         <span className="devx-bg-pill-label">{pillSummary}</span>
 
-        {hasRunning && primaryRunning?.startedAt && (
+        {pillTimer && (
           <>
             <span className="devx-agent-topbar-sep" aria-hidden="true">·</span>
-            <span className="devx-bg-pill-timer">
-              {formatElapsed(primaryRunning.startedAt, undefined, now)}
-            </span>
+            <span className="devx-bg-pill-timer">{pillTimer}</span>
           </>
         )}
       </button>
@@ -282,9 +296,6 @@ export function BackgroundTasksWidget({
       >
         <div className="devx-bg-pop-head">
           <div className="devx-bg-pop-title-group">
-            <span className="devx-bg-pop-ico" aria-hidden="true">
-              <IconTerminal2 size={15} stroke={1.9} />
-            </span>
             <span className="devx-bg-pop-title">{tr(lang, 'Фоновые задачи')}</span>
             <span className="devx-bg-pop-count">
               {runningTasks.length > 0
@@ -362,7 +373,7 @@ export function BackgroundTasksWidget({
                   )}
                 </div>
 
-                {isRunning && (
+                {isRunning ? (
                   <button
                     type="button"
                     className="devx-bg-stop-btn"
@@ -376,6 +387,16 @@ export function BackgroundTasksWidget({
                     ) : (
                       <IconPlayerStop size={13} stroke={2.1} />
                     )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="devx-bg-dismiss-btn"
+                    onClick={() => handleDismiss(task.id)}
+                    title={tr(lang, 'Скрыть')}
+                    aria-label={tr(lang, 'Скрыть')}
+                  >
+                    <IconX size={13} stroke={2} />
                   </button>
                 )}
               </div>

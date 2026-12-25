@@ -742,7 +742,7 @@ const ChatComposerDock = memo(function ChatComposerDock({
     return () => registerAddDraft(null);
   }, [addDraft, registerAddDraft]);
 
-  useWindowPasteFiles(true, addFiles);
+  useWindowPasteFiles(true, addFiles, addDiskFiles);
 
   const handleSend = () => {
     const text = prompt.trim();

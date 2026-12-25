@@ -78,7 +78,18 @@ interface CoreSettings {
   model: string;
   maxIterations: number;
   maxContextTokens: number;
-  remote: { enabled: boolean; name: string; port: number; relay: boolean };
+  remote: {
+    enabled: boolean;
+    name: string;
+    port: number;
+    relay: boolean;
+    allowPhoneMessages?: boolean;
+    allowPhoneCalls?: boolean;
+    defaultPhoneDid?: string;
+    phoneCooldownSec?: number;
+    maxCallDurationSec?: number;
+    ttsReady?: boolean;
+  };
   autostart: boolean;
 }
 
@@ -1392,6 +1403,52 @@ export function SettingsView({
                     </span>
                   </div>
                 </div>
+
+                {connected && coreSettings && (
+                  <div className="devx-android-group">
+                    <div className="devx-android-static-row">
+                      <div>
+                        <div className="devx-android-row-title">{tr(lang, 'Сообщения от агента на телефон')}</div>
+                        <div className="devx-session-meta">
+                          {tr(lang, 'Агент сможет отправлять уведомления с быстрым ответом (нужно включить и на телефоне)')}
+                        </div>
+                      </div>
+                      <AndroidSwitch
+                        checked={Boolean(coreSettings.remote.allowPhoneMessages)}
+                        onChange={(next) => {
+                          setCoreSettings((prev) =>
+                            prev ? { ...prev, remote: { ...prev.remote, allowPhoneMessages: next } } : prev,
+                          );
+                          void client
+                            ?.call('settings.patch', { patch: { remote: { allowPhoneMessages: next } } })
+                            .catch((err: any) => showError(err?.message ?? tr(lang, 'Ошибка сохранения')));
+                        }}
+                      />
+                    </div>
+                    <div className="devx-android-divider" />
+                    <div className="devx-android-static-row">
+                      <div>
+                        <div className="devx-android-row-title">{tr(lang, 'Звонки от агента на телефон')}</div>
+                        <div className="devx-session-meta">
+                          {coreSettings.remote.ttsReady
+                            ? tr(lang, 'Озвучка на ПК готова (Supertonic 3). Агент сможет звонить на подключённый телефон.')
+                            : tr(lang, 'Модель озвучки ПК не установлена (раздел «Голос»). Звонки будут с фоллбэком на текст.')}
+                        </div>
+                      </div>
+                      <AndroidSwitch
+                        checked={Boolean(coreSettings.remote.allowPhoneCalls)}
+                        onChange={(next) => {
+                          setCoreSettings((prev) =>
+                            prev ? { ...prev, remote: { ...prev.remote, allowPhoneCalls: next } } : prev,
+                          );
+                          void client
+                            ?.call('settings.patch', { patch: { remote: { allowPhoneCalls: next } } })
+                            .catch((err: any) => showError(err?.message ?? tr(lang, 'Ошибка сохранения')));
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
 
                 {connected && coreSettings && (
                   <form

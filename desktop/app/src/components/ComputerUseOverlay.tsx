@@ -1,16 +1,52 @@
-import { useEffect, useState } from 'react';
+import { type CSSProperties, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconX } from '@tabler/icons-react';
+import { IconPinnedOff, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconX } from '@tabler/icons-react';
 import {
   type ComputerUseLiveState,
   dismissComputerUseOverlay,
   getComputerUseState,
   pauseComputerUse,
   resumeComputerUse,
+  setComputerUseOverlayPinned,
   stopComputerUse,
 } from '../api/computerUse';
-import { tr, useAppLang } from '../i18n';
+import { type LangId, tr, useAppLang } from '../i18n';
+
+function formatCuLabel(
+  detail: string | undefined,
+  action: string,
+  paused: boolean,
+  lang: LangId,
+): string {
+  if (paused) return tr(lang, 'Пауза');
+  const d = (detail ?? '').trim();
+  if (d && !/^0x[0-9a-f]+$/i.test(d)) return d;
+  const a = (action ?? '').trim();
+  if (a && a !== 'idle' && !/^0x[0-9a-f]+$/i.test(a)) return a;
+  return tr(lang, 'Активен');
+}
+
+const baseButtonStyle: CSSProperties = {
+  appearance: 'none',
+  WebkitAppearance: 'none',
+  boxShadow: 'none',
+  outline: 'none',
+  margin: 0,
+  height: 24,
+  borderRadius: 7,
+  fontSize: 11.5,
+  fontWeight: 500,
+  fontFamily: 'system-ui, -apple-system, sans-serif',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 4,
+  flexShrink: 0,
+  lineHeight: 1,
+  whiteSpace: 'nowrap',
+  transition: 'background 120ms ease, border-color 120ms ease, color 120ms ease',
+};
 
 export function ComputerUseOverlay() {
   const lang = useAppLang();
@@ -21,10 +57,11 @@ export function ComputerUseOverlay() {
     detail: 'Computer Use',
   });
   const [busy, setBusy] = useState(false);
+  const [hovered, setHovered] = useState<'pause' | 'stop' | 'unpin' | 'close' | null>(null);
 
   useEffect(() => {
-    document.documentElement.style.background = 'transparent';
-    document.body.style.background = 'transparent';
+    document.documentElement.style.background = '#141416';
+    document.body.style.background = '#141416';
     document.body.style.margin = '0';
     document.body.style.overflow = 'hidden';
 
@@ -75,154 +112,164 @@ export function ComputerUseOverlay() {
     }
   };
 
-  const label = state.paused
-    ? tr(lang, 'Пауза')
-    : state.detail || (state.action === 'idle' ? tr(lang, 'Активен') : state.action);
+  const label = formatCuLabel(state.detail, state.action, state.paused, lang);
 
   return (
     <div
+      role="region"
+      aria-label="Computer Use"
       onPointerDown={handleDrag}
       style={{
         width: '100vw',
         height: '100vh',
+        boxSizing: 'border-box',
+        background: '#141416',
+        border: '1px solid rgba(255, 255, 255, 0.09)',
+        borderRadius: 10,
         display: 'flex',
         alignItems: 'center',
-        justifyContent: 'center',
-        background: 'transparent',
-        boxSizing: 'border-box',
-        padding: 4,
+        gap: 6,
+        padding: '0 8px 0 12px',
+        color: '#e4e4e7',
+        fontSize: 12.5,
+        fontFamily: 'system-ui, -apple-system, sans-serif',
         userSelect: 'none',
         WebkitUserSelect: 'none',
+        cursor: 'grab',
+        overflow: 'hidden',
       }}
     >
-      <div
-        role="region"
-        aria-label="Computer Use"
+      <span
+        title={label}
         style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          maxWidth: '100%',
-          padding: '6px 12px',
-          borderRadius: 999,
-          background: 'rgba(20, 20, 22, 0.94)',
-          border: '1px solid rgba(255, 255, 255, 0.14)',
-          color: '#f4f4f5',
-          fontSize: 12,
-          fontFamily: 'system-ui, -apple-system, sans-serif',
-          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
-          cursor: 'grab',
+          flex: 1,
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          fontWeight: 500,
+          color: '#e4e4e7',
         }}
       >
-        <span
-          aria-hidden="true"
-          style={{
-            width: 7,
-            height: 7,
-            borderRadius: '50%',
-            flexShrink: 0,
-            background: state.paused ? '#d4d4d8' : state.active ? '#f4f4f5' : '#71717a',
-          }}
-        />
-        <span
-          title={label}
-          style={{
-            maxWidth: 190,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            fontWeight: 500,
-          }}
-        >
-          {label}
-        </span>
-        {state.paused ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void runAction(resumeComputerUse)}
-            title={tr(lang, 'Продолжить')}
-            style={{
-              border: '1px solid rgba(255, 255, 255, 0.22)',
-              background: 'rgba(255, 255, 255, 0.12)',
-              color: '#f4f4f5',
-              borderRadius: 999,
-              padding: '3px 9px',
-              fontSize: 11,
-              cursor: busy ? 'wait' : 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              flexShrink: 0,
-            }}
-          >
-            <IconPlayerPlay size={12} />
-            {tr(lang, 'Старт')}
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void runAction(pauseComputerUse)}
-            title={tr(lang, 'Пауза')}
-            style={{
-              border: '1px solid rgba(229, 184, 50, 0.45)',
-              background: 'rgba(133, 107, 29, 0.28)',
-              color: '#fef08a',
-              borderRadius: 999,
-              padding: '3px 9px',
-              fontSize: 11,
-              cursor: busy ? 'wait' : 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 4,
-              flexShrink: 0,
-            }}
-          >
-            <IconPlayerPause size={12} />
-            {tr(lang, 'Пауза')}
-          </button>
-        )}
+        {label}
+      </span>
+
+      <span
+        aria-hidden="true"
+        style={{
+          width: 1,
+          height: 16,
+          background: 'rgba(255, 255, 255, 0.09)',
+          flexShrink: 0,
+          marginRight: 2,
+        }}
+      />
+
+      {state.paused ? (
         <button
           type="button"
           disabled={busy}
-          onClick={() => void runAction(stopComputerUse)}
-          title={tr(lang, 'Стоп')}
+          onMouseEnter={() => setHovered('pause')}
+          onMouseLeave={() => setHovered((h) => (h === 'pause' ? null : h))}
+          onClick={() => void runAction(resumeComputerUse)}
+          title={tr(lang, 'Продолжить')}
           style={{
-            border: '1px solid rgba(220, 38, 38, 0.5)',
-            background: 'rgba(127, 29, 29, 0.45)',
-            color: '#fecaca',
-            borderRadius: 999,
-            padding: '3px 9px',
-            fontSize: 11,
+            ...baseButtonStyle,
+            padding: '0 9px',
+            background: hovered === 'pause' ? 'rgba(255, 255, 255, 0.13)' : 'rgba(255, 255, 255, 0.06)',
+            border: '1px solid rgba(255, 255, 255, 0.09)',
+            color: '#e4e4e7',
             cursor: busy ? 'wait' : 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            flexShrink: 0,
+            opacity: busy ? 0.55 : 1,
           }}
         >
-          <IconPlayerStop size={12} />
-          {tr(lang, 'Стоп')}
+          <IconPlayerPlay size={12} />
+          {tr(lang, 'Старт')}
         </button>
+      ) : (
         <button
           type="button"
-          onClick={() => void runAction(dismissComputerUseOverlay)}
-          aria-label={tr(lang, 'Скрыть')}
-          title={tr(lang, 'Скрыть')}
+          disabled={busy}
+          onMouseEnter={() => setHovered('pause')}
+          onMouseLeave={() => setHovered((h) => (h === 'pause' ? null : h))}
+          onClick={() => void runAction(pauseComputerUse)}
+          title={tr(lang, 'Пауза')}
           style={{
-            border: 'none',
-            background: 'transparent',
-            color: '#a1a1aa',
-            cursor: 'pointer',
-            padding: 2,
-            display: 'inline-flex',
-            flexShrink: 0,
+            ...baseButtonStyle,
+            padding: '0 9px',
+            background: hovered === 'pause' ? 'rgba(255, 255, 255, 0.13)' : 'rgba(255, 255, 255, 0.06)',
+            border: '1px solid rgba(255, 255, 255, 0.09)',
+            color: '#e4e4e7',
+            cursor: busy ? 'wait' : 'pointer',
+            opacity: busy ? 0.55 : 1,
           }}
         >
-          <IconX size={13} />
+          <IconPlayerPause size={12} />
+          {tr(lang, 'Пауза')}
         </button>
-      </div>
+      )}
+
+      <button
+        type="button"
+        disabled={busy}
+        onMouseEnter={() => setHovered('stop')}
+        onMouseLeave={() => setHovered((h) => (h === 'stop' ? null : h))}
+        onClick={() => void runAction(stopComputerUse)}
+        title={tr(lang, 'Стоп')}
+        style={{
+          ...baseButtonStyle,
+          padding: '0 9px',
+          background: hovered === 'stop' ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.13)',
+          border: '1px solid rgba(255, 255, 255, 0.15)',
+          color: '#ffffff',
+          cursor: busy ? 'wait' : 'pointer',
+          opacity: busy ? 0.55 : 1,
+        }}
+      >
+        <IconPlayerStop size={12} />
+        {tr(lang, 'Стоп')}
+      </button>
+
+      <button
+        type="button"
+        disabled={busy}
+        onMouseEnter={() => setHovered('unpin')}
+        onMouseLeave={() => setHovered((h) => (h === 'unpin' ? null : h))}
+        onClick={() => void runAction(() => setComputerUseOverlayPinned(false))}
+        aria-label={tr(lang, 'Открепить (вернуть в приложение)')}
+        title={tr(lang, 'Открепить (вернуть в приложение)')}
+        style={{
+          ...baseButtonStyle,
+          width: 24,
+          padding: 0,
+          background: hovered === 'unpin' ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
+          border: 'none',
+          color: hovered === 'unpin' ? '#e4e4e7' : '#a1a1aa',
+          cursor: busy ? 'wait' : 'pointer',
+        }}
+      >
+        <IconPinnedOff size={13} />
+      </button>
+
+      <button
+        type="button"
+        onMouseEnter={() => setHovered('close')}
+        onMouseLeave={() => setHovered((h) => (h === 'close' ? null : h))}
+        onClick={() => void runAction(dismissComputerUseOverlay)}
+        aria-label={tr(lang, 'Скрыть')}
+        title={tr(lang, 'Скрыть')}
+        style={{
+          ...baseButtonStyle,
+          width: 24,
+          padding: 0,
+          background: hovered === 'close' ? 'rgba(255, 255, 255, 0.08)' : 'transparent',
+          border: 'none',
+          color: hovered === 'close' ? '#e4e4e7' : '#71717a',
+          cursor: 'pointer',
+        }}
+      >
+        <IconX size={13} />
+      </button>
     </div>
   );
 }

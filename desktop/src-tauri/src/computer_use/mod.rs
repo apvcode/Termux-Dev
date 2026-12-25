@@ -94,6 +94,7 @@ pub struct BridgeInfo {
 pub struct UiEventState {
     pub active: bool,
     pub paused: bool,
+    pub pinned: bool,
     pub action: String,
     pub detail: String,
 }
@@ -127,6 +128,7 @@ struct InnerState {
     paused: bool,
     cancelled: bool,
     overlay_dismissed: bool,
+    overlay_pinned: bool,
     last_action: String,
     last_detail: String,
 }
@@ -166,6 +168,7 @@ impl<'a> Drop for ActiveActionGuard<'a> {
             UiEventState {
                 active: false,
                 paused: false,
+                pinned: guard.overlay_pinned,
                 action: "idle".to_string(),
                 detail: guard.last_detail.clone(),
             }
@@ -189,6 +192,7 @@ impl ComputerUseState {
                 paused: false,
                 cancelled: false,
                 overlay_dismissed: false,
+                overlay_pinned: false,
                 last_action: String::new(),
                 last_detail: String::new(),
             })),
@@ -223,6 +227,7 @@ impl ComputerUseState {
         UiEventState {
             active: guard.active,
             paused: guard.paused,
+            pinned: guard.overlay_pinned,
             action: guard.last_action.clone(),
             detail: guard.last_detail.clone(),
         }
@@ -230,7 +235,7 @@ impl ComputerUseState {
 
     pub fn pause(&self, app: Option<&AppHandle>) {
         self.cancel_flag.store(true, Ordering::SeqCst);
-        let payload = {
+        let (payload, should_show) = {
             let mut guard = self.lock_inner();
             guard.paused = true;
             guard.cancelled = false;
@@ -238,17 +243,23 @@ impl ComputerUseState {
             guard.overlay_dismissed = false;
             guard.last_action = "paused".to_string();
             guard.last_detail = "Paused by user".to_string();
-            UiEventState {
-                active: false,
-                paused: true,
-                action: guard.last_action.clone(),
-                detail: guard.last_detail.clone(),
-            }
+            (
+                UiEventState {
+                    active: false,
+                    paused: true,
+                    pinned: guard.overlay_pinned,
+                    action: guard.last_action.clone(),
+                    detail: guard.last_detail.clone(),
+                },
+                guard.overlay_pinned,
+            )
         };
         platform_release_all_buttons();
         if let Some(a) = app {
             let _ = a.emit("desktop://computer-use-state", payload);
-            show_cu_overlay(a);
+            if should_show {
+                show_cu_overlay(a);
+            }
         }
     }
 
@@ -260,11 +271,13 @@ impl ComputerUseState {
             guard.cancelled = true;
             guard.active = false;
             guard.overlay_dismissed = false;
+            guard.overlay_pinned = false;
             guard.last_action = "stopped".to_string();
             guard.last_detail = "Stopped by user".to_string();
             UiEventState {
                 active: false,
                 paused: true,
+                pinned: false,
                 action: guard.last_action.clone(),
                 detail: guard.last_detail.clone(),
             }
@@ -288,6 +301,7 @@ impl ComputerUseState {
             UiEventState {
                 active: guard.active,
                 paused: false,
+                pinned: guard.overlay_pinned,
                 action: guard.last_action.clone(),
                 detail: guard.last_detail.clone(),
             }
@@ -297,10 +311,35 @@ impl ComputerUseState {
         }
     }
 
+    pub fn set_overlay_pinned(&self, app: &AppHandle, pinned: bool) -> UiEventState {
+        let payload = {
+            let mut guard = self.lock_inner();
+            guard.overlay_pinned = pinned;
+            if pinned {
+                guard.overlay_dismissed = false;
+            }
+            UiEventState {
+                active: guard.active,
+                paused: guard.paused,
+                pinned,
+                action: guard.last_action.clone(),
+                detail: guard.last_detail.clone(),
+            }
+        };
+        let _ = app.emit("desktop://computer-use-state", payload.clone());
+        if pinned {
+            show_cu_overlay(app);
+        } else {
+            hide_cu_overlay(app);
+        }
+        payload
+    }
+
     pub fn dismiss_overlay(&self, app: &AppHandle) {
         {
             let mut guard = self.lock_inner();
             guard.overlay_dismissed = true;
+            guard.overlay_pinned = false;
         }
         hide_cu_overlay(app);
     }
@@ -313,6 +352,7 @@ impl ComputerUseState {
                 // Keep visible while explicitly paused by user.
                 return;
             }
+            guard.overlay_pinned = false;
         }
         hide_cu_overlay(app);
     }
@@ -330,10 +370,11 @@ impl ComputerUseState {
                 UiEventState {
                     active: true,
                     paused: false,
+                    pinned: guard.overlay_pinned,
                     action: guard.last_action.clone(),
                     detail: guard.last_detail.clone(),
                 },
-                !guard.overlay_dismissed,
+                guard.overlay_pinned && !guard.overlay_dismissed,
             )
         };
         let _ = app.emit("desktop://computer-use-state", payload);
@@ -1760,19 +1801,157 @@ fn platform_is_escape_pressed() -> bool {
     false
 }
 
+#[cfg(target_os = "linux")]
+fn register_hyprland_overlay_rules(w: i32, h: i32, x: i32, y: i32) {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return;
+    }
+    let lua = format!(
+        "hl.window_rule({{ match = {{ title = \"^(DevX Computer Use)$\" }}, float = true, pin = true, size = {{ \"{w}\", \"{h}\" }}, move = {{ \"{x}\", \"{y}\" }}, no_shadow = true, no_blur = true }})"
+    );
+    let eval_ok = std::process::Command::new("hyprctl")
+        .args(["eval", &lua])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !eval_ok {
+        let batch = format!(
+            "keyword windowrulev2 float,title:^(DevX Computer Use)$ ; \
+             keyword windowrulev2 pin,title:^(DevX Computer Use)$ ; \
+             keyword windowrulev2 size {w} {h},title:^(DevX Computer Use)$ ; \
+             keyword windowrulev2 move {x} {y},title:^(DevX Computer Use)$"
+        );
+        let _ = std::process::Command::new("hyprctl")
+            .args(["--batch", &batch])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn apply_hyprland_overlay_rules(w: i32, h: i32, x: i32, y: i32) {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["clients", "-j"])
+            .output()
+        else {
+            return;
+        };
+        let Ok(clients) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+            return;
+        };
+        let Some(arr) = clients.as_array() else {
+            return;
+        };
+        let Some(win) = arr
+            .iter()
+            .find(|c| c.get("title").and_then(|v| v.as_str()) == Some("DevX Computer Use"))
+        else {
+            return;
+        };
+        let Some(addr) = win.get("address").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let floating = win.get("floating").and_then(|v| v.as_bool()).unwrap_or(false);
+        let pinned = win.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        let mut lua_parts = Vec::new();
+        if !floating {
+            lua_parts.push(format!("hl.dispatch(\"setfloating\", \"address:{addr}\")"));
+        }
+        lua_parts.push(format!(
+            "hl.dispatch(\"resizewindowpixel\", \"exact {w} {h},address:{addr}\")"
+        ));
+        lua_parts.push(format!(
+            "hl.dispatch(\"movewindowpixel\", \"exact {x} {y},address:{addr}\")"
+        ));
+        if !pinned {
+            lua_parts.push(format!("hl.dispatch(\"pin\", \"address:{addr}\")"));
+        }
+        let lua = lua_parts.join(" ; ");
+        let eval_ok = std::process::Command::new("hyprctl")
+            .args(["eval", &lua])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !eval_ok {
+            let mut batch_parts = Vec::new();
+            if !floating {
+                batch_parts.push(format!("dispatch setfloating address:{addr}"));
+            }
+            batch_parts.push(format!("dispatch resizewindowpixel exact {w} {h},address:{addr}"));
+            batch_parts.push(format!("dispatch movewindowpixel exact {x} {y},address:{addr}"));
+            if !pinned {
+                batch_parts.push(format!("dispatch pin address:{addr}"));
+            }
+            let batch = batch_parts.join(" ; ");
+            let _ = std::process::Command::new("hyprctl")
+                .args(["--batch", &batch])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    });
+}
+
 pub fn show_cu_overlay(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
         const OVERLAY_LABEL: &str = "cu-overlay";
-        const OVERLAY_W: f64 = 420.0;
-        const OVERLAY_H: f64 = 52.0;
+        const OVERLAY_W: f64 = 320.0;
+        const OVERLAY_H: f64 = 38.0;
+
+        let compute_pos = || -> Option<(i32, i32)> {
+            let mon = handle.primary_monitor().ok().flatten()?;
+            let scale = mon.scale_factor();
+            let mon_pos = mon.position();
+            let mon_size = mon.size();
+            let w_px = OVERLAY_W * scale;
+            let x = mon_pos.x as f64 + (mon_size.width as f64 - w_px) / 2.0;
+            #[cfg(target_os = "linux")]
+            let top_offset = 46.0;
+            #[cfg(not(target_os = "linux"))]
+            let top_offset = 16.0;
+            let y = mon_pos.y as f64 + top_offset * scale;
+            Some((x.round() as i32, y.round() as i32))
+        };
+
+        let pos = compute_pos();
+        #[cfg(target_os = "linux")]
+        if let Some((x, y)) = pos {
+            register_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, x, y);
+        }
 
         if let Some(win) = handle.get_webview_window(OVERLAY_LABEL) {
             let _ = win.set_always_on_top(true);
+            let _ = win.set_visible_on_all_workspaces(true);
+            let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+                width: OVERLAY_W,
+                height: OVERLAY_H,
+            }));
+            if let Some((x, y)) = pos {
+                let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+                #[cfg(target_os = "linux")]
+                apply_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, x, y);
+            }
             let _ = win.show();
             return;
         }
+
+        #[cfg(target_os = "linux")]
+        let use_transparent = false;
+        #[cfg(not(target_os = "linux"))]
+        let use_transparent = true;
 
         let builder = WebviewWindowBuilder::new(
             &handle,
@@ -1781,31 +1960,30 @@ pub fn show_cu_overlay(app: &AppHandle) {
         )
         .title("DevX Computer Use")
         .inner_size(OVERLAY_W, OVERLAY_H)
+        .min_inner_size(240.0, 34.0)
+        .max_inner_size(400.0, 42.0)
         .decorations(false)
-        .transparent(true)
+        .transparent(use_transparent)
         .always_on_top(true)
+        .visible_on_all_workspaces(true)
         .skip_taskbar(true)
-        .resizable(false)
+        .resizable(cfg!(target_os = "linux"))
         .shadow(false)
         .focused(false)
         .visible(false);
 
         match builder.build() {
             Ok(win) => {
-                if let Ok(Some(mon)) = handle.primary_monitor() {
-                    let scale = mon.scale_factor();
-                    let mon_pos = mon.position();
-                    let mon_size = mon.size();
-                    let w_px = OVERLAY_W * scale;
-                    let x = mon_pos.x as f64 + (mon_size.width as f64 - w_px) / 2.0;
-                    let y = mon_pos.y as f64 + 16.0 * scale;
-                    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
-                        x: x.round() as i32,
-                        y: y.round() as i32,
-                    }));
+                if let Some((x, y)) = pos {
+                    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
                 }
                 let _ = win.set_always_on_top(true);
+                let _ = win.set_visible_on_all_workspaces(true);
                 let _ = win.show();
+                #[cfg(target_os = "linux")]
+                if let Some((x, y)) = pos {
+                    apply_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, x, y);
+                }
             }
             Err(err) => {
                 eprintln!("[computer-use] failed to create overlay window: {err}");

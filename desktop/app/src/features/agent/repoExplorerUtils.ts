@@ -236,7 +236,7 @@ export function languageForFilename(filename: string): string | null {
 export function buildStatusMap(files: RepoStatusFile[]): Map<string, RepoStatusFile> {
   const map = new Map<string, RepoStatusFile>();
   for (const f of files) {
-    map.set(f.path, f);
+    map.set(f.path.replace(/\\/g, '/'), f);
   }
   return map;
 }

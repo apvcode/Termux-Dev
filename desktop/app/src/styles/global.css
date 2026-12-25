@@ -16117,7 +16117,7 @@ button.devx-rich-cite.clickable:hover {
   cursor: default;
 }
 
-/* ── Antigravity-inspired Agent Feed Elements ── */
+/* ── Agent Feed Elements ── */
 .devx-ag-worked-btn {
   display: inline-flex;
   align-items: center;
@@ -17845,11 +17845,15 @@ button.devx-rich-cite.clickable:hover {
 }
 
 .devx-bg-pill-indicator.running {
-  color: #38bdf8;
+  color: var(--devx-text-secondary);
 }
 
 .devx-bg-pill-indicator.done {
-  color: #34d399;
+  color: #4ade80;
+}
+
+.devx-bg-pill-indicator.stopped {
+  color: var(--devx-text-secondary);
 }
 
 .devx-bg-pill-indicator.failed {
@@ -17897,12 +17901,12 @@ button.devx-rich-cite.clickable:hover {
   position: absolute;
   top: calc(100% + 8px);
   left: 0;
-  width: 384px;
+  width: 368px;
   max-width: calc(100vw - 32px);
-  padding: 12px;
-  border-radius: 18px;
+  padding: 10px;
+  border-radius: 16px;
   background: color-mix(in srgb, var(--devx-surface-elevated, var(--devx-drawer)) 96%, transparent);
-  border: 1px solid color-mix(in srgb, var(--devx-outline) 84%, transparent);
+  border: 1px solid color-mix(in srgb, var(--devx-outline) 78%, transparent);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.46), 0 2px 10px rgba(0, 0, 0, 0.24);
   color: var(--devx-text);
   opacity: 0;
@@ -17997,10 +18001,10 @@ button.devx-rich-cite.clickable:hover {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 11px;
-  border-radius: 13px;
+  padding: 9px 10px;
+  border-radius: 12px;
   background: color-mix(in srgb, var(--devx-card-inner) 74%, transparent);
-  border: 1px solid color-mix(in srgb, var(--devx-outline) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--devx-outline) 45%, transparent);
   opacity: 0;
   transform: translateY(6px);
   transition:
@@ -18028,9 +18032,9 @@ button.devx-rich-cite.clickable:hover {
 
 .devx-bg-status-badge {
   position: relative;
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -18040,17 +18044,17 @@ button.devx-rich-cite.clickable:hover {
 }
 
 .devx-bg-status-badge.running {
-  background: rgba(56, 189, 248, 0.12);
-  color: #38bdf8;
+  background: rgba(128, 128, 128, 0.12);
+  color: var(--devx-text);
 }
 
 .devx-bg-status-badge.exited {
-  background: rgba(52, 211, 153, 0.12);
-  color: #34d399;
+  background: rgba(74, 222, 128, 0.1);
+  color: #4ade80;
 }
 
 .devx-bg-status-badge.failed {
-  background: rgba(248, 113, 113, 0.12);
+  background: rgba(248, 113, 113, 0.1);
   color: #f87171;
 }
 
@@ -18135,6 +18139,27 @@ button.devx-rich-cite.clickable:hover {
 .devx-bg-stop-btn:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.devx-bg-dismiss-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--devx-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.devx-bg-dismiss-btn:hover {
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--devx-text);
+  border-color: color-mix(in srgb, var(--devx-outline) 50%, transparent);
 }
 
 /* System Background Task Note Card in Feed */
@@ -18230,27 +18255,17 @@ button.devx-rich-cite.clickable:hover {
 }
 
 .devx-ag-bg-pill {
-  font-size: 11px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(128, 128, 128, 0.14);
+  font-size: 11.5px;
+  font-weight: 400;
   color: var(--devx-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
-.devx-ag-bg-card.status-ok .devx-ag-bg-pill {
-  background: rgba(52, 211, 153, 0.14);
-  color: #34d399;
-}
-
-.devx-ag-bg-card.status-warn .devx-ag-bg-pill {
-  background: rgba(251, 191, 36, 0.14);
-  color: #fbbf24;
-}
-
+.devx-ag-bg-card.status-ok .devx-ag-bg-pill,
+.devx-ag-bg-card.status-warn .devx-ag-bg-pill,
 .devx-ag-bg-card.status-err .devx-ag-bg-pill {
-  background: rgba(248, 113, 113, 0.15);
-  color: #f87171;
+  background: transparent;
+  color: var(--devx-text-secondary);
 }
 
 .devx-ag-bg-dur {

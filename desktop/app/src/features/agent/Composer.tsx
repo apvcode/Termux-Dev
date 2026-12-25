@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconActivity,
   IconArrowBackUp,
@@ -104,7 +104,7 @@ const IMMEDIATE_SLASH_COMMANDS = new Set([
   '/trust',
 ]);
 
-export function Composer({
+export const Composer = memo(function Composer({
   client,
   running,
   commands,
@@ -197,7 +197,7 @@ export function Composer({
     return () => registerAddDiskFiles?.(null);
   }, [addDiskFiles, registerAddDiskFiles]);
 
-  useWindowPasteFiles(true, addFiles);
+  useWindowPasteFiles(true, addFiles, addDiskFiles);
 
   const allCommands = useMemo(() => {
     const map = new Map<string, SlashCommand>();
@@ -735,4 +735,4 @@ export function Composer({
       {hudMetrics && <WorkspaceHudLayer slot="composer-footer" metrics={hudMetrics} />}
     </div>
   );
-}
+});

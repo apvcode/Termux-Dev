@@ -27,7 +27,10 @@ function shortModel(model: string): string {
 function shortTarget(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^[a-zA-Z0-9._\-/~]+$/.test(trimmed) && (trimmed.includes('/') || trimmed.includes('\\'))) {
+  const looksLikePath =
+    /^(?:[a-zA-Z]:[\\/]|\\\\|\.?\.?[\\/]|~[\\/]|[^\s:*?"<>|]+[\\/])/.test(trimmed) &&
+    !/[*?"<>|]/.test(trimmed);
+  if (looksLikePath && (trimmed.includes('/') || trimmed.includes('\\'))) {
     const parts = trimmed.replace(/\\/g, '/').split('/').filter(Boolean);
     return parts[parts.length - 1] || trimmed;
   }

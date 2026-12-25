@@ -45,6 +45,7 @@ export interface ComputerUseWindowInfo {
 export interface ComputerUseLiveState {
   active: boolean;
   paused: boolean;
+  pinned?: boolean;
   action: string;
   detail: string;
 }
@@ -121,6 +122,11 @@ export async function getComputerUseState(): Promise<ComputerUseLiveState | null
 export async function dismissComputerUseOverlay(): Promise<void> {
   if (!isTauri()) return;
   await invoke('computer_use_dismiss_overlay');
+}
+
+export async function setComputerUseOverlayPinned(pinned: boolean): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('computer_use_set_overlay_pinned', { pinned });
 }
 
 export async function endComputerUseOverlay(): Promise<void> {

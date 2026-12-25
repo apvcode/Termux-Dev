@@ -168,8 +168,8 @@ export interface CompactingState {
 export type FeedItem =
   | { k: 'user'; text: string; files?: string[]; images?: number; imageUrls?: string[]; at?: number; optimistic?: boolean; archived?: boolean }
   | { k: 'thought'; text: string; sec?: string; archived?: boolean }
-  | { k: 'assistant'; text: string; archived?: boolean }
-  | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null; images?: Array<{ path: string; dataUrl: string }>; archived?: boolean }
+  | { k: 'assistant'; text: string; durationSec?: number; archived?: boolean }
+  | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null; durationSec?: number; images?: Array<{ path: string; dataUrl: string }>; archived?: boolean }
   | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit'; archived?: boolean }
   | { k: 'compact'; text: string; before?: number; after?: number; count?: number; seconds?: number; originals?: CompactOriginal[]; fresh?: boolean }
   | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string; archived?: boolean }
@@ -572,6 +572,39 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     if (n > 0 && n <= state.seq && ev?.e !== 'reset') return;
 
     const kind = String(ev?.e ?? '');
+    let nextSeq = n > state.seq ? n : state.seq;
+
+    // Zero-clone fast path for high-frequency streaming deltas so `items` and `liveTools`
+    // preserve referential identity and past turns/memos never re-run per token.
+    if (kind === 'text') {
+      const d = String(ev.d ?? '');
+      if (!d && nextSeq === state.seq) return;
+      set({
+        liveText: state.liveText + d,
+        seq: nextSeq,
+        ...(state.workStartedAt === null ? { workStartedAt: Date.now() } : {}),
+      });
+      return;
+    }
+    if (kind === 'reasoning') {
+      const d = String(ev.d ?? '');
+      if (!d && nextSeq === state.seq) return;
+      set({
+        liveReasoning: state.liveReasoning + d,
+        seq: nextSeq,
+        ...(state.workStartedAt === null ? { workStartedAt: Date.now() } : {}),
+      });
+      return;
+    }
+    if (kind === 'compact_delta') {
+      if (!state.compacting) return;
+      set({
+        compacting: { ...state.compacting, text: state.compacting.text + String(ev.delta ?? '') },
+        seq: nextSeq,
+      });
+      return;
+    }
+
     const items = [...state.items];
     let liveText = state.liveText;
     let liveReasoning = state.liveReasoning;
@@ -588,7 +621,6 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
     let queuedMessages = state.queuedMessages;
     let activeSessionId = state.activeSessionId;
     let errorBanner = state.errorBanner;
-    let nextSeq = n > state.seq ? n : state.seq;
     let turnStartedAt = state.turnStartedAt;
     let workStartedAt = state.workStartedAt;
     let compacting = state.compacting;
@@ -1003,12 +1035,35 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
       }
       case 'turn_end': {
         const wasRunning = Boolean(state.sessionState?.running || state.turnStartedAt !== null);
+        const evMs = typeof ev.ms === 'number' && Number.isFinite(ev.ms) && ev.ms > 0 ? ev.ms : null;
         const refStart = workStartedAt ?? turnStartedAt;
-        const elapsedSec =
-          refStart !== null
-            ? String(Math.max(1, Math.round((Date.now() - refStart) / 1000)))
-            : undefined;
-        flushTextAndReasoning(elapsedSec);
+        const fallbackMs = refStart !== null ? Math.max(0, Date.now() - refStart) : null;
+        const totalMs = evMs ?? fallbackMs;
+        const turnSec = totalMs !== null ? Math.max(1, Math.round(totalMs / 1000)) : undefined;
+        const elapsedSec = turnSec !== undefined ? String(turnSec) : undefined;
+        flushTextAndReasoning();
+        if (turnSec !== undefined) {
+          let lastAssistantIdx = -1;
+          let lastToolIdx = -1;
+          let lastThoughtIdx = -1;
+          for (let i = items.length - 1; i >= 0; i--) {
+            const cur = items[i];
+            if (cur.k === 'user') break;
+            if (lastAssistantIdx < 0 && cur.k === 'assistant') lastAssistantIdx = i;
+            if (lastToolIdx < 0 && cur.k === 'tool') lastToolIdx = i;
+            if (lastThoughtIdx < 0 && cur.k === 'thought') lastThoughtIdx = i;
+          }
+          if (lastAssistantIdx >= 0) {
+            const cur = items[lastAssistantIdx] as Extract<FeedItem, { k: 'assistant' }>;
+            items[lastAssistantIdx] = { ...cur, durationSec: turnSec };
+          } else if (lastToolIdx >= 0) {
+            const cur = items[lastToolIdx] as Extract<FeedItem, { k: 'tool' }>;
+            items[lastToolIdx] = { ...cur, durationSec: turnSec };
+          } else if (lastThoughtIdx >= 0) {
+            const cur = items[lastThoughtIdx] as Extract<FeedItem, { k: 'thought' }>;
+            items[lastThoughtIdx] = { ...cur, sec: elapsedSec };
+          }
+        }
         liveTools = [];
         turnStartedAt = null;
         workStartedAt = null;

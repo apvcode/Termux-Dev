@@ -172,8 +172,9 @@ const ReadOnlyCodeView = memo(function ReadOnlyCodeView({
 }) {
   const lang = useAppLang();
   const { lines, highlightedLines } = useMemo(() => {
-    const rawLines = text.split('\n');
-    const byteLen = text.length;
+    const normText = text.replace(/\r\n?/g, '\n');
+    const rawLines = normText.split('\n');
+    const byteLen = normText.length;
     if (byteLen > HLJS_MAX_BYTES) {
       return { lines: rawLines, highlightedLines: null as string[] | null };
     }
@@ -181,9 +182,9 @@ const ReadOnlyCodeView = memo(function ReadOnlyCodeView({
       const detected = languageForFilename(filename);
       let html = '';
       if (detected && hljs.getLanguage(detected)) {
-        html = hljs.highlight(text, { language: detected, ignoreIllegals: true }).value;
+        html = hljs.highlight(normText, { language: detected, ignoreIllegals: true }).value;
       } else if (byteLen <= HLJS_AUTO_MAX_BYTES) {
-        html = hljs.highlightAuto(text).value;
+        html = hljs.highlightAuto(normText).value;
       } else {
         return { lines: rawLines, highlightedLines: null as string[] | null };
       }
@@ -706,7 +707,7 @@ export function RepoExplorer({
       <>
         {entries.map((entry) => {
           const isOpen = Boolean(expandedDirs[entry.rel]);
-          const st = !entry.dir ? statusMap.get(entry.rel) : undefined;
+          const st = !entry.dir ? statusMap.get(entry.rel.replace(/\\/g, '/')) : undefined;
           const badge = st
             ? statusBadgeInfo(st, st.staged && !st.unstaged ? 'staged' : 'unstaged')
             : null;
