@@ -15,7 +15,8 @@ import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { PHONE_CONTACT_PROMPT, createPhoneTools } from '../tools/phone.js';
-import { getToolSource, lastPlanReady, resetPlanReady, resetTodoList, getTools, getSubagentWorkerTools } from '../tools/index.js';
+import { getToolSource, lastPlanReady, resetPlanReady, resetTodoList, getTools, getSubagentWorkerTools, CapabilitySession, discoverAgentSkills, formatAgentSkillsCatalog } from '../tools/index.js';
+import { codebaseMapEnabled } from '../core/local-config.js';
 import { CLIConsoleGuard, buildPermissionRequest, isCredentialStore, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { PERMISSION_TIMEOUT_MS } from '../permissions/timeout.js';
 import { CostLedger } from '../core/cost.js';
@@ -114,6 +115,7 @@ const TOOL_ARGS_CAP = 1500;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_TEXT_FILE = 200 * 1024;
 export const BG_NOTE_MARK = '[devx · background tasks]';
+export const ACTIVE_PLAN_NOTE_MARK = '[devx · active plan]';
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text);
 
@@ -160,6 +162,10 @@ export class SessionRuntime {
   private activeGuard: PermissionGuard | null = null;
   private compactAbort: AbortController | null = null;
   private liveCompact: { text: string; startedAt: number; count: number; tokens: number } | null = null;
+  private capabilitySession = new CapabilitySession();
+  private cachedRepoMap: string | null = null;
+  private cachedSkillsCatalog: string | null = null;
+  private needsActivePlanReminder = false;
 
   /** What is happening right now, for a phone that joins in the middle of a turn. */
   private live = {
@@ -301,22 +307,61 @@ export class SessionRuntime {
       this.lastCtxUsed = saved.usage.lastPromptTokens;
     }
     if (saved.title && saved.title !== 'New Session') this.titleAttempts = 2;
+    this.cachedRepoMap = null;
+    this.cachedSkillsCatalog = null;
+    this.capabilitySession.reset();
+    if (!this.planMode && this.activeTodoList().length > 0) {
+      this.needsActivePlanReminder = true;
+    }
     // The system prompt of a saved chat is from then: it is written again for today's folder and mode.
     void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p));
   }
 
+  private async getStableRepoMap(): Promise<string> {
+    if (!codebaseMapEnabled(this.config)) return '';
+    if (this.cachedRepoMap !== null) return this.cachedRepoMap;
+    try {
+      const { RepoMapGenerator } = await import('../core/repomap.js');
+      this.cachedRepoMap = await RepoMapGenerator.generate(this.opts.cwd);
+    } catch {
+      this.cachedRepoMap = '';
+    }
+    return this.cachedRepoMap;
+  }
+
+  private getStableSkillsCatalog(): string {
+    if (this.cachedSkillsCatalog !== null) return this.cachedSkillsCatalog;
+    try {
+      this.cachedSkillsCatalog = formatAgentSkillsCatalog(discoverAgentSkills(this.opts.cwd));
+    } catch {
+      this.cachedSkillsCatalog = '';
+    }
+    return this.cachedSkillsCatalog;
+  }
+
   private async systemPrompt(): Promise<string> {
     const orch = this.config.orchestra;
-    let prompt = await buildSystemPrompt(this.planMode, this.config, 'main', {
-      enabled: !!orch?.enabled,
-      isSwarmTurn: this.subagents?.isSwarmTurn(),
-      workerModel: orch?.workerModel,
-      maxConcurrent: orch?.maxConcurrent,
-      isolation: orch?.isolation,
-    });
+    let prompt = await buildSystemPrompt(
+      this.planMode,
+      this.config,
+      'main',
+      {
+        enabled: !!orch?.enabled,
+        isSwarmTurn: this.subagents?.isSwarmTurn(),
+        workerModel: orch?.workerModel,
+        maxConcurrent: orch?.maxConcurrent,
+        isolation: orch?.isolation,
+      },
+      {
+        lazyCapabilities: true,
+        capabilitySession: this.capabilitySession,
+        repoMapOverride: await this.getStableRepoMap(),
+        skillsCatalogOverride: this.getStableSkillsCatalog(),
+      },
+    );
     const isPhone = this.isPhoneClient();
     if (isPhone) {
-      prompt += `\n\nPHONE CHAT\nThis chat is open on the person's phone. When they ask you to attach, send or show them a file, a photo, a screenshot, a document or an archive, call send_file with its path: it shows on their phone as a card they can open, zoom and save. Pictures you look at with read_file also show on their phone. In your answers you can also put, as fenced blocks holding one JSON object: a devx-map (a map with places and a route: {\"markers\":[{\"lat\":..,\"lon\":..,\"label\":\"A\"}],\"route\":{\"from\":{..},\"to\":{..},\"mode\":\"driving\"}}), a devx-image (a picture of this computer shown in the chat: {\"src\":\"pc:/path/to/image.png\",\"caption\":\"..\"}, or {\"images\":[...]}), a devx-chart ({\"kind\":\"bar|line|pie\",\"labels\":[..],\"series\":[{\"name\":\"..\",\"values\":[..]}]}), an svg block (a diagram or drawing), and devx-reply (a JSON array of 2 to 4 short answers the person can tap, put at the end when you ask a question with clear choices). Also: devx-weather ({\"place\":\"..\",\"lat\":..,\"lon\":..}), devx-timer ({\"title\":\"..\",\"minutes\":5}), devx-checklist ({\"title\":\"..\",\"items\":[..]}), devx-table ({\"columns\":[..],\"rows\":[[..]],\"highlight\":[0],\"best\":[{\"column\":1,\"mode\":\"max\"}]}), devx-contact ({\"name\":\"..\",\"phone\":\"..\",\"address\":\"..\"}), devx-link ({\"url\":\"https://..\"}) and a mermaid block (diagram code). Use them where they say it better than words.`;
+      prompt += `\n\nPHONE CHAT\nThis chat is open on the person's phone. Use \`send_file\` to attach files, photos, documents, or archives; images inspected with \`read_file\` also appear on the phone. Use \`devx-reply\` (a JSON array of 2-4 short options at the end of a message) when asking clear choice questions. Use \`mermaid\`, \`devx-table\`, or \`devx-chart\` fenced blocks only when clearly better than plain text.`;
     }
     if (this.profile.name) {
       if (isPhone) {
@@ -330,13 +375,6 @@ export class SessionRuntime {
     }
     if (this.profile.phoneTools) {
       prompt += PHONE_CONTACT_PROMPT;
-    }
-    if (!this.planMode) {
-      const activePlan = this.activeTodoList();
-      if (activePlan.length > 0) {
-        const lines = activePlan.map((t, i) => `${i + 1}. [${t.status}] ${t.text || t.content || ''}`).join('\n');
-        prompt += `\n\nACTIVE PLAN\nYou already created this checklist earlier in this session:\n${lines}\nWhen continuing, reviewing, or resuming this task, inspect these steps and call 'todo_list' right away with updated statuses so the user sees the active plan and progress.`;
-      }
     }
     return prompt;
   }
@@ -819,10 +857,10 @@ export class SessionRuntime {
     const toolOpts = {
       subagentManager: this.subagents,
       isOrchestraActive: () => !!this.config.orchestra?.enabled || !!this.subagents?.isSwarmTurn(),
+      lazyCapabilities: true,
+      capabilitySession: this.capabilitySession,
     };
-    const base = this.opts.providerFactory
-      ? { current: () => getTools(this.planMode, toolOpts) as Tool[] }
-      : getToolSource(this.planMode, toolOpts);
+    const base = getToolSource(this.planMode, toolOpts);
     const memoryTool: Tool = {
       name: 'phone_memory',
       definition: {
@@ -956,11 +994,17 @@ export class SessionRuntime {
         hooks: this.config.hooks,
         orchestra: this.config.orchestra,
       };
-      const activePlan = !this.planMode ? this.activeTodoList() : [];
-      const currentSys = this.history.getMessages()[0]?.content ?? '';
-      if (isSwarmCommand || activePlan.length > 0 || currentSys.includes('\n\nACTIVE PLAN\n')) {
+      if (isSwarmCommand) {
         this.history.updateSystemPrompt(await this.systemPrompt());
       }
+      const takeActivePlanNote = (): string => {
+        if (!this.needsActivePlanReminder || this.planMode) return '';
+        this.needsActivePlanReminder = false;
+        const activePlan = this.activeTodoList();
+        if (activePlan.length === 0) return '';
+        const lines = activePlan.map((t, i) => `${i + 1}. [${t.status}] ${t.text || t.content || ''}`).join('\n');
+        return `${ACTIVE_PLAN_NOTE_MARK}\nYou have an incomplete checklist from earlier in this session:\n${lines}\nInspect these steps and update them via 'todo_list' as you continue.`;
+      };
       const bg = getBackgroundManager();
       const agent = new Agent(agentConfig, this.makeProvider(), this.tools(), this.history, guard);
       let reasoningStart = 0;
@@ -975,8 +1019,13 @@ export class SessionRuntime {
           return taken;
         },
         hasPending: () => this.pending.length > 0,
-        takeNotes: () => [bg.takeNotes(), this.subagents.takeNotes()].filter(Boolean).join('\n\n'),
-        hasNotes: () => bg.hasNotes() || this.subagents.hasNotes(),
+        takeNotes: () => {
+          // Emit bg/subagent notes separately from the silent active plan reminder so UI filtering never swallows real notes.
+          const realNotes = [bg.takeNotes(), this.subagents.takeNotes()].filter(Boolean).join('\n\n');
+          if (realNotes) return realNotes;
+          return takeActivePlanNote();
+        },
+        hasNotes: () => bg.hasNotes() || this.subagents.hasNotes() || (this.needsActivePlanReminder && !this.planMode && this.activeTodoList().length > 0),
       })) {
         switch (event.type) {
           case 'reasoning_delta':
@@ -1034,6 +1083,10 @@ export class SessionRuntime {
             this.emit({ e: 'queued_taken', text: event.content.split('\n\n--- Attached Files ---')[0] });
             break;
           case 'background_note':
+            if (event.content.startsWith(ACTIVE_PLAN_NOTE_MARK)) {
+              // Silent reminder injected to preserve prompt cache without cluttering the chat UI.
+              break;
+            }
             if (event.content.startsWith(SUBAGENT_NOTE_MARK)) {
               this.emit({ e: 'note', kind: 'subagent', text: event.content.slice(SUBAGENT_NOTE_MARK.length).trim() });
             } else {
@@ -1241,11 +1294,12 @@ export class SessionRuntime {
     if (choice === 'go' || choice === 'compact') {
       this.planMode = false;
       await savePlanFile(this.opts.cwd, approved as any).catch(() => null);
-      this.history.updateSystemPrompt(await this.systemPrompt());
-      // "Go and compact": the talk that made the plan is shortened first, and the plan stays whole next to the summary.
+      // "Go and compact": compactHistory() clears cachedRepoMap and refreshes the system prompt itself.
       if (choice === 'compact') {
         const planText = typeof approved === 'string' ? approved : planToMarkdown(approved as any);
         await this.compactHistory(`APPROVED PLAN (carry it out):\n${planText}`);
+      } else {
+        this.history.updateSystemPrompt(await this.systemPrompt());
       }
       this.emitState();
       await this.send(note ? `Go!\n\n${note}` : 'Go!');
@@ -1301,7 +1355,7 @@ export class SessionRuntime {
     this.titleAttempts++;
     const msgs = this.history.getMessages();
     const firstUserMsg = msgs.find((m) => {
-      if (m.role !== 'user' || m.content.startsWith(COMPACT_MARK) || m.content.startsWith(BG_NOTE_MARK)) return false;
+      if (m.role !== 'user' || m.content.startsWith(COMPACT_MARK) || m.content.startsWith(BG_NOTE_MARK) || m.content.startsWith(ACTIVE_PLAN_NOTE_MARK)) return false;
       if (m.content.startsWith(SUBAGENT_NOTE_MARK)) {
         return Boolean(splitSubagentNoteAndUser(m.content).userText);
       }
@@ -1357,6 +1411,10 @@ export class SessionRuntime {
     this.history = new History();
     resetPlanReady();
     resetTodoList();
+    this.cachedRepoMap = null;
+    this.cachedSkillsCatalog = null;
+    this.capabilitySession.reset();
+    this.needsActivePlanReminder = false;
     MCPManager.getInstance().resetLoaded();
     this.history.addMessage({ role: 'system', content: await this.systemPrompt() });
     this.cost.reset();
@@ -1382,7 +1440,7 @@ export class SessionRuntime {
     const out: number[] = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
-      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK)) {
+      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK) && !m.content.startsWith(ACTIVE_PLAN_NOTE_MARK)) {
         if (m.content.startsWith(SUBAGENT_NOTE_MARK) && !splitSubagentNoteAndUser(m.content).userText) continue;
         out.push(i);
       }
@@ -1500,6 +1558,8 @@ export class SessionRuntime {
       if (!summaryText) throw new Error('the model returned an empty summary');
 
       const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      this.cachedRepoMap = null;
+      this.cachedSkillsCatalog = null;
       this.history.clear();
       this.history.addMessage({ role: 'system', content: await this.systemPrompt() });
       this.history.addMessage({
@@ -2014,7 +2074,7 @@ function extractCompactOriginals(msgs: Message[]): Array<{ role: string; content
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     const raw = (m.content || '').split('\n\n--- Attached Files ---')[0].trim();
     if (raw) {
-      if (m.role === 'user' && raw.startsWith(COMPACT_MARK)) continue;
+      if (m.role === 'user' && (raw.startsWith(COMPACT_MARK) || raw.startsWith(ACTIVE_PLAN_NOTE_MARK) || raw.startsWith(BG_NOTE_MARK))) continue;
       out.push({ role: m.role, content: raw });
     } else if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
       const names = m.tool_calls.map((c) => c.name).join(', ');
@@ -2049,6 +2109,7 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
     if (m.role === 'user') {
       const text = m.content.split('\n\n--- Attached Files ---')[0];
       if (text.startsWith(COMPACT_MARK)) { items.push({ k: 'compact', text: text.slice(COMPACT_MARK.length).trim() }); continue; }
+      if (text.startsWith(ACTIVE_PLAN_NOTE_MARK)) continue;
       if (text.startsWith(BG_NOTE_MARK)) { items.push({ k: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); continue; }
       if (text.startsWith(SUBAGENT_NOTE_MARK)) {
         const { userText } = splitSubagentNoteAndUser(text);

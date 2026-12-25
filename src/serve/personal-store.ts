@@ -1116,9 +1116,6 @@ export class PersonalStore {
     const trimmed = (userText ?? '').trim();
     const slashToken = trimmed.startsWith('/') ? trimmed.split(/\s+/)[0].toLowerCase() : '';
     const compact = opts?.compact !== false;
-    const loadedSet = new Set(
-      (opts?.loadedSkills ?? []).map((x) => x.trim().toLowerCase()).filter(Boolean),
-    );
 
     const active = all.filter(
       (s) => s.enabled || (slashToken && s.slashCommand?.toLowerCase() === slashToken),
@@ -1130,14 +1127,12 @@ export class PersonalStore {
 
     for (const s of active) {
       const triggered = Boolean(slashToken && s.slashCommand?.toLowerCase() === slashToken);
-      const isLoaded =
-        loadedSet.has(s.slug.toLowerCase()) || loadedSet.has(s.name.toLowerCase());
-      if (triggered || isLoaded || !compact) {
+      // Only expand full instructions on explicit /slash invocation or non-compact mode.
+      // Expanding loaded skills inside the system prompt invalidates provider prefix caching.
+      if (triggered || !compact) {
         const header = triggered
           ? `### Active Skill (INVOKED NOW via ${s.slashCommand}): ${s.name}`
-          : isLoaded
-            ? `### Loaded Skill (already active in this chat — do NOT call skill_read for it again): ${s.name}`
-            : `### Skill: ${s.name}${s.slashCommand ? ` (${s.slashCommand})` : ''}`;
+          : `### Skill: ${s.name}${s.slashCommand ? ` (${s.slashCommand})` : ''}`;
         const rawInstr = s.instructionsMarkdown || '';
         const instr =
           rawInstr.length > 24_000

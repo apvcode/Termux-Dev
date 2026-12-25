@@ -211,3 +211,63 @@ describe('codebase map switch in the prompt', () => {
     expect(codebaseMapEnabled(other)).toBe(true);
   });
 });
+
+describe('subagent prompt, lazy capabilities, and stable repoMapOverride', () => {
+  it('builds a lean subagent prompt without lead/UI bloat', async () => {
+    const ro = await buildSystemPrompt(false, undefined, 'subagent', undefined, {
+      subagent: { id: 'sub_1', role: 'Auditor', mode: 'read_only', cwd: '/tmp/proj' },
+    });
+    expect(ro).toContain('sub_1: Auditor');
+    expect(ro).toContain('READ-ONLY');
+    expect(ro).toContain('Never read, print or copy secrets');
+    expect(ro).not.toContain('todo_list');
+    expect(ro).not.toContain('plan_ready');
+    expect(ro).not.toContain('serve_preview');
+    expect(ro).not.toContain('mcp_manage');
+    expect(ro).not.toContain('Workspace Studio');
+    expect(ro).not.toContain('Computer Use');
+
+    const full = await buildSystemPrompt(false, undefined, 'subagent', undefined, {
+      subagent: { id: 'sub_2', role: 'Implementer', mode: 'full', cwd: '/tmp/proj' },
+    });
+    expect(full).toContain('FULL EXECUTION');
+    expect(full).toContain('diagnose_code');
+    expect(full).toContain('edits[]');
+    expect(full).not.toContain('todo_list');
+    expect(full.length).toBeLessThan(2000);
+  });
+
+  it('uses repoMapOverride verbatim when supplied and skips map when empty string', async () => {
+    const injected = await buildSystemPrompt(false, undefined, 'main', undefined, {
+      repoMapOverride: '• src/custom.ts (hello)',
+    });
+    expect(injected).toContain('src/custom.ts (hello)');
+
+    const skipped = await buildSystemPrompt(false, undefined, 'main', undefined, {
+      repoMapOverride: '',
+    });
+    expect(skipped).not.toContain('Codebase Map & Exported Symbols');
+  });
+
+  it('mentions load_capability instead of full Workspace Studio/Computer Use guides when lazyCapabilities is true', async () => {
+    const { registerComputerUseBridge } = await import('../../src/tools/computer-use.js');
+    registerComputerUseBridge({
+      isConnected: () => true,
+      isControlEnabled: () => true,
+      isChatVisionEnabled: () => true,
+      getCapabilities: () => undefined,
+      call: async () => ({ ok: true }),
+    });
+    try {
+      const lazyPrompt = await buildSystemPrompt(false, undefined, 'main', undefined, {
+        lazyCapabilities: true,
+        repoMapOverride: '',
+      });
+      expect(lazyPrompt).toContain('load_capability');
+      expect(lazyPrompt).toContain('computer_use');
+      expect(lazyPrompt).not.toContain('computer_draw_svg');
+    } finally {
+      registerComputerUseBridge(null);
+    }
+  });
+});

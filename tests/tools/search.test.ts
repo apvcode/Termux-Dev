@@ -46,4 +46,21 @@ describe('searchTool', () => {
     const result = await searchTool.execute({ query: 'TARGET_KEYWORD', dir: tmpDir });
     expect(result).toContain('No matches found');
   });
+
+  it('supports regex, glob filtering, maxResults, and queries starting with "-"', async () => {
+    await fs.writeFile(path.join(tmpDir, 'a.ts'), 'export function alphaOne() {}\nexport function alphaTwo() {}\n--flag-token\n', 'utf8');
+    await fs.writeFile(path.join(tmpDir, 'b.js'), 'export function alphaJs() {}\n', 'utf8');
+
+    const regexRes = await searchTool.execute({ query: 'alpha(One|Two)', dir: tmpDir, regex: true, glob: '*.ts' });
+    expect(regexRes).toContain('a.ts:1:');
+    expect(regexRes).toContain('a.ts:2:');
+    expect(regexRes).not.toContain('b.js');
+
+    const capped = await searchTool.execute({ query: 'alpha', dir: tmpDir, regex: true, maxResults: 1 });
+    expect(capped.split('\n')).toHaveLength(1);
+
+    const flagRes = await searchTool.execute({ query: '--flag-token', dir: tmpDir });
+    expect(flagRes).toContain('a.ts:3:');
+    expect(flagRes).toContain('--flag-token');
+  });
 });

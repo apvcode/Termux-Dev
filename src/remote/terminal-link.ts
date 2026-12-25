@@ -27,6 +27,7 @@ const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0
 const TOOL_RESULT_CAP = 6000;
 const TOOL_ARGS_CAP = 1500;
 const BG_NOTE_MARK = '[devx · background tasks]';
+const ACTIVE_PLAN_NOTE_MARK = '[devx · active plan]';
 
 export interface TerminalChatState {
   id: string;
@@ -348,7 +349,9 @@ export class TerminalLink {
     this.event({ e: 'turn_start', at: this.live.startedAt });
     if (userText) {
       const clean = userText.split('\n\n--- Attached Files ---')[0].slice(0, 4000);
-      if (clean.startsWith(BG_NOTE_MARK)) {
+      if (clean.startsWith(ACTIVE_PLAN_NOTE_MARK)) {
+        // Silent reminder injected to preserve prompt cache.
+      } else if (clean.startsWith(BG_NOTE_MARK)) {
         this.event({ e: 'note', kind: 'bg', text: clean.slice(BG_NOTE_MARK.length).trim() });
       } else {
         this.event({ e: 'user', text: clean, files: [], images: 0 });
@@ -386,13 +389,17 @@ export class TerminalLink {
         const text = String(event.content ?? '').split('\n\n--- Attached Files ---')[0].slice(0, 4000);
         const at = this.taken.indexOf(text);
         if (at >= 0) { this.taken.splice(at, 1); this.event({ e: 'queued_taken', text: text.slice(0, 400) }); }
+        else if (text.startsWith(ACTIVE_PLAN_NOTE_MARK)) break;
         else if (text.startsWith(BG_NOTE_MARK)) { this.event({ e: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); }
         else this.event({ e: 'user', text, files: [], images: 0 });
         break;
       }
-      case 'background_note':
-        this.event({ e: 'note', kind: 'bg', text: String(event.content ?? '').replace(/^\[devx · background tasks\]\s*/i, '').trim() });
+      case 'background_note': {
+        const noteText = String(event.content ?? '');
+        if (noteText.startsWith(ACTIVE_PLAN_NOTE_MARK)) break;
+        this.event({ e: 'note', kind: 'bg', text: noteText.replace(/^\[devx · background tasks\]\s*/i, '').trim() });
         break;
+      }
       case 'reconnecting': this.event({ e: 'reconnecting', attempt: event.attempt, max: event.maxAttempts, reason: event.reason }); break;
       case 'reconnected': this.event({ e: 'reconnected' }); break;
       case 'system': this.event({ e: 'system', text: event.message }); break;

@@ -11,7 +11,7 @@ import { ActivityFeed } from '../core/btw.js';
 import { Agent } from '../core/loop.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
-import { getTools, getToolSource, getSubagentWorkerTools, lastPlanReady, resetPlanReady } from '../tools/index.js';
+import { getTools, getToolSource, getSubagentWorkerTools, lastPlanReady, resetPlanReady, CapabilitySession, discoverAgentSkills, formatAgentSkillsCatalog } from '../tools/index.js';
 import { PHONE_CONTACT_PROMPT, createCliPhoneTools, isCliPhoneToolsEnabled } from '../tools/phone.js';
 import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
 import { renderLiveSubagentsDock, runOrchestraMenu, runSubagentsPanel } from './subagents-ui.js';
@@ -1192,13 +1192,66 @@ export async function main() {
 
   drawLogo(config.banner || 'clean');
   if ((await runStartupUpdateCheck(config, { save: saveConfig })) === 'updated') await waitForRestartedDevx();
-  history.addMessage({ role: 'system', content: (await buildSystemPrompt(planMode, config)) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : '') });
+  const capabilitySession = new CapabilitySession();
+  let cachedRepoMap: string | null = null;
+  let cachedSkillsCatalog: string | null = null;
+  const getStableSkillsCatalog = (): string => {
+    if (cachedSkillsCatalog !== null) return cachedSkillsCatalog;
+    try {
+      cachedSkillsCatalog = formatAgentSkillsCatalog(discoverAgentSkills(process.cwd()));
+    } catch {
+      cachedSkillsCatalog = '';
+    }
+    return cachedSkillsCatalog;
+  };
+  const getStableRepoMap = async (): Promise<string> => {
+    if (!codebaseMapEnabled(config)) return '';
+    if (cachedRepoMap !== null) return cachedRepoMap;
+    try {
+      const { RepoMapGenerator } = await import('../core/repomap.js');
+      cachedRepoMap = await RepoMapGenerator.generate(process.cwd());
+    } catch {
+      cachedRepoMap = '';
+    }
+    return cachedRepoMap;
+  };
+  history.addMessage({
+    role: 'system',
+    content:
+      (await buildSystemPrompt(
+        planMode,
+        config,
+        'main',
+        {
+          enabled: !!config.orchestra?.enabled,
+          workerModel: config.orchestra?.workerModel,
+          maxConcurrent: config.orchestra?.maxConcurrent,
+          isolation: config.orchestra?.isolation,
+        },
+        { lazyCapabilities: true, capabilitySession, repoMapOverride: await getStableRepoMap(), skillsCatalogOverride: getStableSkillsCatalog() },
+      )) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : ''),
+  });
   // The servers start while the prompt is already there (starting them takes seconds: `npx` and the
   // network). What needs them waits for `mcpReady`: the first request, and /mcp. When they are up the
   // prompt is written again, so that it says how the agent reaches the tools that wait to be loaded.
   const mcpReady = MCPManager.getInstance()
     .init(undefined, config.projectMcpTrusted === true)
-    .then(async () => { history.updateSystemPrompt((await buildSystemPrompt(planMode, config)) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : '')); })
+    .then(async () => {
+      history.updateSystemPrompt(
+        (await buildSystemPrompt(
+          planMode,
+          config,
+          'main',
+          {
+            enabled: !!config.orchestra?.enabled,
+            workerModel: config.orchestra?.workerModel,
+            maxConcurrent: config.orchestra?.maxConcurrent,
+            isolation: config.orchestra?.isolation,
+          },
+          { lazyCapabilities: true, capabilitySession, repoMapOverride: await getStableRepoMap(), skillsCatalogOverride: getStableSkillsCatalog() },
+        )) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : ''),
+      );
+    })
     .catch(() => undefined);
   // Ask a custom endpoint what the current model can do (cached for a day; never blocks the prompt).
   void refreshEndpoint(config).catch(() => null);
@@ -1247,7 +1300,11 @@ export async function main() {
     };
   };
   const currentContext = () =>
-    contextBreakdown(history.getMessages(), getTools(planMode).map(t => t.definition), config.maxContextTokens || getModelContextLimit(config.model));
+    contextBreakdown(
+      history.getMessages(),
+      getTools(planMode, { lazyCapabilities: true, capabilitySession }).map(t => t.definition),
+      config.maxContextTokens || getModelContextLimit(config.model),
+    );
   let currentDraft = '';
   let autoTriggerPrompt = '';
   // The chat is shared with phones: while `devx remote start` runs, a phone that opens this chat sees it live and can write in it.
@@ -1299,13 +1356,24 @@ export async function main() {
     onUsage: (u) => sessionCost.add(u),
   });
   const buildMainPrompt = async (planFlag = planMode) => {
-    const base = await buildSystemPrompt(planFlag, config, 'main', {
-      enabled: !!config.orchestra?.enabled,
-      isSwarmTurn: subagents.isSwarmTurn(),
-      workerModel: config.orchestra?.workerModel,
-      maxConcurrent: config.orchestra?.maxConcurrent,
-      isolation: config.orchestra?.isolation,
-    });
+    const base = await buildSystemPrompt(
+      planFlag,
+      config,
+      'main',
+      {
+        enabled: !!config.orchestra?.enabled,
+        isSwarmTurn: subagents.isSwarmTurn(),
+        workerModel: config.orchestra?.workerModel,
+        maxConcurrent: config.orchestra?.maxConcurrent,
+        isolation: config.orchestra?.isolation,
+      },
+      {
+        lazyCapabilities: true,
+        capabilitySession,
+        repoMapOverride: await getStableRepoMap(),
+        skillsCatalogOverride: getStableSkillsCatalog(),
+      },
+    );
     return isCliPhoneToolsEnabled() ? base + PHONE_CONTACT_PROMPT : base;
   };
   const cliPhoneTools = createCliPhoneTools(() => sessionManager.getSession().id);
@@ -1346,8 +1414,11 @@ export async function main() {
     titleAttempts = 0;
     if (process.stdout.isTTY) process.stdout.write(RESTORE_TERMINAL_TITLE + SAVE_TERMINAL_TITLE);
     history = new History();
+    cachedRepoMap = null;
+    cachedSkillsCatalog = null;
+    capabilitySession.reset();
     MCPManager.getInstance().resetLoaded();
-    history.addMessage({ role: 'system', content: (await buildSystemPrompt(planMode, config)) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : '') });
+    history.addMessage({ role: 'system', content: await buildMainPrompt(planMode) });
     // The aside was forked from the conversation that is being left.
     resetBtw();
     sessionCost.reset();
@@ -1403,7 +1474,9 @@ export async function main() {
 
       const summaryText = res.content.trim();
       const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      const sysPrompt = await buildSystemPrompt(planMode, config);
+      cachedRepoMap = null;
+      cachedSkillsCatalog = null;
+      const sysPrompt = await buildMainPrompt(planMode);
       history.clear();
       history.addMessage({ role: 'system', content: sysPrompt });
       // A user message, not an assistant one: the Anthropic format cannot start with the assistant.
@@ -1448,7 +1521,7 @@ export async function main() {
         if (what === 'mode') {
           if (typeof value.plan === 'boolean' && value.plan !== planMode) {
             planMode = value.plan;
-            history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+            history.updateSystemPrompt(await buildMainPrompt(planMode));
             announce(planMode ? 'plan mode · designs and asks questions, does not touch files' : 'agent mode · edits files and runs commands');
           }
           // "Everything" lets every command run and every file be read: it is on the phone's word, from the person who owns both.
@@ -1465,7 +1538,7 @@ export async function main() {
             config.maxContextTokens = config.contextLimits?.[config.model] ?? resolveContextLimit({ ...config, maxContextTokens: 0 }).limit;
             await saveConfig(config);
             await refreshEndpoint(config).catch(() => null);
-            history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+            history.updateSystemPrompt(await buildMainPrompt(planMode));
             announce(`model ${config.model}`);
           }
           reply(true);
@@ -1544,7 +1617,7 @@ export async function main() {
       if (choice === 'compact') await compactContext();
       if (planMode) {
         planMode = false;
-        history.updateSystemPrompt(await buildSystemPrompt(false, config));
+        history.updateSystemPrompt(await buildMainPrompt(false));
         announce('plan approved · agent mode, the work starts');
       }
       link.inject('Go!');
@@ -1594,7 +1667,7 @@ export async function main() {
       costLimitRaised = null;
       costWarned = false;
       // The project memory switch changes what the system prompt contains.
-      history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+      history.updateSystemPrompt(await buildMainPrompt(planMode));
       return true;
     }
     if (cmd === '/phones') {
@@ -2223,6 +2296,10 @@ export async function main() {
           if (loaded.planMode !== undefined) {
             planMode = loaded.planMode;
           }
+          cachedRepoMap = null;
+          cachedSkillsCatalog = null;
+          capabilitySession.reset();
+          history.updateSystemPrompt(await buildMainPrompt(planMode));
           sessionCost.restore(loaded.totalCost || 0, loaded.costEstimated === true);
           // /usage starts from the same total as the frame, and not from the chat that was open before.
           UsageTracker.getInstance().restoreCost(loaded.totalCost || 0, loaded.costEstimated === true);
@@ -2255,14 +2332,14 @@ export async function main() {
       }
       if (cmd === '/plan') {
         planMode = true;
-        const newSys = await buildSystemPrompt(true, config);
+        const newSys = await buildMainPrompt(true);
         history.updateSystemPrompt(newSys);
         announce('plan mode · designs and asks questions, does not touch files');
         continue;
       }
       if (cmd === '/agent') {
         planMode = false;
-        const newSys = await buildSystemPrompt(false, config);
+        const newSys = await buildMainPrompt(false);
         history.updateSystemPrompt(newSys);
         announce('agent mode · edits files and runs commands');
         continue;
@@ -2515,7 +2592,7 @@ export async function main() {
         const sub = parts[1]?.toLowerCase();
         if (sub === 'clear') {
           await MemoryManager.clearMemory();
-          history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+          history.updateSystemPrompt(await buildMainPrompt(planMode));
           log.success('Cleared project memory bank (.devx/memory.md).');
         } else if (sub === 'remove' || sub === 'rm') {
           const name = parts[2];
@@ -2537,7 +2614,7 @@ export async function main() {
           } else {
             await MemoryManager.addFact(fact);
             // The model sees the new rule from the next message on, not only after a restart.
-            history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+            history.updateSystemPrompt(await buildMainPrompt(planMode));
             log.success(`Saved to memory: "${fact}"`);
           }
         } else {
@@ -2609,7 +2686,7 @@ export async function main() {
 
           if (isApproval) {
             planMode = false;
-            const newSys = await buildSystemPrompt(false, config);
+            const newSys = await buildMainPrompt(false);
             history.updateSystemPrompt(newSys);
             log.success(pc.bold(pc.green('Plan approved! Auto-switched to AGENT mode. Starting execution...')));
           }
@@ -2703,6 +2780,8 @@ export async function main() {
       subagentManager: subagents,
       isOrchestraActive: () => !!config.orchestra?.enabled || subagents.isSwarmTurn(),
       extraTools: () => (isCliPhoneToolsEnabled() ? cliPhoneTools : []),
+      lazyCapabilities: true,
+      capabilitySession,
     });
     const guard = new CLIConsoleGuard(config.autoApprove, [...(config.bashAllowlist || [])], {
       extra: !!config.autoApproveAll,
@@ -3529,12 +3608,13 @@ export async function main() {
             planMode = false;
             // The approved plan is kept in the project: it survives /clear and a restart.
             if (approvedPlan) await savePlanFile(process.cwd(), approvedPlan).catch(() => null);
-            const newSys = await buildSystemPrompt(false, config);
-            history.updateSystemPrompt(newSys);
-            // "Go and compact": the talk that made the plan is shortened first, and the plan stays whole next to the summary.
+            // "Go and compact": compactContext() clears cachedRepoMap and refreshes the system prompt itself.
             if (choice === 'compact') {
               const planText = typeof approvedPlan === 'string' ? approvedPlan : approvedPlan ? planToMarkdown(approvedPlan) : '';
               await compactContext(planText ? `APPROVED PLAN (carry it out):\n${planText}` : undefined);
+            } else {
+              const newSys = await buildMainPrompt(false);
+              history.updateSystemPrompt(newSys);
             }
             log.success(t('plan.started'));
             currentDraft = '';

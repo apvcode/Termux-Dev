@@ -414,6 +414,7 @@ export class ChatEngine {
     userName?: string;
     modelName?: string;
     guidesAsTool: boolean;
+    workspaceStudioMode?: 'off' | 'lazy' | 'direct';
     allowSpaces: boolean;
     imageGenEnabled?: boolean;
     project?: {
@@ -460,14 +461,15 @@ export class ChatEngine {
       );
     }
 
-    if (isWorkspaceStudioAvailable()) {
+    if (isWorkspaceStudioAvailable() && opts.workspaceStudioMode && opts.workspaceStudioMode !== 'off') {
+      const studioLead =
+        opts.workspaceStudioMode === 'lazy'
+          ? 'Call `load_workspace_studio` first when the user asks to change the DevX Desktop look (theme, colors, wallpapers, fonts, chat width, corner radius, composer, glass effect, ambient FX, HUD widgets, or standalone widgets). It unlocks `workspace_theme`, `workspace_wallpaper`, `workspace_widgets`, `workspace_custom_widget`, and `workspace_preview`.'
+          : 'Tools `workspace_theme`, `workspace_wallpaper`, `workspace_widgets`, `workspace_custom_widget`, and `workspace_preview` are ACTIVE in this session for changing the DevX Desktop look (theme, colors, wallpapers, fonts, chat width, corner radius, composer, glass effect, ambient FX, HUD widgets, or standalone widgets).';
       sections.push(
         `## Workspace Studio (Desktop live customization)
-Tools \`workspace_theme\`, \`workspace_wallpaper\`, \`workspace_widgets\`, and \`workspace_custom_widget\` are ACTIVE in this session.
-When the user asks to change the DevX Desktop look (theme, colors, wallpapers, fonts, chat width, corner radius, composer, glass effect, ambient FX, or HUD widgets), call these tools directly — NEVER say they are unavailable and NEVER ask the user to edit CSS files manually.
-For standalone movable/resizable/hideable/exportable widgets (like snow on the composer, stickers, animated SVG decorations, particles, or badges that MUST stay even when themes are changed or deleted), prefer \`workspace_custom_widget\`.
-If \`workspace_preview\` is available, use \`workspace_preview({ action: "capture" })\` after editing themes, SVG wallpapers, or widgets to visually inspect the DevX Desktop window — and \`action: "zoom"\` with \`x1, y1, x2, y2\` to inspect fine details up close!
-Always call \`workspace_theme({ action: "get" })\` first, then apply changes live (they merge cleanly with user edits). Read the builtin skill \`workspace-studio\` via \`skill_read\` for full recipes, all 23 color keys, animated SVG craft, and contrast rules.`,
+${studioLead}
+Always call \`workspace_theme({ action: "get" })\` first, then apply changes live (they merge cleanly with user edits). If \`workspace_preview\` is available, capture/zoom to verify visuals. Read the builtin skill \`workspace-studio\` via \`skill_read\` for full recipes, color keys, SVG craft, and contrast rules.`,
       );
     }
 
@@ -494,7 +496,7 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
 
     if (opts.skillsPrompt && opts.skillsPrompt.trim()) {
       const skillInstruction = opts.guidesAsTool
-        ? 'You have skills: written guides for particular kinds of work. Only call skill_read when you are actually about to execute a multi-step task or create/edit a file that needs the guide — NOT for brief factual or conversational questions. Read only the skill you need, once per conversation. Any skills already listed under "Loaded Skill" below are already active for this chat — never call skill_read for them again. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.'
+        ? 'You have skills: written guides for particular kinds of work. Only call skill_read when you are actually about to execute a multi-step task or create/edit a file that needs the guide — NOT for brief factual or conversational questions. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.'
         : 'You have skills: written guides for particular kinds of work. When the request matches a skill\'s description, follow it. Where a guide asks a question with a tool you do not have (for example ask_user_input_v0), ask in a devx-card form or in plain words. Do the closest thing to what a guide asks that you can, and say so when something cannot be done.';
       sections.push(`## Skills\n${skillInstruction}\n\n${opts.skillsPrompt.trim()}`);
     }
@@ -1192,10 +1194,17 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
     const imageGenEnabled = isImageGenConfigured(imageGenSettings);
     const imageJobStore = new ImageJobStore(path.dirname(this.store.blobsDir));
 
+    const studioSlash = /^\/workspace-studio(?:\s|$)/i.test((userText ?? '').trim());
+    const workspaceStudioMode: 'off' | 'lazy' | 'direct' =
+      enableRichTools && isWorkspaceStudioAvailable()
+        ? (studioSlash ? 'direct' : 'lazy')
+        : 'off';
+
     const systemPrompt = this.buildSystemPrompt({
       userName: opts.userName,
       modelName: selectedModel,
       guidesAsTool: enableRichTools,
+      workspaceStudioMode,
       allowSpaces: !project && !notebook && !data.chat.temporary,
       imageGenEnabled,
       project: project
@@ -1317,8 +1326,16 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
     if (opts.webSearch) {
       tools.push(webSearchTool.definition, imageSearchTool.definition, fetchUrlTool.definition);
     }
-    if (enableRichTools && isWorkspaceStudioAvailable()) {
+    const loadWorkspaceStudioDef: ToolDefinition = {
+      name: 'load_workspace_studio',
+      description:
+        'Load DevX Desktop live customization tools (workspace_theme, workspace_wallpaper, workspace_widgets, workspace_custom_widget) on demand when the user asks to change themes, colors, fonts, CSS, wallpapers, or widgets.',
+      parameters: { type: 'object', properties: {} },
+    };
+    if (workspaceStudioMode === 'direct') {
       tools.push(...WORKSPACE_STUDIO_TOOLS.map((t) => t.definition));
+    } else if (workspaceStudioMode === 'lazy') {
+      tools.push(loadWorkspaceStudioDef);
     }
 
     syncLive();
@@ -1569,6 +1586,31 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
               tool_call_id: call.id,
               name: call.name,
               content: toolOutput,
+            });
+            continue;
+          }
+
+          if (call.name === 'load_workspace_studio') {
+            if (!isWorkspaceStudioAvailable()) {
+              llmMessages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: call.name,
+                content: 'Workspace Studio is unavailable in this session.',
+              });
+              continue;
+            }
+            const loadedDefs = WORKSPACE_STUDIO_TOOLS.map((t) => t.definition);
+            const existingNames = new Set(activeTools.map((d) => d.name));
+            activeTools = [
+              ...activeTools.filter((d) => d.name !== 'load_workspace_studio'),
+              ...loadedDefs.filter((d) => !existingNames.has(d.name)),
+            ];
+            llmMessages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              name: call.name,
+              content: `Loaded Workspace Studio tools (${loadedDefs.map((d) => d.name).join(', ')}). They are callable on your next step. Call workspace_theme({ action: "get" }) first to preserve user settings.`,
             });
             continue;
           }

@@ -59,6 +59,15 @@ export function getActionDescription(toolName: string, args: any): string {
     const what = Array.isArray(args?.names) && args.names.length ? `load ${args.names.join(', ')}` : args?.query ? `find "${args.query}"` : args?.server ? `tools of ${args.server}` : 'servers';
     return `→ MCP: ${what.length > 120 ? what.slice(0, 117) + '...' : what}`;
   }
+  if (t === 'load_capability') {
+    const list = Array.isArray(args?.capabilities)
+      ? args.capabilities.join(', ')
+      : (typeof args?.capability === 'string' ? args.capability : '');
+    return `→ Load tools: ${list || 'capability'}`;
+  }
+  if (t === 'skill_read') {
+    return `→ Read skill: ${args?.name || ''}`;
+  }
   if (t.startsWith('mcp__')) {
     const [, server = 'mcp', ...rest] = toolName.split('__');
     let brief = '';
@@ -95,6 +104,18 @@ export function getActionDescription(toolName: string, args: any): string {
 
 const CONTEXT_LENGTH_ERROR =
   /context[_ ]length|maximum context|context window|too many tokens|prompt is too long|reduce the length|input is too long|exceeds? the (?:model|maximum|max)/i;
+
+const PARALLEL_SAFE_READ_TOOLS = new Set([
+  'read_file',
+  'list_dir',
+  'search',
+  'web_search',
+  'fetch_url',
+  'image_search',
+  'search_chats',
+  'search_session_history',
+  'skill_read',
+]);
 
 /**
  * A request that failed in a way that usually still costs money: the connection broke or timed out
@@ -370,10 +391,104 @@ export class Agent {
       }
 
       const executedToolCallIds = new Set<string>();
+      const isParallelEligible = (call: any): boolean => {
+        if (!PARALLEL_SAFE_READ_TOOLS.has(call.name)) return false;
+        if (call.argsError) return false;
+        const tool = this.tools.get(call.name);
+        if (!tool) return false;
+        try {
+          if (this.guard.check(tool.name, call.arguments)) return false;
+        } catch {
+          return false;
+        }
+        return true;
+      };
       try {
-        for (const call of response.toolCalls) {
+        for (let i = 0; i < response.toolCalls.length; ) {
           if (signal?.aborted) return;
 
+          // Execute contiguous permission-free read-only tool calls concurrently.
+          if (isParallelEligible(response.toolCalls[i])) {
+            let j = i + 1;
+            while (j < response.toolCalls.length && isParallelEligible(response.toolCalls[j])) j++;
+            if (j - i >= 2) {
+              const MAX_PARALLEL_READS = 6;
+              const batchEnd = Math.min(j, i + MAX_PARALLEL_READS);
+              const batch = response.toolCalls.slice(i, batchEnd) as any[];
+              for (const call of batch) {
+                const actionDesc = getActionDescription(call.name, call.arguments);
+                yield { type: 'tool_start', id: call.id, name: call.name, argsRaw: JSON.stringify(call.arguments), actionDesc };
+                if (signal?.aborted) return;
+              }
+              const outcomes = await Promise.all(
+                batch.map(async (call: any) => {
+                  const tool = this.tools.get(call.name)!;
+                  const pictures: NonNullable<Message['images']> = [];
+                  try {
+                    tool.validateArgs(call.arguments);
+                    const pre = await runHooks(this.config.hooks, 'PreToolUse', tool.name, call.arguments);
+                    if (pre.blocked) {
+                      return { call, result: redactSecrets(`Blocked by a hook: ${pre.blocked}`), pictures, aborted: false };
+                    }
+                    // Re-check guard in case a PreToolUse hook mutated arguments.
+                    if (this.guard.check(tool.name, call.arguments)) {
+                      const allowed = await this.guard.askUser(tool.name, call.arguments);
+                      if (signal?.aborted) {
+                        return { call, result: '[Operation cancelled by user]', pictures: [] as NonNullable<Message['images']>, aborted: true };
+                      }
+                      if (!allowed) {
+                        return { call, result: 'Action denied by user.', pictures, aborted: false };
+                      }
+                    }
+                    const run = await runToolUntilAbort(
+                      () => tool.execute(call.arguments, this.config, { signal, cwd: this.config.cwd, attachImage: (image) => pictures.push(image) }),
+                      signal
+                    );
+                    if (!run.finished) {
+                      return { call, result: '[Operation cancelled by user]', pictures: [] as NonNullable<Message['images']>, aborted: true };
+                    }
+                    let result = run.value;
+                    const post = await runHooks(this.config.hooks, 'PostToolUse', tool.name, call.arguments, result);
+                    if (post.notes.length > 0) result += `\n[hook] ${post.notes.join('\n[hook] ')}`;
+                    return { call, result: redactSecrets(result), pictures, aborted: false };
+                  } catch (err: any) {
+                    const msg = signal?.aborted
+                      ? '[Operation cancelled by user]'
+                      : `Error executing tool: ${err.message}`;
+                    return { call, result: redactSecrets(msg), pictures, aborted: !!signal?.aborted };
+                  }
+                })
+              );
+
+              // Persist all completed outcomes before yielding so an early consumer exit keeps them.
+              let sawAbort = !!signal?.aborted;
+              for (const out of outcomes) {
+                this.history.addMessage({
+                  role: 'tool',
+                  content: out.result,
+                  tool_call_id: out.call.id,
+                  name: out.call.name,
+                  ...(out.pictures.length > 0 ? { images: out.pictures } : {}),
+                });
+                executedToolCallIds.add(out.call.id);
+                if (out.aborted) sawAbort = true;
+              }
+              for (const out of outcomes) {
+                yield {
+                  type: 'tool_end',
+                  id: out.call.id,
+                  name: out.call.name,
+                  result: out.result,
+                  ...(out.pictures.length > 0 ? { images: out.pictures.map(({ path, dataUrl }: any) => ({ path, dataUrl })) } : {}),
+                };
+              }
+              if (sawAbort) return;
+              i = batchEnd;
+              continue;
+            }
+          }
+
+          const call = response.toolCalls[i++];
           const actionDesc = getActionDescription(call.name, call.arguments);
           yield { type: 'tool_start', id: call.id, name: call.name, argsRaw: JSON.stringify(call.arguments), actionDesc };
           if (signal?.aborted) return;

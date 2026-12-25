@@ -109,6 +109,59 @@ describe('Agent cancellation', () => {
     expectPairedCalls(history);
   });
 
+  it('executes contiguous permission-free read-only tools concurrently and preserves order', async () => {
+    let active = 0;
+    let peak = 0;
+    const makeRead = (name: string, delayMs: number): Tool => ({
+      name,
+      definition: { name, description: name, parameters: { type: 'object', properties: {} } },
+      validateArgs() {},
+      execute: async (args: any) => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, delayMs));
+        active--;
+        return `res:${args.id}`;
+      },
+    });
+
+    const history = new History();
+    history.addMessage({ role: 'user', content: 'read both' });
+    let step = 0;
+    const provider: LLMProvider = {
+      id: 'test',
+      chat: async () => {
+        step++;
+        if (step === 1) {
+          return {
+            content: '',
+            toolCalls: [
+              { id: 'r1', name: 'read_file', arguments: { id: 'one' } },
+              { id: 'r2', name: 'list_dir', arguments: { id: 'two' } },
+            ],
+          };
+        }
+        return { content: 'done' };
+      },
+    };
+    const agent = new Agent(
+      { maxContextTokens: 10000, maxIterations: 3 },
+      provider,
+      [makeRead('read_file', 35), makeRead('list_dir', 35)],
+      history,
+      { check: () => false, askUser: async () => true },
+    );
+
+    const ends: string[] = [];
+    for await (const ev of agent.run()) {
+      if (ev.type === 'tool_end') ends.push(ev.id);
+    }
+    expect(peak).toBe(2);
+    expect(ends).toEqual(['r1', 'r2']);
+    const toolMsgs = history.getMessages().filter((m) => m.role === 'tool');
+    expect(toolMsgs.map((m) => m.content)).toEqual(['res:one', 'res:two']);
+  });
+
   it.each(['tool_start', 'tool_end'])('keeps history valid when the UI stops at %s', async (stopAt) => {
     const execute = vi.fn(async () => 'done');
     const { agent, history } = setup(

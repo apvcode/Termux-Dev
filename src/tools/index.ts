@@ -18,6 +18,20 @@ import {
   isComputerUseControlAvailable,
   isComputerUseVisionAvailable,
 } from './computer-use.js';
+import {
+  CapabilitySession,
+  createLoadCapabilityTool,
+  getCapabilityGuide,
+  getLoadedCapabilityTools,
+  isControlComputerUseTool,
+  WORKSPACE_STUDIO_GUIDE,
+  buildComputerUseGuide,
+} from './capabilities-loader.js';
+import {
+  discoverAgentSkills,
+  formatAgentSkillsCatalog,
+  createAgentSkillTool,
+} from '../core/agent-skills.js';
 import { diagnoseCodeTool } from './diagnostics.js';
 import { installPackageTool } from './packages.js';
 import { saveMemoryTool } from '../core/memory.js';
@@ -39,14 +53,29 @@ export interface ToolSourceOptions {
   subagentManager?: SubagentManager;
   isOrchestraActive?: () => boolean;
   extraTools?: () => Tool[];
+  lazyCapabilities?: boolean;
+  capabilitySession?: CapabilitySession;
 }
 
 export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
-  const studioTools = isWorkspaceStudioAvailable() ? WORKSPACE_STUDIO_TOOLS : [];
-  const cuVisionTools = isComputerUseVisionAvailable() || isComputerUseControlAvailable()
-    ? COMPUTER_USE_VISION_TOOLS
+  const lazy = !!opts?.lazyCapabilities;
+  const session = lazy ? (opts?.capabilitySession ?? new CapabilitySession()) : undefined;
+
+  const studioTools = planMode
+    ? []
+    : lazy
+      ? (session!.isLoaded('workspace_studio') && isWorkspaceStudioAvailable() ? WORKSPACE_STUDIO_TOOLS : [])
+      : (isWorkspaceStudioAvailable() ? WORKSPACE_STUDIO_TOOLS : []);
+
+  const cuVisionTools = lazy
+    ? (session!.isLoaded('computer_use') && (isComputerUseVisionAvailable() || isComputerUseControlAvailable()) ? COMPUTER_USE_VISION_TOOLS : [])
+    : (isComputerUseVisionAvailable() || isComputerUseControlAvailable() ? COMPUTER_USE_VISION_TOOLS : []);
+
+  const loadCapTool = lazy && session!.unloadedCapabilities(planMode).length > 0
+    ? [createLoadCapabilityTool(session!, planMode)]
     : [];
-  const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, imageSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, searchSessionHistoryTool, ...studioTools, ...cuVisionTools, ...(isPhoneAttached() ? [sendFileTool] : [])];
+
+  const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, imageSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, searchSessionHistoryTool, createAgentSkillTool(), ...loadCapTool, ...studioTools, ...cuVisionTools, ...(isPhoneAttached() ? [sendFileTool] : [])];
   const manager = MCPManager.getInstance();
   // The tools of the big servers are not sent until the agent loads them; `mcp_search` is how it does.
   const mcpTools = [...(manager.hasLazy() ? [createMcpSearchTool(manager)] : []), ...manager.getTools()];
@@ -55,7 +84,10 @@ export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
     return [...baseTools, ...mcpTools];
   }
 
-  const cuControlTools = isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : [];
+  const cuControlTools = lazy
+    ? (session!.isLoaded('computer_use') && isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : [])
+    : (isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : []);
+
   const orchestraTools = opts?.subagentManager && opts?.isOrchestraActive?.()
     ? createSubagentTools(opts.subagentManager)
     : [];
@@ -100,16 +132,39 @@ export function getBtwTools(): Tool[] {
 
 /** The tools for an agent run: asked again before every request, so what the agent loads is there at its next step. */
 export function getToolSource(planMode: boolean, opts?: ToolSourceOptions): ToolSource {
+  const session = opts?.lazyCapabilities
+    ? (opts.capabilitySession ?? new CapabilitySession())
+    : undefined;
+  const effectiveOpts = session ? { ...opts, capabilitySession: session } : opts;
   return {
     current: () => {
-      const base = getTools(planMode, opts);
-      const extra = opts?.extraTools ? opts.extraTools() : [];
+      const base = getTools(planMode, effectiveOpts);
+      const extra = effectiveOpts?.extraTools ? effectiveOpts.extraTools() : [];
       return extra.length > 0 ? [...base, ...extra] : base;
     },
-    explainMissing: (name) => MCPManager.getInstance().loadOnMiss(name),
+    explainMissing: (name) => {
+      const mcpMiss = MCPManager.getInstance().loadOnMiss(name);
+      if (mcpMiss) return mcpMiss;
+      if (session) {
+        const cap = session.capabilityForToolName(name);
+        if (cap) {
+          if (cap === 'workspace_studio' && planMode) {
+            return `Error: Tool '${name}' is disabled in PLAN mode (read-only).`;
+          }
+          if (isControlComputerUseTool(name) && (planMode || !isComputerUseControlAvailable())) {
+            return `Error: Tool '${name}' is disabled (${planMode ? 'PLAN mode is read-only' : 'Computer Use control is disabled'}).`;
+          }
+          if (session.availableCapabilities(planMode).includes(cap)) {
+            return `Error: Tool '${name}' is not loaded yet. Call 'load_capability' with { capabilities: ["${cap}"] } first, then call '${name}' on your next step.`;
+          }
+          return `Error: Tool '${name}' is unavailable (Desktop bridge for "${cap}" is not connected).`;
+        }
+      }
+      return undefined;
+    },
   };
 }
 
-export { webSearchTool, imageSearchTool, fetchUrlTool, diagnoseCodeTool, installPackageTool, saveMemoryTool, planReadyTool, lastPlanReady, resetPlanReady, todoListTool, currentTodoList, resetTodoList, servePreviewTool, workspaceThemeTool, workspaceWallpaperTool, workspaceWidgetsTool };
+export { webSearchTool, imageSearchTool, fetchUrlTool, diagnoseCodeTool, installPackageTool, saveMemoryTool, planReadyTool, lastPlanReady, resetPlanReady, todoListTool, currentTodoList, resetTodoList, servePreviewTool, workspaceThemeTool, workspaceWallpaperTool, workspaceWidgetsTool, CapabilitySession, createLoadCapabilityTool, WORKSPACE_STUDIO_GUIDE, buildComputerUseGuide, discoverAgentSkills, formatAgentSkillsCatalog, createAgentSkillTool };
 
 

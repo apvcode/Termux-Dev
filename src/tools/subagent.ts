@@ -21,12 +21,12 @@ export function createSubagentTools(manager: SubagentManager): Tool[] {
     definition: {
       name: 'spawn_subagent',
       description:
-        'Spawn a focused subagent worker to execute an isolated task. Use mode="read_only" for analysis, codebase search, or code review, and mode="full" for editing files and running tests.',
+        'Spawn a focused subagent worker for an isolated task when parallelism or scope isolation pays off (avoid for trivial 1-2 file edits). Use mode="read_only" for audits/reviews and mode="full" for edits/tests.',
       parameters: {
         type: 'object',
         properties: {
           role: { type: 'string', description: 'Short role title, e.g. "API Coder", "Security Reviewer", "Test Runner"' },
-          prompt: { type: 'string', description: 'Clear, self-contained instructions, target files, and expected output' },
+          prompt: { type: 'string', description: 'Self-contained brief: exact target paths, relevant contracts, verification command, and done criteria' },
           mode: { type: 'string', enum: ['read_only', 'full'], description: 'Tool access level (default: read_only)' },
           model: { type: 'string', enum: ['worker', 'inherit'], description: 'Model tier: worker (configured worker model) or inherit (lead model)' },
           isolation: { type: 'string', enum: ['shared', 'worktree'], description: 'Workspace isolation for full-mode edits' },

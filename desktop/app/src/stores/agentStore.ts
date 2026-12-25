@@ -151,6 +151,7 @@ export interface QueuedMessageItem {
 
 const BG_NOTE_MARK = '[devx · background tasks]';
 const SUBAGENT_NOTE_MARK = '[devx · subagents]';
+const ACTIVE_PLAN_NOTE_MARK = '[devx · active plan]';
 
 export interface CompactOriginal {
   id?: string;
@@ -655,6 +656,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       case 'user': {
         const rawText = String(ev.text ?? '');
+        if (rawText.startsWith(ACTIVE_PLAN_NOTE_MARK)) break;
         if (rawText.startsWith(BG_NOTE_MARK)) {
           items.push({ k: 'note', kind: 'bg', text: rawText.slice(BG_NOTE_MARK.length).trim() });
           break;
@@ -690,6 +692,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       case 'queued_taken': {
         const rawText = String(ev.text ?? '');
+        if (rawText.startsWith(ACTIVE_PLAN_NOTE_MARK)) break;
         if (rawText.startsWith(BG_NOTE_MARK)) {
           items.push({ k: 'note', kind: 'bg', text: rawText.slice(BG_NOTE_MARK.length).trim() });
         } else {
@@ -1006,6 +1009,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         break;
       case 'note': {
         const rawText = String(ev.text ?? '');
+        if (rawText.startsWith(ACTIVE_PLAN_NOTE_MARK)) break;
         const isBg = ev.kind === 'bg' || rawText.startsWith(BG_NOTE_MARK);
         const isSub = ev.kind === 'subagent' || rawText.startsWith(SUBAGENT_NOTE_MARK);
         const text = rawText.startsWith(BG_NOTE_MARK)

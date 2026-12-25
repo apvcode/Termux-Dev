@@ -684,7 +684,7 @@ export class SubagentManager extends EventEmitter {
 
     return {
       check: (toolName, args) => {
-        if (rec.worktreePath && (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'mkdir')) {
+        if (rec.worktreePath && (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'delete_file' || toolName === 'mkdir')) {
           return false;
         }
         return parentGuard.check(toolName, args);
@@ -694,23 +694,26 @@ export class SubagentManager extends EventEmitter {
   }
 
   private async buildSystemPrompt(rec: InternalSubagent, workerConfig: AgentConfig, effectiveCwd: string): Promise<string> {
-    let base = '';
     try {
-      base = await buildSystemPrompt(false, workerConfig, 'main');
+      return await buildSystemPrompt(false, workerConfig, 'subagent', undefined, {
+        subagent: {
+          id: rec.id,
+          role: rec.role,
+          mode: rec.mode,
+          cwd: effectiveCwd,
+        },
+      });
     } catch {
-      base = 'You are devx, a coding assistant.';
+      const modeRules = rec.mode === 'read_only'
+        ? 'You are running in READ-ONLY mode. Inspect files, search code, and analyze thoroughly. You cannot edit files or run shell commands.'
+        : `You are running in FULL EXECUTION mode in "${effectiveCwd}". Stay strictly within your assigned scope and do not touch unrelated files.`;
+      return [
+        `You are a devx subagent (${rec.id}: ${rec.role}).`,
+        'Never read, print or copy secrets: ~/.devxrc.json, ~/.devx/, .env files, private keys, tokens, API keys. Never use emoji.',
+        modeRules,
+        'Report clearly, concisely, and factually: what you inspected/changed, exact file paths, verification outcomes, and any blockers.',
+      ].join('\n');
     }
-    const modeRules = rec.mode === 'read_only'
-      ? 'You are running in READ-ONLY mode. Inspect files, search code, and analyze thoroughly. You cannot edit files or run shell commands.'
-      : `You are running in FULL EXECUTION mode in "${effectiveCwd}". Stay strictly within your assigned scope and do not touch unrelated files.`;
-
-    return [
-      base,
-      `--- SUBAGENT ROLE (${rec.id}: ${rec.role}) ---`,
-      `You are a focused subagent spawned by the lead orchestrator.`,
-      modeRules,
-      `Report clearly, concisely, and factually: what you inspected/changed, exact file paths, test/diagnostic outcomes, and any blockers.`,
-    ].join('\n');
   }
 
   private async executeRecord(rec: InternalSubagent, signal?: AbortSignal): Promise<void> {
@@ -878,6 +881,7 @@ export class SubagentManager extends EventEmitter {
 
     // Completed / failed / stopped: resume in the exact same conversation history.
     rec.error = undefined;
+    rec.partialReply = undefined;
     rec.reportedNote = false;
     rec.status = 'queued';
     rec.currentAction = 'Queued (follow-up)';
@@ -917,15 +921,16 @@ export class SubagentManager extends EventEmitter {
   }
 
   async wait(ids?: string[], waitMode: 'all' | 'any' = 'all', signal?: AbortSignal): Promise<SubagentSummary[]> {
-    const targetIds = ids && ids.length > 0
-      ? ids.filter((id) => this.items.has(id))
+    const hasExplicitIds = Array.isArray(ids) && ids.length > 0;
+    const targetIds = hasExplicitIds
+      ? ids!.filter((id) => this.items.has(id))
       : this.order.filter((id) => {
           const st = this.items.get(id)?.status;
           return st === 'queued' || st === 'running';
         });
 
     if (targetIds.length === 0) {
-      return this.list();
+      return hasExplicitIds ? [] : this.list();
     }
 
     const isDone = (id: string) => {

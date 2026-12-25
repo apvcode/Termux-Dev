@@ -146,5 +146,61 @@ describe('FS Tools', () => {
       const updated = await fs.readFile(filePath, 'utf8');
       expect(updated).toBe('line1\r\nline2_edited\r\nline3\r\n');
     });
+
+    it('applies multiple non-overlapping edits atomically with edits[]', async () => {
+      const filePath = path.join(tmpDir, 'batch.ts');
+      await fs.writeFile(filePath, 'const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\n', 'utf8');
+
+      const res = JSON.parse(await editFileTool.execute({
+        path: filePath,
+        edits: [
+          { target: 'const a = 1;', replacement: 'const a = 10;' },
+          { target: 'const d = 4;', replacement: 'const d = 40;' },
+        ],
+      }));
+      expect(res.status).toBe('success');
+      expect(res.editsApplied).toBe(2);
+
+      const updated = await fs.readFile(filePath, 'utf8');
+      expect(updated).toBe('const a = 10;\nconst b = 2;\nconst c = 3;\nconst d = 40;\n');
+    });
+
+    it('leaves file untouched when any batch edit fails or overlaps', async () => {
+      const filePath = path.join(tmpDir, 'batch_fail.ts');
+      const original = 'alpha beta gamma\ndelta\n';
+      await fs.writeFile(filePath, original, 'utf8');
+
+      await expect(editFileTool.execute({
+        path: filePath,
+        edits: [
+          { target: 'alpha', replacement: 'ALPHA' },
+          { target: 'MISSING', replacement: 'X' },
+        ],
+      })).rejects.toThrow(/Batch edit aborted/);
+      expect(await fs.readFile(filePath, 'utf8')).toBe(original);
+
+      await expect(editFileTool.execute({
+        path: filePath,
+        edits: [
+          { target: 'alpha beta', replacement: '1' },
+          { target: 'beta gamma', replacement: '2' },
+        ],
+      })).rejects.toThrow(/overlap/);
+      expect(await fs.readFile(filePath, 'utf8')).toBe(original);
+    });
+
+    it('supports replaceAll inside edits[] and preserves CRLF', async () => {
+      const filePath = path.join(tmpDir, 'batch_crlf.txt');
+      await fs.writeFile(filePath, 'foo\r\nbar\r\nfoo\r\n', 'utf8');
+
+      await editFileTool.execute({
+        path: filePath,
+        edits: [
+          { target: 'foo', replacement: 'FOO', replaceAll: true },
+          { target: 'bar', replacement: 'BAR' },
+        ],
+      });
+      expect(await fs.readFile(filePath, 'utf8')).toBe('FOO\r\nBAR\r\nFOO\r\n');
+    });
   });
 });

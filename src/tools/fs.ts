@@ -223,34 +223,168 @@ export const editFileTool: Tool = {
   name: 'edit_file',
   definition: {
     name: 'edit_file',
-    description: 'Edit a specific block of text in an existing file by replacing old text with new text',
+    description:
+      'Edit an existing file. Pass target + replacement for one change, or edits: [{ target, replacement, replaceAll? }] to apply multiple separate changes in one atomic call.',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path to the file to edit' },
-        target: { type: 'string', description: 'Exact string or block of code to replace' },
-        replacement: { type: 'string', description: 'New string or block of code to replace with' },
-        replaceAll: { type: 'boolean', description: 'If true, replaces all occurrences of target in the file. Default is false.' }
+        target: { type: 'string', description: 'Exact string or block of code to replace (single-edit mode)' },
+        replacement: { type: 'string', description: 'New string or block of code to replace with (single-edit mode)' },
+        replaceAll: { type: 'boolean', description: 'If true, replaces all occurrences of target in the file. Default is false.' },
+        edits: {
+          type: 'array',
+          description: 'Optional list of non-overlapping edits applied atomically in one call (instead of target/replacement).',
+          items: {
+            type: 'object',
+            properties: {
+              target: { type: 'string', description: 'Exact string or block to replace' },
+              replacement: { type: 'string', description: 'Replacement string or block' },
+              replaceAll: { type: 'boolean', description: 'Replace all occurrences of this target' },
+            },
+            required: ['target', 'replacement'],
+          },
+        },
       },
-      required: ['path', 'target', 'replacement']
+      required: ['path']
     }
   },
   validateArgs(args: any) {
     if (!args.path || typeof args.path !== 'string') throw new Error('path is required');
+    if (args.edits !== undefined) {
+      if (!Array.isArray(args.edits) || args.edits.length === 0) {
+        throw new Error('edits must be a non-empty array');
+      }
+      for (let i = 0; i < args.edits.length; i++) {
+        const e = args.edits[i];
+        if (!e || typeof e !== 'object') throw new Error(`edits[${i}] must be an object`);
+        if (typeof e.target !== 'string' || e.target === '') {
+          throw new Error(`edits[${i}].target is required and must not be empty`);
+        }
+        if (typeof e.replacement !== 'string') {
+          throw new Error(`edits[${i}].replacement is required`);
+        }
+      }
+      return;
+    }
     if (typeof args.target !== 'string' || args.target === '') {
       throw new Error('target is required and must not be empty (use write_file to create or overwrite a whole file)');
     }
     if (typeof args.replacement !== 'string') throw new Error('replacement is required');
   },
   async execute(args: any, _config?: any, context?: ToolExecutionContext) {
-    if (typeof args.target !== 'string' || args.target === '') {
+    const isBatch = Array.isArray(args.edits) && args.edits.length > 0;
+    if (!isBatch && (typeof args.target !== 'string' || args.target === '')) {
       throw new Error('Failed to edit file: target must not be empty');
     }
     try {
       const targetPath = resolveToolPath(args.path, context);
-      await globalSnapshotManager.recordFileBeforeChange(targetPath);
-
       const oldContent = await fs.readFile(targetPath, 'utf8');
+      const hasCRLF = oldContent.includes('\r\n');
+
+      if (isBatch) {
+        const content = oldContent.replace(/\r\n/g, '\n');
+        const errors: string[] = [];
+        const spans: Array<{ start: number; end: number; replacement: string; editIdx: number }> = [];
+
+        for (let i = 0; i < args.edits.length; i++) {
+          const item = args.edits[i];
+          if (!item || typeof item.target !== 'string' || item.target === '') {
+            errors.push(`edits[${i}]: target is required and must not be empty`);
+            continue;
+          }
+          if (typeof item.replacement !== 'string') {
+            errors.push(`edits[${i}]: replacement must be a string`);
+            continue;
+          }
+          const normTarget = item.target.replace(/\r\n/g, '\n');
+          const normReplacement = item.replacement.replace(/\r\n/g, '\n');
+          const isReplaceAll = item.replaceAll === true || item.replaceAll === 'true';
+
+          const matches: number[] = [];
+          let searchPos = 0;
+          while (searchPos < content.length) {
+            const idx = content.indexOf(normTarget, searchPos);
+            if (idx === -1) break;
+            matches.push(idx);
+            searchPos = idx + Math.max(1, normTarget.length);
+          }
+
+          if (matches.length === 0) {
+            errors.push(`edits[${i}]: target text was not found in ${args.path}`);
+            continue;
+          }
+          if (matches.length > 1 && !isReplaceAll) {
+            const lineNumbers = matches.map((idx) => content.slice(0, idx).split('\n').length);
+            errors.push(
+              `edits[${i}]: target text matches ${matches.length} occurrences at lines [${lineNumbers.join(', ')}] (provide more context or set replaceAll: true)`
+            );
+            continue;
+          }
+          for (const idx of matches) {
+            spans.push({ start: idx, end: idx + normTarget.length, replacement: normReplacement, editIdx: i });
+          }
+        }
+
+        // Reject overlapping spans (including nested spans) before mutating anything.
+        spans.sort((a, b) => a.start - b.start || a.end - b.end);
+        let maxSpan = spans[0];
+        for (let i = 1; i < spans.length; i++) {
+          const cur = spans[i];
+          if (maxSpan.end > cur.start) {
+            errors.push(`edits[${maxSpan.editIdx}] and edits[${cur.editIdx}] overlap in ${args.path}`);
+          }
+          if (cur.end > maxSpan.end) {
+            maxSpan = cur;
+          }
+        }
+
+        if (errors.length > 0) {
+          throw new Error(`Batch edit aborted (file unchanged):\n- ${errors.join('\n- ')}`);
+        }
+
+        const diffLines: string[] = [];
+        let removedCount = 0;
+        let addedCount = 0;
+        for (const sp of spans) {
+          const startLine = content.slice(0, sp.start).split('\n').length;
+          const remArr = content.slice(sp.start, sp.end).split('\n');
+          const addArr = sp.replacement === '' ? [] : sp.replacement.split('\n');
+          removedCount += remArr.length;
+          addedCount += addArr.length;
+          if (diffLines.length < 40) {
+            let lineNo = startLine;
+            for (const l of remArr.slice(0, 6)) diffLines.push(`${lineNo++} -  ${l}`);
+            let addNo = startLine;
+            for (const l of addArr.slice(0, 6)) diffLines.push(`${addNo++} +  ${l}`);
+          }
+        }
+
+        // Apply spans from end to start so earlier offsets remain exact.
+        let newContent = content;
+        for (let i = spans.length - 1; i >= 0; i--) {
+          const sp = spans[i];
+          newContent = newContent.slice(0, sp.start) + sp.replacement + newContent.slice(sp.end);
+        }
+
+        if (hasCRLF) {
+          newContent = newContent.replace(/\n/g, '\r\n');
+        }
+        await globalSnapshotManager.recordFileBeforeChange(targetPath);
+        await fs.writeFile(targetPath, newContent, 'utf8');
+
+        return JSON.stringify({
+          status: 'success',
+          action: 'edit',
+          path: args.path,
+          editsApplied: args.edits.length,
+          removedCount,
+          addedCount,
+          diffLines,
+          summary: `Successfully applied ${args.edits.length} edits to ${args.path} (+${addedCount} -${removedCount} lines)`,
+        });
+      }
+
       let target = args.target;
       let content = oldContent;
 
@@ -285,7 +419,6 @@ export const editFileTool: Tool = {
         );
       }
 
-      const hasCRLF = oldContent.includes('\r\n');
       const removedArr = target.split(/\r?\n/);
       const addedArr = args.replacement.split(/\r?\n/);
 
@@ -296,6 +429,7 @@ export const editFileTool: Tool = {
         } else {
           newContent = newContent.replace(/\r\n/g, '\n');
         }
+        await globalSnapshotManager.recordFileBeforeChange(targetPath);
         await fs.writeFile(targetPath, newContent, 'utf8');
 
         return JSON.stringify({
@@ -333,6 +467,7 @@ export const editFileTool: Tool = {
         newContent = newContent.replace(/\r\n/g, '\n');
       }
       
+      await globalSnapshotManager.recordFileBeforeChange(targetPath);
       await fs.writeFile(targetPath, newContent, 'utf8');
 
       return JSON.stringify({

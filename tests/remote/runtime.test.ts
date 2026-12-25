@@ -303,4 +303,41 @@ describe('session runtime', () => {
     expect((resumedB.state() as any).yolo).toBe(false);
     expect((resumedB.state() as any).extra).toBe(false);
   });
+
+  it('keeps messages[0] system prompt byte-identical across turns when todo_list is active', async () => {
+    const seenSystems: string[] = [];
+    const { rt, events, waitFor } = await make(scripted([
+      (req) => {
+        seenSystems.push(req.messages[0]?.content ?? '');
+        return {
+          content: '',
+          toolCalls: [{
+            id: 't1',
+            name: 'todo_list',
+            arguments: { tasks: [{ id: '1', text: 'Step one', status: 'in_progress' }] },
+          }],
+          usage,
+        };
+      },
+      (req) => {
+        seenSystems.push(req.messages[0]?.content ?? '');
+        return { content: 'Started step one.', usage };
+      },
+      (req) => {
+        seenSystems.push(req.messages[0]?.content ?? '');
+        return { content: 'Continuing.', usage };
+      },
+    ]));
+
+    await rt.send('start task');
+    await waitFor((e) => e.e === 'turn_end');
+    const firstTurnEnds = events.filter((e) => e.e === 'turn_end').length;
+    await rt.send('continue');
+    await waitFor(() => events.filter((e) => e.e === 'turn_end').length > firstTurnEnds);
+
+    expect(seenSystems.length).toBeGreaterThanOrEqual(3);
+    expect(seenSystems[0]).not.toContain('ACTIVE PLAN');
+    expect(seenSystems[1]).toBe(seenSystems[0]);
+    expect(seenSystems[2]).toBe(seenSystems[0]);
+  });
 });
