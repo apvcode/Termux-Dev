@@ -38,6 +38,7 @@ import { MCPManager } from '../mcp/manager.js';
 export interface ToolSourceOptions {
   subagentManager?: SubagentManager;
   isOrchestraActive?: () => boolean;
+  extraTools?: () => Tool[];
 }
 
 export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
@@ -100,7 +101,11 @@ export function getBtwTools(): Tool[] {
 /** The tools for an agent run: asked again before every request, so what the agent loads is there at its next step. */
 export function getToolSource(planMode: boolean, opts?: ToolSourceOptions): ToolSource {
   return {
-    current: () => getTools(planMode, opts),
+    current: () => {
+      const base = getTools(planMode, opts);
+      const extra = opts?.extraTools ? opts.extraTools() : [];
+      return extra.length > 0 ? [...base, ...extra] : base;
+    },
     explainMissing: (name) => MCPManager.getInstance().loadOnMiss(name),
   };
 }

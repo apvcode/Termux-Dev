@@ -30,9 +30,29 @@ export interface RemoteSettings {
   brokers: number[];
   /** Folders the phone may start sessions in without being asked more (empty: any folder). */
   startIn?: string;
+  /** Allow the PC agent to send messages/notifications to paired phones (requires phone-side opt-in too). */
+  allowPhoneMessages?: boolean;
+  /** Allow the PC agent to place voice calls to paired phones (requires phone-side opt-in too). */
+  allowPhoneCalls?: boolean;
+  /** Optional default paired phone DID when multiple phones are connected. */
+  defaultPhoneDid?: string;
+  /** Minimum cooldown in seconds between consecutive agent phone calls. */
+  phoneCooldownSec?: number;
+  /** Maximum duration in seconds for a single agent voice call. */
+  maxCallDurationSec?: number;
 }
 
-export const DEFAULT_SETTINGS = (): RemoteSettings => ({ name: os.hostname() || 'computer', port: 47821, relay: true, brokers: [0, 1] });
+export const DEFAULT_SETTINGS = (): RemoteSettings => ({
+  name: os.hostname() || 'computer',
+  port: 47821,
+  relay: true,
+  brokers: [0, 1],
+  allowPhoneMessages: false,
+  allowPhoneCalls: false,
+  defaultPhoneDid: '',
+  phoneCooldownSec: 30,
+  maxCallDurationSec: 60,
+});
 
 function writePrivate(file: string, data: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

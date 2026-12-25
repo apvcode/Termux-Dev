@@ -6,6 +6,7 @@ import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { refreshFormats } from '../core/formats.js';
 import { getToolSource } from '../tools/index.js';
+import { PHONE_CONTACT_PROMPT, createCliPhoneTools, isCliPhoneToolsEnabled } from '../tools/phone.js';
 import { CLIConsoleGuard } from '../permissions/guard.js';
 import { globalSnapshotManager } from '../core/snapshot.js';
 import { UsageTracker } from '../core/usage.js';
@@ -57,10 +58,14 @@ export async function runHeadlessMode(
   try {
     await MCPManager.getInstance().init(undefined, (config as any).projectMcpTrusted === true);
     // Written once the servers are up: it tells how to reach the tools that wait to be loaded.
-    history.updateSystemPrompt(await buildSystemPrompt(planMode, config));
+    const baseSysPrompt = await buildSystemPrompt(planMode, config);
+    history.updateSystemPrompt(isCliPhoneToolsEnabled() ? baseSysPrompt + PHONE_CONTACT_PROMPT : baseSysPrompt);
     await refreshFormats(config).catch(() => null);
     const provider = createProvider(config);
-    const tools = getToolSource(planMode);
+    const cliPhoneTools = createCliPhoneTools(() => 'headless');
+    const tools = getToolSource(planMode, {
+      extraTools: () => (isCliPhoneToolsEnabled() ? cliPhoneTools : []),
+    });
     const guard = new CLIConsoleGuard(isYolo, [], { extra: isExtra });
     const agent = new Agent(config, provider, tools, history, guard);
 

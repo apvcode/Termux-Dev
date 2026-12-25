@@ -52,6 +52,7 @@ export interface ServeControlOptions {
     resolve: (ok: boolean) => boolean,
   ) => void;
   onConfirmDone?: (id: number, ok: boolean) => void;
+  onSettingsUpdated?: () => void;
 }
 
 export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteDir(), opts?: ServeControlOptions): net.Server {
@@ -129,6 +130,7 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
     connected: host.connectedDevices(),
     sessions: host.openSessions(),
     settings: host.store.settings,
+    reachability: host.phoneBridge.checkReachability(),
   });
 
   const server = net.createServer((socket) => {
@@ -136,7 +138,10 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
     let terminal: TerminalWorker | null = null;
     socket.on('close', () => {
       terminals.delete(socket);
-      if (terminal) host.detachTerminal(terminal);
+      if (terminal) {
+        host.phoneBridge.cancelCallForSession(terminal.meta.id, 'cancelled_by_pc');
+        host.detachTerminal(terminal);
+      }
       terminal = null;
       if (pairing?.socket === socket) { pairing.decide?.(false); pairing = null; }
       // The last terminal that could have answered is gone: the waiting phone is told now, not after a minute.
@@ -194,6 +199,53 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
             host.store.saveSettings();
             return reply(true);
           }
+          case 'patch-settings': {
+            const s = host.store.settings;
+            if (typeof msg.allowPhoneMessages === 'boolean') s.allowPhoneMessages = msg.allowPhoneMessages;
+            if (typeof msg.allowPhoneCalls === 'boolean') s.allowPhoneCalls = msg.allowPhoneCalls;
+            if (typeof msg.defaultPhoneDid === 'string') s.defaultPhoneDid = msg.defaultPhoneDid.trim().slice(0, 128);
+            if (typeof msg.phoneCooldownSec === 'number' && Number.isFinite(msg.phoneCooldownSec)) {
+              s.phoneCooldownSec = Math.max(0, Math.min(600, Math.round(msg.phoneCooldownSec)));
+            }
+            if (typeof msg.maxCallDurationSec === 'number' && Number.isFinite(msg.maxCallDurationSec)) {
+              s.maxCallDurationSec = Math.max(30, Math.min(900, Math.round(msg.maxCallDurationSec)));
+            }
+            host.store.saveSettings();
+            host.broadcastPhoneSettingsChanged();
+            opts?.onSettingsUpdated?.();
+            return reply(true, { settings: s, reachability: host.phoneBridge.checkReachability() });
+          }
+          case 'phone-check': {
+            return reply(true, host.phoneBridge.checkReachability(typeof msg.did === 'string' ? msg.did : undefined));
+          }
+          case 'phone-message': {
+            const sid = String(msg.sessionId || 'cli');
+            void host.phoneBridge.sendMessage(sid, msg.params ?? {}).then(
+              (r) => reply(true, r),
+              (err: any) => reply(false, undefined, err?.message ?? String(err)),
+            );
+            return;
+          }
+          case 'phone-call': {
+            const sid = String(msg.sessionId || 'cli');
+            void host.phoneBridge.callPhone(sid, msg.params ?? {}).then(
+              (r) => reply(true, r),
+              (err: any) => reply(false, undefined, err?.message ?? String(err)),
+            );
+            return;
+          }
+          case 'phone-call-end': {
+            void host.phoneBridge.endCall(msg.callId, typeof msg.reason === 'string' ? msg.reason : 'agent_done').then(
+              (r) => reply(true, r),
+              (err: any) => reply(false, undefined, err?.message ?? String(err)),
+            );
+            return;
+          }
+          case 'phone-call-cancel': {
+            const sid = String(msg.sessionId || 'cli');
+            host.phoneBridge.cancelCallForSession(sid, typeof msg.reason === 'string' ? msg.reason : 'cancelled_by_pc');
+            return reply(true, { ok: true });
+          }
           case 'stop': reply(true); return void setTimeout(onStop, 100);
           default: return reply(false, undefined, `Unknown command ${msg.cmd}`);
         }
@@ -211,7 +263,7 @@ export function serveControl(host: RemoteHost, onStop: () => void, dir = remoteD
 
 export class ControlClient {
   private next = 0;
-  private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; cleanupAbort?: () => void }>();
   onEvent: (l: Line) => void = () => {};
   onClose: () => void = () => {};
 
@@ -222,6 +274,7 @@ export class ControlClient {
         if (w) {
           this.waiting.delete(l.id);
           clearTimeout(w.timer);
+          w.cleanupAbort?.();
           l.ok ? w.resolve(l.r) : w.reject(new Error(l.err || 'failed'));
         }
       } else if (l.ev) this.onEvent(l);
@@ -229,6 +282,7 @@ export class ControlClient {
     socket.on('close', () => {
       for (const w of this.waiting.values()) {
         clearTimeout(w.timer);
+        w.cleanupAbort?.();
         w.reject(new Error('closed'));
       }
       this.waiting.clear();
@@ -245,15 +299,26 @@ export class ControlClient {
     });
   }
 
-  call(cmd: string, args: object = {}, timeoutMs = 15_000): Promise<any> {
+  call(cmd: string, args: object = {}, timeoutMs = 15_000, signal?: AbortSignal): Promise<any> {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        return reject(new Error(`control command "${cmd}" aborted`));
+      }
       const id = ++this.next;
+      const onAbort = () => {
+        if (!this.waiting.delete(id)) return;
+        clearTimeout(timer);
+        reject(new Error(`control command "${cmd}" aborted`));
+      };
+      const cleanupAbort = signal ? () => signal.removeEventListener('abort', onAbort) : undefined;
       const timer = setTimeout(() => {
         if (!this.waiting.delete(id)) return;
+        cleanupAbort?.();
         reject(new Error(`control command "${cmd}" timed out after ${timeoutMs}ms`));
       }, timeoutMs);
       timer.unref?.();
-      this.waiting.set(id, { resolve, reject, timer });
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      this.waiting.set(id, { resolve, reject, timer, cleanupAbort });
       write(this.socket, { id, cmd, ...args });
     });
   }

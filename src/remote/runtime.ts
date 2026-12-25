@@ -14,6 +14,7 @@ import { AgentConfig, DEVX_VERSION, LLMProvider, Message, OrchestraConfig, Permi
 import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
+import { PHONE_CONTACT_PROMPT, createPhoneTools } from '../tools/phone.js';
 import { getToolSource, lastPlanReady, resetPlanReady, getTools, getSubagentWorkerTools } from '../tools/index.js';
 import { CLIConsoleGuard, buildPermissionRequest, isCredentialStore, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { PERMISSION_TIMEOUT_MS } from '../permissions/timeout.js';
@@ -128,7 +129,7 @@ export class SessionRuntime {
   private btwChat: BtwChat | null = null;
   private btwCtrl: AbortController | null = null;
   private btwSeq = 0;
-  private profile: { name?: string; memory?: boolean; phone?: boolean; clientType?: 'phone' | 'cli' | 'desktop' } = {};
+  private profile: { name?: string; memory?: boolean; phone?: boolean; phoneTools?: boolean; clientType?: 'phone' | 'cli' | 'desktop' } = {};
   private seen = new Set<string>();
   private closed = false;
   private bgChangeListener: (() => void) | null = null;
@@ -305,6 +306,9 @@ export class SessionRuntime {
         prompt += `\n\nTHE PERSON\nYou are talking with ${this.profile.name}${this.profile.clientType === 'desktop' ? ' in DevX Desktop on their computer' : ''}. Address them by name only when it is natural.`;
       }
     }
+    if (this.profile.phoneTools) {
+      prompt += PHONE_CONTACT_PROMPT;
+    }
     if (!this.planMode) {
       const activePlan = this.activeTodoList();
       if (activePlan.length > 0) {
@@ -348,18 +352,20 @@ export class SessionRuntime {
 
   // ───────────────────────── what the phone may change ─────────────────────────
 
-  setProfile(profile: { name?: string; memory?: boolean; phone?: boolean; clientType?: 'phone' | 'cli' | 'desktop' }): void {
+  setProfile(profile: { name?: string; memory?: boolean; phone?: boolean; phoneTools?: boolean; clientType?: 'phone' | 'cli' | 'desktop' }): void {
     const nextName = profile.name?.slice(0, 60);
     const nextMemory = !!profile.memory;
     const nextClientType = profile.clientType ?? this.profile.clientType;
     const nextPhone = profile.phone !== undefined
       ? !!profile.phone
       : (profile.clientType !== undefined ? profile.clientType === 'phone' : this.profile.phone);
+    const nextPhoneTools = profile.phoneTools !== undefined ? !!profile.phoneTools : !!this.profile.phoneTools;
     const changed = nextName !== this.profile.name
       || nextMemory !== !!this.profile.memory
       || nextPhone !== this.profile.phone
+      || nextPhoneTools !== !!this.profile.phoneTools
       || nextClientType !== this.profile.clientType;
-    this.profile = { name: nextName, memory: nextMemory, phone: nextPhone, clientType: nextClientType };
+    this.profile = { name: nextName, memory: nextMemory, phone: nextPhone, phoneTools: nextPhoneTools, clientType: nextClientType };
     setPhoneAttached(this.isPhoneClient());
     if (changed) void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p));
   }
@@ -810,8 +816,13 @@ export class SessionRuntime {
         }
       },
     };
+    const phoneTools: Tool[] = createPhoneTools((method, args) => this.opts.rpc(method, args));
     return {
-      current: () => [...base.current(), ...(this.isPhoneClient() && this.profile.memory ? [memoryTool] : [])],
+      current: () => [
+        ...base.current(),
+        ...(this.isPhoneClient() && this.profile.memory ? [memoryTool] : []),
+        ...(this.profile.phoneTools ? phoneTools : []),
+      ],
       explainMissing: (name) => ('explainMissing' in base ? (base as ToolSource).explainMissing?.(name) : undefined),
     };
   }
@@ -1036,9 +1047,19 @@ export class SessionRuntime {
       globalSnapshotManager.finishTurn();
       // Nobody is left to answer: the open questions end here.
       this.resolveOpen();
+      const turnMs = Math.max(0, Date.now() - this.turnStartedAt);
+      const turnSec = Math.max(1, Math.round(turnMs / 1000));
+      const msgs = this.history.getMessages();
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].role === 'assistant') {
+          msgs[i].durationSec = turnSec;
+          break;
+        }
+        if (msgs[i].role === 'user') break;
+      }
       // Saved before the phone is told the turn is over: a list of chats asked for right then must show it.
       await this.save();
-      this.emit({ e: 'turn_end', ms: Date.now() - this.turnStartedAt, cost: this.cost.total - costAtStart, tools: toolCount, tokensOut, tokensIn, aborted, failed });
+      this.emit({ e: 'turn_end', ms: turnMs, cost: this.cost.total - costAtStart, tools: toolCount, tokensOut, tokensIn, aborted, failed });
       this.emitState();
     }
 
@@ -1993,9 +2014,24 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
     } else if (m.role === 'assistant') {
       if (m.reasoning?.text) items.push({ k: 'thought', text: clip(m.reasoning.text, 20000), sec: m.reasoning.sec });
       // On screen the words come before the tools the model called after them.
-      if (m.content?.trim()) items.push({ k: 'assistant', text: m.content });
-      for (const c of m.tool_calls ?? []) {
-        const tool = { k: 'tool', id: c.id, name: c.name, args: clip(JSON.stringify(c.arguments ?? {}), TOOL_ARGS_CAP), desc: describe(c.name, c.arguments), result: null as string | null };
+      const hasText = Boolean(m.content?.trim());
+      if (hasText) {
+        items.push({ k: 'assistant', text: m.content, ...(m.durationSec ? { durationSec: m.durationSec } : {}) });
+      }
+      const calls = m.tool_calls ?? [];
+      for (let ci = 0; ci < calls.length; ci++) {
+        const c = calls[ci];
+        const tool: any = {
+          k: 'tool',
+          id: c.id,
+          name: c.name,
+          args: clip(JSON.stringify(c.arguments ?? {}), TOOL_ARGS_CAP),
+          desc: describe(c.name, c.arguments),
+          result: null as string | null,
+        };
+        if (!hasText && m.durationSec && ci === calls.length - 1) {
+          tool.durationSec = m.durationSec;
+        }
         toolsById.set(c.id, tool);
         items.push(tool);
       }

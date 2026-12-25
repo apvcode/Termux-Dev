@@ -43,6 +43,8 @@ export interface Message {
    * counted in the context.
    */
   reasoning?: { text: string; sec: string; stats: string };
+  /** Total wall-clock seconds this assistant turn took; screen and session only. */
+  durationSec?: number;
   /** When a user message was sent (for /rewind); screen and session only. */
   at?: number;
   /** The snapshot of the folder taken before this turn (for /rewind); screen and session only. */

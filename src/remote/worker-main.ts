@@ -60,9 +60,19 @@ registerComputerUseProxy({
   },
 });
 
+const rpcTimeoutFor = (method: string, params?: any): number => {
+  if (method === 'phone_call') return 240_000;
+  if (method === 'phone_message') {
+    const rawWait = Number(params?.waitForReplySec);
+    const waitSec = Number.isFinite(rawWait) ? Math.max(0, Math.min(180, rawWait)) : 0;
+    return Math.max(45_000, waitSec * 1000 + 45_000);
+  }
+  return 20_000;
+};
+
 const api = createWorkerApi({
   emit: (e) => send({ ev: e }),
-  rpc: (method, params) => callHostRpc(method, params, 20_000),
+  rpc: (method, params) => callHostRpc(method, params, rpcTimeoutFor(method, params)),
 });
 
 process.on('message', async (msg: any) => {

@@ -46,7 +46,7 @@ export const SLASH_COMMANDS = [
   { cmd: '/swarm', desc: 'Run task as swarm using current model (/swarm <task>)' },
   { cmd: '/subagents', desc: 'Inspect, message, or stop running subagents' },
   { cmd: '/image', desc: 'Paste the image from the clipboard (same as Ctrl+V or Alt+V)' },
-  { cmd: '/phones', desc: 'Phones paired with devx Remote: remove one so it cannot connect' },
+  { cmd: '/phones', desc: 'Paired phones & agent call/message settings (live)' },
   { cmd: '/serve', desc: 'Start local web server for web/game preview' },
   { cmd: '/tasks', desc: 'Background tasks: list, /tasks <id> output, /tasks stop <id|all>' },
   { cmd: '/copy', desc: 'Copy the last answer of the AI to the clipboard' },

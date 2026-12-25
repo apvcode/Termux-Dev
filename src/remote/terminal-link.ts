@@ -94,6 +94,8 @@ export class TerminalLink {
   onMirrorAttach: ((info: { id: string; running: boolean }) => void) | null = null;
   /** Fired for each live event coming from the mirrored host worker. */
   onMirrorEvent: ((e: RtEvent) => void) | null = null;
+  /** Fired for live call transcript lines belonging to this terminal session. */
+  onCallTranscript: ((ev: { callId: string; speaker: string; text: string; line: string }) => void) | null = null;
   private confirms: ConfirmQuestion[] = [];
 
   isMirroring(): boolean { return this.mirroring; }
@@ -206,6 +208,15 @@ export class TerminalLink {
         this.mirroring = false;
       }
       this.onMirrorEvent?.(msg.e);
+      return;
+    }
+    if (msg.t === 'call_transcript') {
+      this.onCallTranscript?.({
+        callId: String(msg.callId ?? ''),
+        speaker: String(msg.speaker ?? 'system'),
+        text: plainBlock(msg.text ?? ''),
+        line: plainBlock(msg.line ?? ''),
+      });
       return;
     }
     if (msg.t === 'send') {

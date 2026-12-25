@@ -353,6 +353,7 @@ export class CoreServer {
       store: this.chatStore,
       notebookStore: this.notebookStore,
       personalStore: this.personalStore,
+      phoneBridge: this.host.phoneBridge,
       broadcast: (ev) => {
         this.host.broadcastLocal(ev);
         if (
@@ -523,6 +524,9 @@ export class CoreServer {
         onConfirmDone: (id, ok) => {
           if (this.pendingConfirm?.id === id) this.pendingConfirm = null;
           this.host.broadcastLocal({ e: 'confirm-done', id, ok });
+        },
+        onSettingsUpdated: () => {
+          this.host.broadcastLocal({ e: 'settings.updated', settings: this.readSanitizedSettings() });
         },
       });
       return;
@@ -776,7 +780,20 @@ export class CoreServer {
             port: this.host.directPort(),
             name: this.store.settings.name,
             devices: this.store.listDevices().map((d) => ({ did: d.did, name: d.name, lastSeen: d.lastSeen })),
+            reachability: this.host.phoneBridge.checkReachability(),
           },
+        };
+      }
+      case 'phone.reachability': {
+        return {
+          handled: true,
+          result: this.host.phoneBridge.checkReachability(params?.did),
+        };
+      }
+      case 'phone.call.end': {
+        return {
+          handled: true,
+          result: await this.host.phoneBridge.endCall(params?.callId, params?.reason || 'cancelled_by_pc'),
         };
       }
       case 'remote.pair': {
@@ -905,7 +922,30 @@ export class CoreServer {
             this.store.settings.relay = patch.remote.relay;
             changed = true;
           }
-          if (changed) this.store.saveSettings();
+          if (typeof patch.remote.allowPhoneMessages === 'boolean') {
+            this.store.settings.allowPhoneMessages = patch.remote.allowPhoneMessages;
+            changed = true;
+          }
+          if (typeof patch.remote.allowPhoneCalls === 'boolean') {
+            this.store.settings.allowPhoneCalls = patch.remote.allowPhoneCalls;
+            changed = true;
+          }
+          if (typeof patch.remote.defaultPhoneDid === 'string') {
+            this.store.settings.defaultPhoneDid = patch.remote.defaultPhoneDid.trim();
+            changed = true;
+          }
+          if (typeof patch.remote.phoneCooldownSec === 'number' && Number.isFinite(patch.remote.phoneCooldownSec)) {
+            this.store.settings.phoneCooldownSec = Math.max(0, Math.min(600, Math.round(patch.remote.phoneCooldownSec)));
+            changed = true;
+          }
+          if (typeof patch.remote.maxCallDurationSec === 'number' && Number.isFinite(patch.remote.maxCallDurationSec)) {
+            this.store.settings.maxCallDurationSec = Math.max(30, Math.min(900, Math.round(patch.remote.maxCallDurationSec)));
+            changed = true;
+          }
+          if (changed) {
+            this.store.saveSettings();
+            this.host.broadcastPhoneSettingsChanged();
+          }
         }
         const settings = this.readSanitizedSettings();
         this.host.broadcastLocal({ e: 'settings.updated', settings });
@@ -1343,10 +1383,10 @@ export class CoreServer {
         if (!entry) throw new Error('Upload session not found');
         const chunk = Buffer.from(String(params?.dataBase64 ?? ''), 'base64');
         const nextSize = entry.size + chunk.length;
-        if (nextSize > 2 * 1024 * 1024 * 1024) {
+        if (nextSize > 5 * 1024 * 1024 * 1024) {
           this.blobUploads.delete(uploadId);
           try { fsSync.rmSync(entry.tmpFile, { force: true }); } catch {}
-          throw new Error('File exceeds 2 GB limit');
+          throw new Error('File exceeds 5 GB limit');
         }
         fsSync.appendFileSync(entry.tmpFile, chunk);
         entry.size = nextSize;
@@ -3697,6 +3737,12 @@ export class CoreServer {
         name: this.store.settings.name,
         port: this.store.settings.port,
         relay: this.store.settings.relay,
+        allowPhoneMessages: Boolean(this.store.settings.allowPhoneMessages),
+        allowPhoneCalls: Boolean(this.store.settings.allowPhoneCalls),
+        defaultPhoneDid: this.store.settings.defaultPhoneDid || '',
+        phoneCooldownSec: this.store.settings.phoneCooldownSec ?? 30,
+        maxCallDurationSec: this.store.settings.maxCallDurationSec ?? 60,
+        ttsReady: this.host.phoneBridge.checkReachability().ttsReady,
       },
       autostart: autostartOn(),
     };

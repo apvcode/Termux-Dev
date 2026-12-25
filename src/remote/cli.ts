@@ -76,6 +76,13 @@ function printStatus(s: any): void {
   const relay = s.relay as Array<{ url: string; connected: boolean }>;
   console.log(`  ${pc.dim('relay')}      ${relay.length === 0 ? 'off' : relay.map((r) => `${r.connected ? pc.green('●') : pc.red('○')} ${r.url.replace(/^wss?:\/\//, '')}`).join('  ')}`);
   console.log(`  ${pc.dim('phones')}     ${s.devices.length === 0 ? pc.dim('none yet: devx remote pair') : s.devices.map((d: any) => `${plainLine(d.name, 40)}${s.connected.some((c: any) => c.did === d.did) ? pc.green(' (connected)') : pc.dim(` (${ago(d.lastSeen)})`)}`).join(', ')}`);
+  if (s.settings) {
+    const callsOn = Boolean(s.settings.allowPhoneCalls);
+    const msgsOn = Boolean(s.settings.allowPhoneMessages);
+    const ttsOn = Boolean(s.reachability?.ttsReady);
+    const maxSec = s.settings.maxCallDurationSec ?? 60;
+    console.log(`  ${pc.dim('agent')}      calls ${callsOn ? pc.green(`on (${maxSec}s)`) : pc.dim('off')} · messages ${msgsOn ? pc.green('on') : pc.dim('off')} · TTS ${ttsOn ? pc.green('ready') : pc.dim('off')}`);
+  }
   if (s.sessions.length > 0) {
     console.log(`  ${pc.dim('sessions')}`);
     // Text that devx did not write itself (a title the model made, a phone's name) is drawn as words only.

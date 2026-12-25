@@ -12,6 +12,7 @@ import { Agent } from '../core/loop.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { getTools, getToolSource, getSubagentWorkerTools, lastPlanReady, resetPlanReady } from '../tools/index.js';
+import { PHONE_CONTACT_PROMPT, createCliPhoneTools, isCliPhoneToolsEnabled } from '../tools/phone.js';
 import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
 import { renderLiveSubagentsDock, runOrchestraMenu, runSubagentsPanel } from './subagents-ui.js';
 import { CLIConsoleGuard, isCredentialStore, isPathOutsideCwd, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
@@ -1191,13 +1192,13 @@ export async function main() {
 
   drawLogo(config.banner || 'clean');
   if ((await runStartupUpdateCheck(config, { save: saveConfig })) === 'updated') await waitForRestartedDevx();
-  history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode, config) });
+  history.addMessage({ role: 'system', content: (await buildSystemPrompt(planMode, config)) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : '') });
   // The servers start while the prompt is already there (starting them takes seconds: `npx` and the
   // network). What needs them waits for `mcpReady`: the first request, and /mcp. When they are up the
   // prompt is written again, so that it says how the agent reaches the tools that wait to be loaded.
   const mcpReady = MCPManager.getInstance()
     .init(undefined, config.projectMcpTrusted === true)
-    .then(async () => { history.updateSystemPrompt(await buildSystemPrompt(planMode, config)); })
+    .then(async () => { history.updateSystemPrompt((await buildSystemPrompt(planMode, config)) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : '')); })
     .catch(() => undefined);
   // Ask a custom endpoint what the current model can do (cached for a day; never blocks the prompt).
   void refreshEndpoint(config).catch(() => null);
@@ -1297,14 +1298,17 @@ export async function main() {
     getWorkerTools: getSubagentWorkerTools,
     onUsage: (u) => sessionCost.add(u),
   });
-  const buildMainPrompt = (planFlag = planMode) =>
-    buildSystemPrompt(planFlag, config, 'main', {
+  const buildMainPrompt = async (planFlag = planMode) => {
+    const base = await buildSystemPrompt(planFlag, config, 'main', {
       enabled: !!config.orchestra?.enabled,
       isSwarmTurn: subagents.isSwarmTurn(),
       workerModel: config.orchestra?.workerModel,
       maxConcurrent: config.orchestra?.maxConcurrent,
       isolation: config.orchestra?.isolation,
     });
+    return isCliPhoneToolsEnabled() ? base + PHONE_CONTACT_PROMPT : base;
+  };
+  const cliPhoneTools = createCliPhoneTools(() => sessionManager.getSession().id);
   // The most a session may cost (USD, 0 = no limit); "continue" at the limit raises it for this session only.
   let costLimitRaised: number | null = null;
   let costWarned = false;
@@ -1343,7 +1347,7 @@ export async function main() {
     if (process.stdout.isTTY) process.stdout.write(RESTORE_TERMINAL_TITLE + SAVE_TERMINAL_TITLE);
     history = new History();
     MCPManager.getInstance().resetLoaded();
-    history.addMessage({ role: 'system', content: await buildSystemPrompt(planMode, config) });
+    history.addMessage({ role: 'system', content: (await buildSystemPrompt(planMode, config)) + (isCliPhoneToolsEnabled() ? PHONE_CONTACT_PROMPT : '') });
     // The aside was forked from the conversation that is being left.
     resetBtw();
     sessionCost.reset();
@@ -1523,6 +1527,13 @@ export async function main() {
         history.repairToolCalls();
       }).catch(() => {});
     }
+  };
+  link.onCallTranscript = (ev) => {
+    const prefix = ev.speaker === 'agent' ? '📞 Агент:' : ev.speaker === 'user' ? '📞 Вы:' : '📞';
+    const text = ev.speaker === 'system' ? ev.text : `${prefix} ${ev.text}`;
+    const line = ev.speaker === 'system' ? `  ${pc.dim(`📞 ${ev.text}`)}` : `  ${pc.cyan(prefix)} ${ev.text}`;
+    console.log(line);
+    transcript.push({ kind: 'note', text } as any);
   };
   link.onPlan = (choice) => {
     void (async () => {
@@ -2691,6 +2702,7 @@ export async function main() {
     const tools = getToolSource(planMode, {
       subagentManager: subagents,
       isOrchestraActive: () => !!config.orchestra?.enabled || subagents.isSwarmTurn(),
+      extraTools: () => (isCliPhoneToolsEnabled() ? cliPhoneTools : []),
     });
     const guard = new CLIConsoleGuard(config.autoApprove, [...(config.bashAllowlist || [])], {
       extra: !!config.autoApproveAll,
