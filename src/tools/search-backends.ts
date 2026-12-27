@@ -26,7 +26,7 @@ function clean(html: string): string {
 
 const hasCyrillic = (s: string) => /[Ѐ-ӿ]/.test(s);
 
-async function get(url: string, init: { method?: string; body?: string; ua: string; lang: string }): Promise<string> {
+async function get(url: string, init: { method?: string; body?: string; ua: string; lang: string; timeoutMs?: number }): Promise<string> {
   const res = await fetch(url, {
     method: init.method ?? 'GET',
     headers: {
@@ -36,7 +36,7 @@ async function get(url: string, init: { method?: string; body?: string; ua: stri
       ...(init.body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
     },
     body: init.body,
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(init.timeoutMs ?? 7000),
   });
   const text = await res.text();
   if (!res.ok && res.status !== 202) throw new Error(`status ${res.status}`);
@@ -128,10 +128,11 @@ const STOP = new Set([
   'почему', 'нужно', 'можно', 'нет', 'этот', 'эта', 'эти', 'был', 'была', 'было',
 ]);
 
-/** Words of the query worth matching: three letters and more, no stop words, no repeats. */
+/** Words of the query worth matching: three letters and more, no stop words, no search operators, no repeats. */
 export function queryWords(query: string): string[] {
+  const stripped = query.replace(/\b(?:site|inurl|intitle|allintitle|filetype|related|link|before|after):\S*/gi, ' ');
   const words: string[] = [];
-  for (const raw of query.toLowerCase().split(/[^a-zа-яё0-9_+#.]+/)) {
+  for (const raw of stripped.toLowerCase().split(/[^a-zа-яё0-9_+#.]+/)) {
     // "#include" and "C++" keep their meaning minus the markers, "Array.prototype.map" keeps its dots.
     const w = raw.replace(/^[.#]+/, '').replace(/\.+$/, '');
     if (w.length < 3 || STOP.has(w) || words.includes(w)) continue;
@@ -144,17 +145,21 @@ const stem = (w: string) => w.slice(0, 5);
 
 /**
  * True when the page actually answers the query: at least half of the query words (two of four, both of two) appear
- * across at least two distinct hits, and the page has two results or more.
+ * across at least two distinct hits, and the page has two results or more. For `site:` queries, a single exact hit
+ * matching the requested domain and query words is accepted.
  */
 export function isRelevant(query: string, hits: SearchHit[]): boolean {
-  if (!Array.isArray(hits) || hits.length < 2) return false;
+  if (!Array.isArray(hits) || hits.length === 0) return false;
+  const siteMatch = /\bsite:([^\s]+)/i.exec(query)?.[1]?.toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
   const words = [...new Set(queryWords(query).map(stem))];
-  if (words.length === 0) return true;
+  if (words.length === 0) return hits.length >= (siteMatch ? 1 : 2);
   const take = words.length <= 2 ? words.length : Math.ceil(words.length / 2);
   const seen = new Set<string>();
   let matchedHits = 0;
+  let siteMatched = false;
   for (const hit of hits.slice(0, 6)) {
     const text = `${hit.title} ${hit.link} ${hit.snippet}`.toLowerCase();
+    const onSite = siteMatch ? hit.link.toLowerCase().includes(siteMatch) : false;
     let hitMatched = false;
     for (const w of words) {
       if (text.includes(w)) {
@@ -162,9 +167,13 @@ export function isRelevant(query: string, hits: SearchHit[]): boolean {
         hitMatched = true;
       }
     }
-    if (hitMatched) matchedHits++;
+    if (hitMatched) {
+      matchedHits++;
+      if (onSite) siteMatched = true;
+    }
     if (seen.size >= take && matchedHits >= 2) return true;
   }
+  if (siteMatch && siteMatched && seen.size >= take && matchedHits >= 1) return true;
   return false;
 }
 
@@ -402,45 +411,60 @@ async function searchFree(query: string): Promise<SearchResult | null> {
   const kl = cyr ? 'ru-ru' : 'us-en';
   const lang = cyr ? 'ru-RU,ru;q=0.9,en;q=0.5' : 'en-US,en;q=0.9';
   const q = encodeURIComponent(query);
-  const fromDdg = (url: string, ua: string) => async () => {
-    const html = await get(url, { ua, lang });
-    return isBlocked(html) ? [] : parseDuckDuckGo(html);
+
+  const runDdgHtml = async (): Promise<SearchHit[]> => {
+    const html = await get(`https://html.duckduckgo.com/html/?q=${q}&kl=${kl}`, { ua: FIREFOX, lang, timeoutMs: 7000 });
+    const hits = isBlocked(html) ? [] : parseDuckDuckGo(html);
+    return hits.length > 0 && isRelevant(query, hits) ? hits : [];
+  };
+  const runBing = async (): Promise<SearchHit[]> => {
+    const html = await get(`https://www.bing.com/search?q=${q}&setlang=${cyr ? 'ru' : 'en'}`, { ua: FIREFOX, lang, timeoutMs: 7000 });
+    const hits = isBlocked(html) ? [] : parseBing(html);
+    return hits.length > 0 && isRelevant(query, hits) ? hits : [];
   };
 
-  const attempts: Attempt[] = [
-    { via: 'DuckDuckGo', run: fromDdg(`https://html.duckduckgo.com/html/?q=${q}&kl=${kl}`, FIREFOX) },
-    { via: 'DuckDuckGo', run: fromDdg(`https://html.duckduckgo.com/html/?q=${q}&kl=${kl}`, CHROME) },
-    { via: 'DuckDuckGo', run: async () => {
-      const html = await get(`https://lite.duckduckgo.com/lite/?q=${q}&kl=${kl}`, { ua: FIREFOX, lang });
-      return isBlocked(html) ? [] : parseDuckDuckGoLite(html);
-    } },
-    { via: 'DuckDuckGo', run: async () => {
-      const html = await get('https://html.duckduckgo.com/html/', { method: 'POST', body: `q=${q}&kl=${kl}`, ua: FIREFOX, lang });
-      return isBlocked(html) ? [] : parseDuckDuckGo(html);
-    } },
-    { via: 'Bing', run: async () => {
-      const html = await get(`https://www.bing.com/search?q=${q}&setlang=${cyr ? 'ru' : 'en'}`, { ua: FIREFOX, lang });
-      return isBlocked(html) ? [] : parseBing(html);
-    } },
-  ];
-
-  for (const attempt of attempts) {
-    try {
-      const hits = await attempt.run();
-      if (hits.length > 0 && isRelevant(query, hits)) return { hits, via: attempt.via, hitCount: hits.length };
-    } catch { /* the next way */ }
+  // Race DuckDuckGo HTML and Bing in parallel for speed; prefer DuckDuckGo ordering when both succeed.
+  const [ddgRes, bingRes] = await Promise.all([
+    runDdgHtml().catch(() => [] as SearchHit[]),
+    runBing().catch(() => [] as SearchHit[]),
+  ]);
+  if (ddgRes.length > 0 && bingRes.length > 0) {
+    const seen = new Set<string>();
+    const merged: SearchHit[] = [];
+    for (const h of [...ddgRes, ...bingRes]) {
+      const key = h.link.split('#')[0].replace(/\/+$/, '');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(h);
+      if (merged.length >= 8) break;
+    }
+    return { hits: merged, via: 'DuckDuckGo', hitCount: merged.length };
   }
+  if (ddgRes.length > 0) return { hits: ddgRes, via: 'DuckDuckGo', hitCount: ddgRes.length };
+  if (bingRes.length > 0) return { hits: bingRes, via: 'Bing', hitCount: bingRes.length };
 
+  // Fallback once to DuckDuckGo Lite if neither primary engine answered.
+  try {
+    const html = await get(`https://lite.duckduckgo.com/lite/?q=${q}&kl=${kl}`, { ua: FIREFOX, lang, timeoutMs: 7000 });
+    const hits = isBlocked(html) ? [] : parseDuckDuckGoLite(html);
+    if (hits.length > 0 && isRelevant(query, hits)) return { hits, via: 'DuckDuckGo', hitCount: hits.length };
+  } catch { /* fall through to JSON APIs */ }
+
+  // Race keyless JSON reserves in parallel.
   const reserves: Attempt[] = [
     { via: 'Stack Exchange', run: () => askStackExchange(query) },
     { via: 'MDN', run: () => askMdn(query) },
     { via: 'Wikipedia', run: () => askWikipedia(query) },
   ];
-  for (const attempt of reserves) {
-    try {
-      const hits = await attempt.run();
-      if (hits.length > 0 && isRelevant(query, hits)) return { hits, via: attempt.via, hitCount: hits.length };
-    } catch { /* the next way */ }
-  }
-  return null;
+  const reserveResults = await Promise.all(
+    reserves.map(async (attempt) => {
+      try {
+        const hits = await attempt.run();
+        return hits.length > 0 && isRelevant(query, hits) ? { hits, via: attempt.via, hitCount: hits.length } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return reserveResults.find((r): r is SearchResult => r !== null) ?? null;
 }

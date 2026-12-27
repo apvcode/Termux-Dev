@@ -10,6 +10,7 @@ import { createProvider } from '../providers/index.js';
 import { CONFIG_PATH, forProvider } from '../remote/config.js';
 import { fetchUrlTool, webSearchTool } from '../tools/web.js';
 import { imageSearchTool } from '../tools/image-search.js';
+import { shopSearchTool } from '../tools/shop-search.js';
 import { isComputerUseVisionAvailable } from '../tools/computer-use.js';
 import {
   WORKSPACE_STUDIO_TOOLS,
@@ -210,7 +211,7 @@ function classifyStepKind(name: string): NonNullable<ChatStep['kind']> {
   if (name === 'docx_create' || name === 'docx_edit') return 'doc_word';
   if (name === 'pdf_create' || name === 'pdf_edit') return 'doc_pdf';
   if (name === 'doc_inspect' || name === 'doc_render_preview' || name === 'doc_diff' || name === 'doc_convert') return 'doc_inspect';
-  if (name === 'web_search' || name === 'image_search') return 'search';
+  if (name === 'web_search' || name === 'image_search' || name === 'shop_search') return 'search';
   if (name === 'computer_screenshot' || name === 'computer_zoom' || name === 'computer_list_windows' || name === 'workspace_preview') return 'read';
   if (name === 'workspace_theme' || name === 'workspace_wallpaper' || name === 'workspace_widgets' || name === 'workspace_custom_widget') return 'file';
   if (name === 'fetch_url' || name === 'source_add_sites') return 'read';
@@ -255,7 +256,7 @@ function stepDetail(name: string, args: any): string | undefined {
   if (name === 'doc_inspect' || name === 'doc_render_preview') {
     return args?.source ? String(args.source).trim().slice(0, 60) : undefined;
   }
-  if (name === 'web_search') return args?.query ? String(args.query).trim().slice(0, 80) : undefined;
+  if (name === 'web_search' || name === 'shop_search') return args?.query ? String(args.query).trim().slice(0, 80) : undefined;
   if (name === 'image_search') {
     return args?.query ? String(args.query).trim().slice(0, 80) : args?.url ? extractUrlHost(String(args.url).trim()) : undefined;
   }
@@ -318,6 +319,9 @@ function toolLabel(name: string, args: any): string {
   }
   if (name === 'web_search') {
     return args?.query ? `Поиск в интернете · ${String(args.query).slice(0, 60)}` : 'Поиск в интернете';
+  }
+  if (name === 'shop_search') {
+    return args?.query ? `Поиск товаров · ${String(args.query).slice(0, 60)}` : 'Поиск товаров';
   }
   if (name === 'image_search') {
     return args?.query ? `Поиск фото · ${String(args.query).slice(0, 60)}` : 'Поиск фото';
@@ -1324,7 +1328,7 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
       ...(enableRichTools ? buildChatTools(toolCtx) : []),
     ];
     if (opts.webSearch) {
-      tools.push(webSearchTool.definition, imageSearchTool.definition, fetchUrlTool.definition);
+      tools.push(webSearchTool.definition, shopSearchTool.definition, imageSearchTool.definition, fetchUrlTool.definition);
     }
     const loadWorkspaceStudioDef: ToolDefinition = {
       name: 'load_workspace_studio',
@@ -1665,7 +1669,7 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
             continue;
           }
 
-          if (opts.webSearch && (call.name === 'web_search' || call.name === 'image_search' || call.name === 'fetch_url' || call.name === 'open_url')) {
+          if (opts.webSearch && (call.name === 'web_search' || call.name === 'shop_search' || call.name === 'image_search' || call.name === 'fetch_url' || call.name === 'open_url')) {
             const step: ChatStep = {
               id: call.id || `step-${steps.length + 1}`,
               name: call.name,
@@ -1689,6 +1693,17 @@ Tools \`computer_screenshot\`, \`computer_zoom\`, and \`computer_list_windows\` 
                 if (parsed.length > 0) {
                   const hosts = [...new Set(parsed.map((s) => s.host || extractUrlHost(s.url)))].slice(0, 4);
                   step.note = `${parsed.length} · ${hosts.join(', ')}`;
+                }
+              } else if (call.name === 'shop_search') {
+                shopSearchTool.validateArgs(args);
+                resultText = await raceAbort(shopSearchTool.execute(args), ctrl.signal);
+                const foundUrls = [...resultText.matchAll(/^\s*(https?:\/\/\S+)/gm)].map((m) => m[1].trim());
+                for (const u of foundUrls) {
+                  addSource({ title: extractUrlHost(u), url: u, host: extractUrlHost(u), opened: false });
+                }
+                if (foundUrls.length > 0) {
+                  const hosts = [...new Set(foundUrls.map((u) => extractUrlHost(u)))].slice(0, 4);
+                  step.note = `${foundUrls.length} · ${hosts.join(', ')}`;
                 }
               } else if (call.name === 'image_search') {
                 imageSearchTool.validateArgs(args);
