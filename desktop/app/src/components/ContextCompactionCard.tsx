@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { IconChevronRight, IconMinimize } from '@tabler/icons-react';
 import { tr, useAppLang } from '../i18n';
 import { MarkdownView } from './MarkdownView';
+import { SmoothCollapse } from './SmoothCollapse';
 
 export function formatCompactTokens(n: number): string {
   if (n >= 1000) {
@@ -290,49 +291,53 @@ export const CompressedContextCard = memo(function CompressedContextCard({
         />
       </button>
 
-      <div className={`devx-compress-collapse${open ? ' open' : ''}`}>
-        <div className="devx-compress-collapse-inner">
-          <div className="devx-compressed-body">
-            <div className="devx-compressed-label">{tr(lang, 'Что получилось')}</div>
-            <div className="devx-compressed-summary">
-              <MarkdownView text={summary} serif={false} />
-            </div>
-            {originals.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  className="devx-compressed-originals-toggle"
-                  aria-expanded={listOpen}
-                  onClick={() => setListOpen((v) => !v)}
-                >
-                  <span>{tr(lang, 'Что сжато · сообщений: {0}', originals.length)}</span>
-                  <IconChevronRight
-                    size={18}
-                    stroke={2}
-                    className={`devx-compressed-chevron${listOpen ? ' open' : ''}`}
-                  />
-                </button>
-                <div className={`devx-compress-collapse${listOpen ? ' open' : ''}`}>
-                  <div className="devx-compress-collapse-inner">
-                    <div className="devx-compressed-originals">
-                      {originals.map((m, idx) => (
-                        <div key={m.id || `orig-${idx}`} className="devx-compressed-orig-row">
-                          <span className="devx-compressed-orig-role">
-                            {m.role === 'user' ? tr(lang, 'Вы') : 'Devx'}
-                          </span>
-                          <span className="devx-compressed-orig-text">
-                            {m.content.replace(/\s+/g, ' ').trim()}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
+      <SmoothCollapse
+        open={open}
+        collapseClassName="devx-compress-collapse"
+        innerClassName="devx-compress-collapse-inner"
+      >
+        <div className="devx-compressed-body">
+          <div className="devx-compressed-label">{tr(lang, 'Что получилось')}</div>
+          <div className="devx-compressed-summary">
+            <MarkdownView text={summary} serif={false} />
           </div>
+          {originals.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="devx-compressed-originals-toggle"
+                aria-expanded={listOpen}
+                onClick={() => setListOpen((v) => !v)}
+              >
+                <span>{tr(lang, 'Что сжато · сообщений: {0}', originals.length)}</span>
+                <IconChevronRight
+                  size={18}
+                  stroke={2}
+                  className={`devx-compressed-chevron${listOpen ? ' open' : ''}`}
+                />
+              </button>
+              <SmoothCollapse
+                open={listOpen}
+                collapseClassName="devx-compress-collapse"
+                innerClassName="devx-compress-collapse-inner"
+              >
+                <div className="devx-compressed-originals">
+                  {originals.map((m, idx) => (
+                    <div key={m.id || `orig-${idx}`} className="devx-compressed-orig-row">
+                      <span className="devx-compressed-orig-role">
+                        {m.role === 'user' ? tr(lang, 'Вы') : 'Devx'}
+                      </span>
+                      <span className="devx-compressed-orig-text">
+                        {m.content.replace(/\s+/g, ' ').trim()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </SmoothCollapse>
+            </>
+          )}
         </div>
-      </div>
+      </SmoothCollapse>
         </div>
       </div>
     </div>

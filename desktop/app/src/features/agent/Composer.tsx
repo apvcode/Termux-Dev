@@ -41,6 +41,7 @@ import {
   saveRememberedOrchestraPrefs,
 } from '../../components/ComposerControls';
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
+import { type AgentTaskStep, ComposerPlanDock } from './ComposerPlanDock';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel';
 import {
   type DiskFileRef,
@@ -104,6 +105,8 @@ const IMMEDIATE_SLASH_COMMANDS = new Set([
   '/trust',
 ]);
 
+const EMPTY_PLAN_TASKS: AgentTaskStep[] = [];
+
 export const Composer = memo(function Composer({
   client,
   running,
@@ -120,6 +123,7 @@ export const Composer = memo(function Composer({
   onScrollToBottom,
   draftRestore,
   hudMetrics,
+  planTasks = EMPTY_PLAN_TASKS,
 }: {
   client: DesktopCoreClient;
   running: boolean;
@@ -136,6 +140,7 @@ export const Composer = memo(function Composer({
   onScrollToBottom?: () => void;
   draftRestore?: { key: number; text: string } | null;
   hudMetrics?: WorkspaceHudMetrics;
+  planTasks?: AgentTaskStep[];
 }) {
   const lang = useAppLang();
   const sessionState = useAgentStore((s) => s.sessionState);
@@ -547,6 +552,11 @@ export const Composer = memo(function Composer({
           <ComposerDecorLayer />
           <StandaloneWidgetsLayer anchor="composer" viewContext="agent" />
           <ComposerResizeHandles />
+          <ComposerPlanDock
+            tasks={planTasks}
+            running={running}
+            sessionKey={sessionState.id}
+          />
           <ComposerAttachmentBar
             items={draftFiles}
             onRemove={(id) => setDraftFiles((prev) => prev.filter((x) => x.id !== id))}

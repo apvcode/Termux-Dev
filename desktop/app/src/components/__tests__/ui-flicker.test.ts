@@ -9,7 +9,7 @@ import {
   SplashOverlay,
   WelcomeCeremonyOverlay,
 } from '../Ceremony';
-import { MarkdownView, StreamingMarkdownView } from '../MarkdownView';
+import { MarkdownView, stabilizeStreamingTail, StreamingMarkdownView } from '../MarkdownView';
 import {
   buildThinkingTimeline,
   FoldedUserText,
@@ -17,6 +17,9 @@ import {
   SourcesListModal,
   ThinkingSidePanel,
 } from '../../features/chat/ChatMessageParts';
+import { ToolCard } from '../ToolCard';
+import { buildTurnThinkingData } from '../../features/agent/AgentWorkspace';
+import { ComposerPlanDock } from '../../features/agent/ComposerPlanDock';
 import { useChatStore } from '../../stores/chatStore';
 import { ConfirmDeleteModal } from '../ConfirmDeleteModal';
 import { DevxCardBlock } from '../blocks/InteractiveCardBlock';
@@ -596,5 +599,111 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
     expect(plainUserHtml).toContain('devx-user-text');
     expect(plainUserHtml).not.toContain('devx-md-serif');
     expect(plainUserHtml).not.toContain('devx-user-md');
+  });
+
+  it('stabilizes trailing markdown delimiters while streaming without altering complete or fenced blocks', () => {
+    expect(stabilizeStreamingTail('Проверю `de_dust')).toBe('Проверю `de_dust`');
+    expect(stabilizeStreamingTail('Проверю `')).toBe('Проверю ');
+    expect(stabilizeStreamingTail('Это **важный фрагм')).toBe('Это **важный фрагм**');
+    expect(stabilizeStreamingTail('Это **')).toBe('Это ');
+    expect(stabilizeStreamingTail('```ts\nconst x = `open')).toBe('```ts\nconst x = `open');
+    expect(stabilizeStreamingTail('Готовый текст с `кодом` и **жирным**.')).toBe(
+      'Готовый текст с `кодом` и **жирным**.',
+    );
+  });
+
+  it('avoids streaming block-fade flicker, banned pulse keyframes, and scroll-to-bottom spacer collapse', () => {
+    const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
+    expect(css).not.toContain('devx-stream-block-in');
+    expect(css).not.toContain('animation: devx-ag-pulse');
+    expect(css).not.toContain('animation: devx-status-breathe');
+
+    const agentWs = fs.readFileSync(
+      path.join(DESKTOP_ROOT, 'app/src/features/agent/AgentWorkspace.tsx'),
+      'utf8',
+    );
+    expect(agentWs).not.toContain('el.scrollHeight - spacerH - curTop - el.clientHeight');
+    const scrollToBottomBlock = agentWs.slice(
+      agentWs.indexOf('const scrollToBottomSmooth = useCallback'),
+      agentWs.indexOf('const handleStartEdit = useCallback'),
+    );
+    expect(scrollToBottomBlock).toContain('pinTurnRef.current = true');
+    expect(scrollToBottomBlock).not.toContain("spacerRef.current.style.height = '0px'");
+    expect(agentWs).toContain('const [toolsOpen, setToolsOpen] = useState(false);');
+  });
+
+  it('moves background task notes into reasoning steps, lazy-mounts ToolCard body, and keeps tail spacer outside feed-inner', () => {
+    const thinking = buildTurnThinkingData([
+      {
+        idx: 0,
+        item: {
+          k: 'note',
+          kind: 'bg',
+          text: 'bg-1 "Build server" finished (exit code 0) after 4s.\nLast output:\nOK',
+        },
+      },
+    ]);
+    expect(thinking.steps).toHaveLength(1);
+    expect(thinking.steps[0]?.name).toBe('background_task');
+    expect(thinking.steps[0]?.label).toBe('Build server');
+    expect(thinking.steps[0]?.note).toBe('OK');
+
+    const closedToolHtml = renderToStaticMarkup(
+      React.createElement(ToolCard, {
+        name: 'edit_file',
+        desc: 'Edit big.ts',
+        args: '{"path":"big.ts"}',
+        result: '--- a/big.ts\n+++ b/big.ts\n@@ -1 +1 @@\n-a\n+b',
+      }),
+    );
+    expect(closedToolHtml).toContain('devx-ag-collapse');
+    expect(closedToolHtml).not.toContain('<pre');
+    expect(closedToolHtml).not.toContain('devx-diff');
+
+    const agentWs = fs.readFileSync(
+      path.join(DESKTOP_ROOT, 'app/src/features/agent/AgentWorkspace.tsx'),
+      'utf8',
+    );
+    expect(agentWs).not.toContain('BackgroundNoteCard');
+    expect(agentWs).toMatch(/<\/div>\s*<div ref=\{spacerRef\} className="devx-pin-tail-spacer"/);
+
+    const chatWs = fs.readFileSync(
+      path.join(DESKTOP_ROOT, 'app/src/features/chat/ChatWorkspace.tsx'),
+      'utf8',
+    );
+    expect(chatWs).toMatch(/<\/div>\s*<div ref=\{spacerRef\} className="devx-pin-tail-spacer"/);
+  });
+
+  it('renders ComposerPlanDock attached to Composer when running with tasks and keeps it hidden when idle', () => {
+    const activeHtml = renderToStaticMarkup(
+      React.createElement(ComposerPlanDock, {
+        sessionKey: 's1',
+        running: true,
+        tasks: [
+          { text: 'Шаг 1', status: 'completed' },
+          { text: 'Шаг 2', status: 'in_progress' },
+          { text: 'Шаг 3', status: 'pending' },
+        ],
+      }),
+    );
+    expect(activeHtml).toContain('devx-plan-dock');
+    expect(activeHtml).toContain('Шаг 2');
+    expect(activeHtml).toContain('1/3');
+    expect(activeHtml).toContain('devx-ag-step-dots');
+
+    const idleHtml = renderToStaticMarkup(
+      React.createElement(ComposerPlanDock, {
+        sessionKey: 's1',
+        running: false,
+        tasks: [{ text: 'Шаг 1', status: 'completed' }],
+      }),
+    );
+    expect(idleHtml).not.toContain('devx-plan-dock-head');
+
+    const composerSrc = fs.readFileSync(
+      path.join(DESKTOP_ROOT, 'app/src/features/agent/Composer.tsx'),
+      'utf8',
+    );
+    expect(composerSrc).toContain('ComposerPlanDock');
   });
 });

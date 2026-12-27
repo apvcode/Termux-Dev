@@ -9258,7 +9258,6 @@ body,
 }
 
 .devx-thinking-step-row.running {
-  animation: devx-status-breathe 1.6s ease-in-out infinite;
 }
 
 .devx-thinking-step-icon {
@@ -9323,31 +9322,9 @@ body,
 }
 
 /* Smooth Streaming Markdown Blocks */
-.devx-md-settled-block,
-.devx-md-live-tail p,
-.devx-md-live-tail li,
-.devx-md-live-tail h1,
-.devx-md-live-tail h2,
-.devx-md-live-tail h3,
-.devx-md-live-tail blockquote,
-.devx-md-live-tail pre {
-  animation: devx-stream-block-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
 .devx-md-settled-block + .devx-md-settled-block,
 .devx-md-settled-block + .devx-md-live-tail {
   margin-top: 12px;
-}
-
-@keyframes devx-stream-block-in {
-  from {
-    opacity: 0.45;
-    transform: translateY(3px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 @keyframes devx-copy-pop {
@@ -16179,16 +16156,6 @@ button.devx-rich-cite.clickable:hover {
   font-size: 13px;
   color: var(--devx-text-secondary);
   padding: 2px 0;
-  animation: devx-ag-pulse 1.8s ease-in-out infinite;
-}
-
-@keyframes devx-ag-pulse {
-  0%, 100% {
-    opacity: 0.62;
-  }
-  50% {
-    opacity: 1;
-  }
 }
 
 .devx-ag-tool-group {
@@ -16395,11 +16362,16 @@ button.devx-rich-cite.clickable:hover {
 }
 
 .devx-ag-plan-settled-body {
-  border-top: 1px solid color-mix(in srgb, var(--devx-outline) 50%, transparent);
+  border-top: 1px solid transparent;
   padding: 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: border-color 0.24s ease;
+}
+
+.devx-ag-plan-settled.open .devx-ag-plan-settled-body {
+  border-top-color: color-mix(in srgb, var(--devx-outline) 50%, transparent);
 }
 
 .devx-agent-float-pill {
@@ -16676,24 +16648,27 @@ button.devx-rich-cite.clickable:hover {
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease,
+    margin-top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .devx-ag-collapse.open {
   grid-template-rows: 1fr;
   opacity: 1;
+  transition:
+    grid-template-rows 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.26s ease 0.04s,
+    margin-top 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.devx-ag-collapse.spaced.open {
+  margin-top: 8px;
 }
 
 .devx-ag-collapse-inner {
   overflow: hidden;
   min-height: 0;
-  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
-  transform: translateY(-4px);
-}
-
-.devx-ag-collapse.open > .devx-ag-collapse-inner {
-  transform: translateY(0);
 }
 
 .devx-ag-card-in {
@@ -16733,7 +16708,7 @@ button.devx-rich-cite.clickable:hover {
 .devx-ag-turn-work {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 }
 
 .devx-ag-turn-summary-bar {
@@ -16770,11 +16745,111 @@ button.devx-rich-cite.clickable:hover {
   border: 1px solid color-mix(in srgb, var(--devx-outline) 68%, transparent);
   background: color-mix(in srgb, var(--devx-card) 42%, transparent);
   padding: 11px 15px;
-  animation: devx-ag-card-enter 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+  margin-bottom: 10px;
   transition:
     border-color 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ── Docked Plan Checklist attached to top of Composer pill ── */
+.devx-plan-dock-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  position: relative;
+  z-index: 2;
+  margin: -12px -14px -8px -16px;
+  transition:
+    grid-template-rows 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease,
+    margin-bottom 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.devx-plan-dock-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-bottom: 2px;
+  transition:
+    grid-template-rows 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease 0.03s,
+    margin-bottom 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.devx-plan-dock-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.devx-plan-dock {
+  border-bottom: 1px solid color-mix(in srgb, var(--devx-outline) 62%, transparent);
+  border-radius: 22px 22px 0 0;
+  background: color-mix(in srgb, var(--devx-text) 2.5%, transparent);
+}
+
+.devx-plan-dock-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px 10px 16px;
+  border: none;
+  background: transparent;
+  color: var(--devx-text);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.devx-plan-dock-head:hover {
+  background: color-mix(in srgb, var(--devx-text) 5%, transparent);
+}
+
+.devx-plan-dock-ico {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--devx-text);
+}
+
+.devx-plan-dock-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.devx-plan-dock-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--devx-text-secondary);
+}
+
+.devx-plan-dock-chev {
+  color: var(--devx-text-secondary);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.devx-plan-dock-chev.rot {
+  transform: rotate(180deg);
+}
+
+.devx-plan-dock-body {
+  border-top: 1px solid color-mix(in srgb, var(--devx-outline) 48%, transparent);
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 10px 16px 12px;
 }
 
 .devx-ag-steps-card.devx-ag-steps-live {
@@ -16799,8 +16874,6 @@ button.devx-rich-cite.clickable:hover {
     color 0.28s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
-  animation: devx-ag-step-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: calc(var(--step-i, 0) * 32ms);
 }
 
 .devx-ag-step-row.in_progress {
@@ -16844,17 +16917,17 @@ button.devx-rich-cite.clickable:hover {
 
 .devx-ag-step-dots {
   display: grid;
-  grid-template-columns: repeat(2, 3.5px);
-  grid-template-rows: repeat(2, 3.5px);
-  gap: 2.5px;
+  grid-template-columns: repeat(2, 4.5px);
+  grid-template-rows: repeat(2, 4.5px);
+  gap: 3px;
   align-items: center;
   justify-items: center;
 }
 
 .devx-ag-step-dots > i {
   display: block;
-  width: 3.5px;
-  height: 3.5px;
+  width: 4.5px;
+  height: 4.5px;
   border-radius: 50%;
   background: currentColor;
   animation: devx-ag-dot-pulse 1.2s ease-in-out infinite;
@@ -16895,17 +16968,6 @@ button.devx-rich-cite.clickable:hover {
   to {
     opacity: 1;
     transform: scale(1);
-  }
-}
-
-@keyframes devx-ag-step-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -17097,7 +17159,6 @@ button.devx-rich-cite.clickable:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  animation: devx-ag-pulse 1.8s ease-in-out infinite;
 }
 
 .devx-ag-live-status-btn:hover .devx-ag-live-label {
@@ -17236,7 +17297,6 @@ button.devx-rich-cite.clickable:hover {
 }
 
 .devx-ag-compact-pending-label {
-  animation: devx-ag-pulse 1.6s ease-in-out infinite;
 }
 
 @keyframes devx-ag-compact-squeeze {
@@ -18344,6 +18404,7 @@ button.devx-rich-cite.clickable:hover {
   grid-template-rows: 1fr;
   opacity: 1;
   transform: translateY(0);
+  margin-bottom: 10px;
 }
 
 .devx-ag-note-reveal-inner {

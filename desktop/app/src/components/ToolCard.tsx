@@ -9,6 +9,7 @@ import {
 import { DiffBlock, looksLikeDiff } from './DiffBlock';
 import { FileTypeIcon } from './FileTypeIcon';
 import { FullscreenFileViewer, type PreviewFileTarget } from './FullscreenFileViewer';
+import { SmoothCollapse } from './SmoothCollapse';
 import { tr, useAppLang } from '../i18n';
 
 interface ToolCardProps {
@@ -184,28 +185,26 @@ export function ToolCard({ name, desc, args, result, images }: ToolCardProps) {
           />
         </span>
       </button>
-      <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
-        <div className="devx-ag-collapse-inner">
-          <div className="devx-tool-body">
-            {args && args !== '{}' && (
-              <div className="devx-tool-section">
-                <div className="devx-tool-label">{tr(lang, 'Параметры')}</div>
-                <pre className="devx-tool-pre">{args}</pre>
-              </div>
-            )}
-            {result !== null && (
-              <div className="devx-tool-section">
-                <div className="devx-tool-label">{tr(lang, 'Результат')}</div>
-                {isDiff ? (
-                  <DiffBlock text={result} />
-                ) : (
-                  <pre className="devx-tool-pre">{result || tr(lang, '(пустой вывод)')}</pre>
-                )}
-              </div>
-            )}
-          </div>
+      <SmoothCollapse open={open}>
+        <div className="devx-tool-body">
+          {args && args !== '{}' && (
+            <div className="devx-tool-section">
+              <div className="devx-tool-label">{tr(lang, 'Параметры')}</div>
+              <pre className="devx-tool-pre">{args}</pre>
+            </div>
+          )}
+          {result !== null && (
+            <div className="devx-tool-section">
+              <div className="devx-tool-label">{tr(lang, 'Результат')}</div>
+              {isDiff ? (
+                <DiffBlock text={result} />
+              ) : (
+                <pre className="devx-tool-pre">{result || tr(lang, '(пустой вывод)')}</pre>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      </SmoothCollapse>
       {hasImages && (
         <div
           style={{

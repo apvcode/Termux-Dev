@@ -1365,15 +1365,6 @@ export function ChatWorkspace({
     const curSpacer = spacer.offsetHeight;
     const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
     const desired = Math.max(0, Math.round(feed.clientHeight - 68 - contentBelowUser));
-    if (!pinTurnRef.current) {
-      // Never slam the spacer to 0px mid-turn while user is reading; only shrink as real content grows.
-      if (desired < curSpacer) {
-        spacer.style.height = `${desired}px`;
-        lastScrollTopRef.current = feed.scrollTop;
-      }
-      const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-      return { pinned: desired > 0, target: maxScroll };
-    }
     if (desired !== curSpacer) {
       spacer.style.height = `${desired}px`;
       lastScrollTopRef.current = feed.scrollTop;
@@ -2432,8 +2423,8 @@ export function ChatWorkspace({
               </div>
             </div>
           )}
-          <div ref={spacerRef} className="devx-pin-tail-spacer" aria-hidden="true" />
         </div>
+        <div ref={spacerRef} className="devx-pin-tail-spacer" aria-hidden="true" />
       </div>
 
       <ChatComposerDock

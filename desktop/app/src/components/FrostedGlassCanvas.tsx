@@ -346,6 +346,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     let isHidden = false;
     let scrollRaf = 0;
     let rebuildRaf = 0;
+    let debouncedRebuildTimer = 0;
     let liquidSettleTimer = 0;
 
     const themeKeyOf = (t: ThemeSnapshot) =>
@@ -371,9 +372,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       const isLiquid = theme.glassMode === 'liquid';
       const sy = feed.scrollTop;
       if (Math.abs(feed.scrollHeight - cachedEntry.feedHeight) > 80) {
-        feedStripCache.delete(feed);
-        scheduleRebuild(true);
-        return;
+        scheduleDebouncedRebuild(true);
       }
       if (!force && Math.abs(sy - lastDrawnSy) < (isLiquid ? 1 : 3)) return;
 
@@ -529,10 +528,10 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
         const isCircle = pillW <= 120 && Math.abs(pillW - pillH) <= 20;
         dw = isCircle
           ? Math.max(40, Math.min(76, Math.round(pillW * 1.4)))
-          : Math.max(160, Math.min(560, Math.round(pillW * 0.75)));
+          : Math.max(140, Math.min(320, Math.round(pillW * 0.48)));
         dh = isCircle
           ? Math.max(40, Math.min(76, Math.round(pillH * 1.4)))
-          : Math.max(40, Math.min(140, Math.round(pillH * 0.78)));
+          : Math.max(36, Math.min(84, Math.round(pillH * 0.52)));
         ensureSize(workRef, dw, dh);
         const cssRadius = parseFloat(getComputedStyle(pill).borderTopLeftRadius) || (isCircle ? pillH * 0.5 : 26);
         const scaledRadius = Math.min(dw, dh) * 0.5 < (cssRadius * dh) / Math.max(1, pillH)
@@ -620,8 +619,13 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
       const blocks: SampledBlock[] = [];
       const children = feedInner.children;
       for (let i = 0; i < children.length; i++) {
+        if (blocks.length >= 80) break;
         const wrap = children[i] as HTMLElement;
         if (wrap.classList.contains('devx-pin-tail-spacer') || wrap.classList.contains('devx-feed-empty')) {
+          continue;
+        }
+        const wr = wrap.getBoundingClientRect();
+        if (wr.height < 2 || wr.bottom < feedRect.top - 1600 || wr.top > feedRect.bottom + 1600) {
           continue;
         }
 
@@ -931,11 +935,19 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
         liquidSettleTimer = window.setTimeout(() => {
           liquidSettleTimer = 0;
           drawViewport(true, true);
-        }, 120);
+        }, 180);
       }
     };
 
     let pendingInvalidate = false;
+    function scheduleDebouncedRebuild(invalidate = false) {
+      if (invalidate) pendingInvalidate = true;
+      if (debouncedRebuildTimer) window.clearTimeout(debouncedRebuildTimer);
+      debouncedRebuildTimer = window.setTimeout(() => {
+        debouncedRebuildTimer = 0;
+        scheduleRebuild(pendingInvalidate);
+      }, 260);
+    }
     function scheduleRebuild(invalidate = false) {
       if (invalidate) pendingInvalidate = true;
       if (document.documentElement.dataset.sidebarAnimating === '1') return;
@@ -978,6 +990,7 @@ export const FrostedGlassCanvas = memo(function FrostedGlassCanvas({
     return () => {
       if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
       if (rebuildRaf) window.cancelAnimationFrame(rebuildRaf);
+      if (debouncedRebuildTimer) window.clearTimeout(debouncedRebuildTimer);
       if (liquidSettleTimer) window.clearTimeout(liquidSettleTimer);
       feedEl?.removeEventListener('scroll', scheduleDraw);
       feedEl?.removeEventListener('load', scheduleInvalidateRebuild, true);

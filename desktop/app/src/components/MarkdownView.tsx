@@ -931,8 +931,103 @@ export const BlockCachedMarkdownView = memo(function BlockCachedMarkdownView({
 });
 
 /**
+ * Closes trailing unclosed inline code backticks or bold `**` delimiters on the
+ * active streaming line (outside fenced code blocks) so raw markdown tokens
+ * never flash or jump horizontally while streaming.
+ */
+export function stabilizeStreamingTail(text: string): string {
+  if (!text) return text;
+
+  const lines = text.split('\n');
+  let fence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trimStart();
+    if (!fence) {
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        fence = trimmed.slice(0, 3);
+      }
+    } else if (trimmed.startsWith(fence)) {
+      fence = null;
+    }
+  }
+  if (fence) return text;
+
+  const lastIdx = lines.length - 1;
+  let last = lines[lastIdx];
+
+  // Count non-escaped single backticks on the active line (skipping multi-backtick runs).
+  let backtickCount = 0;
+  let lastBacktickPos = -1;
+  for (let i = 0; i < last.length; i++) {
+    const ch = last[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      let runEnd = i;
+      while (runEnd < last.length && last[runEnd] === '`') runEnd++;
+      if (runEnd - i === 1) {
+        backtickCount++;
+        lastBacktickPos = i;
+      }
+      i = runEnd - 1;
+    }
+  }
+
+  let closedBacktick = false;
+  if (backtickCount % 2 === 1) {
+    if (lastBacktickPos === last.length - 1) {
+      last = last.slice(0, -1);
+    } else {
+      last = `${last}\``;
+      closedBacktick = true;
+    }
+  }
+
+  // Only balance `**` outside inline code spans on the active line.
+  if (!closedBacktick) {
+    let inInlineCode = false;
+    let boldCount = 0;
+    let lastBoldPos = -1;
+    for (let i = 0; i < last.length; i++) {
+      const ch = last[i];
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === '`') {
+        let runEnd = i;
+        while (runEnd < last.length && last[runEnd] === '`') runEnd++;
+        if (runEnd - i === 1) inInlineCode = !inInlineCode;
+        i = runEnd - 1;
+        continue;
+      }
+      if (!inInlineCode && ch === '*' && last[i + 1] === '*') {
+        boldCount++;
+        lastBoldPos = i;
+        i++;
+      }
+    }
+    if (boldCount % 2 === 1) {
+      const afterBold = last.slice(lastBoldPos + 2);
+      if (afterBold.trim().length === 0) {
+        last = last.slice(0, lastBoldPos);
+      } else {
+        last = `${last}**`;
+      }
+    }
+  }
+
+  if (last === lines[lastIdx]) return text;
+  lines[lastIdx] = last;
+  return lines.join('\n');
+}
+
+/**
  * Smooth adaptive streaming reveal matching Android RevealPace:
- * buffers incoming token jumps and paces text smoothly (~30fps) so words flow in naturally.
+ * buffers incoming token jumps and paces text smoothly at native refresh rate
+ * so words flow in naturally without flashing or remounting blocks.
  */
 export const StreamingMarkdownView = memo(function StreamingMarkdownView({
   text,
@@ -942,14 +1037,18 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
 }: MarkdownViewProps & { streaming: boolean }) {
   const targetRef = useRef(text);
   const streamingRef = useRef(streaming);
+  const hasStreamedRef = useRef(streaming);
   const shownLenRef = useRef(streaming ? 0 : text.length);
-  const speedRef = useRef(120);
+  const speedRef = useRef(110);
   const lastGrowthRef = useRef(0);
   const prevLenRef = useRef(text.length);
   const [shownLen, setShownLen] = useState(streaming ? 0 : text.length);
 
   targetRef.current = text;
   streamingRef.current = streaming;
+  if (streaming) {
+    hasStreamedRef.current = true;
+  }
 
   if (text.length !== prevLenRef.current) {
     if (text.length < shownLenRef.current) {
@@ -974,7 +1073,6 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
 
     let raf = 0;
     let lastTick = performance.now();
-    let lastCommit = 0;
 
     const step = (now: number) => {
       const dt = Math.min(0.08, Math.max(0.004, (now - lastTick) / 1000));
@@ -986,16 +1084,14 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
       if (cur < targetLen) {
         const behind = targetLen - cur;
         const growing = streamingRef.current && now - lastGrowthRef.current < 400;
-        const lagSec = streamingRef.current ? (growing ? 0.42 : 0.24) : 0.16;
+        const lagSec = streamingRef.current ? (growing ? 0.28 : 0.16) : 0.12;
         const maxCps = streamingRef.current ? 3200 : 6400;
-        const wanted = Math.min(maxCps, Math.max(90, behind / lagSec));
-        speedRef.current += (wanted - speedRef.current) * (1 - Math.exp(-dt / 0.22));
+        const wanted = Math.min(maxCps, Math.max(75, behind / lagSec));
+        speedRef.current += (wanted - speedRef.current) * (1 - Math.exp(-dt / 0.14));
 
         let next = Math.min(targetLen, Math.ceil(cur + speedRef.current * dt));
         next = snapPastAtomicFence(targetRef.current, next);
-        const shouldCommit = next >= targetLen || now - lastCommit >= 32;
-        if (next !== cur && shouldCommit) {
-          lastCommit = now;
+        if (next !== cur) {
           shownLenRef.current = next;
           setShownLen(next);
         }
@@ -1011,16 +1107,22 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
   }, [active]);
 
   const activeStreaming = active;
+  const keepStreamTree = activeStreaming || hasStreamedRef.current;
   const visibleText = activeStreaming
     ? text.slice(0, snapCodePoint(text, Math.min(text.length, shownLen)))
     : text;
 
   const { settled, tail } = useMemo(
-    () => (activeStreaming ? splitCompletedMarkdownBlocks(visibleText) : { settled: [], tail: visibleText }),
-    [activeStreaming, visibleText],
+    () => (keepStreamTree ? splitCompletedMarkdownBlocks(visibleText) : { settled: [], tail: visibleText }),
+    [keepStreamTree, visibleText],
   );
 
-  if (!activeStreaming) {
+  const renderedTail = useMemo(
+    () => (activeStreaming && (streaming || shownLen < text.length) ? stabilizeStreamingTail(tail) : tail),
+    [activeStreaming, streaming, shownLen, text.length, tail],
+  );
+
+  if (!keepStreamTree) {
     return <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} />;
   }
 
@@ -1029,9 +1131,9 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
       {settled.map((block, idx) => (
         <SettledMarkdownBlock key={idx} text={block} serif={serif} onFormSubmit={onFormSubmit} />
       ))}
-      {tail && (
+      {renderedTail && (
         <div className="devx-md-live-tail">
-          <MarkdownView text={tail} serif={serif} onFormSubmit={onFormSubmit} />
+          <MarkdownView text={renderedTail} serif={serif} onFormSubmit={onFormSubmit} />
         </div>
       )}
     </div>

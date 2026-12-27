@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertCircle,
   IconAlertTriangle,
@@ -28,6 +28,7 @@ import { DiffBlock } from '../../components/DiffBlock';
 import { FeedSkeleton } from '../../components/FeedSkeleton';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { MarkdownView, StreamingMarkdownView } from '../../components/MarkdownView';
+import { SmoothCollapse } from '../../components/SmoothCollapse';
 import { isFileEditDiff, ToolCard } from '../../components/ToolCard';
 import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import { useFileDrop } from '../../hooks/useFileDropAndPaste';
@@ -47,6 +48,7 @@ import {
 import { consumeFreshSendPin } from '../chat/composerFlight';
 import { formatDurationHms } from '../../utils/formatDuration';
 import { Composer } from './Composer';
+import { AgentStepsList, type AgentTaskStep } from './ComposerPlanDock';
 import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import { RepoExplorer } from './RepoExplorer';
@@ -57,10 +59,9 @@ import { SubagentInspectorDrawer } from './SubagentInspectorDrawer';
 import { BtwSideDrawer } from './BtwSideDrawer';
 import { uploadFilesToCore } from './uploadAgentFiles';
 
-interface TaskStep {
-  text: string;
-  status: 'pending' | 'in_progress' | 'completed';
-}
+type TaskStep = AgentTaskStep;
+
+const EMPTY_PLAN_TASKS: TaskStep[] = [];
 
 interface DiffSummaryEntry {
   id: string;
@@ -81,7 +82,7 @@ interface AgentTurnGroup {
   userItem: IndexedItem<Extract<FeedItem, { k: 'user' }>> | null;
   userTurnIndex: number | null;
   workItems: IndexedItem<
-    Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' }>
+    Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' }>
   >[];
   specialItems: IndexedItem<
     Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>
@@ -140,7 +141,7 @@ function cleanToolDetail(desc?: string): string | undefined {
 }
 
 export function buildTurnThinkingData(
-  workItems: Array<IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' }>>>,
+  workItems: Array<IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' }>>>,
   liveReasoning = '',
 ): { reasoning: string; steps: ChatStep[] } {
   let reasoning = '';
@@ -160,6 +161,23 @@ export function buildTurnThinkingData(
         label: item.desc || item.name,
         detail: cleanToolDetail(item.desc),
         status: item.result === null ? 'running' : 'done',
+        at: reasoning.length,
+      });
+    } else if (item.k === 'note' && item.kind === 'bg') {
+      const parsed = parseBackgroundNote(item.text);
+      const out = parsed.output
+        ? parsed.output.length > 600
+          ? `${parsed.output.slice(0, 600)}…`
+          : parsed.output
+        : undefined;
+      steps.push({
+        id: `bg-${idx}`,
+        name: 'background_task',
+        kind: 'terminal',
+        label: parsed.label,
+        detail: [parsed.statusText, parsed.duration].filter(Boolean).join(' · ') || undefined,
+        note: out,
+        status: 'done',
         at: reasoning.length,
       });
     }
@@ -376,7 +394,7 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
 
     const specialItems: AgentTurnGroup['specialItems'] = [];
     const trailingItems: AgentTurnGroup['trailingItems'] = [];
-    const flowItems: IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' }>>[] = [];
+    const flowItems: IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' }>>[] = [];
 
     const isLiveTurn = isLastTurn && running;
     let lastAssistantRawPos = -1;
@@ -429,6 +447,8 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
           explicitDurationSec = item.durationSec;
         }
         flowItems.push({ item, idx });
+      } else if (item.k === 'note' && item.kind === 'bg') {
+        flowItems.push({ item, idx });
       } else {
         const specialEntry = {
           item: item as Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>,
@@ -449,10 +469,14 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
 
     let finalAssistant: AgentTurnGroup['finalAssistant'] = null;
     if (!isLiveTurn && flowItems.length > 0) {
-      const last = flowItems[flowItems.length - 1];
-      if (last && last.item.k === 'assistant') {
-        finalAssistant = { item: last.item, idx: last.idx };
-        flowItems.pop();
+      for (let i = flowItems.length - 1; i >= 0; i -= 1) {
+        const candidate = flowItems[i];
+        if (candidate.item.k === 'note') continue;
+        if (candidate.item.k === 'assistant') {
+          finalAssistant = { item: candidate.item, idx: candidate.idx };
+          flowItems.splice(i, 1);
+        }
+        break;
       }
     }
 
@@ -479,41 +503,7 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
   });
 }
 
-function AgentStepsList({ tasks, stopped = false }: { tasks: TaskStep[]; stopped?: boolean }) {
-  return (
-    <div className="devx-ag-steps-list">
-      {tasks.map((task, idx) => (
-        <div
-          key={`${idx}-${task.text}`}
-          className={`devx-ag-step-row ${task.status}${stopped && task.status === 'in_progress' ? ' stopped' : ''}`}
-          style={{ '--step-i': Math.min(idx, 12) } as CSSProperties}
-        >
-          <span className="devx-ag-step-ico" aria-hidden="true">
-            {task.status === 'completed' ? (
-              <IconCheck size={14} stroke={2.4} className="devx-ag-step-check" />
-            ) : task.status === 'in_progress' ? (
-              stopped ? (
-                <IconAlertCircle size={15} stroke={2.2} className="devx-ag-step-stopped" />
-              ) : (
-                <span className="devx-ag-step-dots">
-                  <i />
-                  <i />
-                  <i />
-                  <i />
-                </span>
-              )
-            ) : (
-              <IconCircle size={14} stroke={1.65} />
-            )}
-          </span>
-          <span className="devx-ag-step-text">{task.text}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function SettledPlanCard({
+const SettledPlanCard = memo(function SettledPlanCard({
   item,
 }: {
   item: Extract<FeedItem, { k: 'plan' }>;
@@ -528,7 +518,7 @@ function SettledPlanCard({
         : tr(lang, 'На доработке');
 
   return (
-    <div className="devx-ag-plan-settled devx-ag-card-in">
+    <div className={`devx-ag-plan-settled devx-ag-card-in${open ? ' open' : ''}`}>
       <button
         type="button"
         className="devx-ag-plan-settled-head"
@@ -546,29 +536,27 @@ function SettledPlanCard({
           </span>
         )}
       </button>
-      <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
-        <div className="devx-ag-collapse-inner">
-          <div className="devx-ag-plan-settled-body">
-            {item.summary && (
-              <div className="devx-ag-plan-md">
-                <MarkdownView text={item.summary} serif={false} />
-              </div>
-            )}
-            {item.steps.length > 0 && (
-              <ol className="devx-plan-steps">
-                {item.steps.map((s, i) => (
-                  <li key={i}>{s}</li>
-                ))}
-              </ol>
-            )}
-          </div>
+      <SmoothCollapse open={open}>
+        <div className="devx-ag-plan-settled-body">
+          {item.summary && (
+            <div className="devx-ag-plan-md">
+              <MarkdownView text={item.summary} serif={false} />
+            </div>
+          )}
+          {item.steps.length > 0 && (
+            <ol className="devx-plan-steps">
+              {item.steps.map((s, i) => (
+                <li key={i}>{s}</li>
+              ))}
+            </ol>
+          )}
         </div>
-      </div>
+      </SmoothCollapse>
     </div>
   );
-}
+});
 
-function TurnDiffSummaryCard({
+const TurnDiffSummaryCard = memo(function TurnDiffSummaryCard({
   entries,
 }: {
   entries: DiffSummaryEntry[];
@@ -604,26 +592,24 @@ function TurnDiffSummaryCard({
           <span>{expanded ? tr(lang, 'Скрыть') : tr(lang, 'Обзор')}</span>
         </button>
       </div>
-      <div className={`devx-ag-collapse${expanded ? ' open' : ''}`}>
-        <div className="devx-ag-collapse-inner">
-          <div className="devx-ag-diff-body">
-            {entries.map((entry) => (
-              <div key={entry.id} className="devx-ag-diff-item">
-                {entry.desc && (
-                  <div className="devx-tool-label devx-ag-diff-file-head">
-                    <FileTypeIcon name={entry.desc} size={14} strokeWidth={1.9} className="devx-ag-file-ico" />
-                    <span>{entry.desc}</span>
-                  </div>
-                )}
-                <DiffBlock text={entry.diff} />
-              </div>
-            ))}
-          </div>
+      <SmoothCollapse open={expanded}>
+        <div className="devx-ag-diff-body">
+          {entries.map((entry) => (
+            <div key={entry.id} className="devx-ag-diff-item">
+              {entry.desc && (
+                <div className="devx-tool-label devx-ag-diff-file-head">
+                  <FileTypeIcon name={entry.desc} size={14} strokeWidth={1.9} className="devx-ag-file-ico" />
+                  <span>{entry.desc}</span>
+                </div>
+              )}
+              <DiffBlock text={entry.diff} />
+            </div>
+          ))}
         </div>
-      </div>
+      </SmoothCollapse>
     </div>
   );
-}
+});
 
 function ScrollableToolList({
   open,
@@ -704,26 +690,41 @@ function ScrollableToolList({
   );
 }
 
-function CollapsibleTurnWork({
+const CollapsibleTurnWork = memo(function CollapsibleTurnWork({
   turn,
   isLastTurn,
+  isLiveTurn = false,
+  liveStatus,
+  elapsedSec = null,
+  liveReasoning = '',
+  hasTurnThinking = false,
+  visibleLiveToolsCount = 0,
   onOpenThinking,
 }: {
   turn: AgentTurnGroup;
   isLastTurn: boolean;
+  isLiveTurn?: boolean;
+  liveStatus?: { label: string; icon: 'sparkle' | 'tool'; orbKind: OrbKind };
+  elapsedSec?: number | null;
+  liveReasoning?: string;
+  hasTurnThinking?: boolean;
+  visibleLiveToolsCount?: number;
   onOpenThinking: () => void;
 }) {
   const lang = useAppLang();
   const [workOpen, setWorkOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const hasIncompleteSteps = turn.tasks.some((t) => t.status !== 'completed');
-  const [stepsOpen, setStepsOpen] = useState(() => isLastTurn && hasIncompleteSteps);
+  const [stepsOpen, setStepsOpen] = useState(false);
 
-  useEffect(() => {
-    if (!isLastTurn) {
-      setStepsOpen(false);
-    }
-  }, [isLastTurn]);
+  const prevLiveRef = useRef(isLiveTurn);
+  const wasLiveRef = useRef(isLiveTurn);
+  const lastLiveStatusRef = useRef(liveStatus);
+  if (isLiveTurn) {
+    wasLiveRef.current = true;
+    if (liveStatus) lastLiveStatusRef.current = liveStatus;
+  }
 
   const tools = useMemo(
     () =>
@@ -733,7 +734,12 @@ function CollapsibleTurnWork({
     [turn.workItems],
   );
   const hasThought = useMemo(
-    () => turn.workItems.some((e) => e.item.k === 'thought' && Boolean(e.item.text.trim())),
+    () =>
+      turn.workItems.some(
+        (e) =>
+          (e.item.k === 'thought' && Boolean(e.item.text.trim())) ||
+          (e.item.k === 'note' && e.item.kind === 'bg'),
+      ),
     [turn.workItems],
   );
   const midNotes = useMemo(
@@ -748,13 +754,35 @@ function CollapsibleTurnWork({
   const completedSteps = turn.tasks.filter((t) => t.status === 'completed').length;
   const totalSteps = turn.tasks.length;
   const hasWork = tools.length > 0 || hasThought || midNotes.length > 0;
+  const hasLiveThinking = Boolean(liveReasoning.trim()) || hasTurnThinking;
+  const hasExpandableLiveDetails = hasLiveThinking || tools.length > 0 || visibleLiveToolsCount > 0;
 
-  if (!hasWork && totalSteps === 0) return null;
+  useEffect(() => {
+    const wasLive = prevLiveRef.current;
+    prevLiveRef.current = isLiveTurn;
+
+    if (!isLastTurn || isLiveTurn) {
+      setStepsOpen(false);
+      return;
+    }
+    if (wasLive && !isLiveTurn) {
+      setActivityOpen(false);
+      setStepsOpen(false);
+    }
+  }, [isLiveTurn, isLastTurn, totalSteps, hasIncompleteSteps]);
+
+  const effectiveLiveStatus = liveStatus ?? lastLiveStatusRef.current ?? {
+    icon: 'sparkle' as const,
+    label: tr(lang, 'Работаю…'),
+    orbKind: 'working' as OrbKind,
+  };
+
+  if (!isLiveTurn && !wasLiveRef.current && !hasWork && totalSteps === 0) return null;
 
   return (
     <div className="devx-ag-turn-work">
       <div className="devx-ag-turn-summary-bar">
-        {hasWork && (
+        {!isLiveTurn && hasWork && (
           <button
             type="button"
             className={`devx-ag-worked-btn${workOpen ? ' open' : ''}`}
@@ -769,7 +797,7 @@ function CollapsibleTurnWork({
           </button>
         )}
 
-        {totalSteps > 0 && (
+        {!isLiveTurn && totalSteps > 0 && (
           <button
             type="button"
             className={`devx-ag-steps-pill${stepsOpen ? ' open' : ''}`}
@@ -788,237 +816,146 @@ function CollapsibleTurnWork({
         )}
       </div>
 
-      {totalSteps > 0 && (
-        <div className={`devx-ag-collapse${stepsOpen ? ' open' : ''}`}>
-          <div className="devx-ag-collapse-inner">
-            <div className="devx-ag-steps-card">
-              <AgentStepsList tasks={turn.tasks} stopped />
-            </div>
+      {!isLiveTurn && totalSteps > 0 && (
+        <SmoothCollapse open={stepsOpen} spaced>
+          <div className="devx-ag-steps-card">
+            <AgentStepsList tasks={turn.tasks} stopped />
           </div>
-        </div>
+        </SmoothCollapse>
       )}
 
-      {hasWork && (
-        <div className={`devx-ag-collapse${workOpen ? ' open' : ''}`}>
-          <div className="devx-ag-collapse-inner">
-            <div className="devx-ag-work-drawer">
-              {hasThought && (
+      {!isLiveTurn && hasWork && (
+        <SmoothCollapse open={workOpen} spaced>
+          <div className="devx-ag-work-drawer">
+            {hasThought && (
+              <button
+                type="button"
+                className="devx-ag-thought-row"
+                onClick={onOpenThinking}
+              >
+                <span>{tr(lang, 'Размышления')}</span>
+                <IconChevronRight size={13} stroke={1.85} />
+              </button>
+            )}
+
+            {tools.length > 0 && (
+              <div className="devx-ag-tool-subgroup">
                 <button
                   type="button"
-                  className="devx-ag-thought-row"
-                  onClick={onOpenThinking}
+                  className={`devx-ag-subgroup-head${toolsOpen ? ' open' : ''}`}
+                  onClick={() => setToolsOpen((v) => !v)}
                 >
-                  <span>{tr(lang, 'Размышления')}</span>
-                  <IconChevronRight size={13} stroke={1.85} />
+                  <span>{toolSummaryLabel}</span>
+                  <IconChevronRight size={13} stroke={1.85} className={`devx-tool-chev${toolsOpen ? ' rot' : ''}`} />
                 </button>
-              )}
-
-              {tools.length > 0 && (
-                <div className="devx-ag-tool-subgroup">
-                  <button
-                    type="button"
-                    className={`devx-ag-subgroup-head${toolsOpen ? ' open' : ''}`}
-                    onClick={() => setToolsOpen((v) => !v)}
-                  >
-                    <span>{toolSummaryLabel}</span>
-                    <IconChevronRight size={13} stroke={1.85} className={`devx-tool-chev${toolsOpen ? ' rot' : ''}`} />
-                  </button>
-                  <div className={`devx-ag-collapse${toolsOpen ? ' open' : ''}`}>
-                    <div className="devx-ag-collapse-inner">
-                      <ScrollableToolList
-                        open={toolsOpen}
-                        tools={tools.map((t, i) => ({
-                          key: t.id || `tool-${i}`,
-                          name: t.name,
-                          desc: t.desc,
-                          args: t.args,
-                          result: t.result,
-                          images: t.images,
-                        }))}
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {midNotes.map((entry) => (
-                <div key={`mid-asst-${entry.idx}`} className="devx-ag-mid-note">
-                  <MarkdownView text={entry.item.text} serif={false} />
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function LiveTurnWork({
-  turn,
-  liveStatus,
-  elapsedSec,
-  liveReasoning,
-  hasTurnThinking,
-  visibleLiveToolsCount,
-  onOpenThinking,
-}: {
-  turn: AgentTurnGroup;
-  liveStatus: { label: string; icon: 'sparkle' | 'tool'; orbKind: OrbKind };
-  elapsedSec: number | null;
-  liveReasoning: string;
-  hasTurnThinking: boolean;
-  visibleLiveToolsCount: number;
-  onOpenThinking: () => void;
-}) {
-  const lang = useAppLang();
-  const [activityOpen, setActivityOpen] = useState(false);
-  const [stepsOpen, setStepsOpen] = useState(true);
-
-  let lastTodoIdx = -1;
-  for (let i = turn.workItems.length - 1; i >= 0; i -= 1) {
-    const entry = turn.workItems[i];
-    if (entry.item.k === 'tool' && entry.item.name === 'todo_list') {
-      lastTodoIdx = i;
-      break;
-    }
-  }
-
-  const notesBeforePlan: IndexedItem<Extract<FeedItem, { k: 'assistant' }>>[] = [];
-  const notesAfterPlan: IndexedItem<Extract<FeedItem, { k: 'assistant' }>>[] = [];
-  const liveToolsList: IndexedItem<Extract<FeedItem, { k: 'tool' }>>[] = [];
-
-  turn.workItems.forEach((entry, idx) => {
-    if (entry.item.k === 'assistant') {
-      if (lastTodoIdx >= 0 && idx < lastTodoIdx) {
-        notesBeforePlan.push({ item: entry.item, idx: entry.idx });
-      } else {
-        notesAfterPlan.push({ item: entry.item, idx: entry.idx });
-      }
-    } else if (entry.item.k === 'tool' && entry.item.name !== 'todo_list') {
-      liveToolsList.push({ item: entry.item, idx: entry.idx });
-    }
-  });
-
-  const hasLiveThinking = Boolean(liveReasoning.trim()) || hasTurnThinking;
-  const hasExpandableDetails = hasLiveThinking || liveToolsList.length > 0 || visibleLiveToolsCount > 0;
-  const completedSteps = turn.tasks.filter((t) => t.status === 'completed').length;
-  const totalSteps = turn.tasks.length;
-
-  return (
-    <div className="devx-ag-turn-work">
-      {notesBeforePlan.map((entry) => (
-        <SmoothRevealNote key={`live-asst-${entry.idx}`}>
-          <div className="devx-msg-assistant-wrap">
-            <MarkdownView text={entry.item.text} serif />
-          </div>
-        </SmoothRevealNote>
-      ))}
-
-      {totalSteps > 0 && (
-        <>
-          <div className="devx-ag-turn-summary-bar">
-            <button
-              type="button"
-              className={`devx-ag-steps-pill${stepsOpen ? ' open' : ''}`}
-              onClick={() => setStepsOpen((v) => !v)}
-            >
-              {completedSteps === totalSteps ? (
-                <IconCheck size={13} stroke={2.4} />
-              ) : (
-                <IconCircle size={12} stroke={2} />
-              )}
-              <span>{tr(lang, '{0}/{1} шагов', completedSteps, totalSteps)}</span>
-              <IconChevronRight size={13} stroke={1.85} className={`devx-tool-chev${stepsOpen ? ' rot' : ''}`} />
-            </button>
-          </div>
-          <div className={`devx-ag-collapse${stepsOpen ? ' open' : ''}`}>
-            <div className="devx-ag-collapse-inner">
-              <div
-                key="live-steps-card"
-                className="devx-ag-steps-card devx-ag-steps-live devx-ag-card-in"
-              >
-                <AgentStepsList tasks={turn.tasks} />
-              </div>
-            </div>
-          </div>
-        </>
-      )}
-
-      {notesAfterPlan.map((entry) => (
-        <SmoothRevealNote key={`live-asst-${entry.idx}`}>
-          <div className="devx-msg-assistant-wrap">
-            <MarkdownView text={entry.item.text} serif />
-          </div>
-        </SmoothRevealNote>
-      ))}
-
-      <div className="devx-ag-live-block">
-        <button
-          type="button"
-          className={`devx-ag-live-status-btn${activityOpen ? ' open' : ''}`}
-          onClick={() => setActivityOpen((v) => !v)}
-          aria-expanded={activityOpen}
-          title={tr(lang, 'Открыть ход работы и размышлений')}
-        >
-          <span className="devx-ag-live-icon">
-            <ThinkingSparkle size={28} orbKind={liveStatus.orbKind} />
-          </span>
-          <span key={liveStatus.label} className="devx-ag-live-label devx-ag-status-swap devx-orb-shimmer-text">
-            {liveStatus.label}
-          </span>
-          {elapsedSec !== null && (
-            <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
-          )}
-          <IconChevronRight
-            size={14}
-            stroke={1.85}
-            className={`devx-ag-live-chev${activityOpen ? ' rot' : ''}`}
-          />
-        </button>
-
-        {hasExpandableDetails && (
-          <div className={`devx-ag-collapse${activityOpen ? ' open' : ''}`}>
-            <div className="devx-ag-collapse-inner">
-              <div className={`devx-ag-live-drawer${activityOpen ? ' open' : ''}`}>
-                {hasLiveThinking && (
-                  <button
-                    type="button"
-                    className="devx-ag-thought-row"
-                    onClick={onOpenThinking}
-                  >
-                    <span>{tr(lang, 'Размышления')}</span>
-                    <IconChevronRight size={13} stroke={1.85} />
-                  </button>
-                )}
-
-                {liveToolsList.length > 0 && (
+                <SmoothCollapse open={toolsOpen}>
                   <ScrollableToolList
-                    open={activityOpen}
-                    tools={liveToolsList.map((entry) => ({
-                      key: entry.item.id || `live-tool-${entry.idx}`,
-                      name: entry.item.name,
-                      desc: entry.item.desc,
-                      args: entry.item.args,
-                      result: entry.item.result,
-                      images: entry.item.images,
+                    open={toolsOpen}
+                    tools={tools.map((t, i) => ({
+                      key: t.id || `tool-${i}`,
+                      name: t.name,
+                      desc: t.desc,
+                      args: t.args,
+                      result: t.result,
+                      images: t.images,
                     }))}
                   />
-                )}
-
-                {visibleLiveToolsCount > 0 && (
-                  <div className="devx-ag-task-running">
-                    {tr(lang, 'Выполняется задач: {0}', visibleLiveToolsCount)}
-                  </div>
-                )}
+                </SmoothCollapse>
               </div>
-            </div>
+            )}
+
+            {midNotes.map((entry) => (
+              <div key={`mid-asst-${entry.idx}`} className="devx-ag-mid-note">
+                <MarkdownView text={entry.item.text} serif={false} />
+              </div>
+            ))}
           </div>
-        )}
-      </div>
+        </SmoothCollapse>
+      )}
+
+      {isLiveTurn && midNotes.map((entry) => (
+        <SmoothRevealNote key={`live-asst-${entry.idx}`}>
+          <div className="devx-msg-assistant-wrap">
+            <MarkdownView text={entry.item.text} serif />
+          </div>
+        </SmoothRevealNote>
+      ))}
+
+      {(isLiveTurn || wasLiveRef.current) && (
+        <SmoothCollapse open={isLiveTurn} spaced>
+          <div className="devx-ag-live-block">
+            <button
+              type="button"
+              className={`devx-ag-live-status-btn${activityOpen ? ' open' : ''}`}
+              onClick={() => setActivityOpen((v) => !v)}
+              aria-expanded={activityOpen}
+              title={tr(lang, 'Открыть ход работы и размышлений')}
+            >
+              <span className="devx-ag-live-icon">
+                {isLiveTurn ? (
+                  <ThinkingSparkle size={28} orbKind={effectiveLiveStatus.orbKind} />
+                ) : (
+                  <span />
+                )}
+              </span>
+              <span
+                key={effectiveLiveStatus.label}
+                className="devx-ag-live-label devx-ag-status-swap devx-orb-shimmer-text"
+              >
+                {effectiveLiveStatus.label}
+              </span>
+              {elapsedSec !== null && (
+                <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+              )}
+              <IconChevronRight
+                size={14}
+                stroke={1.85}
+                className={`devx-ag-live-chev${activityOpen ? ' rot' : ''}`}
+              />
+            </button>
+
+            {hasExpandableLiveDetails && (
+              <SmoothCollapse open={activityOpen}>
+                <div className={`devx-ag-live-drawer${activityOpen ? ' open' : ''}`}>
+                  {hasLiveThinking && (
+                    <button
+                      type="button"
+                      className="devx-ag-thought-row"
+                      onClick={onOpenThinking}
+                    >
+                      <span>{tr(lang, 'Размышления')}</span>
+                      <IconChevronRight size={13} stroke={1.85} />
+                    </button>
+                  )}
+
+                  {tools.length > 0 && (
+                    <ScrollableToolList
+                      open={activityOpen}
+                      tools={tools.map((t, i) => ({
+                        key: t.id || `live-tool-${i}`,
+                        name: t.name,
+                        desc: t.desc,
+                        args: t.args,
+                        result: t.result,
+                        images: t.images,
+                      }))}
+                    />
+                  )}
+
+                  {visibleLiveToolsCount > 0 && (
+                    <div className="devx-ag-task-running">
+                      {tr(lang, 'Выполняется задач: {0}', visibleLiveToolsCount)}
+                    </div>
+                  )}
+                </div>
+              </SmoothCollapse>
+            )}
+          </div>
+        </SmoothCollapse>
+      )}
     </div>
   );
-}
+});
 
 interface ParsedBackgroundNote {
   id: string;
@@ -1031,15 +968,16 @@ interface ParsedBackgroundNote {
 
 function parseBackgroundNote(
   text: string,
-  lang: ReturnType<typeof useAppLang>,
+  lang?: ReturnType<typeof useAppLang>,
 ): ParsedBackgroundNote {
+  const labelFallback = lang ? tr(lang, 'Фоновая задача') : 'Background task';
   const re =
     /^(\S+)\s+"([^"]+)"\s+(finished \(exit code 0\)|was stopped: its time limit ran out|stopped unexpectedly|failed \(exit code (-?\d+)\))\s+after\s+([^.\n]+)\.(?:\nLast output:\n([\s\S]*))?$/;
   const m = re.exec(text.trim());
   if (!m) {
     return {
       id: '',
-      label: tr(lang, 'Фоновая задача'),
+      label: labelFallback,
       statusKind: 'neutral',
       statusText: '',
       duration: '',
@@ -1051,16 +989,16 @@ function parseBackgroundNote(
   let statusText = '';
   if (statusRaw === 'finished (exit code 0)') {
     statusKind = 'ok';
-    statusText = tr(lang, 'Завершена');
+    statusText = lang ? tr(lang, 'Завершена') : 'Completed';
   } else if (statusRaw === 'was stopped: its time limit ran out') {
     statusKind = 'warn';
-    statusText = tr(lang, 'Таймаут');
+    statusText = lang ? tr(lang, 'Таймаут') : 'Timed out';
   } else if (statusRaw === 'stopped unexpectedly') {
     statusKind = 'warn';
-    statusText = tr(lang, 'Остановлена');
+    statusText = lang ? tr(lang, 'Остановлена') : 'Stopped';
   } else if (exitCode !== undefined) {
     statusKind = 'err';
-    statusText = tr(lang, 'Ошибка · код {0}', exitCode);
+    statusText = lang ? tr(lang, 'Ошибка · код {0}', exitCode) : `Failed · exit ${exitCode}`;
   }
   return {
     id,
@@ -1070,72 +1008,6 @@ function parseBackgroundNote(
     duration,
     output: (outputRaw ?? '').trim(),
   };
-}
-
-function BackgroundNoteCard({ text }: { text: string }) {
-  const lang = useAppLang();
-  const [open, setOpen] = useState(false);
-  const parsed = useMemo(() => parseBackgroundNote(text, lang), [text, lang]);
-  const hasOutput = parsed.output.length > 0;
-
-  return (
-    <div
-      className={`devx-ag-bg-card status-${parsed.statusKind}${open ? ' open' : ''} devx-ag-card-in`}
-    >
-      <button
-        type="button"
-        className={`devx-ag-bg-head${hasOutput ? '' : ' static'}`}
-        aria-expanded={hasOutput ? open : undefined}
-        disabled={!hasOutput}
-        onClick={() => {
-          if (hasOutput) setOpen((v) => !v);
-        }}
-      >
-        <span className="devx-ag-bg-left">
-          <span className="devx-ag-bg-ico" aria-hidden="true">
-            {parsed.statusKind === 'ok' ? (
-              <IconCheck size={13} stroke={2.3} />
-            ) : parsed.statusKind === 'err' ? (
-              <IconAlertTriangle size={13} stroke={2.1} />
-            ) : parsed.statusKind === 'warn' ? (
-              <IconPlayerStop size={13} stroke={2.1} />
-            ) : (
-              <IconTerminal2 size={13} stroke={1.9} />
-            )}
-          </span>
-          <span className="devx-ag-bg-label" title={parsed.label}>
-            {parsed.label}
-          </span>
-          {parsed.id && <span className="devx-ag-bg-id">{parsed.id}</span>}
-        </span>
-        <span className="devx-ag-bg-meta">
-          {(parsed.statusText || parsed.duration) && (
-            <span className="devx-ag-bg-pill">
-              {parsed.statusText}
-              {parsed.statusText && parsed.duration ? ' · ' : ''}
-              {parsed.duration ? <span className="devx-ag-bg-dur">{parsed.duration}</span> : null}
-            </span>
-          )}
-          {hasOutput && (
-            <IconChevronRight
-              size={14}
-              stroke={1.85}
-              className={`devx-ag-live-chev${open ? ' rot' : ''}`}
-            />
-          )}
-        </span>
-      </button>
-      {hasOutput && (
-        <div className={`devx-ag-collapse${open ? ' open' : ''}`}>
-          <div className="devx-ag-collapse-inner">
-            <div className="devx-ag-bg-body-wrap">
-              <pre className="devx-ag-bg-output">{parsed.output}</pre>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }
 
 function renderSpecialFeedItem(
@@ -1166,7 +1038,7 @@ function renderSpecialFeedItem(
       return null;
     case 'note':
       if (item.kind === 'bg') {
-        return <BackgroundNoteCard key={`bg-note-${idx}`} text={item.text} />;
+        return null;
       }
       if (item.kind === 'subagent') {
         return null;
@@ -1320,82 +1192,58 @@ export function AgentWorkspace({
     if (until > programmaticUntilRef.current) programmaticUntilRef.current = until;
   }, []);
 
-  const syncPinnedSpacerAndScroll = useCallback((instant: boolean) => {
+  const ensureSpacerHeight = useCallback((): { pinned: boolean; target: number; desired: number } => {
     const feed = feedRef.current;
     const spacer = spacerRef.current;
-    if (!feed || !spacer) return;
+    if (!feed || !spacer) return { pinned: false, target: 0, desired: 0 };
     const userEl = lastUserRef.current;
 
     if (!userEl) {
-      // Do not slam-collapse the spacer during a transient null ref while pinned.
-      if (pinTurnRef.current) return;
-      if (spacer.style.height !== '0px') {
+      if (spacer.style.height !== '0px' && !pinTurnRef.current) {
         markProgrammaticScroll(120);
         spacer.style.height = '0px';
       }
-      if (instant && stickBottomRef.current) {
-        const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
-        markProgrammaticScroll(180);
-        feed.scrollTop = target;
-        lastScrollTopRef.current = feed.scrollTop;
-        showScrollBottomRef.current = false;
-        setShowScrollBottom(false);
-      }
-      return;
+      return {
+        pinned: false,
+        target: Math.max(0, feed.scrollHeight - feed.clientHeight),
+        desired: 0,
+      };
     }
 
     const userTop =
       userEl.getBoundingClientRect().top - feed.getBoundingClientRect().top + feed.scrollTop;
-    if (userTop <= 96) {
-      if (spacer.style.height !== '0px') {
-        markProgrammaticScroll(120);
-        spacer.style.height = '0px';
-      }
-      if (instant && stickBottomRef.current) {
-        const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
-        markProgrammaticScroll(180);
-        feed.scrollTop = target;
-        lastScrollTopRef.current = feed.scrollTop;
-        showScrollBottomRef.current = false;
-        setShowScrollBottom(false);
-      }
-      return;
-    }
-
     const curSpacer = spacer.offsetHeight;
-    const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
-    const desired = Math.max(0, Math.round(feed.clientHeight - 64 - contentBelowUser));
-
-    if (!pinTurnRef.current) {
-      if (stickBottomRef.current && curSpacer > 0) {
-        markProgrammaticScroll(120);
-        spacer.style.height = '0px';
-      } else if (desired < curSpacer) {
-        // Only shrink stale spacer as real content grows so viewport never jumps.
-        markProgrammaticScroll(120);
-        spacer.style.height = `${desired}px`;
-      }
-      if (instant && stickBottomRef.current) {
-        const target = Math.max(0, feed.scrollHeight - feed.clientHeight);
-        markProgrammaticScroll(180);
-        feed.scrollTop = target;
-        lastScrollTopRef.current = feed.scrollTop;
-        showScrollBottomRef.current = false;
-        setShowScrollBottom(false);
-      }
-      return;
+    let desired = 0;
+    if (userTop > 96) {
+      const contentBelowUser = feed.scrollHeight - curSpacer - userTop;
+      desired = Math.max(0, Math.round(feed.clientHeight - 64 - contentBelowUser));
     }
 
-    const spacerChanged = desired === 0 ? curSpacer > 0 : Math.abs(desired - curSpacer) > 1;
+    if (!stickBottomRef.current && desired === 0 && curSpacer === 0) {
+      return {
+        pinned: false,
+        target: Math.max(0, feed.scrollHeight - feed.clientHeight),
+        desired: 0,
+      };
+    }
+
+    const spacerChanged = desired === 0 ? curSpacer > 0 : Math.abs(desired - curSpacer) > 2;
     if (spacerChanged) {
       markProgrammaticScroll(160);
       spacer.style.height = `${desired}px`;
     }
 
-    if (stickBottomRef.current && (desired > 0 || instant)) {
-      const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-      const keepUserPinned = desired > 0 || instant || !runningRef.current;
-      const target = keepUserPinned ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
+    const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
+    const target = desired > 0 ? Math.min(maxScroll, Math.max(0, userTop - 64)) : maxScroll;
+    return { pinned: desired > 0, target, desired };
+  }, [markProgrammaticScroll]);
+
+  const syncPinnedSpacerAndScroll = useCallback((instant: boolean) => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    const { target, desired } = ensureSpacerHeight();
+
+    if (stickBottomRef.current && (instant || (pinTurnRef.current && desired > 0))) {
       if (Math.abs(feed.scrollTop - target) > 0.5) {
         markProgrammaticScroll(180);
         feed.scrollTop = target;
@@ -1404,7 +1252,7 @@ export function AgentWorkspace({
       showScrollBottomRef.current = false;
       setShowScrollBottom(false);
     }
-  }, [markProgrammaticScroll]);
+  }, [ensureSpacerHeight, markProgrammaticScroll]);
 
   useEffect(() => {
     if (!sessionState?.running || !workStartedAt) {
@@ -1546,16 +1394,9 @@ export function AgentWorkspace({
       roRaf = window.requestAnimationFrame(() => {
         roRaf = 0;
         if (pendingInstantScrollRef.current) return;
-        if (pinTurnRef.current) {
-          syncPinnedSpacerAndScroll(false);
-        } else if (stickBottomRef.current) {
-          const maxScroll = Math.max(0, feed.scrollHeight - feed.clientHeight);
-          if (maxScroll - feed.scrollTop > 1) {
-            markProgrammaticScroll(120);
-            feed.scrollTop = maxScroll;
-            lastScrollTopRef.current = feed.scrollTop;
-          }
-        }
+        const curSpacer = spacerRef.current?.offsetHeight ?? 0;
+        if (!stickBottomRef.current && curSpacer === 0) return;
+        syncPinnedSpacerAndScroll(false);
       });
     });
     ro.observe(feed);
@@ -1564,7 +1405,7 @@ export function AgentWorkspace({
       ro.disconnect();
       if (roRaf) window.cancelAnimationFrame(roRaf);
     };
-  }, [hasFeed, activeSessionId, syncPinnedSpacerAndScroll, markProgrammaticScroll]);
+  }, [hasFeed, activeSessionId, syncPinnedSpacerAndScroll]);
 
   useEffect(() => {
     const el = feedRef.current;
@@ -1586,8 +1427,7 @@ export function AgentWorkspace({
     const flushScrollMetrics = () => {
       metricsRaf = 0;
       const curTop = el.scrollTop;
-      const spacerH = spacerRef.current?.offsetHeight ?? 0;
-      const distFromBottom = Math.max(0, el.scrollHeight - spacerH - curTop - el.clientHeight);
+      const distFromBottom = Math.max(0, el.scrollHeight - curTop - el.clientHeight);
       const nextShow = distFromBottom > 140;
       if (nextShow !== showScrollBottomRef.current) {
         showScrollBottomRef.current = nextShow;
@@ -1595,7 +1435,7 @@ export function AgentWorkspace({
       }
       const isProgrammatic = performance.now() < programmaticUntilRef.current;
       if (!isProgrammatic && !stickBottomRef.current && distFromBottom <= 14) {
-        pinTurnRef.current = false;
+        pinTurnRef.current = true;
         stickBottomRef.current = true;
       }
     };
@@ -1610,14 +1450,9 @@ export function AgentWorkspace({
         const prevTop = lastScrollTopRef.current;
         lastScrollTopRef.current = curTop;
 
-        if (userInteractingRef.current) {
-          if (curTop < prevTop - 1) {
-            pinTurnRef.current = false;
-            stickBottomRef.current = false;
-            stopAutoScroll();
-          } else if (curTop > prevTop + 2 && pinTurnRef.current && (spacerRef.current?.offsetHeight ?? 0) === 0) {
-            pinTurnRef.current = false;
-          }
+        if (userInteractingRef.current && curTop < prevTop - 2) {
+          stickBottomRef.current = false;
+          stopAutoScroll();
         }
       }
 
@@ -1629,22 +1464,20 @@ export function AgentWorkspace({
     const onWheel = (e: WheelEvent) => {
       markUserInteracting();
       if (e.deltaY < 0) {
-        pinTurnRef.current = false;
         stickBottomRef.current = false;
         stopAutoScroll();
-      } else if (e.deltaY > 0 && pinTurnRef.current && (spacerRef.current?.offsetHeight ?? 0) === 0) {
-        pinTurnRef.current = false;
       }
     };
 
     const onTouchStart = () => {
       markUserInteracting();
-      pinTurnRef.current = false;
       stopAutoScroll();
     };
 
-    const onPointerDown = () => {
-      markUserInteracting();
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.clientX >= el.getBoundingClientRect().right - 16) {
+        markUserInteracting();
+      }
     };
 
     el.addEventListener('scroll', onScroll, { passive: true });
@@ -1669,15 +1502,14 @@ export function AgentWorkspace({
     const el = feedRef.current;
     if (!el) return;
     stopAutoScroll();
-    pinTurnRef.current = false;
-    if (spacerRef.current && spacerRef.current.style.height !== '0px') {
-      spacerRef.current.style.height = '0px';
-    }
+    // Re-enable pin mode and glide smoothly back to the pinned target so the
+    // latest user message stays anchored at the top instead of collapsing the spacer.
+    pinTurnRef.current = true;
     stickBottomRef.current = true;
+    const { target: targetTop } = ensureSpacerHeight();
     const startTop = el.scrollTop;
-    const targetTop = Math.max(0, el.scrollHeight - el.clientHeight);
     const distance = targetTop - startTop;
-    if (distance <= 2) {
+    if (Math.abs(distance) <= 2) {
       markProgrammaticScroll(140);
       el.scrollTop = targetTop;
       lastScrollTopRef.current = el.scrollTop;
@@ -1686,7 +1518,7 @@ export function AgentWorkspace({
       return;
     }
 
-    const duration = Math.min(560, Math.max(280, distance * 0.28));
+    const duration = Math.min(560, Math.max(280, Math.abs(distance) * 0.28));
     const startTime = performance.now();
 
     const tick = (now: number) => {
@@ -1697,7 +1529,7 @@ export function AgentWorkspace({
       }
       const t = Math.min(1, (now - startTime) / duration);
       const eased = 1 - Math.pow(1 - t, 4);
-      const currentTarget = Math.max(0, feed.scrollHeight - feed.clientHeight);
+      const currentTarget = ensureSpacerHeight().target;
       const nextTop = startTop + (currentTarget - startTop) * eased;
 
       markProgrammaticScroll(140);
@@ -1719,7 +1551,7 @@ export function AgentWorkspace({
     };
 
     autoScrollRafRef.current = window.requestAnimationFrame(tick);
-  }, [stopAutoScroll]);
+  }, [ensureSpacerHeight, markProgrammaticScroll, stopAutoScroll]);
 
   const handleStartEdit = useCallback((turnKey: string, text: string) => {
     setEditingTurnKey(turnKey);
@@ -1779,6 +1611,12 @@ export function AgentWorkspace({
     () => groupItemsIntoTurns(items, Boolean(sessionState?.running)),
     [items, sessionState?.running],
   );
+
+  const activePlanTasks = useMemo(() => {
+    if (!sessionState?.running) return EMPTY_PLAN_TASKS;
+    const last = turns[turns.length - 1];
+    return last && last.tasks.length > 0 ? last.tasks : EMPTY_PLAN_TASKS;
+  }, [sessionState?.running, turns]);
 
   const lastUserIdx = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i -= 1) {
@@ -1925,10 +1763,21 @@ export function AgentWorkspace({
     turns.length,
   ]);
 
+  const sendTextRef = useRef<(raw: string, attachments?: DraftAttachment[]) => Promise<void>>(async () => {});
+  const isSwitchingSessionRef = useRef(false);
+  const handleComposerSend = useCallback((t: string, atts: DraftAttachment[]) => {
+    void sendTextRef.current(t, atts);
+  }, []);
+  const handleComposerStop = useCallback(() => {
+    if (isSwitchingSessionRef.current || !activeSessionId) return;
+    void client.call('session.stop', { s: activeSessionId });
+  }, [activeSessionId, client]);
+
   if (!activeSessionId || !sessionState) return null;
 
   const isSwitchingSession =
     loadingSession || Boolean(sessionState.id && sessionState.id !== activeSessionId);
+  isSwitchingSessionRef.current = isSwitchingSession;
 
   const ctxPct =
     sessionState.ctx?.limit > 0
@@ -2259,6 +2108,7 @@ export function AgentWorkspace({
       setErrorBanner(err?.message ?? tr(lang, 'Не удалось отправить сообщение'));
     }
   };
+  sendTextRef.current = sendText;
 
   const panelOpen = thinkingModalState !== null && inspectedSubagentId === null;
   const panelReasoning =
@@ -2407,7 +2257,8 @@ export function AgentWorkspace({
                     turn.workItems.some(
                       (e) =>
                         (e.item.k === 'thought' && Boolean(e.item.text.trim())) ||
-                        (e.item.k === 'tool' && e.item.name !== 'todo_list'),
+                        (e.item.k === 'tool' && e.item.name !== 'todo_list') ||
+                        (e.item.k === 'note' && e.item.kind === 'bg'),
                     );
                   const displayAssistantText = isLiveTurn
                     ? liveText
@@ -2549,21 +2400,19 @@ export function AgentWorkspace({
                         );
                       })()}
 
-                      {isLiveTurn ? (
-                        <LiveTurnWork
-                          turn={turn}
-                          liveStatus={liveStatus}
-                          elapsedSec={elapsedSec}
-                          liveReasoning={liveReasoning}
-                          hasTurnThinking={hasTurnThinking}
-                          visibleLiveToolsCount={visibleLiveToolsCount}
-                          onOpenThinking={() => setThinkingModalState({ kind: 'live' })}
-                        />
-                      ) : (
-                        <CollapsibleTurnWork
-                          turn={turn}
-                          isLastTurn={isLastTurn}
-                          onOpenThinking={() => {
+                      <CollapsibleTurnWork
+                        turn={turn}
+                        isLastTurn={isLastTurn}
+                        isLiveTurn={isLiveTurn}
+                        liveStatus={isLiveTurn ? liveStatus : undefined}
+                        elapsedSec={isLiveTurn ? elapsedSec : null}
+                        liveReasoning={isLiveTurn ? liveReasoning : ''}
+                        hasTurnThinking={hasTurnThinking}
+                        visibleLiveToolsCount={isLiveTurn ? visibleLiveToolsCount : 0}
+                        onOpenThinking={() => {
+                          if (isLiveTurn) {
+                            setThinkingModalState({ kind: 'live' });
+                          } else {
                             const tt = buildTurnThinkingData(turn.workItems);
                             setThinkingModalState({
                               kind: 'settled',
@@ -2571,9 +2420,9 @@ export function AgentWorkspace({
                               steps: tt.steps,
                               sec: turn.durationSec ? String(turn.durationSec) : undefined,
                             });
-                          }}
-                        />
-                      )}
+                          }
+                        }}
+                      />
 
                       {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem))}
 
@@ -2583,11 +2432,10 @@ export function AgentWorkspace({
 
                       {displayAssistantText && (
                         <div className="devx-msg-assistant-wrap">
-                          {isLiveTurn ? (
+                          {isLastTurn ? (
                             <StreamingMarkdownView
-                              key="asst-stream"
                               text={displayAssistantText}
-                              streaming
+                              streaming={isLiveTurn}
                               serif
                             />
                           ) : (
@@ -2708,8 +2556,8 @@ export function AgentWorkspace({
               />
             )}
 
-            <div ref={spacerRef} className="devx-pin-tail-spacer" aria-hidden="true" />
           </div>
+          <div ref={spacerRef} className="devx-pin-tail-spacer" aria-hidden="true" />
         </div>
 
         <Composer
@@ -2718,11 +2566,8 @@ export function AgentWorkspace({
           running={!isSwitchingSession && sessionState.running}
           disabled={isSwitchingSession}
           commands={commands}
-          onSend={(t, atts) => void sendText(t, atts)}
-          onStop={() => {
-            if (isSwitchingSession) return;
-            void client.call('session.stop', { s: activeSessionId });
-          }}
+          onSend={handleComposerSend}
+          onStop={handleComposerStop}
           onNotify={setErrorBanner}
           registerAddFiles={registerAddFiles}
           registerAddDiskFiles={registerAddDiskFiles}
@@ -2731,6 +2576,7 @@ export function AgentWorkspace({
           showScrollBottom={showScrollBottom}
           onScrollToBottom={scrollToBottomSmooth}
           draftRestore={draftRestore}
+          planTasks={activePlanTasks}
         />
       </div>
 

@@ -1,3 +1,8 @@
+import { memo, useMemo, useState } from 'react';
+import { tr, useAppLang } from '../i18n';
+
+const INITIAL_MAX_LINES = 400;
+
 export function looksLikeDiff(text: string): boolean {
   if (!text || !text.includes('\n')) return false;
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
@@ -13,12 +18,16 @@ export function looksLikeDiff(text: string): boolean {
   return hasHunk || (hasHeader && plusMinus >= 1);
 }
 
-export function DiffBlock({ text }: { text: string }) {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+export const DiffBlock = memo(function DiffBlock({ text }: { text: string }) {
+  const lang = useAppLang();
+  const [showAll, setShowAll] = useState(false);
+  const lines = useMemo(() => text.replace(/\r\n?/g, '\n').split('\n'), [text]);
+  const truncated = !showAll && lines.length > INITIAL_MAX_LINES;
+  const shownLines = truncated ? lines.slice(0, INITIAL_MAX_LINES) : lines;
 
   return (
     <div className="devx-diff">
-      {lines.map((line, i) => {
+      {shownLines.map((line, i) => {
         let cls = 'devx-diff-line';
         if (line.startsWith('@@')) cls += ' hunk';
         else if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git')) cls += ' meta';
@@ -30,6 +39,23 @@ export function DiffBlock({ text }: { text: string }) {
           </div>
         );
       })}
+      {truncated && (
+        <button
+          type="button"
+          className="devx-diff-line meta"
+          style={{
+            width: '100%',
+            border: 'none',
+            background: 'transparent',
+            textAlign: 'left',
+            cursor: 'pointer',
+            padding: '6px 8px',
+          }}
+          onClick={() => setShowAll(true)}
+        >
+          {tr(lang, 'Показать ещё строк: {0}', lines.length - INITIAL_MAX_LINES)}
+        </button>
+      )}
     </div>
   );
-}
+});
