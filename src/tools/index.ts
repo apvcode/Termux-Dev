@@ -52,6 +52,8 @@ import { MCPManager } from '../mcp/manager.js';
 export interface ToolSourceOptions {
   subagentManager?: SubagentManager;
   isOrchestraActive?: () => boolean;
+  orchestratorPhase?: () => 'plan' | 'execute' | null;
+  planExecuteTools?: () => Tool[];
   extraTools?: () => Tool[];
   lazyCapabilities?: boolean;
   capabilitySession?: CapabilitySession;
@@ -60,8 +62,10 @@ export interface ToolSourceOptions {
 export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
   const lazy = !!opts?.lazyCapabilities;
   const session = lazy ? (opts?.capabilitySession ?? new CapabilitySession()) : undefined;
+  const orchPhase = planMode ? null : (opts?.orchestratorPhase?.() ?? null);
+  const readOnlyPhase = planMode || orchPhase === 'plan';
 
-  const studioTools = planMode
+  const studioTools = readOnlyPhase
     ? []
     : lazy
       ? (session!.isLoaded('workspace_studio') && isWorkspaceStudioAvailable() ? WORKSPACE_STUDIO_TOOLS : [])
@@ -71,28 +75,53 @@ export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
     ? (session!.isLoaded('computer_use') && (isComputerUseVisionAvailable() || isComputerUseControlAvailable()) ? COMPUTER_USE_VISION_TOOLS : [])
     : (isComputerUseVisionAvailable() || isComputerUseControlAvailable() ? COMPUTER_USE_VISION_TOOLS : []);
 
-  const loadCapTool = lazy && session!.unloadedCapabilities(planMode).length > 0
-    ? [createLoadCapabilityTool(session!, planMode)]
+  const loadCapTool = lazy && session!.unloadedCapabilities(readOnlyPhase).length > 0
+    ? [createLoadCapabilityTool(session!, readOnlyPhase)]
     : [];
 
-  const baseTools = [readFileTool, listDirTool, searchTool, askQuestionsTool, webSearchTool, imageSearchTool, fetchUrlTool, saveMemoryTool, planReadyTool, todoListTool, searchChatsTool, searchSessionHistoryTool, createAgentSkillTool(), ...loadCapTool, ...studioTools, ...cuVisionTools, ...(isPhoneAttached() ? [sendFileTool] : [])];
+  const includePlanReady = orchPhase === null;
+  const baseTools = [
+    readFileTool,
+    listDirTool,
+    searchTool,
+    askQuestionsTool,
+    webSearchTool,
+    imageSearchTool,
+    fetchUrlTool,
+    saveMemoryTool,
+    ...(includePlanReady ? [planReadyTool] : []),
+    todoListTool,
+    searchChatsTool,
+    searchSessionHistoryTool,
+    createAgentSkillTool(),
+    ...loadCapTool,
+    ...studioTools,
+    ...cuVisionTools,
+    ...(isPhoneAttached() ? [sendFileTool] : []),
+  ];
   const manager = MCPManager.getInstance();
   // The tools of the big servers are not sent until the agent loads them; `mcp_search` is how it does.
   const mcpTools = [...(manager.hasLazy() ? [createMcpSearchTool(manager)] : []), ...manager.getTools()];
 
+  // Subagents are always available (even when Orchestrator is off) so the agent can spawn, message, and stop them.
+  const subagentTools = opts?.subagentManager
+    ? createSubagentTools(opts.subagentManager, { readOnlyOnly: readOnlyPhase })
+    : [];
+  const phaseTools = opts?.planExecuteTools?.() ?? [];
+
   if (planMode) {
-    return [...baseTools, ...mcpTools];
+    return [...baseTools, ...subagentTools, ...mcpTools];
+  }
+
+  if (orchPhase === 'plan') {
+    return [...baseTools, bashTool, diagnoseCodeTool, ...subagentTools, ...phaseTools, ...mcpTools];
   }
 
   const cuControlTools = lazy
     ? (session!.isLoaded('computer_use') && isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : [])
     : (isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : []);
 
-  const orchestraTools = opts?.subagentManager && opts?.isOrchestraActive?.()
-    ? createSubagentTools(opts.subagentManager)
-    : [];
-
-  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...cuControlTools, ...orchestraTools, ...mcpTools];
+  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...cuControlTools, ...subagentTools, ...phaseTools, ...mcpTools];
 }
 
 /**

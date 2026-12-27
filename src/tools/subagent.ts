@@ -15,7 +15,7 @@ function formatSummaryLine(s: ReturnType<SubagentManager['list']>[number]): stri
   return `- ${s.id} [${s.role}] (${s.status}, ${s.mode}, ${s.model}, tools:${s.toolsCount}${files})${body}`;
 }
 
-export function createSubagentTools(manager: SubagentManager): Tool[] {
+export function createSubagentTools(manager: SubagentManager, opts?: { readOnlyOnly?: boolean }): Tool[] {
   const spawnSubagentTool: Tool = {
     name: 'spawn_subagent',
     definition: {
@@ -42,7 +42,7 @@ export function createSubagentTools(manager: SubagentManager): Tool[] {
       const sub = manager.spawn({
         role: args.role,
         prompt: args.prompt,
-        mode: args.mode === 'full' ? 'full' : 'read_only',
+        mode: opts?.readOnlyOnly ? 'read_only' : (args.mode === 'full' ? 'full' : 'read_only'),
         model: args.model === 'inherit' ? 'inherit' : 'worker',
         isolation: args.isolation === 'worktree' ? 'worktree' : args.isolation === 'shared' ? 'shared' : undefined,
       });
@@ -100,7 +100,7 @@ export function createSubagentTools(manager: SubagentManager): Tool[] {
       const specs: SpawnSubagentSpec[] = args.tasks.map((t: any) => ({
         role: t.role,
         prompt: t.prompt,
-        mode: t.mode === 'full' ? 'full' : 'read_only',
+        mode: opts?.readOnlyOnly ? 'read_only' : (t.mode === 'full' ? 'full' : 'read_only'),
         model: t.model === 'inherit' ? 'inherit' : 'worker',
         isolation: t.isolation === 'worktree' ? 'worktree' : t.isolation === 'shared' ? 'shared' : undefined,
       }));

@@ -27,6 +27,7 @@ export interface OrchestraPromptOptions {
   workerModel?: string;
   maxConcurrent?: number;
   isolation?: 'shared' | 'worktree';
+  phase?: 'plan' | 'execute';
 }
 
 export interface SubagentPromptOptions {
@@ -60,6 +61,7 @@ export async function buildSystemPrompt(
 
   let prompt = '';
 
+  const isOrchPlan = !planMode && !side && !subagent && !!orchestra?.enabled && orchestra.phase === 'plan';
   if (subagent) {
     const meta = extras?.subagent;
     const isReadOnly = meta?.mode === 'read_only';
@@ -77,13 +79,18 @@ export async function buildSystemPrompt(
     if (isReadOnly) {
       prompt += `- Mode: READ-ONLY. Inspect and analyze thoroughly. You cannot edit files or run shell commands.\n`;
       prompt += `- Cite exact file paths and line numbers for every finding.\n`;
+      prompt += `- Report only facts from files you actually read; never guess uninspected code.\n`;
     } else {
       prompt += `- Mode: FULL EXECUTION in "${cwd}". Stay strictly within your assigned scope; do not touch unrelated files.\n`;
       prompt += `- Read a file before you edit it. Prefer 'edit_file' (with edits[] for multiple changes in one file).\n`;
       prompt += `- Write complete, working code: no placeholders, TODO stubs, or swallowed errors.\n`;
+      prompt += `- On failure, read the full error, fix the root cause, and change approach or report blockers after 2 failed attempts instead of looping.\n`;
       prompt += isWindows
         ? `- 'bash' is PowerShell (use ';', not '&&'; 120 s timeout; keep output short).\n`
         : `- 'bash' has a 120 s timeout: chain dependent commands with '&&' and keep output short.\n`;
+      if (MCPManager.getInstance().hasLazy()) {
+        prompt += `- Load lazy MCP tools with 'mcp_search' before calling them.\n`;
+      }
       prompt += `- After edits, run 'diagnose_code' and the relevant build/tests for touched code. Never claim success without verifying.\n`;
     }
     prompt += `\nREPORT FORMAT\n`;
@@ -137,16 +144,7 @@ export async function buildSystemPrompt(
       if (MemoryManager.enabled) prompt += `- Save lasting decisions and preferences with 'save_memory'.\n`;
       prompt += `- End with a few lines: what changed, what was verified, and anything to check.\n`;
 
-      if (orchestra?.enabled || orchestra?.isSwarmTurn) {
-        const workerDesc = orchestra.isSwarmTurn
-          ? 'the same active model (inherit)'
-          : (orchestra.workerModel ? `the configured worker model (${orchestra.workerModel})` : 'the configured worker model');
-        prompt += `\nORCHESTRA / SWARM MODE ACTIVE\n`;
-        prompt += `- Lead Orchestrator with subagent workers (${workerDesc}).\n`;
-        prompt += `- Handle small or tightly coupled edits (1-3 files) directly for speed and context fidelity. Delegate via 'spawn_subagent' or 'spawn_swarm' when parallelism or isolation pays off: broad read-only audits, disjoint multi-module edits, or independent review/verification.\n`;
-        prompt += `- Give each subagent a self-contained brief (exact paths, contracts, verification command, done criteria). Use mode="read_only" for audits/reviews and mode="full" for edits/tests; keep parallel full-mode scopes disjoint${orchestra.isolation === 'worktree' ? ' (worktree isolation enabled)' : ' or pass isolation="worktree" if edits could overlap'}. Pass model="inherit" only when a subtask truly needs your stronger model.\n`;
-        prompt += `- Wait with 'wait_subagents', verify results and build/tests yourself before the final summary.\n`;
-      }
+      prompt += `- Subagents ('spawn_subagent', 'spawn_swarm', 'send_to_subagent', 'manage_subagents', 'wait_subagents') are always available for broad read-only audits, parallel research, or disjoint multi-module work (resume/message existing subagents instead of respawning); handle 1-3 file edits directly.\n`;
     }
 
     if (!side) {
@@ -155,7 +153,7 @@ export async function buildSystemPrompt(
       if (MCPManager.getInstance().hasLazy()) {
         prompt += `- Some MCP server tools are not loaded, to save context. Load them first with 'mcp_search' ('query'), then call them; never guess names/args.\n`;
       }
-      if (!planMode) prompt += `- To connect a service over MCP, use 'mcp_manage': 'list' first, then 'add' with the real command. Secrets go into env, not args. Verify it connected.\n`;
+      if (!planMode && !isOrchPlan) prompt += `- To connect a service over MCP, use 'mcp_manage': 'list' first, then 'add' with the real command. Secrets go into env, not args. Verify it connected.\n`;
     }
   }
 
@@ -226,25 +224,48 @@ export async function buildSystemPrompt(
     if (extras?.lazyCapabilities) {
       try {
         const capSession = extras.capabilitySession ?? new CapabilitySession();
-        const note = capSession.describeForPrompt(planMode);
+        const note = capSession.describeForPrompt(planMode || isOrchPlan);
         if (note) prompt += note;
       } catch {}
     } else {
-      try {
-        const { isWorkspaceStudioAvailable } = await import('../tools/workspace-studio.js');
-        if (isWorkspaceStudioAvailable()) {
-          prompt += `\n${WORKSPACE_STUDIO_GUIDE}\n`;
-        }
-      } catch {}
+      if (!isOrchPlan) {
+        try {
+          const { isWorkspaceStudioAvailable } = await import('../tools/workspace-studio.js');
+          if (isWorkspaceStudioAvailable()) {
+            prompt += `\n${WORKSPACE_STUDIO_GUIDE}\n`;
+          }
+        } catch {}
+      }
 
       try {
         const { isComputerUseVisionAvailable, isComputerUseControlAvailable } = await import('../tools/computer-use.js');
         const canSee = isComputerUseVisionAvailable();
-        const canControl = isComputerUseControlAvailable();
+        const canControl = !isOrchPlan && isComputerUseControlAvailable();
         if (canSee || canControl) {
           prompt += `\n${buildComputerUseGuide(canControl)}\n`;
         }
       } catch {}
+    }
+  }
+
+  // Dynamic Orchestrator / Swarm phase instructions placed at the very end so the
+  // stable prefix (rules, Memory Bank, AGENTS.md, RepoMap, Agent Skills) stays cache-friendly.
+  if (!planMode && !side && !subagent) {
+    if (orchestra?.enabled && orchestra.phase === 'plan') {
+      const workerDesc = orchestra.workerModel ? orchestra.workerModel : 'the active model';
+      prompt += `\n\nORCHESTRATOR — PLAN PHASE\n`;
+      prompt += `- Overrides MODE: AGENT above while planning: file edit tools (write_file, edit_file, mkdir), install_package, serve_preview, and mcp_manage are disabled. Execution model: ${workerDesc}.\n`;
+      prompt += `- For small settled tasks, call 'exit_plan_mode' immediately with a 1-2 sentence plan.\n`;
+      prompt += `- For larger tasks, inspect read-only (or run read-only checks/tests/subagents), decide details, name exact files/symbols/changes/verification/pitfalls and 'Re-plan if:', then call 'exit_plan_mode'.\n`;
+      prompt += `- For pure questions or explanations needing no changes, answer directly without calling 'exit_plan_mode'.\n`;
+      prompt += `- On '[plan review]' hand-back, compare results with the plan and either call 'exit_plan_mode' with remaining steps or conclude.\n`;
+    } else if (orchestra?.enabled && orchestra.phase === 'execute') {
+      prompt += `\n\nORCHESTRATOR — EXECUTE PHASE\n`;
+      prompt += `- Carry out the handed-off plan without re-planning; verify with build/tests.\n`;
+      prompt += `- Call 'enter_plan_mode' with a concise report if a step fails twice, an assumption is wrong, or a decision is needed.\n`;
+    } else if (orchestra?.isSwarmTurn) {
+      prompt += `\n\nSWARM MODE ACTIVE\n`;
+      prompt += `- Parallel subagents inherit the active model. Give self-contained briefs, keep write scopes disjoint, wait with 'wait_subagents', and verify before finishing.\n`;
     }
   }
 

@@ -11,7 +11,8 @@ import { Agent, getActionDescription } from '../core/loop.js';
 import { History } from '../core/history.js';
 import { SessionManager, ChatSession, SessionExecMode } from '../core/session.js';
 import { AgentConfig, DEVX_VERSION, LLMProvider, Message, OrchestraConfig, PermissionGuard, TokenUsage, Tool, ToolSource } from '../core/types.js';
-import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
+import { SubagentManager, SUBAGENT_NOTE_MARK, resolveSubagentConfig } from '../core/orchestrator.js';
+import { PlanExecuteSession, PlanExecutePhase, ORCHESTRATOR_EXECUTE_MARK, ORCHESTRATOR_REVIEW_MARK } from '../core/plan-execute.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { PHONE_CONTACT_PROMPT, createPhoneTools } from '../tools/phone.js';
@@ -158,6 +159,7 @@ export class SessionRuntime {
   private closed = false;
   private bgChangeListener: (() => void) | null = null;
   private subagents!: SubagentManager;
+  private activePlanExec: PlanExecuteSession | null = null;
   private userStopped = false;
   private activeGuard: PermissionGuard | null = null;
   private compactAbort: AbortController | null = null;
@@ -339,7 +341,7 @@ export class SessionRuntime {
     return this.cachedSkillsCatalog;
   }
 
-  private async systemPrompt(): Promise<string> {
+  private async systemPrompt(phase?: PlanExecutePhase): Promise<string> {
     const orch = this.config.orchestra;
     let prompt = await buildSystemPrompt(
       this.planMode,
@@ -351,6 +353,7 @@ export class SessionRuntime {
         workerModel: orch?.workerModel,
         maxConcurrent: orch?.maxConcurrent,
         isolation: orch?.isolation,
+        phase,
       },
       {
         lazyCapabilities: true,
@@ -857,6 +860,8 @@ export class SessionRuntime {
     const toolOpts = {
       subagentManager: this.subagents,
       isOrchestraActive: () => !!this.config.orchestra?.enabled || !!this.subagents?.isSwarmTurn(),
+      orchestratorPhase: () => this.activePlanExec?.getPhase() ?? null,
+      planExecuteTools: () => this.activePlanExec?.getTools() ?? [],
       lazyCapabilities: true,
       capabilitySession: this.capabilitySession,
     };
@@ -1006,7 +1011,26 @@ export class SessionRuntime {
         return `${ACTIVE_PLAN_NOTE_MARK}\nYou have an incomplete checklist from earlier in this session:\n${lines}\nInspect these steps and update them via 'todo_list' as you continue.`;
       };
       const bg = getBackgroundManager();
-      const agent = new Agent(agentConfig, this.makeProvider(), this.tools(), this.history, guard);
+      const plannerProvider = this.makeProvider();
+      if (!this.planMode && !!this.config.orchestra?.enabled && !isSwarmCommand) {
+        const execConfig = resolveSubagentConfig(this.config, 'worker', this.opts.cwd, false);
+        const execProvider = this.opts.providerFactory
+          ? this.opts.providerFactory(execConfig)
+          : createProvider(execConfig);
+        this.activePlanExec = new PlanExecuteSession({
+          plannerProvider,
+          plannerMaxContext: this.config.maxContextTokens || 100000,
+          plannerModelLabel: this.config.model || 'planner',
+          executorProvider: execProvider,
+          executorMaxContext: execConfig.maxContextTokens || 100000,
+          executorModelLabel: execConfig.model || this.config.model || 'executor',
+          buildPromptForPhase: (p) => this.systemPrompt(p),
+        });
+        this.history.updateSystemPrompt(await this.systemPrompt('plan'));
+      } else {
+        this.activePlanExec = null;
+      }
+      const agent = new Agent(agentConfig, plannerProvider, this.tools(), this.history, guard);
       let reasoningStart = 0;
 
       for await (const event of agent.run(abort.signal, {
@@ -1026,6 +1050,7 @@ export class SessionRuntime {
           return takeActivePlanNote();
         },
         hasNotes: () => bg.hasNotes() || this.subagents.hasNotes() || (this.needsActivePlanReminder && !this.planMode && this.activeTodoList().length > 0),
+        phaseController: this.activePlanExec ?? undefined,
       })) {
         switch (event.type) {
           case 'reasoning_delta':
@@ -1124,6 +1149,7 @@ export class SessionRuntime {
       const aborted = abort.signal.aborted;
       this.abort = null;
       this.activeGuard = null;
+      this.activePlanExec = null;
       if (isSwarmCommand) {
         this.subagents.setSwarmTurn(false);
         void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p)).catch(() => null);
@@ -1355,7 +1381,7 @@ export class SessionRuntime {
     this.titleAttempts++;
     const msgs = this.history.getMessages();
     const firstUserMsg = msgs.find((m) => {
-      if (m.role !== 'user' || m.content.startsWith(COMPACT_MARK) || m.content.startsWith(BG_NOTE_MARK) || m.content.startsWith(ACTIVE_PLAN_NOTE_MARK)) return false;
+      if (m.role !== 'user' || m.content.startsWith(COMPACT_MARK) || m.content.startsWith(BG_NOTE_MARK) || m.content.startsWith(ACTIVE_PLAN_NOTE_MARK) || m.content.startsWith(ORCHESTRATOR_EXECUTE_MARK) || m.content.startsWith(ORCHESTRATOR_REVIEW_MARK)) return false;
       if (m.content.startsWith(SUBAGENT_NOTE_MARK)) {
         return Boolean(splitSubagentNoteAndUser(m.content).userText);
       }
@@ -1440,7 +1466,7 @@ export class SessionRuntime {
     const out: number[] = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
-      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK) && !m.content.startsWith(ACTIVE_PLAN_NOTE_MARK)) {
+      if (m.role === 'user' && !m.content.startsWith(COMPACT_MARK) && !m.content.startsWith(BG_NOTE_MARK) && !m.content.startsWith(ACTIVE_PLAN_NOTE_MARK) && !m.content.startsWith(ORCHESTRATOR_EXECUTE_MARK) && !m.content.startsWith(ORCHESTRATOR_REVIEW_MARK)) {
         if (m.content.startsWith(SUBAGENT_NOTE_MARK) && !splitSubagentNoteAndUser(m.content).userText) continue;
         out.push(i);
       }
@@ -2074,7 +2100,7 @@ function extractCompactOriginals(msgs: Message[]): Array<{ role: string; content
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     const raw = (m.content || '').split('\n\n--- Attached Files ---')[0].trim();
     if (raw) {
-      if (m.role === 'user' && (raw.startsWith(COMPACT_MARK) || raw.startsWith(ACTIVE_PLAN_NOTE_MARK) || raw.startsWith(BG_NOTE_MARK))) continue;
+      if (m.role === 'user' && (raw.startsWith(COMPACT_MARK) || raw.startsWith(ACTIVE_PLAN_NOTE_MARK) || raw.startsWith(BG_NOTE_MARK) || raw.startsWith(ORCHESTRATOR_EXECUTE_MARK) || raw.startsWith(ORCHESTRATOR_REVIEW_MARK))) continue;
       out.push({ role: m.role, content: raw });
     } else if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
       const names = m.tool_calls.map((c) => c.name).join(', ');
@@ -2109,7 +2135,7 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
     if (m.role === 'user') {
       const text = m.content.split('\n\n--- Attached Files ---')[0];
       if (text.startsWith(COMPACT_MARK)) { items.push({ k: 'compact', text: text.slice(COMPACT_MARK.length).trim() }); continue; }
-      if (text.startsWith(ACTIVE_PLAN_NOTE_MARK)) continue;
+      if (text.startsWith(ACTIVE_PLAN_NOTE_MARK) || text.startsWith(ORCHESTRATOR_EXECUTE_MARK) || text.startsWith(ORCHESTRATOR_REVIEW_MARK)) continue;
       if (text.startsWith(BG_NOTE_MARK)) { items.push({ k: 'note', kind: 'bg', text: text.slice(BG_NOTE_MARK.length).trim() }); continue; }
       if (text.startsWith(SUBAGENT_NOTE_MARK)) {
         const { userText } = splitSubagentNoteAndUser(text);

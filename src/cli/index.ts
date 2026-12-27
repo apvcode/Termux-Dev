@@ -13,7 +13,8 @@ import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { getTools, getToolSource, getSubagentWorkerTools, lastPlanReady, resetPlanReady, CapabilitySession, discoverAgentSkills, formatAgentSkillsCatalog } from '../tools/index.js';
 import { PHONE_CONTACT_PROMPT, createCliPhoneTools, isCliPhoneToolsEnabled } from '../tools/phone.js';
-import { SubagentManager, SUBAGENT_NOTE_MARK } from '../core/orchestrator.js';
+import { SubagentManager, SUBAGENT_NOTE_MARK, resolveSubagentConfig } from '../core/orchestrator.js';
+import { PlanExecuteSession, PlanExecutePhase } from '../core/plan-execute.js';
 import { renderLiveSubagentsDock, runOrchestraMenu, runSubagentsPanel } from './subagents-ui.js';
 import { CLIConsoleGuard, isCredentialStore, isPathOutsideCwd, isSecretFile, newPermissionMemory } from '../permissions/guard.js';
 import { globalSnapshotManager } from '../core/snapshot.js';
@@ -1355,7 +1356,7 @@ export async function main() {
     getWorkerTools: getSubagentWorkerTools,
     onUsage: (u) => sessionCost.add(u),
   });
-  const buildMainPrompt = async (planFlag = planMode) => {
+  const buildMainPrompt = async (planFlag = planMode, phase?: PlanExecutePhase) => {
     const base = await buildSystemPrompt(
       planFlag,
       config,
@@ -1366,6 +1367,7 @@ export async function main() {
         workerModel: config.orchestra?.workerModel,
         maxConcurrent: config.orchestra?.maxConcurrent,
         isolation: config.orchestra?.isolation,
+        phase,
       },
       {
         lazyCapabilities: true,
@@ -2776,9 +2778,26 @@ export async function main() {
     // The MCP servers may still be starting (see mcpReady): the request goes out with their tools.
     await mcpReady;
     const provider = createProvider(config);
+    let planExec: PlanExecuteSession | null = null;
+    if (!planMode && !!config.orchestra?.enabled && !subagents.isSwarmTurn()) {
+      const execConfig = resolveSubagentConfig(config, 'worker', process.cwd(), false);
+      const execProvider = createProvider(execConfig);
+      planExec = new PlanExecuteSession({
+        plannerProvider: provider,
+        plannerMaxContext: config.maxContextTokens || 100000,
+        plannerModelLabel: config.model || 'planner',
+        executorProvider: execProvider,
+        executorMaxContext: execConfig.maxContextTokens || 100000,
+        executorModelLabel: execConfig.model || config.model || 'executor',
+        buildPromptForPhase: (p) => buildMainPrompt(false, p),
+      });
+      history.updateSystemPrompt(await buildMainPrompt(false, 'plan'));
+    }
     const tools = getToolSource(planMode, {
       subagentManager: subagents,
       isOrchestraActive: () => !!config.orchestra?.enabled || subagents.isSwarmTurn(),
+      orchestratorPhase: () => planExec?.getPhase() ?? null,
+      planExecuteTools: () => planExec?.getTools() ?? [],
       extraTools: () => (isCliPhoneToolsEnabled() ? cliPhoneTools : []),
       lazyCapabilities: true,
       capabilitySession,
@@ -3253,6 +3272,7 @@ export async function main() {
         hasPending: () => composer.hasQueued() || link.hasPending(),
         takeNotes: () => [bg.takeNotes(), subagents.takeNotes()].filter(Boolean).join('\n\n'),
         hasNotes: () => bg.hasNotes() || subagents.hasNotes(),
+        phaseController: planExec ?? undefined,
       })) {
         // A panel the user opened (a command typed meanwhile) keeps the screen until it is closed.
         while (liveCommand) await liveCommand.catch(() => undefined);

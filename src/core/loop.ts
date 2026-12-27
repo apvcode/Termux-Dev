@@ -5,6 +5,7 @@ import { t } from './i18n.js';
 import { redactSecrets } from './redact.js';
 import { runHooks } from './hooks.js';
 import { isNetworkOrRetryableError, getHumanReadableNetworkError, waitDelay } from './network.js';
+import type { PlanExecuteController } from './plan-execute.js';
 
 export function getActionDescription(toolName: string, args: any): string {
   const t = toolName.toLowerCase();
@@ -81,6 +82,12 @@ export function getActionDescription(toolName: string, args: any): string {
   }
   if (t === 'plan_ready') {
     return `→ Finalize Plan`;
+  }
+  if (t === 'exit_plan_mode') {
+    return `→ Hand off plan to executor`;
+  }
+  if (t === 'enter_plan_mode') {
+    return `→ Return to planner for review`;
   }
   if (t === 'spawn_subagent') {
     return `→ Spawn subagent: ${args?.role || 'worker'}`;
@@ -172,6 +179,8 @@ export interface RunHooks {
   takeNotes?: () => string;
   /** True when such news is waiting: the agent keeps going instead of ending the turn. */
   hasNotes?: () => boolean;
+  /** Optional two-phase Orchestrator controller (Plan → Execute handoff inside one turn). */
+  phaseController?: PlanExecuteController;
 }
 
 export class Agent {
@@ -209,9 +218,14 @@ export class Agent {
 
       // Messages the user typed while the previous step ran join the conversation here, between
       // the tool results and the next request, so the model sees them before it decides what to do.
-      for (const message of (await hooks?.takePending?.()) ?? []) {
+      const pendingMessages = (await hooks?.takePending?.()) ?? [];
+      for (const message of pendingMessages) {
         this.history.addMessage(message);
         yield { type: 'user_message', content: message.content };
+      }
+      if (pendingMessages.length > 0 && hooks?.phaseController?.onUserInterrupt) {
+        const interruptNotice = await hooks.phaseController.onUserInterrupt(this.history);
+        if (interruptNotice) yield { type: 'system', message: interruptNotice };
       }
 
       // A background task ended or printed what was asked for: the model learns it before it decides.
@@ -221,6 +235,9 @@ export class Agent {
         yield { type: 'background_note', content: news };
       }
 
+      const activeProvider = hooks?.phaseController?.getProvider() ?? this.provider;
+      const activeMaxContext = hooks?.phaseController?.getMaxContextTokens?.() ?? this.config.maxContextTokens;
+
       // A tool source is asked again for every request: tools loaded in the previous step are there now.
       if (this.source) this.tools = new Map(this.source.current().map((t) => [t.name, t]));
       const toolDefinitions = Array.from(this.tools.values()).map((t) => t.definition);
@@ -228,7 +245,7 @@ export class Agent {
       const schemaTokens = toolSchemaTokens(toolDefinitions);
       const promptBudget = Math.max(
         1000,
-        Math.floor(this.config.maxContextTokens * CONTEXT_USAGE_RATIO) - schemaTokens
+        Math.floor(activeMaxContext * CONTEXT_USAGE_RATIO) - schemaTokens
       );
 
       // A chat that was cut off in the middle of a tool has a call without its answer, and the
@@ -259,15 +276,15 @@ export class Agent {
       // are counted as an estimate instead of being left out of the cost.
       let receivedChars = 0;
       const lostUsage = (): TokenUsage | undefined =>
-        this.provider.lostRequestUsage?.(this.history.getTotalTokens() + schemaTokens, Math.ceil(receivedChars * 0.33));
+        activeProvider.lostRequestUsage?.(this.history.getTotalTokens() + schemaTokens, Math.ceil(receivedChars * 0.33));
 
       while (true) {
         if (signal?.aborted) return;
         receivedChars = 0;
         try {
-          if (this.provider.chatStream) {
+          if (activeProvider.chatStream) {
             let receivedAnyChunk = false;
-            for await (const chunk of this.provider.chatStream(request)) {
+            for await (const chunk of activeProvider.chatStream(request)) {
               if (signal?.aborted) {
                 const lost = lostUsage();
                 if (lost) yield { type: 'usage', usage: lost };
@@ -294,7 +311,7 @@ export class Agent {
             }
             break;
           } else {
-            response = await this.provider.chat(request);
+            response = await activeProvider.chat(request);
             break;
           }
         } catch (err: any) {
@@ -350,7 +367,7 @@ export class Agent {
         return;
       }
 
-      for (const notice of this.provider.drainNotices?.() ?? []) {
+      for (const notice of activeProvider.drainNotices?.() ?? []) {
         yield { type: 'system', message: notice };
       }
 
@@ -377,14 +394,19 @@ export class Agent {
       }
 
       // If streaming wasn't used or to notify completed text
-      if (assistantMsg.content && !this.provider.chatStream) {
+      if (assistantMsg.content && !activeProvider.chatStream) {
         yield { type: 'text', content: assistantMsg.content };
       }
 
       if (!response.toolCalls || response.toolCalls.length === 0) {
         // The user wrote something while the model was finishing: answer it instead of stopping.
         if (hooks?.hasPending?.() || hooks?.hasNotes?.()) {
-          iterations++;
+          const phaseNotice = await hooks?.phaseController?.onAfterTools?.(this.history);
+      if (phaseNotice) {
+        yield { type: 'system', message: phaseNotice };
+      }
+
+      iterations++;
           continue;
         }
         break;
@@ -585,6 +607,11 @@ export class Agent {
             });
           }
         }
+      }
+
+      const phaseNotice = await hooks?.phaseController?.onAfterTools?.(this.history);
+      if (phaseNotice) {
+        yield { type: 'system', message: phaseNotice };
       }
 
       iterations++;

@@ -168,6 +168,7 @@ export function resolveSubagentConfig(
   const useWorker =
     modelSource === 'worker' &&
     !swarmForceInherit &&
+    !!orchestra?.enabled &&
     !!orchestra?.workerModel;
 
   const provider = useWorker ? (orchestra?.workerProvider || parentConfig.provider) : parentConfig.provider;
@@ -198,7 +199,7 @@ export function resolveSubagentConfig(
       // Do not leak the lead model's effort override onto a different worker model.
       delete next.effortOverride;
     }
-  } else if (modelSource === 'worker' && !swarmForceInherit && orchestra?.workerEffort) {
+  } else if (modelSource === 'worker' && !swarmForceInherit && !!orchestra?.enabled && orchestra?.workerEffort) {
     next.effortOverride = orchestra.workerEffort;
   }
 
