@@ -7,6 +7,23 @@ export interface AgentTaskStep {
   status: 'pending' | 'in_progress' | 'completed';
 }
 
+function PlanStepDots() {
+  return (
+    <svg
+      className="devx-ag-step-dots"
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+    >
+      <circle cx="4.5" cy="4.5" r="2.25" />
+      <circle cx="11.5" cy="4.5" r="2.25" />
+      <circle cx="11.5" cy="11.5" r="2.25" />
+      <circle cx="4.5" cy="11.5" r="2.25" />
+    </svg>
+  );
+}
+
 export const AgentStepsList = memo(function AgentStepsList({
   tasks,
   stopped = false,
@@ -29,12 +46,7 @@ export const AgentStepsList = memo(function AgentStepsList({
               stopped ? (
                 <IconAlertCircle size={15} stroke={2.2} className="devx-ag-step-stopped" />
               ) : (
-                <span className="devx-ag-step-dots">
-                  <i />
-                  <i />
-                  <i />
-                  <i />
-                </span>
+                <PlanStepDots />
               )
             ) : (
               <IconCircle size={14} stroke={1.65} />
@@ -101,12 +113,7 @@ export const ComposerPlanDock = memo(function ComposerPlanDock({
             {allDone ? (
               <IconCheck size={14} stroke={2.4} />
             ) : running && activeStep?.status === 'in_progress' ? (
-              <span className="devx-ag-step-dots">
-                <i />
-                <i />
-                <i />
-                <i />
-              </span>
+              <PlanStepDots />
             ) : (
               <IconCircle size={14} stroke={1.7} />
             )}

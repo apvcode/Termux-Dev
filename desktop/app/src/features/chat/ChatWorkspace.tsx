@@ -1880,14 +1880,7 @@ export function ChatWorkspace({
           if (roRaf || pendingInstantScrollRef.current) return;
           roRaf = window.requestAnimationFrame(() => {
             roRaf = 0;
-            const { pinned, target } = syncPinSpacer();
-            if (pinned && stickBottomRef.current && !smoothPinRef.current && Math.abs(target - el.scrollTop) > 1) {
-              programmaticScrollRef.current = true;
-              programmaticScrollUntilRef.current = performance.now() + 120;
-              el.scrollTop = target;
-              lastScrollTopRef.current = el.scrollTop;
-              programmaticScrollRef.current = false;
-            }
+            syncPinSpacer();
           });
         })
       : null;

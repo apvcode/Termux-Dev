@@ -1272,6 +1272,18 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const followRef = useRef(true);
   const [showAllSources, setShowAllSources] = useState(false);
+  const [bodyMounted, setBodyMounted] = useState(open);
+
+  useEffect(() => {
+    if (open) {
+      setBodyMounted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setBodyMounted(false);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   const [shownLen, setShownLen] = useState(reasoning.length);
   const shownLenRef = useRef(reasoning.length);
@@ -1468,7 +1480,7 @@ export const ThinkingSidePanel = memo(function ThinkingSidePanel({
             }
           }}
         >
-          {timeline.length === 0 ? (
+          {!bodyMounted ? null : timeline.length === 0 ? (
             <div className="devx-empty-note" style={{ padding: '24px 8px' }}>
               {streaming ? tr(lang, 'Думает…') : tr(lang, 'Нет записей размышлений.')}
             </div>

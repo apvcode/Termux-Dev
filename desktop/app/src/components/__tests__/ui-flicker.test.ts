@@ -689,7 +689,19 @@ describe('DevX Desktop UI stability & anti-flicker guards', () => {
     expect(activeHtml).toContain('devx-plan-dock');
     expect(activeHtml).toContain('Шаг 2');
     expect(activeHtml).toContain('1/3');
-    expect(activeHtml).toContain('devx-ag-step-dots');
+    expect(activeHtml).toContain('<svg class="devx-ag-step-dots"');
+    expect((activeHtml.match(/<circle/g) ?? []).length).toBeGreaterThanOrEqual(4);
+
+    const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
+    const drawerMatch = css.match(/\.devx-thinking-drawer\s*\{([^}]*)\}/);
+    expect(drawerMatch).not.toBeNull();
+    expect(drawerMatch![1]).toContain('position: absolute');
+    expect(drawerMatch![1]).toContain('translate3d');
+    expect(drawerMatch![1]).not.toMatch(/transition:[^;]*\bwidth\b/);
+
+    const feedMatch = css.match(/\.devx-feed\s*\{([^}]*)\}/);
+    expect(feedMatch).not.toBeNull();
+    expect(feedMatch![1]).toContain('overflow-anchor: none');
 
     const idleHtml = renderToStaticMarkup(
       React.createElement(ComposerPlanDock, {

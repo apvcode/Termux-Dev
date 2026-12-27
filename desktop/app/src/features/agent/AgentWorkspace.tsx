@@ -1227,7 +1227,7 @@ export function AgentWorkspace({
       };
     }
 
-    const spacerChanged = desired === 0 ? curSpacer > 0 : Math.abs(desired - curSpacer) > 2;
+    const spacerChanged = desired === 0 ? curSpacer > 0 : Math.abs(desired - curSpacer) >= 1;
     if (spacerChanged) {
       markProgrammaticScroll(160);
       spacer.style.height = `${desired}px`;
@@ -1396,7 +1396,7 @@ export function AgentWorkspace({
         if (pendingInstantScrollRef.current) return;
         const curSpacer = spacerRef.current?.offsetHeight ?? 0;
         if (!stickBottomRef.current && curSpacer === 0) return;
-        syncPinnedSpacerAndScroll(false);
+        ensureSpacerHeight();
       });
     });
     ro.observe(feed);
@@ -1405,7 +1405,7 @@ export function AgentWorkspace({
       ro.disconnect();
       if (roRaf) window.cancelAnimationFrame(roRaf);
     };
-  }, [hasFeed, activeSessionId, syncPinnedSpacerAndScroll]);
+  }, [hasFeed, activeSessionId, ensureSpacerHeight]);
 
   useEffect(() => {
     const el = feedRef.current;
@@ -1630,7 +1630,7 @@ export function AgentWorkspace({
       prevLastUserIdxRef.current = lastUserIdx;
       if (stickBottomRef.current && !pendingInstantScrollRef.current) {
         pinTurnRef.current = true;
-        syncPinnedSpacerAndScroll(false);
+        syncPinnedSpacerAndScroll(true);
       }
     } else if (lastUserIdx < prevLastUserIdxRef.current) {
       prevLastUserIdxRef.current = lastUserIdx;
