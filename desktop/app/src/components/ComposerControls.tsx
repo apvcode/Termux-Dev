@@ -315,6 +315,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   onOpenChange,
   disabled,
   orchestra,
+  excludeSubscriptions = false,
   triggerClassName,
 }: {
   client: DesktopCoreClient | null;
@@ -330,6 +331,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
   onOpenChange?: (open: boolean) => void;
   disabled?: boolean;
   orchestra?: ModelPickerOrchestraProps;
+  excludeSubscriptions?: boolean;
   triggerClassName?: string;
 }) {
   const lang = useAppLang();
@@ -424,8 +426,10 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
         const prevMap = useAgentStore.getState().modelsByProvider;
         const nextMap: Record<string, ModelInfo[]> = { ...prevMap };
         for (const item of allRes.providers) {
-          if (Array.isArray(item.models) && (item.models.length > 0 || !nextMap[item.id])) {
-            nextMap[item.id] = item.models;
+          if (Array.isArray(item.models)) {
+            if (item.id.startsWith('acp:') || item.models.length > 0 || !nextMap[item.id]) {
+              nextMap[item.id] = item.models;
+            }
           }
         }
         setModelsByProvider(nextMap);
@@ -492,7 +496,14 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
       }
     };
 
-    for (const p of providers) {
+    const visibleProviders = excludeSubscriptions
+      ? providers.filter((p) => !p.subscription && !p.id.startsWith('acp:'))
+      : providers;
+    const orderedProviders = [
+      ...visibleProviders.filter((p) => !p.subscription),
+      ...visibleProviders.filter((p) => p.subscription),
+    ];
+    for (const p of orderedProviders) {
       const cached = modelsByProvider[p.id];
       const fallback = p.id === selectedProvider ? models : [];
       const list = cached && cached.length > 0 ? cached : fallback;
@@ -501,7 +512,11 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
       }
     }
 
-    if (groups.length === 0 && (models.length > 0 || selectedModel)) {
+    if (
+      groups.length === 0 &&
+      (models.length > 0 || selectedModel) &&
+      !(excludeSubscriptions && selectedProvider?.startsWith('acp:'))
+    ) {
       pushGroup(selectedProvider || '', selectedProvider || tr(lang, 'Модели'), models);
     }
 
@@ -510,7 +525,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 
   const providerGroups = useMemo(
     () => buildGroups(query, currentModel, currentProvider),
-    [providers, modelsByProvider, models, currentProvider, currentModel, query, lang],
+    [providers, modelsByProvider, models, currentProvider, currentModel, query, lang, excludeSubscriptions],
   );
 
   const workerProviderGroups = useMemo(
@@ -522,7 +537,7 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
             orchestra.prefs.workerProvider || currentProvider,
           )
         : [],
-    [orchestra, providers, modelsByProvider, models, currentProvider, currentModel, workerQuery, lang],
+    [orchestra, providers, modelsByProvider, models, currentProvider, currentModel, workerQuery, lang, excludeSubscriptions],
   );
 
   const findModelInfo = (mId: string, pId?: string): ModelInfo | undefined => {
@@ -558,6 +573,15 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
     }
     prevEffortRef.current = effortLevelKey;
   }, [effortLevelKey]);
+
+  const prevModelRef = useRef<string>(currentModel);
+  const [modelAnimSeq, setModelAnimSeq] = useState(0);
+  useEffect(() => {
+    if (prevModelRef.current !== currentModel) {
+      prevModelRef.current = currentModel;
+      setModelAnimSeq((n) => n + 1);
+    }
+  }, [currentModel]);
 
   const orchEnabled = Boolean(orchestra?.prefs.enabled);
   const effectiveWorkerModel = orchestra?.prefs.workerModel || currentModel;
@@ -617,10 +641,15 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
             : currentModel || tr(lang, 'Выбрать модель')
         }
       >
-        <ModelBrandIcon model={currentModel} provider={currentProvider} size={15} />
-        {!orchEnabled && (
+        {!orchEnabled ? (
           <>
-            <span className="devx-model-trigger-name">{triggerLabel}</span>
+            <span
+              key={modelAnimSeq}
+              className={modelAnimSeq > 0 ? 'devx-model-trigger-body animating' : 'devx-model-trigger-body'}
+            >
+              <ModelBrandIcon model={currentModel} provider={currentProvider} size={15} />
+              <span className="devx-model-trigger-name">{triggerLabel}</span>
+            </span>
             {effortTag && (
               <span
                 key={effortAnimSeq}
@@ -630,6 +659,8 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
               </span>
             )}
           </>
+        ) : (
+          <ModelBrandIcon model={currentModel} provider={currentProvider} size={15} />
         )}
         {orchEnabled && orchestra && (
           <span className="devx-model-trigger-orch">
@@ -967,12 +998,14 @@ export const ModelPickerDropdown = memo(function ModelPickerDropdown({
 export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
   currentCwd,
   recentDirs,
+  aliases,
   disabled,
   onSelectCwd,
   onOpenFolderPicker,
 }: {
   currentCwd: string | null;
   recentDirs: string[];
+  aliases?: Record<string, string>;
   disabled?: boolean;
   onSelectCwd: (cwd: string) => void;
   onOpenFolderPicker: () => void;
@@ -982,20 +1015,29 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
   const rootRef = useRef<HTMLDivElement | null>(null);
   useDismissiblePopover(open, () => setOpen(false), rootRef);
 
+  const isTempDir = (dir: string) => {
+    const norm = dir.replace(/\\/g, '/');
+    return norm === '/tmp' || norm.startsWith('/tmp/') || norm.startsWith('/private/tmp/') || norm.includes('devx-media-');
+  };
+
+  const labelFor = (dir: string) => {
+    const norm = dir.trim().replace(/[\\/]+$/, '');
+    return aliases?.[norm] || aliases?.[dir] || folderBaseName(dir);
+  };
+
   const uniqueDirs = useMemo(() => {
     const seen = new Set<string>();
     const out: string[] = [];
-    if (currentCwd) {
-      seen.add(currentCwd);
-      out.push(currentCwd);
-    }
-    for (const d of recentDirs) {
-      if (d && !seen.has(d)) {
-        seen.add(d);
-        out.push(d);
-      }
-    }
-    return out.slice(0, 6);
+    const push = (d: string | null) => {
+      if (!d) return;
+      const norm = d.trim().replace(/[\\/]+$/, '');
+      if (!norm || seen.has(norm) || isTempDir(norm)) return;
+      seen.add(norm);
+      out.push(norm);
+    };
+    push(currentCwd);
+    for (const d of recentDirs) push(d);
+    return out.slice(0, 10);
   }, [currentCwd, recentDirs]);
 
   return (
@@ -1010,14 +1052,14 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
         title={currentCwd || tr(lang, 'Выбрать рабочую папку')}
       >
         <IconFolder size={14} stroke={1.75} />
-        <span>{currentCwd ? folderBaseName(currentCwd) : tr(lang, 'Выбрать папку')}</span>
+        <span>{currentCwd ? labelFor(currentCwd) : tr(lang, 'Выбрать папку')}</span>
         <IconChevronDown size={13} className={`devx-caret ${open ? 'rot' : ''}`} />
       </button>
 
       {open && (
         <div className="devx-popover-menu devx-ws-popover" role="menu">
           {uniqueDirs.map((dir) => {
-            const active = dir === currentCwd;
+            const active = dir === currentCwd?.trim().replace(/[\\/]+$/, '');
             return (
               <button
                 key={dir}
@@ -1035,7 +1077,7 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
                   <IconFolder size={14} />
                 </span>
                 <span className="devx-popover-item-body">
-                  <span className="devx-popover-item-title">{folderBaseName(dir)}</span>
+                  <span className="devx-popover-item-title">{labelFor(dir)}</span>
                   <span className="devx-popover-item-desc">{dir}</span>
                 </span>
                 <span className="devx-popover-item-check">

@@ -228,200 +228,105 @@ function easeOutExpo(x: number): number {
  * Wake-up Splash: generative HiDPI particle constellation + 3D kinetic typography.
  */
 export function SplashOverlay({ leaving }: { leaving: boolean }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const leavingRef = useRef(leaving);
-  leavingRef.current = leaving;
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      return;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const rawText = getComputedStyle(document.documentElement).getPropertyValue('--devx-text');
-    const [pr, pg, pb] = parseCssRgb(rawText);
-    const lum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
-    const [sr, sg, sb]: [number, number, number] = lum > 140 ? [186, 174, 156] : [110, 102, 92];
-
-    const fract = (n: number) => {
-      const v = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
-      return v - Math.floor(v);
-    };
-
-    const particles = Array.from({ length: 56 }, (_, i) => {
-      const f1 = fract(i + 1);
-      const f2 = fract(i * 3.17 + 9.4);
-      const f3 = fract(i * 7.13 + 2.1);
-      return {
-        baseAngle: i * GOLDEN_ANGLE,
-        startUnit: 0.5 + 0.5 * f1, // maps to 170..340 normalized to 340
-        targetR: 58 + f2 * 74, // 58..132px
-        angVel: (0.14 + f3 * 0.24) * (i % 2 === 0 ? 1 : -1),
-        spiralDir: i % 2 === 0 ? 1 : -1,
-        size: 1.0 + f3 * 1.4, // 1.0..2.4px
-        accent: i % 3 === 0,
-        alphaBias: 0.58 + f1 * 0.42,
-      };
-    });
-
-    const arcSpecs = [
-      { r: 86, start: -0.7, dir: 1, span: 1.35, accent: false },
-      { r: 114, start: 1.9, dir: -1, span: 1.05, accent: true },
-      { r: 146, start: 3.8, dir: 1, span: 0.82, accent: false },
-    ];
-
-    let rafId = 0;
-    const startAt = performance.now();
-    let leaveStart: number | null = null;
-    let w = 0;
-    let h = 0;
-
-    const syncSize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const nextW = rect.width || window.innerWidth;
-      const nextH = rect.height || window.innerHeight;
-      if (nextW === w && nextH === h) return;
-      w = nextW;
-      h = nextH;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, Math.round(w * dpr));
-      canvas.height = Math.max(1, Math.round(h * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-
-    syncSize();
-    window.addEventListener('resize', syncSize);
-
-    const frame = (now: number) => {
-      syncSize();
-      const t = now - startAt;
-      if (leavingRef.current && leaveStart === null) {
-        leaveStart = now;
-      }
-
-      ctx.clearRect(0, 0, w, h);
-
-      const cx = w * 0.5;
-      const cy = h * 0.5;
-      const outerScale = Math.min(w, h) * 0.42;
-
-      const fadeIn = Math.min(1, t / 180);
-      const naturalFade = t > 1150 ? Math.max(0, 1 - (t - 1150) / 350) : 1;
-      const leaveFade = leaveStart !== null ? Math.max(0, 1 - (now - leaveStart) / 360) : 1;
-      const phaseAlpha = fadeIn * Math.min(naturalFade, leaveFade);
-
-      if (phaseAlpha <= 0.002 && t > 300) {
-        return;
-      }
-
-      // 0-720ms: Spiral Convergence + 650-1500ms: Weightless Breath & Dissolve
-      const convP = Math.min(1, t / 720);
-      const easedConv = easeOutExpo(convP);
-      const breathP = t > 650 ? Math.min(1, (t - 650) / 850) : 0;
-      const breathOffset = 24 * (1 - Math.pow(1 - breathP, 2));
-      const tSec = t / 1000;
-
-      const coords: Array<{ x: number; y: number; size: number; accent: boolean; alphaBias: number }> = [];
-      for (let i = 0; i < particles.length; i++) {
-        const p = particles[i];
-        const startR = p.startUnit * outerScale;
-        const r = startR + (p.targetR - startR) * easedConv + breathOffset;
-        const angle = p.baseAngle + (1 - easedConv) * 1.15 * p.spiralDir + p.angVel * tSec;
-        coords.push({
-          x: cx + Math.cos(angle) * r,
-          y: cy + Math.sin(angle) * r,
-          size: p.size,
-          accent: p.accent,
-          alphaBias: p.alphaBias,
-        });
-      }
-
-      // 0-950ms: Calligraphic Sweeping Arcs
-      if (t < 950) {
-        const arcP = t / 950;
-        const arcEase = easeOutExpo(arcP);
-        const arcFade = Math.min(1, t / 140) * Math.pow(Math.max(0, 1 - arcP), 1.45) * fadeIn * leaveFade;
-        ctx.lineWidth = 0.85;
-        ctx.lineCap = 'round';
-        for (const arc of arcSpecs) {
-          const sweep = arc.span * (1 - arcP * 0.45);
-          const head = arc.start + arc.dir * arcEase * 2.1;
-          const tail = head - arc.dir * sweep;
-          const a0 = arc.dir > 0 ? tail : head;
-          const a1 = arc.dir > 0 ? head : tail;
-          const [ar, ag, ab] = arc.accent ? [sr, sg, sb] : [pr, pg, pb];
-          ctx.strokeStyle = `rgba(${ar},${ag},${ab},${(arcFade * 0.34).toFixed(4)})`;
-          ctx.beginPath();
-          ctx.arc(cx, cy, arc.r, a0, a1);
-          ctx.stroke();
-        }
-      }
-
-      // Constellation hairline edges (dist < 82px)
-      ctx.lineWidth = 0.7;
-      for (let i = 0; i < coords.length; i++) {
-        const a = coords[i];
-        for (let j = i + 1; j < coords.length; j++) {
-          const b = coords[j];
-          const dx = a.x - b.x;
-          const dy = a.y - b.y;
-          const distSq = dx * dx + dy * dy;
-          if (distSq < 82 * 82) {
-            const dist = Math.sqrt(distSq);
-            const alpha = (1 - dist / 82) * phaseAlpha * 0.22;
-            if (alpha > 0.004) {
-              const [lr, lg, lb] = a.accent || b.accent ? [sr, sg, sb] : [pr, pg, pb];
-              ctx.strokeStyle = `rgba(${lr},${lg},${lb},${alpha.toFixed(4)})`;
-              ctx.beginPath();
-              ctx.moveTo(a.x, a.y);
-              ctx.lineTo(b.x, b.y);
-              ctx.stroke();
-            }
-          }
-        }
-      }
-
-      // Constellation nodes
-      for (let i = 0; i < coords.length; i++) {
-        const pt = coords[i];
-        const [dr, dg, db] = pt.accent ? [sr, sg, sb] : [pr, pg, pb];
-        const alpha = phaseAlpha * pt.alphaBias * 0.72;
-        if (alpha > 0.004) {
-          ctx.fillStyle = `rgba(${dr},${dg},${db},${alpha.toFixed(4)})`;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-
-      rafId = window.requestAnimationFrame(frame);
-    };
-
-    rafId = window.requestAnimationFrame(frame);
-
-    return () => {
-      window.removeEventListener('resize', syncSize);
-      window.cancelAnimationFrame(rafId);
-    };
-  }, []);
-
   return (
     <div className={`devx-splash-screen ${leaving ? 'leaving' : ''}`} aria-hidden={leaving}>
-      <canvas ref={canvasRef} className="devx-splash-canvas" aria-hidden="true" />
       <div className="devx-splash-center">
-        <div className="devx-splash-word" aria-label="devx">
-          {SPLASH_LETTERS.map((ch, i) => (
-            <span
-              key={ch}
-              className="devx-splash-letter"
-              style={{ animationDelay: `${0.26 + i * 0.06}s` }}
+        <div className="devx-splash-lockup" aria-label="devx">
+          <span className="devx-splash-mark-wrap" aria-hidden="true">
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="16.5 16.5 75 75"
+              width={76}
+              height={76}
+              className="devx-splash-mark"
+              aria-hidden="true"
             >
-              {ch}
-            </span>
-          ))}
+              <defs>
+                <clipPath id="devx-splash-tile-clip">
+                  <rect x="18" y="18" width="72" height="72" rx="16" ry="16" />
+                </clipPath>
+                <linearGradient id="devx-splash-tile-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="rgba(44, 38, 32, 0.94)" />
+                  <stop offset="100%" stopColor="rgba(12, 11, 10, 0.96)" />
+                </linearGradient>
+                <linearGradient id="devx-splash-sheen-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="rgba(255, 248, 238, 0)" />
+                  <stop offset="45%" stopColor="rgba(255, 248, 238, 0.24)" />
+                  <stop offset="68%" stopColor="rgba(216, 199, 174, 0.14)" />
+                  <stop offset="100%" stopColor="rgba(216, 199, 174, 0)" />
+                </linearGradient>
+              </defs>
+              <rect
+                x="18"
+                y="18"
+                width="72"
+                height="72"
+                rx="16"
+                ry="16"
+                fill="url(#devx-splash-tile-fill)"
+                className="devx-splash-fill"
+              />
+              <g clipPath="url(#devx-splash-tile-clip)">
+                <rect
+                  x="-38"
+                  y="4"
+                  width="34"
+                  height="104"
+                  fill="url(#devx-splash-sheen-grad)"
+                  className="devx-splash-sheen"
+                />
+              </g>
+              <rect
+                x="18"
+                y="18"
+                width="72"
+                height="72"
+                rx="16"
+                ry="16"
+                fill="none"
+                pathLength={100}
+                className="devx-splash-frame-trace"
+              />
+              <rect
+                x="18"
+                y="18"
+                width="72"
+                height="72"
+                rx="16"
+                ry="16"
+                fill="none"
+                pathLength={100}
+                className="devx-splash-frame-glint"
+              />
+              <g transform="translate(7.33 11.92) scale(0.3394)" fill="none">
+                <path
+                  className="devx-splash-d-bowl"
+                  d="M141.5,144.5 A38.5,38.5 0 1 1 64.5,144.5 A38.5,38.5 0 1 1 141.5,144.5 Z"
+                  strokeWidth="16"
+                  strokeLinejoin="round"
+                />
+                <path
+                  className="devx-splash-d-stem"
+                  d="M141.5,65 L141.5,183"
+                  strokeWidth="16"
+                  strokeLinecap="round"
+                />
+                <path
+                  className="devx-splash-x-1"
+                  d="M170,141 L212,183"
+                  strokeWidth="15"
+                  strokeLinecap="round"
+                />
+                <path
+                  className="devx-splash-x-2"
+                  d="M212,141 L170,183"
+                  strokeWidth="15"
+                  strokeLinecap="round"
+                />
+              </g>
+            </svg>
+          </span>
+          <span className="devx-splash-wordmark">devx</span>
         </div>
       </div>
     </div>

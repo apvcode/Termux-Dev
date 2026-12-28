@@ -155,6 +155,7 @@ export function VoiceWaveStage({
   // Live simulation refs accessed cleanly at 60fps without React re-renders
   const simRef = useRef({
     variant,
+    clipMode,
     phase,
     targetLevel: level,
     smoothAmp: 0,
@@ -174,6 +175,7 @@ export function VoiceWaveStage({
   });
 
   simRef.current.variant = variant;
+  simRef.current.clipMode = clipMode;
   simRef.current.phase = phase;
   simRef.current.targetLevel = level;
   if (simRef.current.prevPhase !== phase) {
@@ -468,12 +470,15 @@ export function VoiceWaveStage({
         const isAscii = sim.variant === 'ascii';
         const colStep = isAscii ? 6.2 : 6.8;
         const rowStep = isAscii ? 9.2 : 6.8;
-        const centerX = w * 0.47;
-        const spanHalf = Math.min(w * 0.42, 260);
-        const startColX = Math.max(12, centerX - spanHalf);
-        const endColX = Math.min(w - 58, centerX + spanHalf);
-        const bottomPad = 6.5;
-        const maxWaveH = Math.min(h * 0.56, 78);
+        const isComposer = sim.clipMode === 'composer';
+        const startColX = 12;
+        const endColX = isComposer ? Math.max(startColX + 40, w - 112) : Math.min(w - 58, w * 0.47 + Math.min(w * 0.42, 260));
+        const spanHalf = isComposer
+          ? Math.max(40, (endColX - startColX) * 0.5)
+          : Math.min(w * 0.42, 260);
+        const centerX = isComposer ? (startColX + endColX) * 0.5 : w * 0.47;
+        const bottomPad = 6;
+        const maxWaveH = isComposer ? Math.min(h * 0.82, 38) : Math.min(h * 0.56, 78);
         const maxRows = Math.max(3, Math.floor(maxWaveH / rowStep));
 
         // Subtle drifting peak horizontally so the hill breathes organically

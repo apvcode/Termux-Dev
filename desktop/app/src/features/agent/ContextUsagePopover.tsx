@@ -3,6 +3,12 @@ import { IconFolder } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
 import type { SessionState } from '../../stores/agentStore';
+import {
+  formatQuotaReset,
+  formatQuotaWindowLabel,
+  quotaBarColor,
+  type SubscriptionUsageData,
+} from '../../utils/subscriptionUsage';
 
 interface ContextBreakdownData {
   limit: number;
@@ -161,6 +167,7 @@ export function ContextUsagePopover({
   const [open, setOpen] = useState(false);
   const [animated, setAnimated] = useState(false);
   const [info, setInfo] = useState<SessionInfoPayload | null>(null);
+  const [subUsage, setSubUsage] = useState<Record<string, SubscriptionUsageData>>({});
   const closeTimerRef = useRef<number | null>(null);
 
   const cancelClose = () => {
@@ -206,11 +213,17 @@ export function ContextUsagePopover({
     const raf = window.requestAnimationFrame(() => {
       if (!cancelled) setAnimated(true);
     });
+    void client
+      .call<{ usage?: Record<string, SubscriptionUsageData> }>('subscriptions.usage', {})
+      .then((res) => {
+        if (!cancelled && res?.usage) setSubUsage(res.usage);
+      })
+      .catch(() => null);
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(raf);
     };
-  }, [open]);
+  }, [open, client]);
 
   const ctx = info?.context;
   const usage = info?.usage;
@@ -414,6 +427,78 @@ export function ContextUsagePopover({
           <div className="devx-ctx-cache-row">
             {tr(lang, 'Кэш: чтение {0} · запись {1}', fmtTok(animCacheRead), fmtTok(animCacheWrite))}
           </div>
+        )}
+
+        {Object.values(subUsage).some((u) => u.groups.length > 0) && (
+          <>
+            <div className="devx-ctx-pop-divider" />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '2px 0' }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--devx-text-secondary)' }}>
+                {tr(lang, 'Лимиты подписки')}
+              </div>
+              {Object.values(subUsage)
+                .filter((u) => u.groups.length > 0)
+                .flatMap((u) => u.groups.map((g) => ({ pid: u.providerId, group: g })))
+                .map(({ pid, group }) => (
+                  <div key={`${pid}:${group.name}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ fontSize: 11, color: 'var(--devx-text)', opacity: 0.9 }}>{group.name}</div>
+                    {group.buckets.map((b) => {
+                      const reset = formatQuotaReset(b.resetTime, lang);
+                      const barCol = quotaBarColor(b.remainingPercent);
+                      return (
+                        <div key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
+                          <span style={{ width: 48, color: 'var(--devx-text-secondary)', flexShrink: 0 }}>
+                            {formatQuotaWindowLabel(b.window, b.label, lang)}
+                          </span>
+                          <div
+                            style={{
+                              flex: 1,
+                              height: 4,
+                              borderRadius: 99,
+                              background: 'color-mix(in srgb, var(--devx-outline) 55%, transparent)',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <div
+                              style={{
+                                width: `${b.remainingPercent}%`,
+                                height: '100%',
+                                borderRadius: 99,
+                                background: barCol,
+                                transition: 'width 0.25s ease',
+                              }}
+                            />
+                          </div>
+                          <span
+                            style={{
+                              width: 34,
+                              textAlign: 'right',
+                              fontVariantNumeric: 'tabular-nums',
+                              color: 'var(--devx-text)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {b.remainingPercent}%
+                          </span>
+                          {reset && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                color: 'var(--devx-text-secondary)',
+                                whiteSpace: 'nowrap',
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {reset}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+            </div>
+          </>
         )}
 
         <div className="devx-ctx-pop-foot" title={sessionState.cwd}>

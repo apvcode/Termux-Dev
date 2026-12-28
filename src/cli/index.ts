@@ -35,6 +35,14 @@ import { ALL_PROVIDERS } from './providers.js';
 import { addProviderFlow, manageProviderFlow } from './provider-manager.js';
 import { NO_KEY, hostOfUrl, isCustomProvider, keyHint, listCustomProviders, migrateLegacyCustom, providerDisplayName } from '../core/custom-providers.js';
 import { getModelContextInfo, getModelContextLimit, LimitSource } from '../core/models.js';
+import {
+  ExternalAgentSession,
+  detectExternalAgents,
+  externalAgentEffortCaps,
+  getExternalAgentSpec,
+  isExternalAgentProvider,
+  listExternalAgentModels,
+} from '../acp/index.js';
 import { SessionManager } from '../core/session.js';
 import { MarkdownStreamer, renderMarkdown } from './markdown.js';
 import { SmoothStreamer } from './smooth.js';
@@ -303,6 +311,7 @@ async function fetchModels(baseUrl: string, apiKey: string): Promise<FetchModels
 
 /** Asks the endpoint what the model can do and which wire formats it speaks (cached for a day). */
 function refreshEndpoint(config: any, options?: { force?: boolean }) {
+  if (isExternalAgentProvider(config?.provider)) return Promise.resolve(null);
   return Promise.all([refreshCapabilities(config, options), refreshFormats(config, options)]).then(([record]) => record);
 }
 
@@ -323,6 +332,28 @@ const formatContext = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixe
 
 /** `step` is "3/4" during the first run, so the card says where in the setup you are. */
 async function selectModel(baseUrl: string, apiKey: string, currentModel: string, providerId: string = '', _allowCancel = true, step?: string): Promise<{ model: string; contextLimit: number } | null> {
+  if (isExternalAgentProvider(providerId)) {
+    const s = new UiSpinner();
+    s.start(t('onboard.model.fetching'));
+    const extModels = await listExternalAgentModels(providerId, true).catch(() => []);
+    s.stop();
+    const spec = getExternalAgentSpec(providerId);
+    const picked = await runFinder<string>({
+      title: t('onboard.model.title'),
+      subtitle: step ?? spec?.name,
+      placeholder: 'Search model...',
+      current: currentModel,
+      items: extModels.map((m) => ({
+        value: m.id,
+        label: m.name || m.id,
+        detail: [m.context ? formatContext(m.context) : '', m.effort.supported ? `effort: ${m.effort.levels.join('/')}` : ''].filter(Boolean).join(' · '),
+        keywords: `${m.id} ${m.name}`,
+      })),
+    });
+    if (!picked) return null;
+    const found = extModels.find((m) => m.id === picked);
+    return { model: picked, contextLimit: found?.context ?? getModelContextLimit(picked) };
+  }
   const s = new UiSpinner();
   s.start(t('onboard.model.fetching'));
   const result = await fetchModels(baseUrl, apiKey);
@@ -414,6 +445,7 @@ async function selectProvider(currentConfig: any, allowCancel = true): Promise<a
 
   while (!modelRes) {
     if (stage === 'provider') {
+      const detectedSubs = detectExternalAgents(true).filter((a) => a.installed);
       const choice = await runFinder<string>({
         title: t('onboard.provider.title'),
         subtitle: stepOf(3),
@@ -435,9 +467,24 @@ async function selectProvider(currentConfig: any, allowCancel = true): Promise<a
             detail: `${apiKeys[pr.value] ? maskApiKey(apiKeys[pr.value]) + '  ' : ''}${hostOf(pr.baseUrl || '')}`.trim(),
             keywords: `${pr.value} ${hostOf(pr.baseUrl || '')}`,
           })),
+          ...detectedSubs.map((ag) => ({
+            value: ag.id,
+            label: `${ag.name} (Подписка)`,
+            detail: `${ag.protocol} · ${ag.command}`,
+            keywords: `${ag.id} ${ag.name} ${ag.command} subscription acp`,
+          })),
         ],
       });
       if (choice === undefined) return null;       // Esc on the first step leaves the whole setup
+
+      if (isExternalAgentProvider(choice)) {
+        const spec = getExternalAgentSpec(choice);
+        providerId = choice;
+        baseUrl = `${spec?.protocol || 'acp'}://${spec?.command || 'cli'}`;
+        apiKey = '';
+        stage = 'model';
+        continue;
+      }
 
       if (choice === ADD || isCustomProvider(currentConfig, choice)) {
         // A provider of the user's own: add one, or use / change / delete a saved one.
@@ -1580,6 +1627,12 @@ export async function main() {
       }
     })();
   };
+  let externalSession: ExternalAgentSession | null = null;
+  const closeExternalSession = () => {
+    try { externalSession?.close(); } catch {}
+    externalSession = null;
+  };
+  process.once('exit', closeExternalSession);
   // The plan card of the phone: Go (and Go with the talk shortened) starts the work here, exactly as a yes typed at the keyboard.
   link.onMirrorAttach = (info) => {
     if (info.running) {
@@ -1955,6 +2008,30 @@ export async function main() {
         if (say.detail) console.log(renderResultBlock(say.detail, 'muted', process.stdout.columns || 80));
       };
       const argText = parts.slice(1).join(' ').trim();
+      if (isExternalAgentProvider(config.provider)) {
+        const extCaps = externalAgentEffortCaps(config.provider, config.model);
+        if (!extCaps.supported) {
+          showSay({ kind: 'info', text: `${config.model} does not expose selectable effort levels.` });
+          return true;
+        }
+        let chosen: string | undefined = argText && extCaps.levels.includes(argText) ? argText : undefined;
+        if (!chosen) {
+          chosen = await runPicker<string>({
+            title: 'Reasoning effort',
+            subtitle: config.model,
+            current: config.effortOverride || (extCaps.levels.includes('high') ? 'high' : extCaps.levels[0]),
+            items: extCaps.levels.map((lvl) => ({ value: lvl, label: lvl })),
+          });
+        }
+        if (chosen) {
+          config.effortOverride = chosen;
+          await saveConfig(config);
+          showSay({ kind: 'ok', text: `effort set to ${chosen}` });
+        } else {
+          showSay({ kind: 'info', text: 'effort unchanged' });
+        }
+        return true;
+      }
       if (/^(refresh|update)$/i.test(argText)) {
         showSay({ kind: 'info', text: 'asking models.dev and the endpoint...' });
         try {
@@ -1994,9 +2071,13 @@ export async function main() {
     if (cmd === '/provider' || cmd === '/providers') {
       const newConfig = await selectProvider(config, true);
       if (newConfig) {
+        if (newConfig.provider !== config.provider) closeExternalSession();
         config = newConfig;
         await refreshEndpoint(config).catch(() => null);
-        announce(`provider ${providerDisplayName(config, config.provider, ALL_PROVIDERS) || config.provider || 'custom'} · ${config.model}${providerFormat(config) === 'anthropic' ? ' (Anthropic format)' : ''}`);
+        const label = isExternalAgentProvider(config.provider)
+          ? `${getExternalAgentSpec(config.provider)?.name || config.provider} (Subscription)`
+          : providerDisplayName(config, config.provider, ALL_PROVIDERS) || config.provider || 'custom';
+        announce(`provider ${label} · ${config.model}${!isExternalAgentProvider(config.provider) && providerFormat(config) === 'anthropic' ? ' (Anthropic format)' : ''}`);
       } else {
         log.info('Provider selection cancelled.');
       }
@@ -3264,16 +3345,42 @@ export async function main() {
     let toolsExecutedCount = 0;
 
     try {
-      for await (const event of agent.run(abortController.signal, {
-        takePending: async () => Promise.all([
-          ...composer.takeQueued().map((text) => queuedToMessage(text)),
-          ...link.takeAll().map((text) => queuedToMessage(text, true)),
-        ]),
-        hasPending: () => composer.hasQueued() || link.hasPending(),
-        takeNotes: () => [bg.takeNotes(), subagents.takeNotes()].filter(Boolean).join('\n\n'),
-        hasNotes: () => bg.hasNotes() || subagents.hasNotes(),
-        phaseController: planExec ?? undefined,
-      })) {
+      const isExternalTurn = isExternalAgentProvider(config.provider);
+      let externalAssistantAccum = '';
+      if (isExternalTurn && (!externalSession || externalSession.providerId !== config.provider)) {
+        closeExternalSession();
+        externalSession = new ExternalAgentSession({
+          providerId: config.provider,
+          cwd: process.cwd(),
+          autoApproveAll: !!config.autoApproveAll,
+          onPermission: async (req) => {
+            if (config.autoApproveAll || config.autoApprove) return 'allow_once';
+            const ok = await guard.askUser(req.kind || 'bash', { command: req.detail || req.title });
+            return ok ? 'allow_once' : 'reject_once';
+          },
+        });
+      }
+      const turnStream = isExternalTurn
+        ? externalSession!.runTurn(cleanAnswer, {
+            signal: abortController.signal,
+            model: config.model,
+            effort: config.effortOverride || undefined,
+            mode: planMode ? 'plan' : config.autoApprove ? 'auto' : 'default',
+          })
+        : agent.run(abortController.signal, {
+            takePending: async () => Promise.all([
+              ...composer.takeQueued().map((text) => queuedToMessage(text)),
+              ...link.takeAll().map((text) => queuedToMessage(text, true)),
+            ]),
+            hasPending: () => composer.hasQueued() || link.hasPending(),
+            takeNotes: () => [bg.takeNotes(), subagents.takeNotes()].filter(Boolean).join('\n\n'),
+            hasNotes: () => bg.hasNotes() || subagents.hasNotes(),
+            phaseController: planExec ?? undefined,
+          });
+      for await (const event of turnStream) {
+        if (isExternalTurn && event.type === 'text_delta') {
+          externalAssistantAccum += event.delta;
+        }
         // A panel the user opened (a command typed meanwhile) keeps the screen until it is closed.
         while (liveCommand) await liveCommand.catch(() => undefined);
         lastActivityAt = Date.now();
@@ -3334,7 +3441,7 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          finishThinking();
+      finishThinking();
           if (!textActive) {
             textActive = true;
             if (spacerBeforeText) process.stdout.write('\n');
@@ -3350,7 +3457,7 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          finishThinking();
+      finishThinking();
           if (!textActive) {
             if (spacerBeforeText) console.log();
             spacerBeforeText = false;
@@ -3372,7 +3479,7 @@ export async function main() {
           }
           if (!spinnerActive) {
             streamer.finish();
-            finishThinking();
+      finishThinking();
             s.start(label);
             spinnerActive = true;
           } else {
@@ -3386,7 +3493,7 @@ export async function main() {
             s.stop();
             spinnerActive = false;
           }
-          finishThinking();
+      finishThinking();
           streamer.finish();
           endText();
           statusLabel = t('status.waiting');
@@ -3409,7 +3516,7 @@ export async function main() {
             spinnerActive = false;
           }
           streamer.finish();
-          finishThinking();
+      finishThinking();
           endText();
           if (gapBeforeTool) console.log();
           gapBeforeTool = false;
@@ -3468,7 +3575,7 @@ export async function main() {
             spinnerActive = false;
           }
           if (thinkingActive || thinkingStreaming) {
-            finishThinking();
+      finishThinking();
           }
           endText();
           streamer.reset();
@@ -3491,7 +3598,7 @@ export async function main() {
           spinnerActive = true;
         } else if (event.type === 'error') {
           if (spinnerActive) { s.stop(); spinnerActive = false; }
-          finishThinking();
+      finishThinking();
           streamer.finish();
           console.log(renderNotice('error', event.message));
         } else if (event.type === 'system') {
@@ -3500,7 +3607,7 @@ export async function main() {
         } else if (event.type === 'background_note') {
           // A background task ended or printed what the agent asked to hear about.
           if (spinnerActive) { s.stop(); spinnerActive = false; }
-          finishThinking();
+      finishThinking();
           streamer.finish();
           endText();
           const cleanNote = event.content.startsWith(SUBAGENT_NOTE_MARK)
@@ -3512,6 +3619,9 @@ export async function main() {
           s.start(t('status.waiting'));
           spinnerActive = true;
         }
+      }
+      if (isExternalTurn && externalAssistantAccum.trim()) {
+        history.addMessage({ role: 'assistant', content: externalAssistantAccum });
       }
       finishThinking();
       streamer.finish();

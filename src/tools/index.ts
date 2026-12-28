@@ -43,6 +43,7 @@ import { createMcpSearchTool } from './mcp-search.js';
 import { searchChatsTool } from './chats.js';
 import { searchSessionHistoryTool } from './compacted-history.js';
 import { sendFileTool, isPhoneAttached } from './send-file.js';
+import { BROWSER_CONTROL_TOOLS, BROWSER_READONLY_TOOLS } from './browser.js';
 import { Tool, ToolSource, SubagentMode } from '../core/types.js';
 import type { SubagentManager } from '../core/orchestrator.js';
 import { createSubagentTools } from './subagent.js';
@@ -110,18 +111,18 @@ export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
   const phaseTools = opts?.planExecuteTools?.() ?? [];
 
   if (planMode) {
-    return [...baseTools, ...subagentTools, ...mcpTools];
+    return [...baseTools, ...BROWSER_READONLY_TOOLS, ...subagentTools, ...mcpTools];
   }
 
   if (orchPhase === 'plan') {
-    return [...baseTools, bashTool, diagnoseCodeTool, ...subagentTools, ...phaseTools, ...mcpTools];
+    return [...baseTools, bashTool, diagnoseCodeTool, ...BROWSER_READONLY_TOOLS, ...subagentTools, ...phaseTools, ...mcpTools];
   }
 
   const cuControlTools = lazy
     ? (session!.isLoaded('computer_use') && isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : [])
     : (isComputerUseControlAvailable() ? COMPUTER_USE_CONTROL_TOOLS : []);
 
-  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...cuControlTools, ...subagentTools, ...phaseTools, ...mcpTools];
+  return [...baseTools, writeFileTool, editFileTool, mkdirTool, bashTool, backgroundTool, diagnoseCodeTool, installPackageTool, servePreviewTool, mcpManageTool, ...BROWSER_READONLY_TOOLS, ...BROWSER_CONTROL_TOOLS, ...cuControlTools, ...subagentTools, ...phaseTools, ...mcpTools];
 }
 
 /**

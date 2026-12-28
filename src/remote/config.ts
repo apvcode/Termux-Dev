@@ -7,6 +7,7 @@ import { applyLocalConfig, withoutRemovedUiSettings, withoutSessionOnlySettings 
 import { getModelContextInfo } from '../core/models.js';
 import { discoverProjectMcpServers, hashProjectMcpServers } from '../mcp/manager.js';
 import { UsageTracker } from '../core/usage.js';
+import { getExternalAgentSpec, isExternalAgentProvider } from '../acp/index.js';
 
 export const CONFIG_PATH = () => process.env.DEVX_CONFIG_PATH || path.join(os.homedir(), '.devxrc.json');
 
@@ -26,7 +27,7 @@ export async function loadRemoteConfig(cwd: string): Promise<LoadedConfig> {
   } catch {
     throw new Error('No configuration in ~/.devxrc.json. Run devx in a terminal once and choose a provider.');
   }
-  if (!globalConfig.model || !globalConfig.baseUrl) throw new Error('The configuration has no provider or model. Run devx in a terminal once.');
+  if (!globalConfig.model || (!globalConfig.baseUrl && !isExternalAgentProvider(globalConfig.provider))) throw new Error('The configuration has no provider or model. Run devx in a terminal once.');
 
   const own = globalConfig.contextLimits?.[globalConfig.model];
   const info = getModelContextInfo(globalConfig.model);
@@ -75,10 +76,15 @@ export async function patchGlobalConfig(change: (config: any) => void): Promise<
 /** The settings of one session: the global ones with the provider, key and model of this session on top. */
 export function forProvider(config: any, providerId: string, model: string): any {
   const next = { ...config, provider: providerId, model };
-  const baseUrl = config.baseUrls?.[providerId];
-  if (baseUrl) next.baseUrl = baseUrl;
-  const key = config.apiKeys?.[providerId];
-  if (key !== undefined) next.apiKey = key;
+  if (isExternalAgentProvider(providerId)) {
+    const spec = getExternalAgentSpec(providerId);
+    next.baseUrl = `${spec?.protocol || 'acp'}://${spec?.command || 'cli'}`;
+  } else {
+    const baseUrl = config.baseUrls?.[providerId];
+    if (baseUrl) next.baseUrl = baseUrl;
+    const key = config.apiKeys?.[providerId];
+    if (key !== undefined) next.apiKey = key;
+  }
   const own = config.contextLimits?.[model];
   next.maxContextTokens = typeof own === 'number' && own >= 1024 ? own : getModelContextInfo(model).limit;
   return next;

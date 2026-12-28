@@ -16,6 +16,7 @@ import {
   IconPlayerStop,
   IconRefresh,
   IconTerminal2,
+  IconWorld,
   IconX,
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
@@ -52,6 +53,12 @@ import { AgentStepsList, type AgentTaskStep } from './ComposerPlanDock';
 import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import { RepoExplorer } from './RepoExplorer';
+import {
+  AgentBrowserPanel,
+  type BrowserActionEvent,
+  type BrowserFrameEvent,
+  type BrowserState,
+} from './AgentBrowserPanel';
 import type { RepoExplorerTab, RepoSummary } from './repoExplorerUtils';
 import { AskCard, PermCard, PlanCard } from './InteractiveCards';
 import { SubagentsFloatingPill } from './SubagentSwarmCard';
@@ -905,13 +912,15 @@ const CollapsibleTurnWork = memo(function CollapsibleTurnWork({
                 {effectiveLiveStatus.label}
               </span>
               {elapsedSec !== null && (
-                <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+                <>
+                  <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+                  <IconChevronRight
+                    size={14}
+                    stroke={1.85}
+                    className={`devx-ag-live-chev${activityOpen ? ' rot' : ''}`}
+                  />
+                </>
               )}
-              <IconChevronRight
-                size={14}
-                stroke={1.85}
-                className={`devx-ag-live-chev${activityOpen ? ' rot' : ''}`}
-              />
             </button>
 
             {hasExpandableLiveDetails && (
@@ -1685,6 +1694,29 @@ export function AgentWorkspace({
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [selectedRepoPath, setSelectedRepoPath] = useState<string | null>(null);
   const [repoExplorerOpen, setRepoExplorerOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserState, setBrowserState] = useState<BrowserState | null>(null);
+  const [browserFrame, setBrowserFrame] = useState<BrowserFrameEvent | null>(null);
+  const [browserAction, setBrowserAction] = useState<BrowserActionEvent | null>(null);
+
+  useEffect(() => {
+    if (!client) return;
+    return client.addGlobalListener((ev) => {
+      if (ev?.e === 'browser.state') {
+        const next = ev as unknown as BrowserState & { autoOpen?: boolean };
+        setBrowserState(next);
+        if (next.autoOpen || next.handoverReason) {
+          setBrowserOpen(true);
+        }
+      } else if (ev?.e === 'browser.frame') {
+        setBrowserFrame(ev as unknown as BrowserFrameEvent);
+      } else if (ev?.e === 'browser.handover') {
+        setBrowserOpen(true);
+      } else if (ev?.e === 'browser.action') {
+        setBrowserAction(ev as unknown as BrowserActionEvent);
+      }
+    });
+  }, [client]);
   const [repoExplorerTab, setRepoExplorerTab] = useState<RepoExplorerTab>('changes');
   const activeCwd = sessionState?.cwd ?? '';
   const isAgentRunning = Boolean(sessionState?.running);
@@ -1805,10 +1837,18 @@ export function AgentWorkspace({
           return;
         }
         if (trimmed === '/undo') {
+          if (sessionState.running) {
+            await client.call('session.send', { s: activeSessionId, text: trimmed });
+            return;
+          }
           await client.call('session.undo', { s: activeSessionId });
           return;
         }
         if (trimmed === '/clear') {
+          if (sessionState.running) {
+            await client.call('session.send', { s: activeSessionId, text: trimmed });
+            return;
+          }
           const prevSid = activeSessionId;
           const res = await client.call<{ id?: string }>('session.reset', { s: prevSid });
           if (res?.id && useAgentStore.getState().activeSessionId === prevSid) {
@@ -1944,6 +1984,10 @@ export function AgentWorkspace({
           return;
         }
         if (trimmed === '/commit' || trimmed.startsWith('/commit ')) {
+          if (sessionState.running) {
+            await client.call('session.send', { s: activeSessionId, text: trimmed });
+            return;
+          }
           const customMsg = trimmed.slice(7).trim();
           const res = await client.call<{ ok?: boolean; message?: string; status?: string; diff?: string; error?: string }>(
             'session.commitPreview',
@@ -2177,6 +2221,15 @@ export function AgentWorkspace({
           >
             <IconFolderOpen size={14} stroke={1.85} />
             <span>{tr(lang, 'Файлы')}</span>
+          </button>
+          <button
+            type="button"
+            className={`devx-topbar-space-pill devx-rx-trigger${browserOpen ? ' active' : ''}`}
+            onClick={() => setBrowserOpen((v) => !v)}
+            title={tr(lang, 'Браузер')}
+          >
+            <IconWorld size={14} stroke={1.85} />
+            <span>{tr(lang, 'Браузер')}</span>
           </button>
           <ContextUsagePopover
             client={client}
@@ -2501,9 +2554,11 @@ export function AgentWorkspace({
                     {liveStatus.label}
                   </span>
                   {elapsedSec !== null && (
-                    <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+                    <>
+                      <span className="devx-ag-live-sec">{formatDurationHms(elapsedSec)}</span>
+                      <IconChevronRight size={14} stroke={1.85} className="devx-ag-live-chev" />
+                    </>
                   )}
-                  <IconChevronRight size={14} stroke={1.85} className="devx-ag-live-chev" />
                 </button>
               </div>
             )}
@@ -2813,6 +2868,15 @@ export function AgentWorkspace({
           </div>
         </div>
       )}
+      <AgentBrowserPanel
+        open={browserOpen}
+        client={client}
+        state={browserState}
+        frame={browserFrame}
+        lastAction={browserAction}
+        onStateChange={setBrowserState}
+        onClose={() => setBrowserOpen(false)}
+      />
       <RepoExplorer
         open={repoExplorerOpen}
         initialTab={repoExplorerTab}

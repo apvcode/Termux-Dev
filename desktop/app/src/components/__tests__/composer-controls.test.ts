@@ -138,6 +138,76 @@ describe('DeepSeek Harness composer controls & smooth Chat↔Agent transitions',
     expect(plusHtml).toContain('/compact');
   });
 
+  it('hides subscription/ACP providers in ModelPickerDropdown when excludeSubscriptions is true', () => {
+    const prevByProvider = useAgentStore.getState().modelsByProvider;
+    const prevInitialByProvider = useAgentStore.getInitialState().modelsByProvider;
+    const apiProvider = {
+      id: 'openai',
+      name: 'OpenAI',
+      baseUrl: 'https://api.openai.com/v1',
+      hasKey: true,
+      custom: false,
+      current: false,
+    };
+    const subProvider = {
+      id: 'acp:antigravity',
+      name: 'Antigravity',
+      baseUrl: '',
+      hasKey: true,
+      custom: false,
+      current: false,
+      subscription: true,
+    };
+    const nextByProvider = {
+      openai: [{ id: 'gpt-4.1', name: 'GPT-4.1', context: 128000 }],
+      'acp:antigravity': [{ id: 'gemini-neon', name: 'Gemini Neon', context: 1000000 }],
+    };
+    useAgentStore.getState().setModelsByProvider(nextByProvider);
+    (useAgentStore.getInitialState() as any).modelsByProvider = nextByProvider;
+    try {
+      const chatHtml = renderToStaticMarkup(
+        React.createElement(ModelPickerDropdown, {
+          client: null,
+          currentModel: 'gemini-neon',
+          currentProvider: 'acp:antigravity',
+          providers: [apiProvider, subProvider],
+          models: [{ id: 'gemini-neon', name: 'Gemini Neon', context: 1000000 }],
+          onModelsLoaded: () => {},
+          onSelectModel: () => {},
+          excludeSubscriptions: true,
+          open: true,
+        }),
+      );
+      const chatListHtml = chatHtml.slice(chatHtml.indexOf('devx-model-list'));
+      expect(chatListHtml).toContain('OpenAI');
+      expect(chatListHtml).toContain('GPT-4.1');
+      expect(chatListHtml).not.toContain('Antigravity');
+      expect(chatListHtml).not.toContain('Gemini Neon');
+
+      const agentHtml = renderToStaticMarkup(
+        React.createElement(ModelPickerDropdown, {
+          client: null,
+          currentModel: 'gemini-neon',
+          currentProvider: 'acp:antigravity',
+          providers: [apiProvider, subProvider],
+          models: [{ id: 'gemini-neon', name: 'Gemini Neon', context: 1000000 }],
+          onModelsLoaded: () => {},
+          onSelectModel: () => {},
+          excludeSubscriptions: false,
+          open: true,
+        }),
+      );
+      const agentListHtml = agentHtml.slice(agentHtml.indexOf('devx-model-list'));
+      expect(agentListHtml).toContain('OpenAI');
+      expect(agentListHtml).toContain('GPT-4.1');
+      expect(agentListHtml).toContain('Antigravity');
+      expect(agentListHtml).toContain('Gemini Neon');
+    } finally {
+      useAgentStore.getState().setModelsByProvider(prevByProvider);
+      (useAgentStore.getInitialState() as any).modelsByProvider = prevInitialByProvider;
+    }
+  });
+
   it('includes sliding pill & directional transition styles without forbidden flicker properties', () => {
     const css = fs.readFileSync(path.join(DESKTOP_ROOT, 'app/src/styles/global.css'), 'utf8');
     expect(css).toContain('.devx-mode-pill-thumb');

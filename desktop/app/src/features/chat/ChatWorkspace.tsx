@@ -633,6 +633,10 @@ const ChatComposerDock = memo(function ChatComposerDock({
 }: ChatComposerDockProps) {
   const lang = useAppLang();
   const providers = useAgentStore((s) => s.providers);
+  const chatProviders = useMemo(
+    () => providers.filter((p) => !p.subscription && !p.id.startsWith('acp:')),
+    [providers],
+  );
   const models = useAgentStore((s) => s.models);
   const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
   const setModels = useAgentStore((s) => s.setModels);
@@ -1098,7 +1102,8 @@ const ChatComposerDock = memo(function ChatComposerDock({
                 client={client}
                 currentModel={currentModel}
                 currentProvider={currentProvider}
-                providers={providers}
+                providers={chatProviders}
+                excludeSubscriptions
                 models={models}
                 onModelsLoaded={setModels}
                 effort={chatEffortState}

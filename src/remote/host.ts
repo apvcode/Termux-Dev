@@ -13,6 +13,7 @@ import { ALL_PROVIDERS } from '../cli/providers.js';
 import { addCustomProvider, checkBaseUrl, customProviders, removeCustomProvider } from '../core/custom-providers.js';
 import { anthropicOnlyModels, formatFromBaseUrl, refreshFormats } from '../core/formats.js';
 import { effectiveReasoning } from '../core/reasoning.js';
+import { detectExternalAgents, getExternalAgentUsage, isExternalAgentProvider, listExternalAgentModels } from '../acp/index.js';
 import { hostIdOf } from './crypto.js';
 import { Link, Peer, acceptLink } from './secure.js';
 import { DirectServer, listenDirect } from './links.js';
@@ -23,6 +24,14 @@ import type { RtEvent } from './runtime.js';
 import { RELAY_MEDIA_CHUNK_BYTES } from './media.js';
 import { createWorkerApi } from './worker-api.js';
 import { plainLine } from '../core/plain-text.js';
+import { writeFileAtomic } from '../core/atomic-file.js';
+import {
+  isDeletableProjectRel,
+  isWritableProjectRel,
+  PROJECT_WRITE_MAX_BYTES,
+  projectInfo,
+  readProjectFile,
+} from '../core/project-context.js';
 import * as gitBrowser from './git-browser.js';
 import { PhoneBridge, type ConnectedPhoneSnapshot } from './phone-bridge.js';
 
@@ -862,6 +871,18 @@ export class RemoteHost {
       case 'models.list': return this.listModels(p.provider, p?.force === true);
       case 'models.listAll': return this.listAllModels(p?.force === true);
       case 'providers.list': return this.listProviders();
+      case 'subscriptions.list': return { subscriptions: detectExternalAgents(p?.force === true) };
+      case 'subscriptions.usage': {
+        const force = p?.force === true;
+        if (typeof p?.provider === 'string' && p.provider) {
+          const id = p.provider.trim();
+          const res = await getExternalAgentUsage(id, force);
+          return { usage: { [id]: res } };
+        }
+        const installed = detectExternalAgents(false).filter((a) => a.installed);
+        const entries = await Promise.all(installed.map(async (a) => [a.id, await getExternalAgentUsage(a.id, force)] as const));
+        return { usage: Object.fromEntries(entries) };
+      }
       case 'provider.add': {
         const name = String(p.name ?? '').trim();
         // What cannot be added is not worth a question at the computer: the person is asked about things that will happen.
@@ -1015,6 +1036,50 @@ export class RemoteHost {
       case 'fs.read': {
         const root = await this.assertRoot(ctx, p.root);
         return gitBrowser.readFile(root, String(p.rel ?? ''), { trusted: ctx.trusted });
+      }
+      case 'project.info': {
+        const root = await this.assertRoot(ctx, p.root);
+        return projectInfo(root);
+      }
+      case 'project.file.read': {
+        const root = await this.assertRoot(ctx, p.root);
+        const rel = String(p.rel ?? '');
+        return readProjectFile(root, rel);
+      }
+      case 'project.file.write': {
+        const root = await this.assertRoot(ctx, p.root);
+        const rel = String(p.rel ?? '').trim();
+        if (!isWritableProjectRel(rel)) {
+          throw new Error(`Disallowed project file path: ${rel}`);
+        }
+        const content = typeof p.content === 'string' ? p.content : '';
+        if (Buffer.byteLength(content, 'utf8') > PROJECT_WRITE_MAX_BYTES) {
+          throw new Error(`File exceeds maximum size (${PROJECT_WRITE_MAX_BYTES} bytes).`);
+        }
+        const full = path.resolve(root, rel);
+        if (full !== root && !full.startsWith(root + path.sep)) {
+          throw new Error(`Path escapes project root: ${rel}`);
+        }
+        await fs.mkdir(path.dirname(full), { recursive: true });
+        await writeFileAtomic(full, content);
+        return { ok: true, path: full, rel };
+      }
+      case 'project.file.delete': {
+        const root = await this.assertRoot(ctx, p.root);
+        const rel = String(p.rel ?? '').trim();
+        if (!isDeletableProjectRel(rel)) {
+          throw new Error(`Only project rules and workflows can be deleted: ${rel}`);
+        }
+        const full = path.resolve(root, rel);
+        if (full !== root && !full.startsWith(root + path.sep)) {
+          throw new Error(`Path escapes project root: ${rel}`);
+        }
+        try {
+          await fs.unlink(full);
+        } catch (err: any) {
+          if (err?.code !== 'ENOENT') throw err;
+        }
+        return { ok: true, rel };
       }
       case 'push.status': {
         return { configured: Boolean(this.readPushUrl()), url: this.readPushUrl() ?? '' };
@@ -1199,7 +1264,7 @@ export class RemoteHost {
   private profileFor(s: OpenSession): { name?: string; memory?: boolean; clientType: PeerClientType; phone: boolean; phoneTools?: boolean } {
     const hasPhone = [...s.peers].some((p) => p.clientType === 'phone');
     const hasDesktop = [...s.peers].some((p) => p.clientType === 'desktop');
-    const clientType: PeerClientType = hasPhone ? 'phone' : hasDesktop ? 'desktop' : 'cli';
+    const clientType: PeerClientType = hasDesktop ? 'desktop' : hasPhone ? 'phone' : 'cli';
     const holders = [...s.peers].filter((p) => p.profile.name || p.profile.memory);
     const last = holders[holders.length - 1];
     const phoneTools = Boolean(this.store.settings.allowPhoneMessages || this.store.settings.allowPhoneCalls);
@@ -1760,7 +1825,27 @@ export class RemoteHost {
     }
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(`Cannot open ${dir}`); });
     const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map((e) => e.name).sort((a, b) => a.localeCompare(b));
-    const allRecent = [...new Set((await loadChatIndex()).map((e) => e.cwd).filter((c): c is string => !!c))].slice(0, 8);
+    const tmpRoot = path.resolve(os.tmpdir());
+    const isValidRecent = (rawPath: string): boolean => {
+      const resolved = path.resolve(rawPath);
+      if (
+        resolved === '/tmp' ||
+        resolved.startsWith('/tmp/') ||
+        resolved === '/private/tmp' ||
+        resolved.startsWith('/private/tmp/') ||
+        resolved === tmpRoot ||
+        resolved.startsWith(tmpRoot + path.sep) ||
+        resolved.includes('devx-media-')
+      ) {
+        return false;
+      }
+      try {
+        return fsSync.existsSync(resolved) && fsSync.statSync(resolved).isDirectory();
+      } catch {
+        return false;
+      }
+    };
+    const allRecent = [...new Set((await loadChatIndex()).map((e) => e.cwd).filter((c): c is string => !!c && isValidRecent(c)))].slice(0, 10);
     const recent = ctx.trusted
       ? allRecent
       : (await Promise.all(allRecent.map(async (c) => ((await this.isAllowedPath(path.resolve(c))) ? c : null)))).filter((c): c is string => c !== null);
@@ -1784,9 +1869,27 @@ export class RemoteHost {
       const hasKey = !!c.apiKeys?.[pr.value];
       if (hasKey || c.provider === pr.value) out.push({ id: pr.value, name: pr.label, baseUrl: c.baseUrls?.[pr.value] || pr.baseUrl, hasKey, custom: false, current: c.provider === pr.value });
     }
+    const subscriptions = detectExternalAgents();
+    for (const ag of subscriptions) {
+      if (ag.installed) {
+        out.push({
+          id: ag.id,
+          name: ag.name,
+          baseUrl: `${ag.protocol}://${ag.command}`,
+          hasKey: true,
+          custom: false,
+          current: c.provider === ag.id,
+          subscription: true,
+          installed: true,
+          protocol: ag.protocol,
+          loginHint: ag.loginHint,
+          installHint: ag.installHint,
+        });
+      }
+    }
     // Providers that are not set up yet, so that one can be added from the list.
     const available = ALL_PROVIDERS.filter((pr) => !c.apiKeys?.[pr.value] && c.provider !== pr.value).map((pr) => ({ id: pr.value, name: pr.label, baseUrl: pr.baseUrl }));
-    return { providers: out, available, current: { provider: c.provider, model: c.model } };
+    return { providers: out, available, subscriptions, current: { provider: c.provider, model: c.model } };
   }
 
   private async listModels(providerId?: string, force = false) {
@@ -1796,6 +1899,11 @@ export class RemoteHost {
     const cached = this.modelsCache.get(id);
     if (!force && cached && now - cached.at < 300_000) {
       return { provider: id, models: cached.models, cached: true };
+    }
+    if (isExternalAgentProvider(id)) {
+      const models = await listExternalAgentModels(id, force);
+      this.modelsCache.set(id, { models, at: Date.now() });
+      return { provider: id, models };
     }
     const listed = ALL_PROVIDERS.find((p) => p.value === id);
     const baseUrl: string = c.baseUrls?.[id] || customProviders(c)[id]?.baseUrl || listed?.baseUrl || c.baseUrl;
@@ -1865,6 +1973,7 @@ export class RemoteHost {
     if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') {
       throw new Error('Unknown provider.');
     }
+    if (isExternalAgentProvider(id)) return id;
     const c = await this.readConfig();
     const isBuiltIn = ALL_PROVIDERS.some((x) => x.value === id);
     const isCustom = Object.prototype.hasOwnProperty.call(customProviders(c), id);

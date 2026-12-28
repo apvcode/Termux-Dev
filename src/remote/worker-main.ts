@@ -7,6 +7,7 @@ import { createWorkerApi } from './worker-api.js';
 import { installCapabilities } from '../core/capabilities.js';
 import { registerWorkspaceStudioProxy } from '../tools/workspace-studio.js';
 import { registerComputerUseProxy } from '../tools/computer-use.js';
+import { registerBrowserProxy } from '../tools/browser.js';
 
 // What each model offers (reasoning levels, wire formats): the stored answers of the endpoints and the catalogue, as in the terminal.
 installCapabilities();
@@ -53,6 +54,16 @@ registerComputerUseProxy({
   isControlAvailable: () => computerUseState.connected && computerUseState.enabled,
   execute: async (tool, args) => {
     const res = await callHostRpc('computer.use.exec', { tool, args }, 95_000);
+    return {
+      text: typeof res?.text === 'string' ? res.text : JSON.stringify(res ?? { ok: true }),
+      images: Array.isArray(res?.images) ? res.images : undefined,
+    };
+  },
+});
+
+registerBrowserProxy({
+  execute: async (tool, args) => {
+    const res = await callHostRpc('browser.exec', { tool, args }, 90_000);
     return {
       text: typeof res?.text === 'string' ? res.text : JSON.stringify(res ?? { ok: true }),
       images: Array.isArray(res?.images) ? res.images : undefined,

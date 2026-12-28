@@ -1050,7 +1050,7 @@ export function MemorySection({
     try {
       const provRes = await client.call<{ providers: Array<{ id: string }> }>('providers.list');
       const items: Array<{ provider: string; model: string }> = [];
-      for (const p of provRes.providers ?? []) {
+      for (const p of (provRes.providers ?? []).filter((p: any) => !p.subscription && !String(p.id || '').startsWith('acp:'))) {
         try {
           const mRes = await client.call<{ models: Array<{ id: string }> }>('models.list', {
             provider: p.id,

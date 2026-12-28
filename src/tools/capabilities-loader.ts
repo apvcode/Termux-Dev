@@ -95,7 +95,7 @@ export class CapabilitySession {
     if (avail.includes('computer_use')) {
       const canControl = !planMode && isComputerUseControlAvailable();
       parts.push(canControl
-        ? 'computer_use (desktop screenshots, window inspection, mouse/keyboard GUI control)'
+        ? 'computer_use (REQUIRED when the user asks to open/switch desktop apps, switch Hyprland workspaces/monitors, interact with external browsers like Zen/Chrome, or inspect/control the PC screen — call load_capability({ capabilities: ["computer_use"] }) immediately instead of only trying bash/hyprctl)'
         : 'computer_use (read-only desktop screen inspection)');
     }
     return `\nOPTIONAL DESKTOP TOOLS\nTo save context, these toolsets are not loaded by default. Call 'load_capability' when needed:\n- ${parts.join('\n- ')}\n`;
@@ -187,7 +187,7 @@ export function createLoadCapabilityTool(session: CapabilitySession, planMode: b
         session.load(id);
         const toolNames = getLoadedCapabilityTools(id, planMode).map((t) => t.name);
         sections.push(
-          `Loaded "${id}" (${toolNames.join(', ')}). These tools are available on your next step.\n\n${getCapabilityGuide(id, planMode)}`
+          `Loaded "${id}" (${toolNames.join(', ')}). These tools are now active — IMMEDIATELY call them in your next tool call to execute the user's request. Do NOT end your turn with a promise without performing the actions.\n\n${getCapabilityGuide(id, planMode)}`
         );
       }
 

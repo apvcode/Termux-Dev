@@ -37,13 +37,21 @@ import {
   executeComputerUseTool,
   registerComputerUseBridge,
 } from '../tools/computer-use.js';
+import { BrowserManager } from '../browser/manager.js';
+import { executeBrowserTool } from '../tools/browser.js';
 import { SyncEngine } from '../sync/engine.js';
 import { plainLine } from '../core/plain-text.js';
 import { effectiveReasoning } from '../core/reasoning.js';
 import { catalogInfo, installCapabilities, maybeAutoRefreshCatalog, refreshCatalog } from '../core/capabilities.js';
 import { customProviders } from '../core/custom-providers.js';
 import { ALL_PROVIDERS } from '../cli/providers.js';
-import { removeUserServer, saveUserServers, userMcpFile } from '../mcp/manager.js';
+import { MCPManager, readClaudeServers, removeUserServer, saveUserServers, userMcpFile } from '../mcp/manager.js';
+import {
+  MCP_CATALOG,
+  detectMcpRuntimes,
+  readAntigravityServers,
+  readOpenCodeServers,
+} from '../mcp/catalog.js';
 import type { MCPServerConfig } from '../mcp/types.js';
 import { autostartOn, autostartPlan, disableAutostart, enableAutostart } from '../remote/autostart.js';
 import { backupPathFor } from '../core/atomic-file.js';
@@ -249,6 +257,20 @@ export class CoreServer {
       isChatVisionEnabled: () => this.isComputerUseChatVisionEnabled(),
     });
     registerComputerUseBridge(computerUseBridge);
+
+    const browser = BrowserManager.getInstance();
+    browser.on('state', (st) => {
+      this.host.broadcastLocal({ e: 'browser.state', ...st });
+    });
+    browser.on('frame', (frame) => {
+      this.host.broadcastLocal({ e: 'browser.frame', ...frame });
+    });
+    browser.on('handover', (info) => {
+      this.host.broadcastLocal({ e: 'browser.handover', ...info });
+    });
+    browser.on('action', (act) => {
+      this.host.broadcastLocal({ e: 'browser.action', ...act });
+    });
 
     this.host = new RemoteHost(this.store, {
       workerFactory: opts.workerFactory,
@@ -1041,6 +1063,78 @@ export class CoreServer {
         }
         return { handled: true, result: { ok: true } };
       }
+      case 'browser.status': {
+        return { handled: true, result: BrowserManager.getInstance().getState() };
+      }
+      case 'browser.open': {
+        const url = typeof params?.url === 'string' && params.url.trim() ? params.url.trim() : 'about:blank';
+        const st = await BrowserManager.getInstance().navigate(url);
+        return { handled: true, result: st };
+      }
+      case 'browser.navigate': {
+        const url = String(params?.url ?? '').trim();
+        const st = await BrowserManager.getInstance().navigate(url);
+        return { handled: true, result: st };
+      }
+      case 'browser.back': {
+        return { handled: true, result: await BrowserManager.getInstance().back() };
+      }
+      case 'browser.forward': {
+        return { handled: true, result: await BrowserManager.getInstance().forward() };
+      }
+      case 'browser.reload': {
+        return { handled: true, result: await BrowserManager.getInstance().reload() };
+      }
+      case 'browser.tabs': {
+        return { handled: true, result: { tabs: await BrowserManager.getInstance().refreshTabs() } };
+      }
+      case 'browser.tab.new': {
+        return { handled: true, result: await BrowserManager.getInstance().newTab(params?.url ? String(params.url) : 'about:blank') };
+      }
+      case 'browser.tab.select': {
+        return { handled: true, result: await BrowserManager.getInstance().selectTab(String(params?.tabId ?? '')) };
+      }
+      case 'browser.tab.close': {
+        return { handled: true, result: await BrowserManager.getInstance().closeTab(String(params?.tabId ?? '')) };
+      }
+      case 'browser.input': {
+        await BrowserManager.getInstance().dispatchUserInput(params ?? {});
+        return { handled: true, result: { ok: true } };
+      }
+      case 'browser.screencast.start': {
+        const mgr = BrowserManager.getInstance();
+        if (mgr.getState().running) await mgr.startScreencast().catch(() => {});
+        return { handled: true, result: { ok: true } };
+      }
+      case 'browser.screencast.stop': {
+        await BrowserManager.getInstance().stopScreencast().catch(() => {});
+        return { handled: true, result: { ok: true } };
+      }
+      case 'browser.resize': {
+        const w = Number(params?.width) || 900;
+        const h = Number(params?.height) || 800;
+        return { handled: true, result: await BrowserManager.getInstance().setViewport(w, h) };
+      }
+      case 'browser.screenshot': {
+        const shot = await BrowserManager.getInstance().screenshot({ fullPage: Boolean(params?.fullPage) });
+        return { handled: true, result: shot };
+      }
+      case 'browser.mute': {
+        return { handled: true, result: await BrowserManager.getInstance().setMuted(Boolean(params?.muted)) };
+      }
+      case 'browser.control': {
+        return { handled: true, result: BrowserManager.getInstance().setUserControl(Boolean(params?.userControl)) };
+      }
+      case 'browser.console': {
+        return { handled: true, result: { entries: BrowserManager.getInstance().getConsole(Number(params?.limit) || 50) } };
+      }
+      case 'browser.network': {
+        return { handled: true, result: { entries: BrowserManager.getInstance().getNetwork(Number(params?.limit) || 50) } };
+      }
+      case 'browser.close': {
+        await BrowserManager.getInstance().close();
+        return { handled: true, result: { ok: true } };
+      }
       case 'settings.autostart.get':
         return { handled: true, result: { supported: !!autostartPlan(), enabled: autostartOn() } };
       case 'settings.autostart.set':
@@ -1052,14 +1146,73 @@ export class CoreServer {
         let raw: any = {};
         try { raw = JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch {}
         const map: Record<string, MCPServerConfig> = raw?.mcpServers && typeof raw.mcpServers === 'object' ? raw.mcpServers : {};
-        const servers = Object.entries(map).map(([name, cfg]) => ({
-          name,
-          command: cfg?.command,
-          args: Array.isArray(cfg?.args) ? cfg.args : undefined,
-          url: cfg?.url,
-          hasEnv: Boolean(cfg?.env && Object.keys(cfg.env).length > 0),
-        }));
+        const manager = MCPManager.getInstance();
+        const shouldLive = params?.live === true;
+        if (shouldLive) {
+          await Promise.race([
+            manager.init().catch(() => []),
+            new Promise((resolve) => setTimeout(resolve, 4000)),
+          ]);
+        }
+        const liveStatuses = new Map(manager.getStatuses().map((s) => [s.name, s]));
+        const seen = new Set<string>();
+        const servers: any[] = [];
+        for (const [name, cfg] of Object.entries(map)) {
+          seen.add(name);
+          const live = liveStatuses.get(name);
+          servers.push({
+            name,
+            command: cfg?.command,
+            args: Array.isArray(cfg?.args) ? cfg.args : undefined,
+            url: cfg?.url,
+            env: cfg?.env && typeof cfg.env === 'object' ? cfg.env : undefined,
+            headers: cfg?.headers && typeof cfg.headers === 'object' ? cfg.headers : undefined,
+            hasEnv: Boolean(cfg?.env && Object.keys(cfg.env).length > 0),
+            envKeys: cfg?.env && typeof cfg.env === 'object' ? Object.keys(cfg.env) : [],
+            headerKeys: cfg?.headers && typeof cfg.headers === 'object' ? Object.keys(cfg.headers) : [],
+            disabled: live ? live.status === 'disabled' : Boolean(cfg?.disabled),
+            lazy: live?.lazy ?? cfg?.lazy,
+            status: live ? live.status : cfg?.disabled ? 'disabled' : 'idle',
+            toolsCount: live?.toolsCount ?? 0,
+            tools: live?.tools ?? [],
+            error: live?.error,
+            scope: live?.scope ?? 'user',
+            source: live?.source ?? '~/.devx/mcp.json',
+          });
+        }
+        for (const live of liveStatuses.values()) {
+          if (seen.has(live.name)) continue;
+          servers.push({
+            name: live.name,
+            command: live.command,
+            hasEnv: false,
+            envKeys: [],
+            headerKeys: [],
+            disabled: live.status === 'disabled',
+            lazy: live.lazy,
+            status: live.status,
+            toolsCount: live.toolsCount,
+            tools: live.tools,
+            error: live.error,
+            scope: live.scope ?? 'user',
+            source: live.source ?? '',
+          });
+        }
         return { handled: true, result: { servers } };
+      }
+      case 'mcp.catalog': {
+        const file = userMcpFile();
+        let raw: any = {};
+        try { raw = JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch {}
+        const map: Record<string, MCPServerConfig> = raw?.mcpServers && typeof raw.mcpServers === 'object' ? raw.mcpServers : {};
+        return {
+          handled: true,
+          result: {
+            items: MCP_CATALOG,
+            runtimes: detectMcpRuntimes(),
+            installed: Object.keys(map),
+          },
+        };
       }
       case 'mcp.add': {
         const name = String(params?.name ?? '').trim();
@@ -1101,14 +1254,74 @@ export class CoreServer {
         } else {
           throw new Error('Specify either command or url for the MCP server.');
         }
+        if (typeof src?.lazy === 'boolean') cfg.lazy = src.lazy;
+        if (typeof src?.disabled === 'boolean') cfg.disabled = src.disabled;
         saveUserServers({ [name]: cfg }, true);
         this.host.broadcastLocal({ e: 'mcp.updated' });
+        void MCPManager.getInstance()
+          .reload()
+          .then(() => this.host.broadcastLocal({ e: 'mcp.updated' }))
+          .catch(() => {});
         return { handled: true, result: { added: true, name } };
+      }
+      case 'mcp.toggle': {
+        const name = String(params?.name ?? '').trim();
+        if (!name) throw new Error('Server name is required.');
+        const disabled = Boolean(params?.disabled);
+        const manager = MCPManager.getInstance();
+        await manager.init().catch(() => []);
+        let status = await manager.setEnabled(name, !disabled);
+        if (!status) {
+          await manager.reload().catch(() => []);
+          status = await manager.setEnabled(name, !disabled);
+        }
+        this.host.broadcastLocal({ e: 'mcp.updated' });
+        return { handled: true, result: { name, disabled, status: status ?? null } };
+      }
+      case 'mcp.reconnect': {
+        const name = String(params?.name ?? '').trim();
+        const manager = MCPManager.getInstance();
+        await manager.init().catch(() => []);
+        let status = null;
+        if (name) {
+          status = (await manager.reconnect(name)) ?? null;
+          if (!status) {
+            await manager.reload().catch(() => []);
+            status = manager.getStatus(name) ?? null;
+          }
+        } else {
+          await manager.reload().catch(() => []);
+        }
+        this.host.broadcastLocal({ e: 'mcp.updated' });
+        return { handled: true, result: { ok: true, name, status } };
+      }
+      case 'mcp.import': {
+        const source = String(params?.source ?? '').trim();
+        let found: Record<string, MCPServerConfig> = {};
+        if (source === 'antigravity') found = readAntigravityServers();
+        else if (source === 'claude') found = readClaudeServers();
+        else if (source === 'opencode') found = readOpenCodeServers();
+        else throw new Error('Unknown import source.');
+        const imported = saveUserServers(found, false);
+        this.host.broadcastLocal({ e: 'mcp.updated' });
+        if (imported.length > 0) {
+          void MCPManager.getInstance()
+            .reload()
+            .then(() => this.host.broadcastLocal({ e: 'mcp.updated' }))
+            .catch(() => {});
+        }
+        return { handled: true, result: { source, imported, total: Object.keys(found).length } };
       }
       case 'mcp.remove': {
         const name = String(params?.name ?? '').trim();
         const removed = name ? removeUserServer(name) : false;
-        if (removed) this.host.broadcastLocal({ e: 'mcp.updated' });
+        if (removed) {
+          this.host.broadcastLocal({ e: 'mcp.updated' });
+          void MCPManager.getInstance()
+            .reload()
+            .then(() => this.host.broadcastLocal({ e: 'mcp.updated' }))
+            .catch(() => {});
+        }
         return { handled: true, result: { removed } };
       }
       case 'chat.list': {
@@ -3656,6 +3869,12 @@ export class CoreServer {
       const toolName = String(params?.tool || '');
       const args = params?.args ?? {};
       const res = await executeComputerUseTool(toolName, args, { allowControl: this.isComputerUseEnabled() });
+      return { handled: true, result: res };
+    }
+    if (method === 'browser.exec') {
+      const toolName = String(params?.tool || '');
+      const args = params?.args ?? {};
+      const res = await executeBrowserTool(toolName, args);
       return { handled: true, result: res };
     }
     return { handled: false };

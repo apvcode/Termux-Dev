@@ -1245,8 +1245,9 @@ export function SpaceSettingsModal({
   useEffect(() => {
     if (!open || providers.length === 0) return;
     let cancelled = false;
-    const activeProvs = providers.filter((p) => p.hasKey || p.current);
-    const list = activeProvs.length > 0 ? activeProvs : providers;
+    const apiProviders = providers.filter((p) => !p.subscription && !p.id.startsWith('acp:'));
+    const activeProvs = apiProviders.filter((p) => p.hasKey || p.current);
+    const list = activeProvs.length > 0 ? activeProvs : apiProviders;
     void (async () => {
       const collected: Array<{ key: string; label: string }> = [];
       for (const p of list) {

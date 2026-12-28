@@ -262,6 +262,11 @@ export interface ProviderInfo {
   hasKey: boolean;
   custom: boolean;
   current: boolean;
+  subscription?: boolean;
+  installed?: boolean;
+  protocol?: string;
+  loginHint?: string;
+  installHint?: string;
 }
 
 export interface ModelInfo {

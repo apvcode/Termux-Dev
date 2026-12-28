@@ -7,12 +7,18 @@ export interface AgentTaskStep {
   status: 'pending' | 'in_progress' | 'completed';
 }
 
-function PlanStepDots() {
+export function PlanStepDots({
+  size = 16,
+  className = '',
+}: {
+  size?: number;
+  className?: string;
+} = {}) {
   return (
     <svg
-      className="devx-ag-step-dots"
-      width="16"
-      height="16"
+      className={`devx-ag-step-dots${className ? ` ${className}` : ''}`}
+      width={size}
+      height={size}
       viewBox="0 0 16 16"
       aria-hidden="true"
     >

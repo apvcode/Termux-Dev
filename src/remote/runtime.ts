@@ -46,6 +46,7 @@ import { redactSecrets } from '../core/redact.js';
 import { COMPACT_MARK } from '../cli/transcript.js';
 import { forProvider, loadRemoteConfig, patchGlobalConfig } from './config.js';
 import { configureWebSearch } from '../core/web-search.js';
+import { ExternalAgentSession, externalAgentEffortCaps, isExternalAgentProvider } from '../acp/index.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -138,6 +139,7 @@ export class SessionRuntime {
   private pending: Array<{
     id: string;
     message: Message;
+    command?: { kind: 'compact' | 'undo' | 'reset' | 'commit'; args?: string };
     meta: {
       id: string;
       text: string;
@@ -160,11 +162,13 @@ export class SessionRuntime {
   private bgChangeListener: (() => void) | null = null;
   private subagents!: SubagentManager;
   private activePlanExec: PlanExecuteSession | null = null;
+  private externalSession: ExternalAgentSession | null = null;
   private userStopped = false;
   private activeGuard: PermissionGuard | null = null;
   private compactAbort: AbortController | null = null;
   private liveCompact: { text: string; startedAt: number; count: number; tokens: number } | null = null;
   private capabilitySession = new CapabilitySession();
+  private pendingSystemPromptRefresh = false;
   private cachedRepoMap: string | null = null;
   private cachedSkillsCatalog: string | null = null;
   private needsActivePlanReminder = false;
@@ -430,7 +434,13 @@ export class SessionRuntime {
       || nextClientType !== this.profile.clientType;
     this.profile = { name: nextName, memory: nextMemory, phone: nextPhone, phoneTools: nextPhoneTools, clientType: nextClientType };
     setPhoneAttached(this.isPhoneClient());
-    if (changed) void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p));
+    if (changed) {
+      if (this.running) {
+        this.pendingSystemPromptRefresh = true;
+      } else {
+        void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p));
+      }
+    }
   }
 
   private currentExecMode(): SessionExecMode {
@@ -554,27 +564,43 @@ export class SessionRuntime {
     return this.subagents.stop(idOrAll);
   }
 
+  private closeExternalSession(): void {
+    try { this.externalSession?.close(); } catch {}
+    this.externalSession = null;
+  }
+
   /** Another model (and perhaps another provider) for this chat. */
   async setModel(providerId: string | undefined, model: string): Promise<void> {
     const provider = providerId || this.config.provider;
+    if (provider !== this.config.provider) {
+      this.closeExternalSession();
+    }
     this.config = forProvider(this.config, provider, model);
     this.sessions.getSession().model = model;
-    void this.refreshEndpoint().then(() => this.emitState());
+    if (!isExternalAgentProvider(provider)) {
+      void this.refreshEndpoint().then(() => this.emitState());
+    }
     this.emitState();
   }
 
   setEffort(level: string | null): { ok: boolean; why?: string } {
-    const { caps } = effectiveReasoning({ ...this.config, effortOverride: undefined });
-    if (level === null || level === 'auto') {
+    const isExt = isExternalAgentProvider(this.config.provider);
+    const caps = isExt
+      ? externalAgentEffortCaps(this.config.provider, this.config.model)
+      : effectiveReasoning({ ...this.config, effortOverride: undefined }).caps;
+    const normalized = level === 'medium' ? 'normal' : level === 'none' ? 'off' : level;
+    if (normalized === null || normalized === 'auto') {
       this.config.effortOverride = '';
+      this.config.effort = withEffort(this.config.effort, this.config.model, null);
       void patchGlobalConfig((c) => { c.effort = withEffort(c.effort, this.config.model, null); }).catch(() => null);
     } else if (!caps.supported) {
       return { ok: false, why: `${this.config.model} has no reasoning setting.` };
-    } else if (!isLevel(level) || !caps.levels.includes(level)) {
+    } else if (!isLevel(normalized) || !caps.levels.includes(normalized)) {
       return { ok: false, why: `${this.config.model} offers: ${caps.levels.join(', ')}.` };
     } else {
-      this.config.effortOverride = level;
-      void patchGlobalConfig((c) => { c.effort = withEffort(c.effort, this.config.model, level); }).catch(() => null);
+      this.config.effortOverride = normalized;
+      this.config.effort = withEffort(this.config.effort, this.config.model, normalized);
+      void patchGlobalConfig((c) => { c.effort = withEffort(c.effort, this.config.model, normalized); }).catch(() => null);
     }
     this.emitState();
     return { ok: true };
@@ -608,7 +634,16 @@ export class SessionRuntime {
   }
 
   state(): RtEvent {
-    const { caps, level } = effectiveReasoning(this.config);
+    const isExt = isExternalAgentProvider(this.config.provider);
+    const { caps, level } = isExt
+      ? (() => {
+          const extCaps = externalAgentEffortCaps(this.config.provider, this.config.model);
+          const rawSaved = this.config.effortOverride || this.config.effort?.[this.config.model] || null;
+          const norm = rawSaved === 'medium' ? 'normal' : rawSaved === 'none' ? 'off' : rawSaved;
+          const chosen = norm && extCaps.levels.includes(norm) ? norm : null;
+          return { caps: extCaps, level: chosen };
+        })()
+      : effectiveReasoning(this.config);
     const workerModel = this.config.orchestra?.workerModel || this.config.model;
     const workerProvider = this.config.orchestra?.workerProvider || this.config.provider;
     const workerBaseUrl =
@@ -739,8 +774,76 @@ export class SessionRuntime {
 
   // ───────────────────────── a turn ─────────────────────────
 
+  private enqueueCommand(kind: 'compact' | 'undo' | 'reset' | 'commit', label: string, args?: string): void {
+    const id = crypto.randomUUID().slice(0, 8);
+    this.pending.push({
+      id,
+      message: { role: 'user', content: label },
+      command: { kind, args },
+      meta: { id, text: label, files: [], images: [] },
+    });
+    this.emitQueue();
+    this.emitState();
+    this.emit({ e: 'queued', n: this.pending.length, text: label });
+  }
+
+  private async drainPending(): Promise<void> {
+    while (!this.closed && !this.running && this.pending.length > 0) {
+      const next = this.pending.shift()!;
+      this.emitQueue();
+      this.emitState();
+      if (next.command) {
+        try {
+          if (next.command.kind === 'compact') {
+            await this.compactHistory();
+          } else if (next.command.kind === 'undo') {
+            const res = await this.undo();
+            if (res?.text) this.emit({ e: res.ok ? 'system' : 'error', text: res.text, ...(res.ok ? {} : { fatal: false }) });
+          } else if (next.command.kind === 'reset') {
+            await this.reset();
+            return;
+          } else if (next.command.kind === 'commit') {
+            const preview = await this.gitCommitPreview(next.command.args);
+            if (!preview.ok || !preview.message) {
+              this.emit({ e: 'error', text: preview.error || 'Commit failed', fatal: false });
+            } else {
+              const res = await this.gitCommit(preview.message);
+              if (res.ok) this.emit({ e: 'system', text: `Committed: ${res.message}` });
+              else this.emit({ e: 'error', text: res.error || 'Commit failed', fatal: false });
+            }
+          }
+        } catch (err: any) {
+          this.emit({ e: 'error', text: err?.message ?? String(err), fatal: false });
+        }
+        continue;
+      }
+      void this.turn(next.message);
+      return;
+    }
+  }
+
   /** A message from the phone: starts a turn, wakes a waiting subagent turn, or joins the queue. */
   async send(text: string, attachments: Attachment[] = []): Promise<{ queued: boolean }> {
+    const trimmed = text.trim();
+    if (this.running && attachments.length === 0) {
+      if (trimmed === '/compact') {
+        this.enqueueCommand('compact', '/compact');
+        return { queued: true };
+      }
+      if (trimmed === '/undo') {
+        this.enqueueCommand('undo', '/undo');
+        return { queued: true };
+      }
+      if (trimmed === '/clear') {
+        this.enqueueCommand('reset', '/clear');
+        return { queued: true };
+      }
+      if (trimmed === '/commit' || trimmed.startsWith('/commit ')) {
+        const args = trimmed.slice(7).trim() || undefined;
+        this.enqueueCommand('commit', trimmed, args);
+        return { queued: true };
+      }
+    }
     const message = await this.toMessage(text, attachments);
     if (this.running) {
       // If the main turn is only parked inside `wait_subagents`, yield the wait immediately
@@ -964,6 +1067,85 @@ export class SessionRuntime {
         this.sessions.getSession().title = provisionalTitle(rawFirst);
         this.emit({ e: 'title', title: this.sessions.getSession().title });
       }
+      if (isExternalAgentProvider(this.config.provider)) {
+        if (!this.externalSession || this.externalSession.providerId !== this.config.provider) {
+          this.closeExternalSession();
+          this.externalSession = new ExternalAgentSession({
+            providerId: this.config.provider,
+            cwd: this.opts.cwd,
+            autoApproveAll: !!this.config.autoApproveAll,
+            onPermission: async (req) => {
+              if (this.config.autoApproveAll || this.config.autoApprove) return 'allow_once';
+              const ans = await this.askPermission(
+                { title: req.title, lines: req.detail ? [req.detail.slice(0, 400)] : [], notes: [] },
+                { session: false, always: true },
+                false,
+                abort.signal,
+              );
+              if (ans === 'always') return 'allow_always';
+              if (ans === 'allow' || ans === 'session') return 'allow_once';
+              return 'reject_once';
+            },
+          });
+        }
+        const mode = this.planMode ? 'plan' : this.config.autoApprove ? 'auto' : 'default';
+        const extStream = this.externalSession.runTurn(first.content, {
+          images: first.images,
+          signal: abort.signal,
+          model: this.config.model,
+          effort: (this.config.effortOverride || this.config.effort?.[this.config.model] || undefined),
+          mode,
+        });
+        let reasoningStart = 0;
+        let assistantAccum = '';
+        for await (const event of extStream) {
+          switch (event.type) {
+            case 'reasoning_delta':
+              if (!reasoningStart) reasoningStart = Date.now();
+              this.live.reasoning += event.delta;
+              this.emit({ e: 'reasoning', d: event.delta });
+              break;
+            case 'text_delta':
+              assistantAccum += event.delta;
+              this.live.text += event.delta;
+              this.emit({ e: 'text', d: event.delta });
+              break;
+            case 'tool_start': {
+              toolCount++;
+              this.endSegment(reasoningStart);
+              reasoningStart = 0;
+              const ev: RtEvent = { e: 'tool_start', id: event.id, name: event.name, desc: event.actionDesc, args: clip(event.argsRaw, TOOL_ARGS_CAP) };
+              this.live.tools.set(event.id, ev);
+              this.emit(ev);
+              break;
+            }
+            case 'tool_end':
+              this.live.tools.delete(event.id);
+              this.emit({
+                e: 'tool_end',
+                id: event.id,
+                name: event.name,
+                result: clip(event.result, TOOL_RESULT_CAP),
+                size: event.result.length,
+              });
+              break;
+            case 'usage':
+              this.onUsage(event.usage);
+              tokensOut += event.usage.completionTokens || 0;
+              tokensIn += event.usage.promptTokens || 0;
+              this.attachReasoning(reasoningStart);
+              reasoningStart = 0;
+              break;
+            case 'error':
+              failed = event.message;
+              this.emit({ e: 'error', text: event.message, fatal: event.isFatal });
+              break;
+          }
+        }
+        if (assistantAccum.trim()) {
+          this.history.addMessage({ role: 'assistant', content: assistantAccum });
+        }
+      } else {
       await this.refreshEndpoint();
       await this.mcpReady;
       if (!this.opts.providerFactory) {
@@ -1035,14 +1217,17 @@ export class SessionRuntime {
 
       for await (const event of agent.run(abort.signal, {
         takePending: () => {
-          const taken = this.pending.splice(0).map((p) => p.message);
+          const taken: Message[] = [];
+          while (this.pending.length > 0 && !this.pending[0].command) {
+            taken.push(this.pending.shift()!.message);
+          }
           if (taken.length > 0) {
             this.emitQueue();
             this.emitState();
           }
           return taken;
         },
-        hasPending: () => this.pending.length > 0,
+        hasPending: () => this.pending.length > 0 && !this.pending[0].command,
         takeNotes: () => {
           // Emit bg/subagent notes separately from the silent active plan reminder so UI filtering never swallows real notes.
           const realNotes = [bg.takeNotes(), this.subagents.takeNotes()].filter(Boolean).join('\n\n');
@@ -1138,6 +1323,7 @@ export class SessionRuntime {
           this.capture();
         }
       }
+      }
     } catch (err: any) {
       if (!abort.signal.aborted) {
         failed = err?.message ?? String(err);
@@ -1170,6 +1356,10 @@ export class SessionRuntime {
       }
       // Saved before the phone is told the turn is over: a list of chats asked for right then must show it.
       await this.save();
+      if (this.pendingSystemPromptRefresh) {
+        this.pendingSystemPromptRefresh = false;
+        void this.systemPrompt().then((p) => this.history.updateSystemPrompt(p)).catch(() => {});
+      }
       this.emit({ e: 'turn_end', ms: turnMs, cost: this.cost.total - costAtStart, tools: toolCount, tokensOut, tokensIn, aborted, failed });
       this.emitState();
     }
@@ -1181,12 +1371,9 @@ export class SessionRuntime {
       void this.turn(next);
       return;
     }
-    // A message typed while the model was finishing (or after an abort) is answered next.
+    // A message or command typed while the model was finishing runs next in FIFO order.
     if (!abort.signal.aborted && this.pending.length > 0 && !this.closed) {
-      const next = this.pending.shift()!;
-      this.emitQueue();
-      this.emitState();
-      void this.turn(next.message);
+      void this.drainPending();
       return;
     }
     if (abort.signal.aborted || failed !== null) {
@@ -1423,6 +1610,7 @@ export class SessionRuntime {
   /** A new, empty chat in the same folder; the old one stays saved. */
   async reset(): Promise<void> {
     this.stop();
+    this.closeExternalSession();
     const bg = getBackgroundManager();
     await bg.stopAll().catch(() => 0);
     bg.clearFinished();
@@ -1456,8 +1644,11 @@ export class SessionRuntime {
     this.emitState();
   }
 
-  async compact(): Promise<{ ok: boolean; text: string }> {
-    if (this.running) return { ok: false, text: 'Wait until the answer is finished, or stop it first.' };
+  async compact(): Promise<{ ok: boolean; queued?: boolean; text: string }> {
+    if (this.running) {
+      this.enqueueCommand('compact', '/compact');
+      return { ok: true, queued: true, text: '' };
+    }
     return this.compactHistory();
   }
 
@@ -2080,6 +2271,7 @@ export class SessionRuntime {
 
   async close(): Promise<void> {
     this.stop();
+    this.closeExternalSession();
     this.closed = true;
     delete interaction.askQuestions;
     if (this.bgChangeListener) {

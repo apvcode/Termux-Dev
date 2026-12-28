@@ -11,6 +11,12 @@ import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, trStatic, useAppLang } from '../../i18n';
 import { type ProviderInfo, useAgentStore } from '../../stores/agentStore';
 import {
+  formatQuotaReset,
+  formatQuotaWindowLabel,
+  quotaBarColor,
+  type SubscriptionUsageData,
+} from '../../utils/subscriptionUsage';
+import {
   AndroidModal,
   ChoiceModal,
   DevxField,
@@ -107,6 +113,43 @@ export function ProvidersSection({
   const [catalogDate, setCatalogDate] = useState<string | null>(null);
   const [refreshingCatalog, setRefreshingCatalog] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<string | null>(null);
+  const [subscriptions, setSubscriptions] = useState<Array<{
+    id: string;
+    name: string;
+    protocol: string;
+    command: string;
+    binaryPath: string | null;
+    installed: boolean;
+    loginHint: string;
+    installHint: string;
+  }>>([]);
+  const [refreshingSubs, setRefreshingSubs] = useState(false);
+  const [subUsage, setSubUsage] = useState<Record<string, SubscriptionUsageData>>({});
+
+  const loadSubscriptions = useCallback(async (force = false) => {
+    if (!client || !connected) return;
+    if (force) setRefreshingSubs(true);
+    try {
+      const [listRes, usageRes] = await Promise.all([
+        client.call<{ subscriptions?: typeof subscriptions }>('subscriptions.list', force ? { force: true } : {}),
+        client.call<{ usage?: Record<string, SubscriptionUsageData> }>('subscriptions.usage', force ? { force: true } : {}).catch(() => null),
+      ]);
+      if (Array.isArray(listRes?.subscriptions)) {
+        setSubscriptions(listRes.subscriptions);
+      }
+      if (usageRes?.usage) {
+        setSubUsage(usageRes.usage);
+      }
+    } catch {
+      // Older server without subscriptions.list
+    } finally {
+      if (force) setRefreshingSubs(false);
+    }
+  }, [client, connected]);
+
+  useEffect(() => {
+    void loadSubscriptions(false);
+  }, [loadSubscriptions]);
 
   useEffect(() => {
     if (!client || !connected) return;
@@ -700,16 +743,124 @@ export function ProvidersSection({
   }
 
   // ── Root Providers Screen (1:1 ProviderScreens.kt)
+  const apiConfigured = configured.filter((p) => !p.subscription);
   return (
     <div className="devx-settings-stack" style={{ gap: 14 }}>
       <h2 className="devx-settings-page-title">{tr(lang, 'Провайдеры')}</h2>
 
-      {configured.length === 0 ? (
+      {subscriptions.length > 0 && (
+        <div className="devx-settings-stack" style={{ gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+            <span className="devx-session-meta" style={{ fontWeight: 600, letterSpacing: '0.02em' }}>
+              {tr(lang, 'Подписки через CLI (ACP)')}
+            </span>
+            <button
+              type="button"
+              className="devx-icon-btn"
+              title={tr(lang, 'Пересканировать CLI')}
+              disabled={refreshingSubs}
+              onClick={() => {
+                void loadSubscriptions(true);
+                void onReload();
+              }}
+              style={{ width: 26, height: 26 }}
+            >
+              <IconRefresh size={14} className={refreshingSubs ? 'devx-spin' : undefined} />
+            </button>
+          </div>
+          <div className="devx-android-group">
+            {subscriptions.map((sub, idx) => {
+              const matched = configured.find((p) => p.id === sub.id);
+              const loadedModels = modelsByProv[sub.id];
+              return (
+                <div key={sub.id}>
+                  {idx > 0 && <div className="devx-android-divider" />}
+                  <div className="devx-android-row" style={{ cursor: 'default' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            background: sub.installed ? '#34d399' : 'var(--devx-text-tertiary, rgba(255,255,255,0.28))',
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span className="devx-android-row-title">{sub.name}</span>
+                        {matched?.current && <span className="devx-pill">{tr(lang, 'Текущий')}</span>}
+                        {sub.installed && (
+                          <span className="devx-pill" style={{ fontSize: 10 }}>
+                            {tr(lang, 'Подключён ({0})', sub.command)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="devx-session-meta" style={{ marginTop: 2 }}>
+                        {sub.installed
+                          ? `${sub.protocol} · ${tr(lang, 'Вход: {0}', sub.loginHint)}${loadedModels ? ` · ${tr(lang, 'Моделей: {0}', loadedModels.length)}` : ''}`
+                          : `${tr(lang, 'Не найден')} · ${sub.installHint}`}
+                      </div>
+                      {sub.installed && subUsage[sub.id]?.groups?.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 8 }}>
+                          {subUsage[sub.id].groups.map((g) => (
+                            <div key={g.name} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                              <div style={{ fontSize: 11, color: 'var(--devx-text-secondary)' }}>{g.name}</div>
+                              {g.buckets.map((b) => {
+                                const reset = formatQuotaReset(b.resetTime, lang);
+                                return (
+                                  <div key={b.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
+                                    <span style={{ width: 52, color: 'var(--devx-text-secondary)', flexShrink: 0 }}>
+                                      {formatQuotaWindowLabel(b.window, b.label, lang)}
+                                    </span>
+                                    <div
+                                      style={{
+                                        flex: 1,
+                                        height: 4,
+                                        borderRadius: 99,
+                                        background: 'color-mix(in srgb, var(--devx-outline) 55%, transparent)',
+                                        overflow: 'hidden',
+                                        maxWidth: 160,
+                                      }}
+                                    >
+                                      <div
+                                        style={{
+                                          width: `${b.remainingPercent}%`,
+                                          height: '100%',
+                                          borderRadius: 99,
+                                          background: quotaBarColor(b.remainingPercent),
+                                        }}
+                                      />
+                                    </div>
+                                    <span style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--devx-text)', width: 34, textAlign: 'right' }}>
+                                      {b.remainingPercent}%
+                                    </span>
+                                    {reset && (
+                                      <span style={{ fontSize: 10, color: 'var(--devx-text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                                        {reset}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {apiConfigured.length === 0 ? (
         <div className="devx-empty-note">
-          {tr(lang, 'Пока нет провайдеров. Добавьте первого, чтобы начать общение.')} </div>
+          {tr(lang, 'Пока нет API-провайдеров. Добавьте первого, чтобы начать общение.')} </div>
       ) : (
         <div className="devx-android-group">
-          {configured.map((p, idx) => {
+          {apiConfigured.map((p, idx) => {
             const loadedModels = modelsByProv[p.id];
             const customCount = allOverrides[p.id]?.customModels?.length ?? 0;
             const totalCount = (loadedModels?.length ?? 0) + customCount;

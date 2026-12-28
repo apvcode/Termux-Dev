@@ -1,4 +1,5 @@
 import { CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { isTauriRuntime, openExternalUrl } from './api/saveFile';
 import { AnimatedChatTitle } from './components/AnimatedChatTitle';
 import { AnimatedSidebarChatList } from './components/AnimatedSidebarChatList';
@@ -22,8 +23,10 @@ import {
   IconFile,
   IconFolder,
   IconFolderPlus,
+  IconFolders,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
+  IconList,
   IconListCheck,
   IconMessageCircle,
   IconMessageOff,
@@ -35,6 +38,7 @@ import {
   IconPlayerPause,
   IconPlayerPlay,
   IconPlayerStop,
+  IconPlug,
   IconPlus,
   IconSettings2,
   IconTerminal2,
@@ -86,6 +90,8 @@ import {
 } from './components/ComposerControls';
 import { useFileDrop, useWindowPasteFiles } from './hooks/useFileDropAndPaste';
 import { AgentWorkspace } from './features/agent/AgentWorkspace';
+import { PlanStepDots } from './features/agent/ComposerPlanDock';
+import { McpHubView } from './features/mcp/McpHubView';
 import { FolderPickerModal } from './features/agent/FolderPickerModal';
 import { uploadFilesToCore } from './features/agent/uploadAgentFiles';
 import {
@@ -135,8 +141,13 @@ import {
   useIdleDetector,
 } from './components/IdleCosmosCanvas';
 
+import { AgentProjectsSidebar } from './features/agent/projects/AgentProjectsSidebar';
+import { AgentProjectPage } from './features/agent/projects/AgentProjectPage';
+import { groupSessionsByProject, NO_PROJECT_KEY } from './features/agent/projects/groupSessions';
+import { useAgentProjectsStore } from './stores/agentProjectsStore';
+
 type WorkspaceMode = 'chat' | 'agent';
-type ActiveScreen = 'workspace' | 'projects' | 'notebooks' | 'library';
+type ActiveScreen = 'workspace' | 'projects' | 'notebooks' | 'library' | 'agentProject' | 'mcp';
 
 interface HomeComposerProps {
   lang: LangId;
@@ -149,6 +160,7 @@ interface HomeComposerProps {
   orchestraPrefs: OrchestraPrefs;
   homeCwd: string | null;
   recentDirs: string[];
+  folderAliases?: Record<string, string>;
   defaultProvider: string;
   defaultModel: string;
   defaultEffort: string | null;
@@ -175,6 +187,7 @@ const HomeComposer = memo(function HomeComposer({
   orchestraPrefs,
   homeCwd,
   recentDirs,
+  folderAliases,
   defaultProvider,
   defaultModel,
   defaultEffort,
@@ -190,6 +203,13 @@ const HomeComposer = memo(function HomeComposer({
   registerAddDiskFiles,
 }: HomeComposerProps) {
   const providers = useAgentStore((s) => s.providers);
+  const visibleProviders = useMemo(
+    () =>
+      mode === 'agent'
+        ? providers
+        : providers.filter((p) => !p.subscription && !p.id.startsWith('acp:')),
+    [mode, providers],
+  );
   const models = useAgentStore((s) => s.models);
   const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
   const setModels = useAgentStore((s) => s.setModels);
@@ -490,6 +510,7 @@ const HomeComposer = memo(function HomeComposer({
           <WorkspaceFolderDropdown
             currentCwd={homeCwd}
             recentDirs={recentDirs}
+            aliases={folderAliases}
             disabled={!connected}
             onSelectCwd={onSelectHomeCwd}
             onOpenFolderPicker={onOpenFolderPicker}
@@ -627,15 +648,18 @@ const HomeComposer = memo(function HomeComposer({
               <IconPlus size={18} stroke={1.8} />
             </button>
 
-            {mode === 'agent' && (
-              <div key={mode} className="devx-mode-control-in" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <div
+              className={`devx-mode-control-slot${mode === 'agent' ? ' active' : ''}`}
+              aria-hidden={mode !== 'agent'}
+            >
+              <div className="devx-mode-control-inner">
                 <AgentModeDropdown
                   value={agentExecMode}
-                  disabled={!connected}
+                  disabled={!connected || mode !== 'agent'}
                   onChange={onSetAgentExecMode}
                 />
               </div>
-            )}
+            </div>
           </div>
 
           <div className="devx-pill-actions">
@@ -643,7 +667,8 @@ const HomeComposer = memo(function HomeComposer({
               client={client}
               currentModel={defaultModel}
               currentProvider={defaultProvider}
-              providers={providers}
+              providers={visibleProviders}
+              excludeSubscriptions={mode !== 'agent'}
               models={models}
               onModelsLoaded={setModels}
               effort={homeEffortState}
@@ -1212,7 +1237,16 @@ export function App() {
 
   // Home screen composer options
   const [homeCwd, setHomeCwd] = useState<string | null>(null);
+  const [homeDir, setHomeDir] = useState<string | null>(null);
   const [recentDirs, setRecentDirs] = useState<string[]>([]);
+  const [activeAgentProject, setActiveAgentProject] = useState<string | null>(null);
+
+  const agentProjectAliases = useAgentProjectsStore((st) => st.aliases);
+  const agentProjectPinned = useAgentProjectsStore((st) => st.pinned);
+  const agentProjectHidden = useAgentProjectsStore((st) => st.hidden);
+  const agentGroupMode = useAgentProjectsStore((st) => st.groupMode);
+  const setAgentGroupMode = useAgentProjectsStore((st) => st.setGroupMode);
+  const agentShowHidden = useAgentProjectsStore((st) => st.showHidden);
   const [agentExecMode, setAgentExecMode] = useState<AgentExecMode>(() => readRememberedAgentExecMode());
   const handleSetAgentExecMode = useCallback((nextMode: AgentExecMode) => {
     setAgentExecMode(nextMode);
@@ -1303,9 +1337,26 @@ export function App() {
   const setErrorBanner = useAgentStore((s) => s.setErrorBanner);
   const setCommands = useAgentStore((s) => s.setCommands);
   const setProviders = useAgentStore((s) => s.setProviders);
+  const providers = useAgentStore((s) => s.providers);
   const setModels = useAgentStore((s) => s.setModels);
   const modelsByProvider = useAgentStore((s) => s.modelsByProvider);
   const allModels = useAgentStore((s) => s.models);
+  const { chatDefaultProvider, chatDefaultModel } = useMemo(() => {
+    const isSub = (id: string) =>
+      id.startsWith('acp:') || Boolean(providers.find((p) => p.id === id)?.subscription);
+    if (!defaultProvider || !isSub(defaultProvider)) {
+      return { chatDefaultProvider: defaultProvider, chatDefaultModel: defaultModel };
+    }
+    const nonSub = providers.filter((p) => !p.subscription && !p.id.startsWith('acp:'));
+    const fallback = nonSub.find((p) => p.hasKey) ?? nonSub[0];
+    if (!fallback) {
+      return { chatDefaultProvider: '', chatDefaultModel: '' };
+    }
+    return {
+      chatDefaultProvider: fallback.id,
+      chatDefaultModel: modelsByProvider[fallback.id]?.[0]?.id ?? '',
+    };
+  }, [defaultModel, defaultProvider, modelsByProvider, providers]);
   const loadSnapshot = useAgentStore((s) => s.loadSnapshot);
   const applyEvent = useAgentStore((s) => s.applyEvent);
   const clearSession = useAgentStore((s) => s.clearSession);
@@ -1719,6 +1770,7 @@ export function App() {
         setStatus(st);
         setSessions(list.sessions ?? []);
         if (dirs?.recent) setRecentDirs(dirs.recent);
+        if (dirs?.home) setHomeDir(dirs.home);
         if (!homeCwd && (dirs?.recent?.[0] || dirs?.home)) {
           setHomeCwd(dirs?.recent?.[0] ?? dirs?.home ?? null);
         }
@@ -2867,6 +2919,21 @@ export function App() {
                 {tr(lang, 'Навыки')}
               </span>
             </button>
+
+            <button
+              type="button"
+              className={`devx-nav-row ${screen === 'mcp' ? 'active' : ''}`}
+              style={{ '--nav-i': 6 } as CSSProperties}
+              onClick={() => setScreen('mcp')}
+              title="MCP"
+            >
+              <span className="devx-nav-icon">
+                <IconPlug size={18} stroke={1.65} />
+              </span>
+              <span className="devx-nav-label" aria-hidden={sidebarCollapsed}>
+                MCP
+              </span>
+            </button>
           </nav>
 
           <div className="devx-sidebar-rail-divider" aria-hidden="true" />
@@ -2948,51 +3015,141 @@ export function App() {
                   </div>
                 </>
               ) : (
-                <>
-                  <div className="devx-sidebar-section">{tr(lang, 'Недавние')}</div>
-                  <div className="devx-session-list">
-                    {sessions.length === 0 ? (
-                      <div className="devx-session-empty">
-                        {connState === 'connected' ? tr(lang, 'Диалогов пока нет') : tr(lang, 'Ожидание подключения…')}
+                (() => {
+                  const renderSessionRow = (item: SessionListItem) => {
+                    const dot = statusDotClass(item);
+                    const checked = selectedSessionIds.has(item.id);
+                    const isActive = activeSessionId === item.id && screen === 'workspace';
+                    const isMenuOpen = chatMenu?.kind === 'session' && chatMenu.session.id === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`devx-chat-row${isActive ? ' active' : ''}${selectMode && checked ? ' selected' : ''}${isMenuOpen ? ' menu-open' : ''}`}
+                        tabIndex={sidebarCollapsed ? -1 : 0}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          openSessionMenuAt(item, e.clientX, e.clientY);
+                        }}
+                        onClick={() => {
+                          if (selectMode) {
+                            toggleSelectSession(item.id);
+                          } else {
+                            void openSession({ id: item.id, cwd: item.cwd ?? undefined });
+                          }
+                        }}
+                      >
+                        {selectMode && (
+                          <span className={`devx-select-dot${checked ? ' checked' : ''}`}>
+                            {checked && <IconCheck size={12} stroke={2.4} />}
+                          </span>
+                        )}
+                        {item.pinned && <IconPin size={13} className="devx-chat-pin-icon" />}
+                        {dot === 'running' ? (
+                          <PlanStepDots size={12} className="devx-sess-running-dots" />
+                        ) : dot ? (
+                          <span className={`devx-sess-dot ${dot}`} />
+                        ) : null}
+                        <span className="devx-chat-row-title">{item.title || tr(lang, 'Без названия')}</span>
+                      </button>
+                    );
+                  };
+
+                  const grouped = groupSessionsByProject(
+                    sessions,
+                    {
+                      aliases: agentProjectAliases,
+                      pinned: agentProjectPinned,
+                      hidden: agentProjectHidden,
+                      showHidden: agentShowHidden,
+                    },
+                    homeDir,
+                  );
+
+                  const handleOpenFolder = (folderPath: string) => {
+                    if (!isTauriRuntime()) return;
+                    void invoke('open_folder_path', { path: folderPath }).catch(() => {});
+                  };
+
+                  const handleNewProjectChat = (folderPath: string | null) => {
+                    if (folderPath) setHomeCwd(folderPath);
+                    void startNewHome();
+                    window.requestAnimationFrame(() => {
+                      const el = document.querySelector<HTMLTextAreaElement>('.devx-composer-shell.home textarea');
+                      el?.focus();
+                    });
+                  };
+
+                  return (
+                    <>
+                      <div className="devx-sidebar-section devx-sidebar-section-row">
+                        <span>
+                          {agentGroupMode === 'projects'
+                            ? tr(lang, 'Проекты')
+                            : tr(lang, 'Недавние')}
+                        </span>
+                        <button
+                          type="button"
+                          className="devx-sidebar-mode-toggle"
+                          title={
+                            agentGroupMode === 'projects'
+                              ? tr(lang, 'Показать списком')
+                              : tr(lang, 'Сгруппировать по проектам')
+                          }
+                          aria-label={
+                            agentGroupMode === 'projects'
+                              ? tr(lang, 'Показать списком')
+                              : tr(lang, 'Сгруппировать по проектам')
+                          }
+                          onClick={() =>
+                            setAgentGroupMode(agentGroupMode === 'projects' ? 'recent' : 'projects')
+                          }
+                        >
+                          {agentGroupMode === 'projects' ? (
+                            <IconList size={14} stroke={1.8} />
+                          ) : (
+                            <IconFolders size={14} stroke={1.8} />
+                          )}
+                        </button>
                       </div>
-                    ) : (
-                      sessions.map((item) => {
-                        const dot = statusDotClass(item);
-                        const checked = selectedSessionIds.has(item.id);
-                        const isActive = activeSessionId === item.id && screen === 'workspace';
-                        const isMenuOpen = chatMenu?.kind === 'session' && chatMenu.session.id === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={`devx-chat-row${isActive ? ' active' : ''}${selectMode && checked ? ' selected' : ''}${isMenuOpen ? ' menu-open' : ''}`}
-                            tabIndex={sidebarCollapsed ? -1 : 0}
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              openSessionMenuAt(item, e.clientX, e.clientY);
+                      <div className="devx-session-list">
+                        {sessions.length === 0 ? (
+                          <div className="devx-session-empty">
+                            {connState === 'connected' ? tr(lang, 'Диалогов пока нет') : tr(lang, 'Ожидание подключения…')}
+                          </div>
+                        ) : agentGroupMode === 'projects' ? (
+                          <AgentProjectsSidebar
+                            groups={grouped.groups}
+                            hiddenCount={grouped.hiddenCount}
+                            activeSessionId={activeSessionId}
+                            renderSessionRow={renderSessionRow}
+                            onNewChat={handleNewProjectChat}
+                            onOpenProject={(p) => {
+                              setActiveAgentProject(p);
+                              setScreen('agentProject');
                             }}
-                            onClick={() => {
-                              if (selectMode) {
-                                toggleSelectSession(item.id);
-                              } else {
-                                void openSession({ id: item.id, cwd: item.cwd ?? undefined });
-                              }
+                            onOpenFolder={handleOpenFolder}
+                            onSelectGroupSessions={(ids) => {
+                              setSelectMode(true);
+                              setSelectedSessionIds(new Set(ids));
                             }}
-                          >
-                            {selectMode && (
-                              <span className={`devx-select-dot${checked ? ' checked' : ''}`}>
-                                {checked && <IconCheck size={12} stroke={2.4} />}
-                              </span>
-                            )}
-                            {item.pinned && <IconPin size={13} className="devx-chat-pin-icon" />}
-                            {dot && <span className={`devx-sess-dot ${dot}`} />}
-                            <span className="devx-chat-row-title">{item.title || tr(lang, 'Без названия')}</span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </>
+                            onDeleteGroupSessions={(groupName, ids) => {
+                              setDeleteConfirmKind('session');
+                              setDeleteConfirm({
+                                ids,
+                                title: `${groupName} (${ids.length})`,
+                                permanent: true,
+                              });
+                            }}
+                            lang={lang}
+                          />
+                        ) : (
+                          sessions.map((item) => renderSessionRow(item))
+                        )}
+                      </div>
+                    </>
+                  );
+                })()
               )}
             </div>
           </div>
@@ -3003,7 +3160,7 @@ export function App() {
               slot="sidebar-footer"
               metrics={{
                 mode,
-                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : chatDefaultModel,
                 messageCount: mode === 'agent' ? sessions.length : chats.length,
               }}
             />
@@ -3217,15 +3374,15 @@ export function App() {
                   >
                     <IconTerminal2 size={15} stroke={1.75} />
                     <span>{s.agentMode}</span>
-                    {sessions.some((x) => x.running) && <span className="devx-sess-dot running" />}
+                    {sessions.some((x) => x.running) && <PlanStepDots size={12} className="devx-sess-running-dots" />}
                   </button>
                 </div>
               </div>
 
               <div className="devx-topbar-actions">
                 {screen === 'workspace' && mode === 'chat' && activeChat?.spaceName && (() => {
-                  const mId = activeChat.model?.model || defaultModel;
-                  const pId = activeChat.model?.provider || defaultProvider;
+                  const mId = activeChat.model?.model || chatDefaultModel;
+                  const pId = activeChat.model?.provider || chatDefaultProvider;
                   const pList = pId ? modelsByProvider[pId] : undefined;
                   const hit =
                     pList?.find((m) => m.id === mId) ??
@@ -3295,6 +3452,48 @@ export function App() {
             }
             onOpenChat={(chatId) => void openChat(chatId)}
           />
+        ) : screen === 'agentProject' && activeAgentProject ? (
+          <AgentProjectPage
+            client={clientRef.current}
+            path={activeAgentProject}
+            sessions={sessions.filter((sess) => {
+              const norm = (sess.cwd || '').trim().replace(/[\\/]+$/, '');
+              const target = activeAgentProject.trim().replace(/[\\/]+$/, '');
+              return norm === target;
+            })}
+            onOpenSession={(id, cwd) => {
+              setScreen('workspace');
+              void openSession({ id, cwd });
+            }}
+            onStartChat={(projPath, text) => {
+              setHomeCwd(projPath);
+              setScreen('workspace');
+              void openSession({ cwd: projPath, plan: agentPlanMode, initialPrompt: text });
+            }}
+            onNewChat={(projPath) => {
+              setHomeCwd(projPath);
+              void startNewHome();
+              window.requestAnimationFrame(() => {
+                const el = document.querySelector<HTMLTextAreaElement>('.devx-composer-shell.home textarea');
+                el?.focus();
+              });
+            }}
+            onOpenFolder={(projPath) => {
+              if (!isTauriRuntime()) return;
+              void invoke('open_folder_path', { path: projPath }).catch(() => {});
+            }}
+            lang={lang}
+          />
+        ) : screen === 'mcp' ? (
+          <McpHubView
+            client={clientRef.current}
+            connected={connState === 'connected'}
+            onAskAgent={(prompt) => {
+              setMode('agent');
+              setScreen('workspace');
+              void openSession({ cwd: homeCwd || undefined, plan: false, initialPrompt: prompt });
+            }}
+          />
         ) : screen === 'library' ? (
           <LibraryView
             client={clientRef.current}
@@ -3304,8 +3503,8 @@ export function App() {
         ) : mode === 'chat' && activeChatId && clientRef.current ? (
           <ChatWorkspace
             client={clientRef.current}
-            defaultProvider={defaultProvider}
-            defaultModel={defaultModel}
+            defaultProvider={chatDefaultProvider}
+            defaultModel={chatDefaultModel}
             onRefreshLists={() => {
               if (clientRef.current) void refreshChatLists(clientRef.current);
             }}
@@ -3332,7 +3531,7 @@ export function App() {
               slot="top-left"
               metrics={{
                 mode,
-                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : chatDefaultModel,
                 messageCount: 0,
               }}
             />
@@ -3340,7 +3539,7 @@ export function App() {
               slot="top-center"
               metrics={{
                 mode,
-                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : chatDefaultModel,
                 messageCount: 0,
               }}
             />
@@ -3348,7 +3547,7 @@ export function App() {
               slot="top-right"
               metrics={{
                 mode,
-                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : chatDefaultModel,
                 messageCount: 0,
               }}
             />
@@ -3356,7 +3555,7 @@ export function App() {
               slot="bottom-left"
               metrics={{
                 mode,
-                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : chatDefaultModel,
                 messageCount: 0,
               }}
             />
@@ -3364,12 +3563,12 @@ export function App() {
               slot="bottom-right"
               metrics={{
                 mode,
-                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel,
+                modelName: mode === 'agent' ? agentDefaultModel || defaultModel : chatDefaultModel,
                 messageCount: 0,
               }}
             />
             <DropZoneOverlay active={homeDragActive} />
-            <div className="devx-home-center">
+            <div className="devx-home-center" data-mode={mode}>
               {(() => {
                 if (wsGreetingStyle === 'hidden') return null;
                 const usePill =
@@ -3399,7 +3598,7 @@ export function App() {
                   : null;
                 if (resolvedText) {
                   return (
-                    <div className={pillClass || undefined}>
+                    <div className={`devx-home-greeting-wrap${pillClass ? ` ${pillClass}` : ''}`}>
                       <h2 className="devx-greeting">{resolvedText}</h2>
                       {wsGreetingSubtext && (
                         <p className="devx-greeting-subtext">{wsGreetingSubtext}</p>
@@ -3408,7 +3607,7 @@ export function App() {
                   );
                 }
                 return (
-                  <div className={pillClass || undefined}>
+                  <div className={`devx-home-greeting-wrap${pillClass ? ` ${pillClass}` : ''}`}>
                     <RotatingGreeting
                       lang={lang}
                       name={nickname}
@@ -3450,9 +3649,39 @@ export function App() {
                 agentPlanMode={agentPlanMode}
                 orchestraPrefs={orchestraPrefs}
                 homeCwd={homeCwd}
-                recentDirs={recentDirs}
-                defaultProvider={mode === 'agent' ? agentDefaultProvider || defaultProvider : defaultProvider}
-                defaultModel={mode === 'agent' ? agentDefaultModel || defaultModel : defaultModel}
+                recentDirs={(() => {
+                  const grouped = groupSessionsByProject(
+                    sessions,
+                    {
+                      aliases: agentProjectAliases,
+                      pinned: agentProjectPinned,
+                      hidden: agentProjectHidden,
+                      showHidden: false,
+                    },
+                    homeDir,
+                  );
+                  const out: string[] = [];
+                  const seen = new Set<string>();
+                  for (const g of grouped.groups) {
+                    if (g.key === NO_PROJECT_KEY || !g.path) continue;
+                    const norm = g.path.trim().replace(/[\\/]+$/, '');
+                    if (!norm || seen.has(norm)) continue;
+                    seen.add(norm);
+                    out.push(norm);
+                  }
+                  const normHome = homeDir ? homeDir.trim().replace(/[\\/]+$/, '') : '';
+                  for (const d of recentDirs) {
+                    const norm = d.trim().replace(/[\\/]+$/, '');
+                    if (!norm || seen.has(norm) || norm === normHome) continue;
+                    if (norm === '/tmp' || norm.startsWith('/tmp/') || norm.includes('devx-media-')) continue;
+                    seen.add(norm);
+                    out.push(norm);
+                  }
+                  return out;
+                })()}
+                folderAliases={agentProjectAliases}
+                defaultProvider={mode === 'agent' ? agentDefaultProvider || defaultProvider : chatDefaultProvider}
+                defaultModel={mode === 'agent' ? agentDefaultModel || defaultModel : chatDefaultModel}
                 defaultEffort={defaultEffort}
                 onSetAgentExecMode={handleSetAgentExecMode}
                 onUpdateOrchestraPrefs={handleUpdateOrchestraPrefs}

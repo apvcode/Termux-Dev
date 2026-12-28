@@ -40,6 +40,7 @@ import {
   saveRememberedAgentExecMode,
   saveRememberedOrchestraPrefs,
 } from '../../components/ComposerControls';
+import { SubscriptionQuotaRing } from '../../components/SubscriptionQuotaRing';
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
 import { type AgentTaskStep, ComposerPlanDock } from './ComposerPlanDock';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel';
@@ -726,6 +727,13 @@ export const Composer = memo(function Composer({
                     onNotify(err?.message ?? tr(lang, 'Не удалось изменить глубину рассуждения'));
                   }
                 }}
+              />
+
+              <SubscriptionQuotaRing
+                client={client}
+                providerId={sessionState.provider}
+                modelId={sessionState.model}
+                providerName={providers.find((p) => p.id === sessionState.provider)?.name}
               />
 
               <ComposerActionCluster
