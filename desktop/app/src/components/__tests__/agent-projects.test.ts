@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import type { SessionListItem } from '../../api/coreClient';
+import {
+  groupSessionsByProject,
+  NO_PROJECT_KEY,
+  normalizeProjectPath,
+} from '../../features/agent/projects/groupSessions';
+
+function makeSession(overrides: Partial<SessionListItem> & { id: string }): SessionListItem {
+  return {
+    title: overrides.id,
+    cwd: '/home/mega/Projects/termux-dev',
+    model: 'gemini-neon',
+    updatedAt: 1000,
+    createdAt: 1000,
+    messages: 2,
+    pinned: false,
+    open: false,
+    running: false,
+    status: null,
+    terminal: false,
+    ...overrides,
+  };
+}
+
+describe('groupSessionsByProject', () => {
+  it('normalizes trailing slashes without changing case', () => {
+    expect(normalizeProjectPath('/home/mega/Projects/MyApp///')).toBe('/home/mega/Projects/MyApp');
+    expect(normalizeProjectPath('C:\\Users\\Me\\App\\')).toBe('C:\\Users\\Me\\App');
+    expect(normalizeProjectPath('/')).toBe('/');
+  });
+
+  it('groups by cwd, puts null/home/tmp into NO_PROJECT_KEY at the end', () => {
+    const sessions: SessionListItem[] = [
+      makeSession({ id: 's1', cwd: '/home/mega/Projects/alpha/', updatedAt: 200 }),
+      makeSession({ id: 's2', cwd: '/home/mega/Projects/beta', updatedAt: 500, running: true }),
+      makeSession({ id: 's3', cwd: '/home/mega/Projects/alpha', updatedAt: 150 }),
+      makeSession({ id: 's4', cwd: null, updatedAt: 999 }),
+      makeSession({ id: 's5', cwd: '/home/mega/', updatedAt: 998 }),
+      makeSession({ id: 's6', cwd: '/tmp/devx-media-xyz', updatedAt: 997 }),
+    ];
+
+    const { groups, hiddenCount } = groupSessionsByProject(
+      sessions,
+      { aliases: {}, pinned: [], hidden: [], showHidden: false },
+      '/home/mega',
+    );
+
+    expect(hiddenCount).toBe(0);
+    expect(groups.map((g) => g.key)).toEqual([
+      '/home/mega/Projects/beta',
+      '/home/mega/Projects/alpha',
+      NO_PROJECT_KEY,
+    ]);
+    expect(groups[0].running).toBe(true);
+    expect(groups[1].sessions.map((s) => s.id)).toEqual(['s1', 's3']);
+    expect(groups[2].sessions.map((s) => s.id)).toEqual(['s4', 's5', 's6']);
+    expect(groups[2].path).toBeNull();
+  });
+
+  it('applies aliases, pinning, and hidden filtering', () => {
+    const sessions: SessionListItem[] = [
+      makeSession({ id: 's1', cwd: '/home/mega/Projects/alpha', updatedAt: 100 }),
+      makeSession({ id: 's2', cwd: '/home/mega/Projects/beta', updatedAt: 500 }),
+      makeSession({ id: 's3', cwd: '/home/mega/Projects/gamma', updatedAt: 400 }),
+    ];
+
+    const hiddenRes = groupSessionsByProject(
+      sessions,
+      {
+        aliases: { '/home/mega/Projects/alpha': 'Alpha Core' },
+        pinned: ['/home/mega/Projects/alpha'],
+        hidden: ['/home/mega/Projects/gamma'],
+        showHidden: false,
+      },
+      '/home/mega',
+    );
+
+    expect(hiddenRes.hiddenCount).toBe(1);
+    expect(hiddenRes.groups.map((g) => g.key)).toEqual([
+      '/home/mega/Projects/alpha',
+      '/home/mega/Projects/beta',
+    ]);
+    expect(hiddenRes.groups[0].name).toBe('Alpha Core');
+    expect(hiddenRes.groups[0].pinned).toBe(true);
+
+    const shownRes = groupSessionsByProject(
+      sessions,
+      {
+        aliases: {},
+        pinned: [],
+        hidden: ['/home/mega/Projects/gamma'],
+        showHidden: true,
+      },
+      '/home/mega',
+    );
+    expect(shownRes.groups).toHaveLength(3);
+    expect(shownRes.groups.find((g) => g.key === '/home/mega/Projects/gamma')?.hidden).toBe(true);
+  });
+});

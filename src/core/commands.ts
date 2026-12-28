@@ -13,14 +13,21 @@ export interface CustomCommand {
 
 export class CustomCommandManager {
   private static cachedCommands: CustomCommand[] | null = null;
+  private static cachedCwd: string = '';
   private static lastScanTime: number = 0;
 
   /**
    * Scans for custom commands in project and global directories
    */
-  static async listCommands(forceRefresh = false): Promise<CustomCommand[]> {
+  static async listCommands(forceRefresh = false, cwd?: string): Promise<CustomCommand[]> {
+    const effectiveCwd = path.resolve(cwd || process.cwd());
     const now = Date.now();
-    if (!forceRefresh && this.cachedCommands && now - this.lastScanTime < 5000) {
+    if (
+      !forceRefresh &&
+      this.cachedCommands &&
+      this.cachedCwd === effectiveCwd &&
+      now - this.lastScanTime < 5000
+    ) {
       return this.cachedCommands;
     }
 
@@ -29,8 +36,11 @@ export class CustomCommandManager {
     // 1. Search directories (higher priority overrides lower priority)
     const searchDirs = [
       path.join(os.homedir(), '.devx', 'commands'),
-      path.join(process.cwd(), '.claude', 'commands'),
-      path.join(process.cwd(), '.devx', 'commands')
+      path.join(effectiveCwd, '.claude', 'commands'),
+      path.join(effectiveCwd, '.agents', 'workflows'),
+      path.join(effectiveCwd, '.agent', 'workflows'),
+      path.join(effectiveCwd, '.devx', 'workflows'),
+      path.join(effectiveCwd, '.devx', 'commands'),
     ];
 
     for (const dir of searchDirs) {
@@ -57,6 +67,7 @@ export class CustomCommandManager {
     }
 
     this.cachedCommands = Array.from(commandMap.values());
+    this.cachedCwd = effectiveCwd;
     this.lastScanTime = now;
     return this.cachedCommands;
   }

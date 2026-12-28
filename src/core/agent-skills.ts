@@ -130,7 +130,7 @@ function scanSkillsDir(dir: string, source: 'project' | 'user'): AgentSkill[] {
 
 /**
  * Discovers available skills for Agent mode.
- * Priority: <cwd>/.devx/skills -> <cwd>/.agents/skills -> ~/.devx/skills -> built-ins.
+ * Priority: <cwd>/.devx/skills -> <cwd>/.agents/skills -> <cwd>/.agent/skills -> ~/.devx/skills -> built-ins.
  */
 export function discoverAgentSkills(cwd: string): AgentSkill[] {
   const byKey = new Map<string, AgentSkill>();
@@ -141,6 +141,7 @@ export function discoverAgentSkills(cwd: string): AgentSkill[] {
 
   for (const s of scanSkillsDir(path.join(cwd, '.devx', 'skills'), 'project')) add(s);
   for (const s of scanSkillsDir(path.join(cwd, '.agents', 'skills'), 'project')) add(s);
+  for (const s of scanSkillsDir(path.join(cwd, '.agent', 'skills'), 'project')) add(s);
   for (const s of scanSkillsDir(path.join(os.homedir(), '.devx', 'skills'), 'user')) add(s);
   for (const s of BUILTIN_AGENT_SKILLS) add(s);
 

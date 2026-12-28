@@ -774,6 +774,47 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_folder_path(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Folder path is required".to_string());
+    }
+    let p = std::path::Path::new(trimmed);
+    if !p.is_absolute() {
+        return Err("Folder path must be absolute".to_string());
+    }
+    if !p.is_dir() {
+        return Err(format!("Folder does not exist: {trimmed}"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .arg(p)
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(p)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(p)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {e}"))?;
+        return Ok(());
+    }
+}
+
+#[tauri::command]
 fn send_desktop_notification(title: String, body: String) -> Result<(), String> {
     let safe_title: String = title.trim().chars().take(120).collect();
     let safe_body: String = body.trim().chars().take(240).collect();
@@ -1181,6 +1222,7 @@ pub fn run() {
             write_saved_file,
             take_pending_launch_args,
             open_external_url,
+            open_folder_path,
             send_desktop_notification,
             asr_model_status,
             asr_download_model,

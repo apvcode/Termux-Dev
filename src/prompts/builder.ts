@@ -14,6 +14,11 @@ import {
   discoverAgentSkills,
   formatAgentSkillsCatalog,
 } from '../core/agent-skills.js';
+import {
+  discoverInstructionFiles,
+  discoverRules,
+  formatRulesForPrompt,
+} from '../core/project-context.js';
 
 /**
  * @param config the user's settings, for the switches that decide what the prompt holds.
@@ -159,7 +164,7 @@ export async function buildSystemPrompt(
 
   // Load Project Memory Bank
   try {
-    const memory = MemoryManager.enabled ? memoryForPrompt(await MemoryManager.loadMemory()).text : '';
+    const memory = MemoryManager.enabled ? memoryForPrompt(await MemoryManager.loadMemory(cwd)).text : '';
     if (memory.trim()) {
       prompt += `\n--- Project Knowledge & Memory Bank (.devx/memory.md) ---\n${memory}\n-------------------------------------------------------\n`;
     }
@@ -175,19 +180,18 @@ export async function buildSystemPrompt(
     } catch {}
   }
 
-  let currentDir = cwd;
   try {
-    while (true) {
-      const agentsPath = path.join(currentDir, 'AGENTS.md');
-      try {
-        const content = await fs.readFile(agentsPath, 'utf8');
-        prompt += `\n--- Project Instructions (from AGENTS.md) ---\n${content}\n------------------------------------------\n`;
-        break;
-      } catch {
-        const parent = path.dirname(currentDir);
-        if (parent === currentDir) break;
-        currentDir = parent;
-      }
+    const instructions = discoverInstructionFiles(cwd);
+    for (const file of instructions) {
+      prompt += `\n--- Project Instructions (from ${file.rel}) ---\n${file.content}\n------------------------------------------\n`;
+    }
+  } catch {}
+
+  try {
+    const rules = discoverRules(cwd);
+    const rulesText = formatRulesForPrompt(rules, { alwaysOnOnly: subagent });
+    if (rulesText.trim()) {
+      prompt += `\n--- Project Rules (.agents/rules) ---\n${rulesText}\n-------------------------------------\n`;
     }
   } catch {}
 
