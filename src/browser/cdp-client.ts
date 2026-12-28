@@ -1,6 +1,8 @@
 import { execFileSync } from 'child_process';
 import fsSync from 'fs';
+import path from 'path';
 import WebSocket from 'ws';
+import { resolveBinaryOnPath } from '../core/win-proc.js';
 
 export interface CdpTarget {
   id: string;
@@ -11,12 +13,15 @@ export interface CdpTarget {
 }
 
 function whichBinary(name: string): string | null {
+  const found = resolveBinaryOnPath(name);
+  if (found) return found;
   try {
     const cmd = process.platform === 'win32' ? 'where' : 'which';
     const out = execFileSync(cmd, [name], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 1500,
+      windowsHide: true,
     });
     const first = out
       .split(/\r?\n/)
@@ -43,17 +48,28 @@ export function findBrowserBinary(): string | null {
       if (fsSync.existsSync(p)) return p;
     }
   } else if (process.platform === 'win32') {
-    const localApp = process.env.LOCALAPPDATA || '';
+    const pf = process.env.PROGRAMFILES || 'C:\\Program Files';
+    const pf86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+    const localApp = (process.env.LOCALAPPDATA || '').trim();
     const winPaths = [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      `${localApp}\\Google\\Chrome\\Application\\chrome.exe`,
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+      path.win32.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.win32.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      ...(localApp ? [path.win32.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []),
+      path.win32.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.win32.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      ...(localApp ? [path.win32.join(localApp, 'Microsoft', 'Edge', 'Application', 'msedge.exe')] : []),
+      path.win32.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.win32.join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      ...(localApp ? [path.win32.join(localApp, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe')] : []),
+      path.win32.join(pf, 'Chromium', 'Application', 'chrome.exe'),
+      ...(localApp ? [path.win32.join(localApp, 'Chromium', 'Application', 'chrome.exe')] : []),
     ];
     for (const p of winPaths) {
       if (p && fsSync.existsSync(p)) return p;
+    }
+    for (const bin of ['chrome.exe', 'msedge.exe', 'brave.exe', 'chromium.exe']) {
+      const found = whichBinary(bin);
+      if (found) return found;
     }
   } else {
     const linuxBins = [

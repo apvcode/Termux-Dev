@@ -60,8 +60,12 @@ export function ComputerUseOverlay() {
   const [hovered, setHovered] = useState<'pause' | 'stop' | 'unpin' | 'close' | null>(null);
 
   useEffect(() => {
-    document.documentElement.style.background = '#141416';
-    document.body.style.background = '#141416';
+    const isLinux = /linux/i.test(navigator.platform || navigator.userAgent || '');
+    const bg = isLinux ? '#141416' : 'transparent';
+    document.documentElement.style.background = bg;
+    document.body.style.background = bg;
+    const rootEl = document.getElementById('root');
+    if (rootEl) rootEl.style.background = bg;
     document.body.style.margin = '0';
     document.body.style.overflow = 'hidden';
 

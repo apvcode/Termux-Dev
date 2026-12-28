@@ -1,6 +1,75 @@
-import { spawn, ChildProcess } from 'child_process';
+import { ChildProcess } from 'child_process';
 import { MCPServerConfig, MCPToolDefinition, MCPCallToolResult, JSONRPCRequest, JSONRPCResponse } from './types.js';
 import { DEVX_VERSION } from '../core/types.js';
+import {
+  getEnvKeyCaseInsensitive,
+  getEnvValueCaseInsensitive,
+  getWindowsExtraBinDirs,
+  killProcessTree,
+  spawnWinSafe,
+} from '../core/win-proc.js';
+
+const SAFE_ENV_KEYS = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USER', 'USERNAME', 'LOGNAME', 'SHELL', 'OS',
+  'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'TERM', 'NODE_ENV',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
+  'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+  'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC',
+  'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMDATA', 'COMMONPROGRAMFILES',
+  'RUSTUP_HOME', 'CARGO_HOME', 'GOPATH', 'JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT',
+  'PLAYWRIGHT_BROWSERS_PATH',
+  'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'SSH_AUTH_SOCK',
+]);
+
+const SAFE_ENV_PREFIXES = [
+  'XDG_', 'NPM_', 'NPM_CONFIG_', 'NVM_', 'PYENV_', 'UV_', 'PNPM_', 'VOLTA_', 'FNM_',
+];
+
+function buildSafeMcpEnv(extraEnv?: Record<string, string>): Record<string, string> {
+  const isWindows = process.platform === 'win32';
+  const safeEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    const upper = k.toUpperCase();
+    if (SAFE_ENV_KEYS.has(upper) || SAFE_ENV_PREFIXES.some((p) => upper.startsWith(p))) {
+      safeEnv[k] = v;
+    }
+  }
+  if (extraEnv) {
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (isWindows) {
+        const existingKey = getEnvKeyCaseInsensitive(safeEnv, k);
+        if (existingKey !== k) delete safeEnv[existingKey];
+      }
+      safeEnv[k] = v;
+    }
+  }
+  if (isWindows) {
+    const pyUtf8Key = getEnvKeyCaseInsensitive(safeEnv, 'PYTHONUTF8');
+    if (safeEnv[pyUtf8Key] === undefined) safeEnv.PYTHONUTF8 = '1';
+    const pyIoKey = getEnvKeyCaseInsensitive(safeEnv, 'PYTHONIOENCODING');
+    if (safeEnv[pyIoKey] === undefined) safeEnv.PYTHONIOENCODING = 'utf-8';
+    const pathKey = getEnvKeyCaseInsensitive(safeEnv, 'PATH');
+    const curPath = safeEnv[pathKey] || '';
+    const existing = new Set(curPath.split(';').map((p) => p.trim().toLowerCase()).filter(Boolean));
+    const additions = getWindowsExtraBinDirs(safeEnv).filter((d) => !existing.has(d.toLowerCase()));
+    if (additions.length > 0) {
+      safeEnv[pathKey] = curPath ? `${curPath};${additions.join(';')}` : additions.join(';');
+    }
+    if (!getEnvValueCaseInsensitive(safeEnv, 'COMSPEC')) {
+      safeEnv.ComSpec = 'C:\\Windows\\System32\\cmd.exe';
+    }
+  }
+  return safeEnv;
+}
+
+function startupTimeoutMs(program: string, args: string[]): number {
+  const argsStr = args.join(' ').toLowerCase();
+  if (argsStr.includes('mcp-remote')) return 180_000;
+  const base = program.replace(/^.*[/\\]/, '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+  if (base === 'npx' || base === 'uvx' || base === 'bunx' || base === 'pnpx') return 60_000;
+  return 20_000;
+}
 
 /** Rejects after [ms] with the given message (nothing keeps the process alive for it). */
 function timeout(name: string, ms: number): Promise<never> {
@@ -21,6 +90,7 @@ export class MCPClient {
     timer: NodeJS.Timeout;
   }>();
   private buffer = '';
+  private stderrTail = '';
   private tools: MCPToolDefinition[] = [];
   private isConnected = false;
   private capabilities: string[] = [];
@@ -40,53 +110,28 @@ export class MCPClient {
     this.process = null;
     // The handshake keeps going after the cut-off has failed the start: its own failure then has nobody left to go to,
     // and an unhandled rejection would print (or crash a test run) for a server that is already given up on.
-    const handshake = this.initialize(program);
+    const initTimeout = startupTimeoutMs(program, this.config.args || []);
+    const handshake = this.initialize(program, initTimeout);
     handshake.catch(() => {});
     try {
-      return await Promise.race([handshake, timeout(this.name, 15000)]);
+      return await Promise.race([handshake, timeout(this.name, initTimeout)]);
     } catch (err) {
       this.close();
       throw err;
     }
   }
 
-  /** Spawns the server and does the handshake; the 15 s cut-off is kept by [start]. */
-  private async initialize(program: string): Promise<MCPToolDefinition[]> {
-    const safeEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined) continue;
-      if (
-        k === 'PATH' || k === 'HOME' || k === 'USER' || k === 'LOGNAME' || k === 'SHELL' ||
-        k === 'TMPDIR' || k === 'TEMP' || k === 'TMP' || k === 'LANG' || k === 'LC_ALL' ||
-        k === 'TERM' || k === 'NODE_ENV' || k === 'HTTP_PROXY' || k === 'HTTPS_PROXY' ||
-        k === 'NO_PROXY' || k === 'USERPROFILE' || k === 'APPDATA' || k === 'LOCALAPPDATA' ||
-        k === 'SystemRoot' || k === 'COMSPEC' || k === 'RUSTUP_HOME' || k === 'CARGO_HOME' ||
-        k === 'GOPATH' || k === 'JAVA_HOME' || k === 'ANDROID_HOME' || k === 'ANDROID_SDK_ROOT' ||
-        k === 'SSL_CERT_FILE' || k === 'NODE_EXTRA_CA_CERTS' || k === 'SSH_AUTH_SOCK' ||
-        k.startsWith('XDG_') || k.startsWith('NPM_') || k.startsWith('npm_config_') ||
-        k.startsWith('NVM_') || k.startsWith('PYENV_')
-      ) {
-        safeEnv[k] = v;
-      }
-    }
-    const env = {
-      ...safeEnv,
-      ...(this.config.env || {}),
-    };
+  /** Spawns the server and does the handshake; the cut-off is kept by [start]. */
+  private async initialize(program: string, initTimeoutMs: number): Promise<MCPToolDefinition[]> {
+    const env = buildSafeMcpEnv(this.config.env);
+    this.stderrTail = '';
 
-    const isWindows = process.platform === 'win32';
-    const useShell = isWindows && (
-      program.endsWith('.cmd') ||
-      program.endsWith('.bat') ||
-      program === 'npx' ||
-      program === 'npm'
-    );
-
-    this.process = spawn(program, this.config.args || [], {
+    this.process = spawnWinSafe(program, this.config.args || [], {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
-      shell: useShell
     });
+
+    this.process.stdin?.on('error', () => {});
 
     // A program that cannot start (not found, no permission) is reported at once, not after the cut-off.
     const failed = new Promise<never>((_, reject) => {
@@ -99,8 +144,11 @@ export class MCPClient {
       this.handleStdout(data.toString());
     });
 
-    // Stderr from MCP servers is used for logging/debugging
-    this.process.stderr?.on('data', (_data) => {});
+    // Capture a bounded tail of stderr for diagnostics on unexpected exit/timeout
+    this.process.stderr?.on('data', (data) => {
+      const chunk = data.toString();
+      this.stderrTail = (this.stderrTail + chunk).slice(-2048);
+    });
 
     this.process.on('close', () => {
       this.cleanup();
@@ -116,7 +164,7 @@ export class MCPClient {
           name: 'devx',
           version: DEVX_VERSION
         }
-      }),
+      }, initTimeoutMs),
     ]);
 
     if (!initResult) {
@@ -285,12 +333,20 @@ export class MCPClient {
     } catch {}
   }
 
-  close() {
+  close(sync = false) {
     this.cleanup();
     const proc = this.process;
     this.process = null;
     if (!proc) return;
     try { proc.stdin?.end(); } catch {}
+    if (process.platform === 'win32') {
+      killProcessTree(proc.pid, proc, sync);
+      return;
+    }
+    if (sync) {
+      try { proc.kill('SIGKILL'); } catch {}
+      return;
+    }
     try { proc.kill('SIGTERM'); } catch {}
     const forceKill = setTimeout(() => {
       try {
@@ -302,9 +358,11 @@ export class MCPClient {
 
   private cleanup() {
     this.isConnected = false;
+    const tail = this.stderrTail.trim();
+    const suffix = tail ? ` (${tail.split(/\r?\n/).slice(-3).join(' | ').slice(0, 300)})` : '';
     for (const [id, req] of this.pendingRequests.entries()) {
       clearTimeout(req.timer);
-      req.reject(new Error(`MCP server "${this.name}" disconnected.`));
+      req.reject(new Error(`MCP server "${this.name}" disconnected.${suffix}`));
     }
     this.pendingRequests.clear();
   }

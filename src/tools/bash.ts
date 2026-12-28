@@ -72,11 +72,17 @@ export interface ShellInvocation {
  */
 export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform): string | null {
   const dirs = (env.PATH || env.Path || '').split(platform === 'win32' ? ';' : ':').filter(Boolean);
-  const exts = platform === 'win32' ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean) : [''];
+  const hasExt = platform === 'win32' && path.win32.extname(name) !== '';
+  const exts =
+    platform === 'win32'
+      ? hasExt
+        ? ['']
+        : (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+      : [''];
   for (const rawDir of dirs) {
-    const dir = rawDir.replace(/^"+|"+$/g, '');
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '');
     if (!dir) continue;
-    for (const ext of ['', ...exts]) {
+    for (const ext of exts) {
       const candidate = path.join(dir, name + ext);
       try {
         if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;

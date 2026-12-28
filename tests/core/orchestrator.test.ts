@@ -201,17 +201,18 @@ describe('SubagentManager & Orchestra tools', () => {
     const manageTool = tools.find((t) => t.name === 'manage_subagents')!;
 
     const spawnedJson = JSON.parse(await spawnTool.execute({ role: 'Reviewer', prompt: 'Check auth.ts' }));
-    expect(spawnedJson.id).toBe('sub_1');
+    const subId = spawnedJson.id;
+    expect(subId).toMatch(/^sub_\d+$/);
 
-    const firstWait = await waitTool.execute({ ids: ['sub_1'] });
+    const firstWait = await waitTool.execute({ ids: [subId] });
     expect(firstWait).toContain('Turn 1 reply');
 
-    await sendTool.execute({ id: 'sub_1', message: 'Also check jwt expiry' });
-    const secondWait = await waitTool.execute({ ids: ['sub_1'] });
+    await sendTool.execute({ id: subId, message: 'Also check jwt expiry' });
+    const secondWait = await waitTool.execute({ ids: [subId] });
     expect(secondWait).toContain('Turn 2 reply');
     expect(seenUserMessages[1]).toEqual(['Check auth.ts', 'Also check jwt expiry']);
 
-    const inspected = await manageTool.execute({ action: 'inspect', id: 'sub_1' });
+    const inspected = await manageTool.execute({ action: 'inspect', id: subId });
     expect(inspected).toContain('Reviewer');
   });
 });

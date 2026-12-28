@@ -43,10 +43,16 @@ import { SessionExporter } from '../cli/export.js';
 import { messageDraft, messageLabel, timeAgo } from '../cli/rewind.js';
 import { interaction } from '../core/interaction.js';
 import { redactSecrets } from '../core/redact.js';
+import { isPathInsideRoot, normalizePathForCompare, splitCliArgs } from '../core/win-proc.js';
 import { COMPACT_MARK } from '../cli/transcript.js';
 import { forProvider, loadRemoteConfig, patchGlobalConfig } from './config.js';
 import { configureWebSearch } from '../core/web-search.js';
-import { ExternalAgentSession, externalAgentEffortCaps, isExternalAgentProvider } from '../acp/index.js';
+import {
+  ExternalAgentSession,
+  createExternalAgentLLMProvider,
+  externalAgentEffortCaps,
+  isExternalAgentProvider,
+} from '../acp/index.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -75,9 +81,9 @@ function splitSubagentNoteAndUser(text: string): { noteText: string; userText: s
 /** True when [file] is [folder] itself or under it, with symlinks followed (a link out of the folder is not in it). */
 function insideFolder(folder: string, file: string): boolean {
   try {
-    const root = fsSync.realpathSync(folder);
-    const real = fsSync.realpathSync(file);
-    return real === root || real.startsWith(root + path.sep);
+    const root = fsSync.realpathSync.native(folder);
+    const real = fsSync.realpathSync.native(file);
+    return isPathInsideRoot(root, real);
   } catch { return false; }
 }
 
@@ -478,7 +484,7 @@ export class SessionRuntime {
    * Without it a gateway model shows fewer levels and its Claude models would go out in the wrong format.
    */
   private async refreshEndpoint(): Promise<void> {
-    if (this.opts.providerFactory) return;
+    if (this.opts.providerFactory || isExternalAgentProvider(this.config.provider)) return;
     await Promise.all([refreshCapabilities(this.config), refreshFormats(this.config)]).catch(() => null);
   }
 
@@ -944,12 +950,20 @@ export class SessionRuntime {
   }
 
   private makeProvider(light = false): LLMProvider {
+    if (!this.opts.providerFactory && isExternalAgentProvider(this.config.provider)) {
+      return createExternalAgentLLMProvider({
+        providerId: this.config.provider,
+        model: this.config.model,
+        cwd: this.opts.cwd,
+        effort: light ? 'low' : (this.config.effortOverride || this.config.effort?.[this.config.model] || undefined),
+      });
+    }
     return this.opts.providerFactory ? this.opts.providerFactory(this.config, light) : createProvider(this.config, { light });
   }
 
   private sideProvider(): LLMProvider {
     const inner = this.makeProvider(true);
-    return {
+    const provider: LLMProvider = {
       id: inner.id,
       chat: async (request) => {
         const res = await inner.chat(request);
@@ -957,6 +971,22 @@ export class SessionRuntime {
         return res;
       },
     };
+    if (typeof inner.chatStream === 'function') {
+      const innerStream = inner.chatStream.bind(inner);
+      const cost = this.cost;
+      provider.chatStream = async function* (request) {
+        let finalRes = { content: '' as string | null } as any;
+        for await (const chunk of innerStream(request)) {
+          if (chunk.type === 'done') {
+            if (chunk.response?.usage) cost.add(chunk.response.usage);
+            finalRes = chunk.response;
+          }
+          yield chunk;
+        }
+        return finalRes;
+      };
+    }
+    return provider;
   }
 
   private tools(): ToolSource {
@@ -1068,7 +1098,8 @@ export class SessionRuntime {
         this.emit({ e: 'title', title: this.sessions.getSession().title });
       }
       if (isExternalAgentProvider(this.config.provider)) {
-        if (!this.externalSession || this.externalSession.providerId !== this.config.provider) {
+        const isFreshSession = !this.externalSession || this.externalSession.providerId !== this.config.provider;
+        if (isFreshSession) {
           this.closeExternalSession();
           this.externalSession = new ExternalAgentSession({
             providerId: this.config.provider,
@@ -1088,8 +1119,24 @@ export class SessionRuntime {
             },
           });
         }
+        let promptText = first.content;
+        if (isFreshSession) {
+          const allMsgs = this.history.getMessages();
+          let compactSeed: string | null = null;
+          for (let i = allMsgs.length - 2; i >= 0; i--) {
+            const m = allMsgs[i];
+            if (m.role === 'user' && m.content.startsWith(COMPACT_MARK)) {
+              compactSeed = m.content;
+              break;
+            }
+          }
+          if (compactSeed) {
+            promptText = `${compactSeed}\n\n---\n\n${promptText}`;
+          }
+        }
+        const extSession = this.externalSession!;
         const mode = this.planMode ? 'plan' : this.config.autoApprove ? 'auto' : 'default';
-        const extStream = this.externalSession.runTurn(first.content, {
+        const extStream = extSession.runTurn(promptText, {
           images: first.images,
           signal: abort.signal,
           model: this.config.model,
@@ -1785,6 +1832,9 @@ export class SessionRuntime {
           `${COMPACT_MARK} Summary of our conversation so far:\n${summaryText}\n\n[Earlier messages from this chat are archived and searchable with search_session_history (including user messages, your replies, and tool actions across all compactions).]` +
           (keep ? `\n\n${keep}` : ''),
       });
+      if (isExternalAgentProvider(this.config.provider)) {
+        this.closeExternalSession();
+      }
       const after = contextBreakdown(this.history.getMessages(), defs, maxCtx).inUse;
       this.sessions.appendCompactedSegment({
         at: Date.now(),
@@ -1891,7 +1941,7 @@ export class SessionRuntime {
         return `${mark} ${st.name} · ${detail}`;
       }).join('\n');
     };
-    const [sub, ...rest] = args.trim().split(/\s+/).filter(Boolean);
+    const [sub, ...rest] = splitCliArgs(args.trim()).filter(Boolean);
     try {
       switch ((sub ?? '').toLowerCase()) {
         case 'reload': case 'restart': case 'r':
@@ -2034,7 +2084,7 @@ export class SessionRuntime {
 
   private async runGit(args: string[]): Promise<{ ok: boolean; stdout: string; error?: string }> {
     try {
-      const { stdout } = await execFileAsync('git', args, { cwd: this.opts.cwd, maxBuffer: 4 * 1024 * 1024 });
+      const { stdout } = await execFileAsync('git', args, { cwd: this.opts.cwd, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
       return { ok: true, stdout };
     } catch (err: any) {
       return { ok: false, stdout: '', error: err?.stderr?.trim() || err?.message || 'git failed' };

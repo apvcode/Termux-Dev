@@ -259,12 +259,17 @@ async function summarizeRepo(repoPath: string, root: string): Promise<RepoSummar
 
 export async function scanRepos(root: string): Promise<RepoSummary[]> {
   const absRoot = path.resolve(root);
-  const found = new Set<string>();
+  const foundMap = new Map<string, string>();
+  const addFound = (p: string) => {
+    const abs = path.resolve(p);
+    const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
+    if (!foundMap.has(key)) foundMap.set(key, abs);
+  };
 
   try {
     const { stdout } = await runGit(absRoot, ['rev-parse', '--show-toplevel']);
     const top = stdout.trim();
-    if (top) found.add(path.resolve(top));
+    if (top) addFound(top);
   } catch {
     // root is not inside a git repo
   }
@@ -272,12 +277,12 @@ export async function scanRepos(root: string): Promise<RepoSummary[]> {
   const queue: Array<{ dir: string; depth: number }> = [{ dir: absRoot, depth: 0 }];
   let visited = 0;
 
-  while (queue.length > 0 && visited < SCAN_MAX_DIRS && found.size < SCAN_MAX_REPOS) {
+  while (queue.length > 0 && visited < SCAN_MAX_DIRS && foundMap.size < SCAN_MAX_REPOS) {
     const current = queue.shift()!;
     visited++;
 
     if (current.depth > 0 && (await hasGitMarker(current.dir))) {
-      found.add(path.resolve(current.dir));
+      addFound(current.dir);
     }
 
     if (current.depth >= SCAN_MAX_DEPTH) continue;
@@ -296,7 +301,7 @@ export async function scanRepos(root: string): Promise<RepoSummary[]> {
     }
   }
 
-  const paths = [...found].slice(0, SCAN_MAX_REPOS);
+  const paths = [...foundMap.values()].slice(0, SCAN_MAX_REPOS);
   const results: RepoSummary[] = [];
 
   for (let i = 0; i < paths.length; i += SCAN_CONCURRENCY) {

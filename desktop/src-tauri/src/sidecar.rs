@@ -26,12 +26,53 @@ struct ServeJson {
 
 pub struct CoreState {
     child: Mutex<Option<Child>>,
+    #[cfg(windows)]
+    job: Mutex<Option<isize>>,
 }
 
 impl CoreState {
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
+            #[cfg(windows)]
+            job: Mutex::new(None),
+        }
+    }
+
+    #[cfg(windows)]
+    fn attach_job_object(&self, child: &Child) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+
+        if let Ok(mut jguard) = self.job.lock() {
+            if jguard.is_none() {
+                let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+                if !handle.is_null() {
+                    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION =
+                        unsafe { std::mem::zeroed() };
+                    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                    unsafe {
+                        SetInformationJobObject(
+                            handle,
+                            JobObjectExtendedLimitInformation,
+                            &info as *const _ as *const _,
+                            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                        );
+                    }
+                    *jguard = Some(handle as isize);
+                }
+            }
+            if let Some(job_raw) = *jguard {
+                let job = job_raw as windows_sys::Win32::Foundation::HANDLE;
+                let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+                unsafe {
+                    AssignProcessToJobObject(job, proc_handle);
+                }
+            }
         }
     }
 
@@ -228,6 +269,8 @@ pub fn ensure_core_running(app: &tauri::AppHandle, state: &CoreState) -> Result<
             }
 
             let child = cmd.spawn().map_err(|e| format!("Failed to start devx serve: {e}"))?;
+            #[cfg(windows)]
+            state.attach_job_object(&child);
             *guard = Some(child);
         }
     }

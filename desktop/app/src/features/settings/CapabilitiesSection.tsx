@@ -3,6 +3,7 @@ import { IconChevronRight, IconPlus, IconRefresh, IconServer, IconTrash } from '
 import type { DesktopCoreClient } from '../../api/coreClient';
 import type { ProviderInfo } from '../../stores/agentStore';
 import { tr, useAppLang } from '../../i18n';
+import { splitCliArgs } from '../../utils/cliArgs';
 import { useWorkspaceThemeStore } from '../../stores/workspaceThemeStore';
 import {
   AndroidModal,
@@ -318,10 +319,7 @@ export function CapabilitiesSection({
         ? {
             name: mcpName.trim(),
             command: mcpCmd.trim(),
-            args: mcpArgs
-              .trim()
-              .split(/\s+/)
-              .filter(Boolean),
+            args: splitCliArgs(mcpArgs.trim()).filter(Boolean),
           }
         : { name: mcpName.trim(), url: mcpUrl.trim() };
     try {

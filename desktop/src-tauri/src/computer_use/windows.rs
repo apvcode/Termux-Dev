@@ -8,9 +8,9 @@ use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
-    SRCCOPY,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFO, SRCCOPY,
 };
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -24,19 +24,20 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_BACK,
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2,
-    VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT,
-    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4,
-    VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
-    VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
-    VK_UP,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_APPS, VK_BACK,
+    VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12,
+    VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LCONTROL,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NUMLOCK, VK_OEM_1, VK_OEM_2,
+    VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+    VK_OEM_PLUS, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GWL_EXSTYLE,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
+    WS_EX_TOOLWINDOW,
 };
 
 #[link(name = "dwmapi")]
@@ -77,9 +78,9 @@ pub fn detect_capabilities() -> CapabilitiesInfo {
     }
 }
 
-fn find_window_by_query(query: &str) -> Option<WindowInfo> {
+fn find_window_by_query(query: &str, include_minimized: bool) -> Option<WindowInfo> {
     let q = query.to_lowercase();
-    let wins = list_windows().ok()?;
+    let wins = enum_windows_internal(include_minimized).ok()?;
     wins.into_iter().find(|w| {
         w.id == query
             || w.title.to_lowercase().contains(&q)
@@ -87,7 +88,27 @@ fn find_window_by_query(query: &str) -> Option<WindowInfo> {
     })
 }
 
-pub fn capture_screen(window: Option<&str>, _monitor: Option<i32>) -> Result<RawCapture, String> {
+struct MonitorCtx {
+    monitors: Vec<(bool, RECT)>,
+}
+
+unsafe extern "system" fn enum_monitors_cb(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _lprect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let ctx = &mut *(lparam as *mut MonitorCtx);
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    if GetMonitorInfoW(hmon, &mut info) != 0 {
+        let is_primary = (info.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
+        ctx.monitors.push((is_primary, info.rcMonitor));
+    }
+    1
+}
+
+pub fn capture_screen(window: Option<&str>, monitor: Option<i32>) -> Result<RawCapture, String> {
     ensure_dpi_awareness();
     let (mut x, mut y, mut w, mut h, mut label) = unsafe {
         (
@@ -100,7 +121,7 @@ pub fn capture_screen(window: Option<&str>, _monitor: Option<i32>) -> Result<Raw
     };
 
     if let Some(q) = window.filter(|s| !s.trim().is_empty()) {
-        let win = find_window_by_query(q)
+        let win = find_window_by_query(q, false)
             .ok_or_else(|| format!("Window matching '{q}' not found."))?;
         if win.width <= 0 || win.height <= 0 {
             return Err(format!("Window '{q}' has invalid dimensions."));
@@ -110,6 +131,25 @@ pub fn capture_screen(window: Option<&str>, _monitor: Option<i32>) -> Result<Raw
         w = win.width;
         h = win.height;
         label = format!("window:{}", win.title);
+    } else if let Some(idx) = monitor {
+        let mut mctx = MonitorCtx { monitors: Vec::new() };
+        unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(enum_monitors_cb),
+                &mut mctx as *mut MonitorCtx as LPARAM,
+            );
+        }
+        mctx.monitors.sort_by_key(|(is_primary, r)| (!*is_primary, r.left, r.top));
+        if idx >= 0 && (idx as usize) < mctx.monitors.len() {
+            let r = mctx.monitors[idx as usize].1;
+            x = r.left;
+            y = r.top;
+            w = r.right - r.left;
+            h = r.bottom - r.top;
+            label = format!("monitor:{idx}");
+        }
     }
 
     if w <= 0 || h <= 0 {
@@ -207,12 +247,18 @@ struct EnumCtx {
     windows: Vec<WindowInfo>,
     foreground: HWND,
     self_pid: u32,
+    include_minimized: bool,
 }
 
 unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let ctx = &mut *(lparam as *mut EnumCtx);
-        if IsWindowVisible(hwnd) == 0 {
+        let iconic = IsIconic(hwnd) != 0;
+        if IsWindowVisible(hwnd) == 0 || (!ctx.include_minimized && iconic) {
+            return 1;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        if (ex_style as u32 & WS_EX_TOOLWINDOW) != 0 {
             return 1;
         }
         let mut cloaked: u32 = 0;
@@ -237,6 +283,9 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let title = OsString::from_wide(&buf[..copied as usize])
             .to_string_lossy()
             .to_string();
+        if title == "DevX Computer Use" {
+            return 1;
+        }
         let mut rect = RECT {
             left: 0,
             top: 0,
@@ -254,7 +303,7 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         }
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
-        if width <= 10 || height <= 10 {
+        if !iconic && (width <= 10 || height <= 10) {
             return 1;
         }
 
@@ -294,11 +343,12 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     result.unwrap_or(1)
 }
 
-pub fn list_windows() -> Result<Vec<WindowInfo>, String> {
+fn enum_windows_internal(include_minimized: bool) -> Result<Vec<WindowInfo>, String> {
     let mut ctx = EnumCtx {
         windows: Vec::new(),
         foreground: unsafe { GetForegroundWindow() },
         self_pid: std::process::id(),
+        include_minimized,
     };
     unsafe {
         EnumWindows(Some(enum_windows_cb), &mut ctx as *mut EnumCtx as LPARAM);
@@ -306,11 +356,15 @@ pub fn list_windows() -> Result<Vec<WindowInfo>, String> {
     Ok(ctx.windows)
 }
 
+pub fn list_windows() -> Result<Vec<WindowInfo>, String> {
+    enum_windows_internal(false)
+}
+
 pub fn focus_window(id: Option<&str>, title: Option<&str>) -> Result<(), String> {
     let target_id = if let Some(w_id) = id.filter(|s| !s.is_empty()) {
         w_id.to_string()
     } else if let Some(t) = title.filter(|s| !s.is_empty()) {
-        find_window_by_query(t)
+        find_window_by_query(t, true)
             .map(|w| w.id)
             .ok_or_else(|| format!("Window matching '{t}' not found."))?
     } else {
@@ -325,23 +379,35 @@ pub fn focus_window(id: Option<&str>, title: Option<&str>) -> Result<(), String>
         }
         if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
+            thread::sleep(Duration::from_millis(40));
         }
-        if SetForegroundWindow(hwnd) == 0 {
+        if SetForegroundWindow(hwnd) == 0 || GetForegroundWindow() != hwnd {
             let fg = GetForegroundWindow();
             let fg_tid = if !fg.is_null() {
                 GetWindowThreadProcessId(fg, std::ptr::null_mut())
             } else {
                 0
             };
+            let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
             let cur_tid = GetCurrentThreadId();
             if fg_tid != 0 && fg_tid != cur_tid {
                 AttachThreadInput(cur_tid, fg_tid, 1);
-                BringWindowToTop(hwnd);
-                SetForegroundWindow(hwnd);
+            }
+            if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
+                AttachThreadInput(cur_tid, target_tid, 1);
+            }
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            if target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid {
+                AttachThreadInput(cur_tid, target_tid, 0);
+            }
+            if fg_tid != 0 && fg_tid != cur_tid {
                 AttachThreadInput(cur_tid, fg_tid, 0);
-            } else {
-                BringWindowToTop(hwnd);
-                SetForegroundWindow(hwnd);
+            }
+            if GetForegroundWindow() != hwnd {
+                return Err(format!(
+                    "Windows denied focusing window {target_id} (it may be elevated or blocked by foreground lock)."
+                ));
             }
         }
     }
@@ -450,10 +516,11 @@ pub fn key_hold(keys: &[String], hold_ms: u64, cancel_flag: &AtomicBool) -> Resu
     for &vk in &vks {
         send_vk(vk, false)?;
     }
+    let holds_escape = vks.contains(&VK_ESCAPE);
     let mut elapsed = 0u64;
     let mut cancelled = false;
     while elapsed < ms {
-        if is_escape_pressed() || cancel_flag.load(Ordering::Relaxed) {
+        if (!holds_escape && is_escape_pressed()) || cancel_flag.load(Ordering::Relaxed) {
             cancelled = true;
             break;
         }
@@ -691,28 +758,32 @@ fn vk_for_name(name: &str) -> Option<u16> {
         "enter" | "return" => Some(VK_RETURN),
         "escape" | "esc" => Some(VK_ESCAPE),
         "tab" => Some(VK_TAB),
-        "backspace" => Some(VK_BACK),
+        "backspace" | "bs" => Some(VK_BACK),
         "delete" | "del" => Some(VK_DELETE),
         "insert" => Some(VK_INSERT),
         "space" | " " => Some(VK_SPACE),
-        "left" => Some(VK_LEFT),
-        "right" => Some(VK_RIGHT),
-        "up" => Some(VK_UP),
-        "down" => Some(VK_DOWN),
+        "left" | "arrowleft" => Some(VK_LEFT),
+        "right" | "arrowright" => Some(VK_RIGHT),
+        "up" | "arrowup" => Some(VK_UP),
+        "down" | "arrowdown" => Some(VK_DOWN),
         "home" => Some(VK_HOME),
         "end" => Some(VK_END),
-        "pageup" | "page_up" => Some(VK_PRIOR),
-        "pagedown" | "page_down" => Some(VK_NEXT),
-        "ctrl" | "control" | "lctrl" => Some(VK_CONTROL),
+        "pageup" | "page_up" | "prior" => Some(VK_PRIOR),
+        "pagedown" | "page_down" | "next" => Some(VK_NEXT),
+        "capslock" | "caps_lock" => Some(VK_CAPITAL),
+        "numlock" | "num_lock" => Some(VK_NUMLOCK),
+        "printscreen" | "print_screen" | "prtsc" => Some(VK_SNAPSHOT),
+        "menu" | "apps" => Some(VK_APPS),
+        "ctrl" | "control" | "lctrl" => Some(VK_LCONTROL),
         "rctrl" => Some(VK_RCONTROL),
-        "alt" | "lalt" => Some(VK_MENU),
+        "alt" | "lalt" => Some(VK_LMENU),
         "ralt" => Some(VK_RMENU),
-        "shift" | "lshift" => Some(VK_SHIFT),
+        "shift" | "lshift" => Some(VK_LSHIFT),
         "rshift" => Some(VK_RSHIFT),
         "super" | "meta" | "win" | "cmd" => Some(VK_LWIN),
         "rsuper" => Some(VK_RWIN),
         "-" | "minus" => Some(VK_OEM_MINUS),
-        "=" | "equal" => Some(VK_OEM_PLUS),
+        "=" | "equal" | "+" | "plus" => Some(VK_OEM_PLUS),
         "[" => Some(VK_OEM_4),
         "]" => Some(VK_OEM_6),
         ";" => Some(VK_OEM_1),

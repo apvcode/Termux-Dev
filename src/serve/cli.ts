@@ -38,7 +38,7 @@ function makeFileLogger(devxDir: string): (line: string) => void {
     try {
       fs.mkdirSync(devxDir, { recursive: true, mode: 0o700 });
       if (fs.existsSync(logFile) && fs.statSync(logFile).size > 512 * 1024) {
-        fs.renameSync(logFile, `${logFile}.1`);
+        try { fs.renameSync(logFile, `${logFile}.1`); } catch {}
       }
       fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`);
     } catch {}

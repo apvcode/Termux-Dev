@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconRefresh } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../api/coreClient';
 import { tr, useAppLang } from '../i18n';
 import {
@@ -45,9 +44,13 @@ export const SubscriptionQuotaRing = memo(function SubscriptionQuotaRing({
   const visible = Boolean(providerId && providerId.startsWith('acp:'));
   const [usage, setUsage] = useState<SubscriptionUsageData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [justUpdated, setJustUpdated] = useState(false);
   const [open, setOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
+  const updatedTimerRef = useRef<number | null>(null);
   const lastProviderRef = useRef<string | undefined>(undefined);
+  const lastFetchAtRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
 
   const cancelClose = () => {
     if (closeTimerRef.current !== null) {
@@ -56,11 +59,62 @@ export const SubscriptionQuotaRing = memo(function SubscriptionQuotaRing({
     }
   };
 
+  const clearUpdatedTimer = () => {
+    if (updatedTimerRef.current !== null) {
+      window.clearTimeout(updatedTimerRef.current);
+      updatedTimerRef.current = null;
+    }
+  };
+
+  useEffect(
+    () => () => {
+      cancelClose();
+      clearUpdatedTimer();
+    },
+    [],
+  );
+
+  const fetchUsage = useCallback(
+    async (force = false, opts?: { bypassCooldown?: boolean }) => {
+      if (!client || !providerId || !providerId.startsWith('acp:')) return;
+      if (inFlightRef.current) return;
+      if (force && !opts?.bypassCooldown && Date.now() - lastFetchAtRef.current < 3000) {
+        return;
+      }
+      inFlightRef.current = true;
+      clearUpdatedTimer();
+      setJustUpdated(false);
+      setLoading(true);
+      try {
+        const res = await client.call<{ usage?: Record<string, SubscriptionUsageData> }>(
+          'subscriptions.usage',
+          force ? { provider: providerId, force: true } : { provider: providerId },
+        );
+        const item = res?.usage?.[providerId];
+        if (item) {
+          setUsage(item);
+          setJustUpdated(true);
+          updatedTimerRef.current = window.setTimeout(() => {
+            updatedTimerRef.current = null;
+            setJustUpdated(false);
+          }, 900);
+        }
+      } catch {
+        // Ignore transient errors
+      } finally {
+        lastFetchAtRef.current = Date.now();
+        inFlightRef.current = false;
+        setLoading(false);
+      }
+    },
+    [client, providerId],
+  );
+
   const handleEnter = () => {
     cancelClose();
     setOpen(true);
-    if (visible && !loading) {
-      void fetchUsage(false);
+    if (visible) {
+      void fetchUsage(true);
     }
   };
 
@@ -72,28 +126,6 @@ export const SubscriptionQuotaRing = memo(function SubscriptionQuotaRing({
     }, 150);
   };
 
-  useEffect(() => () => cancelClose(), []);
-
-  const fetchUsage = useCallback(
-    async (force = false) => {
-      if (!client || !providerId || !providerId.startsWith('acp:')) return;
-      if (force) setLoading(true);
-      try {
-        const res = await client.call<{ usage?: Record<string, SubscriptionUsageData> }>(
-          'subscriptions.usage',
-          force ? { provider: providerId, force: true } : { provider: providerId },
-        );
-        const item = res?.usage?.[providerId];
-        if (item) setUsage(item);
-      } catch {
-        // Ignore transient errors
-      } finally {
-        if (force) setLoading(false);
-      }
-    },
-    [client, providerId],
-  );
-
   useEffect(() => {
     if (!visible) {
       setOpen(false);
@@ -101,6 +133,7 @@ export const SubscriptionQuotaRing = memo(function SubscriptionQuotaRing({
     }
     if (lastProviderRef.current !== providerId) {
       lastProviderRef.current = providerId;
+      lastFetchAtRef.current = 0;
       setUsage(null);
     }
     void fetchUsage(false);
@@ -135,7 +168,7 @@ export const SubscriptionQuotaRing = memo(function SubscriptionQuotaRing({
           cancelClose();
           setOpen((v) => {
             const next = !v;
-            if (next) void fetchUsage(false);
+            if (next) void fetchUsage(true);
             return next;
           });
         }}
@@ -198,12 +231,45 @@ export const SubscriptionQuotaRing = memo(function SubscriptionQuotaRing({
             <span className="devx-quota-popover-title">{title}</span>
             <button
               type="button"
-              className="devx-quota-refresh-btn"
+              className={`devx-quota-refresh-btn${loading ? ' is-loading' : justUpdated ? ' is-done' : ''}`}
               title={tr(lang, 'Обновить лимиты')}
+              aria-label={tr(lang, 'Обновить лимиты')}
+              aria-busy={loading}
               disabled={loading}
-              onClick={() => void fetchUsage(true)}
+              onClick={() => void fetchUsage(true, { bypassCooldown: true })}
             >
-              <IconRefresh size={13} className={loading ? 'devx-spin' : undefined} />
+              <svg
+                className="devx-quota-refresh-svg"
+                viewBox="0 0 16 16"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  className="devx-quota-refresh-arc"
+                  d="M 13.2 8 A 5.2 5.2 0 1 1 11.68 4.32"
+                />
+                <path d="M 11.7 2.2 V 4.7 H 9.2" />
+              </svg>
+              <svg
+                className="devx-quota-check-svg"
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path className="devx-quota-check-path" d="M 3.6 8.3 L 6.6 11.2 L 12.6 5.2" />
+              </svg>
             </button>
           </div>
 

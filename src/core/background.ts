@@ -142,6 +142,9 @@ export class BackgroundManager extends EventEmitter {
       detached: !isWin,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: inv.windowsHide ?? true,
+      env: isWin
+        ? { ...process.env, PYTHONUTF8: process.env.PYTHONUTF8 ?? '1', PYTHONIOENCODING: process.env.PYTHONIOENCODING ?? 'utf-8' }
+        : process.env,
     });
     const id = `bg${++this.counter}`;
     const info: BackgroundInfo = {

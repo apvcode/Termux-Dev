@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess } from 'child_process';
+import { execFileSync, spawn, type ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import fsSync from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
+import { killProcessTree } from '../core/win-proc.js';
 import {
   CdpSession,
   closeCdpTarget,
@@ -214,7 +215,7 @@ export function formatAxTreeSnapshot(
   return { treeText: lines.join('\n') || '(empty page)', refs };
 }
 
-function keySpec(key: string): { key: string; code: string; windowsVirtualKeyCode: number; text?: string } {
+function keySpec(key: string, code?: string): { key: string; code: string; windowsVirtualKeyCode: number; text?: string } {
   const map: Record<string, { code: string; vk: number; text?: string }> = {
     Enter: { code: 'Enter', vk: 13, text: '\r' },
     Tab: { code: 'Tab', vk: 9 },
@@ -231,20 +232,53 @@ function keySpec(key: string): { key: string; code: string; windowsVirtualKeyCod
     PageDown: { code: 'PageDown', vk: 34 },
     Space: { code: 'Space', vk: 32, text: ' ' },
     ' ': { code: 'Space', vk: 32, text: ' ' },
+    Control: { code: 'ControlLeft', vk: 17 },
+    Shift: { code: 'ShiftLeft', vk: 16 },
+    Alt: { code: 'AltLeft', vk: 18 },
+    Meta: { code: 'MetaLeft', vk: 91 },
   };
   const found = map[key];
   if (found) {
     return {
       key: key === 'Space' ? ' ' : key,
-      code: found.code,
+      code: code || found.code,
       windowsVirtualKeyCode: found.vk,
       text: found.text,
     };
   }
+  // Derive VK from physical `code` so Ctrl+C/V/A/Z work on Russian/non-Latin layouts
+  if (code) {
+    const keyMatch = code.match(/^Key([A-Z])$/);
+    if (keyMatch) {
+      return {
+        key,
+        code,
+        windowsVirtualKeyCode: keyMatch[1].charCodeAt(0),
+        text: key.length === 1 ? key : undefined,
+      };
+    }
+    const digitMatch = code.match(/^Digit([0-9])$/);
+    if (digitMatch) {
+      return {
+        key,
+        code,
+        windowsVirtualKeyCode: digitMatch[1].charCodeAt(0),
+        text: key.length === 1 ? key : undefined,
+      };
+    }
+    const fnMatch = code.match(/^F([1-9]|1[0-2])$/);
+    if (fnMatch) {
+      return {
+        key,
+        code,
+        windowsVirtualKeyCode: 111 + Number(fnMatch[1]),
+      };
+    }
+  }
   const ch = key.length === 1 ? key : '';
   return {
     key,
-    code: ch ? `Key${ch.toUpperCase()}` : key,
+    code: code || (ch ? `Key${ch.toUpperCase()}` : key),
     windowsVirtualKeyCode: ch ? ch.toUpperCase().charCodeAt(0) : 0,
     text: ch || undefined,
   };
@@ -307,6 +341,34 @@ export class BrowserManager extends EventEmitter {
   }
 
   private async cleanupStaleProfileLock(profileDir: string): Promise<void> {
+    if (process.platform === 'win32') {
+      const pidFile = path.join(profileDir, 'devx-browser.pid');
+      try {
+        const rawPid = fsSync.readFileSync(pidFile, 'utf8').trim();
+        const pid = Number(rawPid);
+        if (pid && pid !== process.pid && Number.isInteger(pid)) {
+          try {
+            const info = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+              encoding: 'utf8',
+              windowsHide: true,
+              stdio: ['ignore', 'pipe', 'ignore'],
+              timeout: 2000,
+            }).toLowerCase();
+            if (info.includes('chrome') || info.includes('msedge') || info.includes('brave') || info.includes('chromium')) {
+              killProcessTree(pid, undefined, true);
+              await new Promise((r) => setTimeout(r, 250));
+            }
+          } catch {}
+        }
+      } catch {}
+      for (const file of ['devx-browser.pid', 'lockfile', 'SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
+        try {
+          fsSync.unlinkSync(path.join(profileDir, file));
+        } catch {}
+      }
+      return;
+    }
+
     const lockPath = path.join(profileDir, 'SingletonLock');
     try {
       const target = fsSync.readlinkSync(lockPath);
@@ -320,11 +382,6 @@ export class BrowserManager extends EventEmitter {
             if (cmdline.includes('browser-profile') || cmdline.includes('chromium') || cmdline.includes('chrome')) {
               isOurChromium = cmdline.includes('browser-profile');
             }
-          } catch {}
-        } else {
-          try {
-            process.kill(pid, 0);
-            isOurChromium = true;
           } catch {}
         }
         if (isOurChromium) {
@@ -354,7 +411,7 @@ export class BrowserManager extends EventEmitter {
     }
   }
 
-  private killProcess(): void {
+  private killProcess(sync = false): void {
     const p = this.proc;
     this.proc = null;
     this.port = null;
@@ -366,10 +423,17 @@ export class BrowserManager extends EventEmitter {
     this.activeTargetId = null;
     this.tabs = [];
     this.loading = false;
+    try {
+      fsSync.unlinkSync(path.join(devxRootDir(), 'browser-profile', 'devx-browser.pid'));
+    } catch {}
     if (p && !p.killed) {
-      try {
-        p.kill('SIGTERM');
-      } catch {}
+      if (process.platform === 'win32') {
+        killProcessTree(p.pid, p, sync);
+      } else {
+        try {
+          p.kill(sync ? 'SIGKILL' : 'SIGTERM');
+        } catch {}
+      }
     }
   }
 
@@ -432,16 +496,33 @@ export class BrowserManager extends EventEmitter {
       '--disable-dev-shm-usage',
       '--autoplay-policy=no-user-gesture-required',
       '--disable-blink-features=AutomationControlled',
-      '--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ...(process.platform === 'win32'
+        ? []
+        : ['--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36']),
       'about:blank',
     ];
 
+    let spawnError: Error | null = null;
+    let stderrTail = '';
     const proc = spawn(binary, args, {
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
       detached: false,
+      windowsHide: true,
     });
     this.proc = proc;
     this.port = port;
+    if (proc.pid) {
+      try {
+        fsSync.writeFileSync(path.join(profileDir, 'devx-browser.pid'), String(proc.pid), 'utf8');
+      } catch {}
+    }
+
+    proc.once('error', (err) => {
+      spawnError = err;
+    });
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2048);
+    });
 
     proc.once('exit', () => {
       if (this.proc === proc) {
@@ -452,6 +533,9 @@ export class BrowserManager extends EventEmitter {
         this.tabs = [];
         this.loading = false;
         this.screencastActive = false;
+        try {
+          fsSync.unlinkSync(path.join(profileDir, 'devx-browser.pid'));
+        } catch {}
         this.emitState();
       }
     });
@@ -461,8 +545,14 @@ export class BrowserManager extends EventEmitter {
     const deadline = Date.now() + 12_000;
     let lastErr: unknown;
     while (Date.now() < deadline) {
+      if (spawnError) {
+        throw new Error(`Failed to launch Chromium: ${(spawnError as Error).message}`);
+      }
       if (!this.proc || this.proc.exitCode !== null) {
-        throw new Error('Chromium exited unexpectedly during startup.');
+        const tail = stderrTail.trim();
+        throw new Error(
+          `Chromium exited unexpectedly during startup.${tail ? ` (${tail.split(/\r?\n/).slice(-3).join(' | ').slice(0, 300)})` : ''}`,
+        );
       }
       try {
         targets = await listCdpTargets(port);
@@ -1054,14 +1144,16 @@ export class BrowserManager extends EventEmitter {
         deltaY: ev.deltaY ?? 0,
       });
     } else if (ev.type === 'keyDown' || ev.type === 'keyUp') {
-      const spec = keySpec(ev.key || '');
+      const modifiers = ev.modifiers ?? 0;
+      const hasChord = (modifiers & (1 | 2 | 4)) !== 0; // Alt | Ctrl | Meta
+      const spec = keySpec(ev.key || '', ev.code);
       await this.session.send('Input.dispatchKeyEvent', {
         type: ev.type === 'keyDown' ? 'rawKeyDown' : 'keyUp',
         key: spec.key,
         code: ev.code || spec.code,
         windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
-        modifiers: ev.modifiers ?? 0,
-        ...(ev.type === 'keyDown' && (ev.text || spec.text) ? { text: ev.text || spec.text } : {}),
+        modifiers,
+        ...(ev.type === 'keyDown' && !hasChord && (ev.text || spec.text) ? { text: ev.text || spec.text } : {}),
       });
     } else if (ev.type === 'char' && ev.text) {
       await this.session.send('Input.insertText', { text: ev.text });

@@ -1657,9 +1657,9 @@ export async function main() {
     }
   };
   link.onCallTranscript = (ev) => {
-    const prefix = ev.speaker === 'agent' ? '📞 Агент:' : ev.speaker === 'user' ? '📞 Вы:' : '📞';
+    const prefix = ev.speaker === 'agent' ? '[Call] Агент:' : ev.speaker === 'user' ? '[Call] Вы:' : '[Call]';
     const text = ev.speaker === 'system' ? ev.text : `${prefix} ${ev.text}`;
-    const line = ev.speaker === 'system' ? `  ${pc.dim(`📞 ${ev.text}`)}` : `  ${pc.cyan(prefix)} ${ev.text}`;
+    const line = ev.speaker === 'system' ? `  ${pc.dim(`[Call] ${ev.text}`)}` : `  ${pc.cyan(prefix)} ${ev.text}`;
     console.log(line);
     transcript.push({ kind: 'note', text } as any);
   };

@@ -2,7 +2,8 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
-import { writeSecureFile } from '../core/secure-file.js';
+import { writeFileAtomic } from '../core/atomic-file.js';
+import { normalizePathForCompare } from '../core/win-proc.js';
 import { applyLocalConfig, withoutRemovedUiSettings, withoutSessionOnlySettings } from '../core/local-config.js';
 import { getModelContextInfo } from '../core/models.js';
 import { discoverProjectMcpServers, hashProjectMcpServers } from '../mcp/manager.js';
@@ -48,7 +49,12 @@ export async function loadRemoteConfig(cwd: string): Promise<LoadedConfig> {
       if (fsSync.existsSync(file)) { local = JSON.parse(await fs.readFile(file, 'utf8')); break; }
     } catch {}
   }
-  const trusted = globalConfig.trustedProjects[cwd] === true;
+  const trusted =
+    globalConfig.trustedProjects[cwd] === true ||
+    (process.platform === 'win32' &&
+      Object.entries(globalConfig.trustedProjects || {}).some(
+        ([k, v]) => v === true && normalizePathForCompare(k) === normalizePathForCompare(cwd),
+      ));
   const effective = { ...globalConfig };
   applyLocalConfig(effective, local, trusted);
 
@@ -56,21 +62,34 @@ export async function loadRemoteConfig(cwd: string): Promise<LoadedConfig> {
   let mcpPending = 0;
   const servers = discoverProjectMcpServers(cwd);
   if (servers.length > 0) {
-    if (globalConfig.trustedMcp?.[cwd] === hashProjectMcpServers(servers)) effective.projectMcpTrusted = true;
+    const hash = hashProjectMcpServers(servers);
+    const trustedHash =
+      globalConfig.trustedMcp?.[cwd] ??
+      (process.platform === 'win32'
+        ? Object.entries(globalConfig.trustedMcp || {}).find(
+            ([k]) => normalizePathForCompare(k) === normalizePathForCompare(cwd),
+          )?.[1]
+        : undefined);
+    if (trustedHash === hash) effective.projectMcpTrusted = true;
     else mcpPending = servers.length;
   }
   if (effective.dataSaverLimitMB) UsageTracker.getInstance().setLimit(effective.dataSaverLimitMB);
   return { config: effective, trusted, mcpPending };
 }
 
-/** Changes the config file: reads it fresh, lets `change` edit it, writes it back (private, atomically). */
+let patchConfigQueue: Promise<void> = Promise.resolve();
+
+/** Changes the config file: reads it fresh, lets `change` edit it, writes it back (private, atomically, serialized). */
 export async function patchGlobalConfig(change: (config: any) => void): Promise<void> {
-  let current: any = {};
-  try { current = JSON.parse(await fs.readFile(CONFIG_PATH(), 'utf8')); } catch {}
-  change(current);
-  const tmp = `${CONFIG_PATH()}.${process.pid}.tmp`;
-  await writeSecureFile(tmp, JSON.stringify(current, null, 2));
-  await fs.rename(tmp, CONFIG_PATH());
+  const run = async () => {
+    let current: any = {};
+    try { current = JSON.parse(await fs.readFile(CONFIG_PATH(), 'utf8')); } catch {}
+    change(current);
+    await writeFileAtomic(CONFIG_PATH(), JSON.stringify(current, null, 2));
+  };
+  const next = patchConfigQueue.then(run, run);
+  patchConfigQueue = next.catch(() => {});
+  return next;
 }
 
 /** The settings of one session: the global ones with the provider, key and model of this session on top. */

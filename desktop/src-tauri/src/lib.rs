@@ -592,13 +592,14 @@ fn release_dropped_file(
 
 #[tauri::command]
 async fn pick_save_path(
+    window: tauri::WebviewWindow,
     default_name: String,
     filter_name: Option<String>,
     extensions: Option<Vec<String>>,
     allowed_save: tauri::State<'_, AllowedSavePaths>,
 ) -> Result<Option<String>, String> {
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = rfd::FileDialog::new().set_parent(&window);
         if !default_name.trim().is_empty() {
             dialog = dialog.set_file_name(&default_name);
         }
@@ -634,11 +635,12 @@ async fn pick_save_path(
 
 #[tauri::command]
 async fn pick_open_path(
+    window: tauri::WebviewWindow,
     filter_name: Option<String>,
     extensions: Option<Vec<String>>,
 ) -> Result<Option<String>, String> {
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = rfd::FileDialog::new().set_parent(&window);
         if let Some(exts) = extensions {
             let cleaned: Vec<String> = exts
                 .into_iter()
@@ -739,21 +741,49 @@ pub(crate) fn rename_with_retry(from: &std::path::Path, to: &std::path::Path) ->
     Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "rename failed")))
 }
 
+#[cfg(windows)]
+fn shell_execute_open(verb: &str, target: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb_w: Vec<u16> = std::ffi::OsStr::new(verb)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target_w: Vec<u16> = std::ffi::OsStr::new(target)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb_w.as_ptr(),
+            target_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if res <= 32 {
+        return Err(format!("ShellExecuteW failed (code {res})"));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+    if trimmed.contains('\r') || trimmed.contains('\n') {
+        return Err("Invalid URL".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
         return Err("Only http:// and https:// URLs are allowed".to_string());
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| format!("Failed to open URL: {e}"))?;
-        return Ok(());
+        return shell_execute_open("open", trimmed);
     }
     #[cfg(target_os = "macos")]
     {
@@ -788,13 +818,16 @@ fn open_folder_path(path: String) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("explorer")
-            .arg(p)
-            .creation_flags(0x08000000)
-            .spawn()
-            .map_err(|e| format!("Failed to open folder: {e}"))?;
-        return Ok(());
+        let normalized = p
+            .canonicalize()
+            .unwrap_or_else(|_| p.to_path_buf())
+            .to_string_lossy()
+            .to_string();
+        let clean = normalized
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&normalized)
+            .replace('/', "\\");
+        return shell_execute_open("explore", &clean);
     }
     #[cfg(target_os = "macos")]
     {
@@ -1116,6 +1149,19 @@ pub fn run() {
                 let _ = app.deep_link().register_all();
             }
 
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStrExt;
+                use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+                let aumid: Vec<u16> = std::ffi::OsStr::new("dev.apvcode.devx.desktop")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                unsafe {
+                    let _ = SetCurrentProcessExplicitAppUserModelID(aumid.as_ptr());
+                }
+            }
+
             let has_tray = tray::setup_tray(app.handle());
             app.state::<TrayActive>().0.store(has_tray, Ordering::Relaxed);
 
@@ -1244,6 +1290,8 @@ pub fn run() {
         .expect("error while building DevX Desktop")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                let tts = app_handle.state::<TtsState>();
+                tts.kill_active_child();
                 let state = app_handle.state::<ComputerUseState>();
                 state.release_all();
                 let core = app_handle.state::<CoreState>();

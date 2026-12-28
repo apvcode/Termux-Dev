@@ -54,12 +54,11 @@ export const DEFAULT_SETTINGS = (): RemoteSettings => ({
   maxCallDurationSec: 60,
 });
 
+import { writeFileAtomicSync } from '../core/atomic-file.js';
+
 function writePrivate(file: string, data: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  try { fs.chmodSync(tmp, 0o600); } catch {}
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, data);
 }
 
 function readJson<T>(file: string, fallback: T): T {

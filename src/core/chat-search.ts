@@ -186,16 +186,19 @@ function snippetAround(text: string, word: string | undefined): string {
 }
 
 /** The chats that talk about the query, the best first; each with the messages that match best. */
+import { normalizePathForCompare } from './win-proc.js';
+
 export function searchEntries(entries: ChatIndexEntry[], query: string, opts: SearchOptions = {}): ChatHit[] {
   const qs = queryWords(query);
   if (qs.length === 0) return [];
   const need = Math.ceil(qs.length / 2);
   const limit = Math.min(10, Math.max(1, opts.limit ?? 5));
   const hits: ChatHit[] = [];
+  const cwdKey = opts.cwd ? normalizePathForCompare(opts.cwd) : '';
 
   for (const entry of entries) {
     if (entry.id === opts.excludeId) continue;
-    if (opts.cwd && entry.cwd !== opts.cwd) continue;
+    if (cwdKey && (!entry.cwd || normalizePathForCompare(entry.cwd) !== cwdKey)) continue;
     const title = scoreWords(entry.titleWords, qs);
     const scored = entry.messages
       .map((m) => ({ m, s: scoreWords(m.words, qs) }))

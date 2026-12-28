@@ -408,6 +408,7 @@ impl ComputerUseState {
 }
 
 fn generate_token() -> Result<String, String> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut raw = [0u8; 32];
     #[cfg(unix)]
     {
@@ -1029,13 +1030,18 @@ fn format_key_combo_badge(key: &str, modifiers: &[String]) -> String {
 fn smooth_mouse_move(
     target_x: i32,
     target_y: i32,
-    cancel_flag: &AtomicBool,
+    app: &AppHandle,
+    state: &ComputerUseState,
 ) -> Result<(), String> {
     if let Some(start) = platform_get_cursor_pos() {
         let pts = smooth_move_points(start, (target_x, target_y));
         let step_ms = if pts.len() <= 8 { 8 } else { 9 };
         for (idx, &(px, py)) in pts.iter().enumerate() {
-            if platform_is_escape_pressed() || cancel_flag.load(Ordering::Relaxed) {
+            if platform_is_escape_pressed() {
+                state.stop(Some(app));
+                return Err("Computer Use paused: user pressed Escape.".to_string());
+            }
+            if state.cancel_flag.load(Ordering::Relaxed) {
                 return Err("Computer Use paused or cancelled.".to_string());
             }
             platform_mouse_move(px, py)?;
@@ -1045,7 +1051,7 @@ fn smooth_mouse_move(
         }
         return Ok(());
     }
-    if cancel_flag.load(Ordering::Relaxed) {
+    if state.cancel_flag.load(Ordering::Relaxed) {
         return Err("Computer Use paused or cancelled.".to_string());
     }
     platform_mouse_move(target_x, target_y)
@@ -1181,7 +1187,7 @@ fn dispatch_action(
             let y = params.get("y").and_then(|v| v.as_f64()).ok_or("Missing y")?;
             let (sx, sy) = resolve_coords(state, x, y)?;
             state.set_active_action(app, "mouse_move", &format!("Курсор → ({sx}, {sy})"));
-            smooth_mouse_move(sx, sy, &state.cancel_flag)?;
+            smooth_mouse_move(sx, sy, app, state)?;
             Ok(json!({ "ok": true, "x": sx, "y": sy }))
         }
         "mouse_move_rel" => {
@@ -1258,7 +1264,7 @@ fn dispatch_action(
                 _ => "Клик",
             };
             state.set_active_action(app, "click", &format!("{btn_label} ({sx}, {sy})"));
-            smooth_mouse_move(sx, sy, &state.cancel_flag)?;
+            smooth_mouse_move(sx, sy, app, state)?;
             platform_mouse_click(sx, sy, button, clicks)?;
             Ok(json!({ "ok": true, "x": sx, "y": sy, "button": button, "clicks": clicks }))
         }
@@ -1283,7 +1289,7 @@ fn dispatch_action(
                 "drag",
                 &format!("Перетаскивание ({}, {}) → ({}, {})", p1.0, p1.1, p2.0, p2.1),
             );
-            smooth_mouse_move(p1.0, p1.1, &state.cancel_flag)?;
+            smooth_mouse_move(p1.0, p1.1, app, state)?;
             platform_draw_path(&pts, button, step_ms, &state.cancel_flag)?;
             Ok(json!({ "ok": true, "points": pts.len() }))
         }
@@ -1329,7 +1335,7 @@ fn dispatch_action(
                 &format!("Рисование: {} точек", interp.len()),
             );
             if let Some(first) = interp.first() {
-                smooth_mouse_move(first.0, first.1, &state.cancel_flag)?;
+                smooth_mouse_move(first.0, first.1, app, state)?;
             }
             platform_draw_path(&interp, button, step_ms, &state.cancel_flag)?;
             Ok(json!({ "ok": true, "interpolatedPoints": interp.len() }))
@@ -1530,7 +1536,7 @@ fn dispatch_action(
             let opt_y = params.get("y").and_then(|v| v.as_f64());
             if let (Some(x), Some(y)) = (opt_x, opt_y) {
                 let (sx, sy) = resolve_coords(state, x, y)?;
-                smooth_mouse_move(sx, sy, &state.cancel_flag)?;
+                smooth_mouse_move(sx, sy, app, state)?;
             }
             let dir = if dy > 0 {
                 "Скролл ↓"
@@ -1933,6 +1939,9 @@ pub fn show_cu_overlay(app: &AppHandle) {
         }
 
         if let Some(win) = handle.get_webview_window(OVERLAY_LABEL) {
+            if win.is_visible().unwrap_or(false) {
+                return;
+            }
             let _ = win.set_always_on_top(true);
             let _ = win.set_visible_on_all_workspaces(true);
             let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {

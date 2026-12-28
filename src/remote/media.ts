@@ -73,9 +73,11 @@ export function mediaFromResult(toolName: string, result: string, cwd: string): 
   return { id: mediaId(abs, size, mtimeMs), name: path.basename(abs), mime: mime ?? mimeFor(abs), size, path: abs, by };
 }
 
+import { expandTilde } from '../core/win-proc.js';
+
 /** A file by its path (an agent's picture in an answer): the same reference as a tool result gives, or null when it is not a file that can go. */
 export function mediaForPath(file: string, cwd: string, by: MediaRef['by'] = 'look'): MediaRef | null {
-  const abs = path.resolve(cwd, file.trim().replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
+  const abs = path.resolve(cwd, expandTilde(file));
   try {
     const st = fs.statSync(abs);
     if (!st.isFile() || st.size === 0 || st.size > MAX_MEDIA_BYTES) return null;

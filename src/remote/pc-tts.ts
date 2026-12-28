@@ -57,22 +57,10 @@ function desktopModelsRoots(): string[] {
   return roots;
 }
 
+import { getEnvKeyCaseInsensitive, resolveBinaryOnPath } from '../core/win-proc.js';
+
 function findInPath(name: string): string | null {
-  const raw = process.env.PATH || '';
-  const dirs = raw.split(path.delimiter).filter(Boolean);
-  for (const dir of dirs) {
-    const candidate = path.join(dir, name);
-    try {
-      if (fs.statSync(candidate).isFile()) return candidate;
-    } catch {}
-    if (process.platform === 'win32') {
-      const exe = path.join(dir, `${name}.exe`);
-      try {
-        if (fs.statSync(exe).isFile()) return exe;
-      } catch {}
-    }
-  }
-  return null;
+  return resolveBinaryOnPath(name);
 }
 
 export function resolveModelDir(): string | null {
@@ -200,7 +188,13 @@ export async function synthesizePcSpeech(text: string, opts: PcTtsOptions = {}):
   try {
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (binInfo.libDir) {
-      env.LD_LIBRARY_PATH = buildLdLibraryPath(binInfo.libDir);
+      if (process.platform === 'win32') {
+        const pathKey = getEnvKeyCaseInsensitive(env, 'PATH');
+        const cur = env[pathKey] || '';
+        env[pathKey] = cur ? `${binInfo.libDir};${cur}` : binInfo.libDir;
+      } else {
+        env.LD_LIBRARY_PATH = buildLdLibraryPath(binInfo.libDir);
+      }
     }
     const args = [
       `--supertonic-duration-predictor=${path.join(modelDir, 'duration_predictor.int8.onnx')}`,
@@ -223,6 +217,7 @@ export async function synthesizePcSpeech(text: string, opts: PcTtsOptions = {}):
       timeout: SYNTH_TIMEOUT_MS,
       maxBuffer: 4 * 1024 * 1024,
       signal: opts.signal,
+      windowsHide: true,
     });
 
     if (opts.compress !== false) {
@@ -232,7 +227,7 @@ export async function synthesizePcSpeech(text: string, opts: PcTtsOptions = {}):
           await execFileAsync(
             ffmpeg,
             ['-y', '-i', tmpWav, '-c:a', 'libopus', '-b:a', '24k', '-ac', '1', '-vbr', 'on', tmpOgg],
-            { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, signal: opts.signal },
+            { timeout: FFMPEG_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, signal: opts.signal, windowsHide: true },
           );
           const oggBytes = fs.readFileSync(tmpOgg);
           if (oggBytes.length > 0) {

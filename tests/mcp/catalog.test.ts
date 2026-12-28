@@ -3,6 +3,7 @@ import {
   MCP_CATALOG,
   parseAntigravityMcpList,
   parseOpenCodeMcpConfig,
+  runMcpPostInstall,
 } from '../../src/mcp/catalog.js';
 
 describe('MCP catalog & importers', () => {
@@ -76,5 +77,20 @@ describe('MCP catalog & importers', () => {
       env: { FOO: 'bar' },
       disabled: true,
     });
+  });
+
+  it('defines postInstall for blender and skips servers without one', async () => {
+    const blender = MCP_CATALOG.find((item) => item.id === 'blender');
+    expect(blender?.postInstall).toEqual({
+      command: 'uvx',
+      args: ['mcp-for-blender', 'install-addon'],
+      description: 'Install Blender MCP addon into detected Blender versions',
+    });
+
+    const skipped = await runMcpPostInstall('memory', {
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-memory'],
+    });
+    expect(skipped).toEqual({ ran: false, ok: true });
   });
 });

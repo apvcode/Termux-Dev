@@ -22,7 +22,8 @@ import {
   IconVocabulary,
   IconWorld,
 } from '@tabler/icons-react';
-import type { DesktopCoreClient, ServeStatus } from '../../api/coreClient';
+import { invoke } from '@tauri-apps/api/core';
+import { isTauriRuntime, type DesktopCoreClient, type ServeStatus } from '../../api/coreClient';
 import { LANGUAGES, LangId, stringsFor, tr , useAppLang} from '../../i18n';
 import { PALETTES, ThemeId } from '../../styles/themes';
 import type { ProviderInfo } from '../../stores/agentStore';
@@ -231,8 +232,19 @@ export function SettingsView({
       setMaxIterDraft(String(setRes.settings.maxIterations ?? 50));
       setMaxCtxDraft(String(setRes.settings.maxContextTokens ?? 0));
       setPcNameDraft(setRes.settings.remote?.name ?? '');
+  if (isTauriRuntime()) {
+    try {
+      const enabled = await invoke<boolean>('plugin:autostart|is_enabled');
+      setAutostartSupported(true);
+      setAutostartEnabled(Boolean(enabled));
+    } catch {
       setAutostartSupported(Boolean(autoRes.supported));
       setAutostartEnabled(Boolean(autoRes.enabled));
+    }
+  } else {
+    setAutostartSupported(Boolean(autoRes.supported));
+    setAutostartEnabled(Boolean(autoRes.enabled));
+  }
       if (persRes?.persona?.traits) {
         setPersonaBadge(presetTitleFor(persRes.persona.traits, lang));
       }
@@ -325,6 +337,12 @@ export function SettingsView({
   const toggleAutostart = async () => {
     if (!client) return;
     try {
+      if (isTauriRuntime()) {
+        const next = !autostartEnabled;
+        await invoke(next ? 'plugin:autostart|enable' : 'plugin:autostart|disable');
+        setAutostartEnabled(next);
+        return;
+      }
       const res = await client.call<{ enabled: boolean }>('settings.autostart.set', {
         enabled: !autostartEnabled,
       });

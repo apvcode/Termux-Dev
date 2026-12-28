@@ -143,7 +143,7 @@ import {
 
 import { AgentProjectsSidebar } from './features/agent/projects/AgentProjectsSidebar';
 import { AgentProjectPage } from './features/agent/projects/AgentProjectPage';
-import { groupSessionsByProject, NO_PROJECT_KEY } from './features/agent/projects/groupSessions';
+import { groupSessionsByProject, isTempProjectPath, NO_PROJECT_KEY, normalizeProjectPath, projectPathKey } from './features/agent/projects/groupSessions';
 import { useAgentProjectsStore } from './stores/agentProjectsStore';
 
 type WorkspaceMode = 'chat' | 'agent';
@@ -3457,9 +3457,9 @@ export function App() {
             client={clientRef.current}
             path={activeAgentProject}
             sessions={sessions.filter((sess) => {
-              const norm = (sess.cwd || '').trim().replace(/[\\/]+$/, '');
-              const target = activeAgentProject.trim().replace(/[\\/]+$/, '');
-              return norm === target;
+              const norm = projectPathKey(sess.cwd || '');
+              const target = projectPathKey(activeAgentProject);
+              return norm !== '' && norm === target;
             })}
             onOpenSession={(id, cwd) => {
               setScreen('workspace');
@@ -3664,17 +3664,19 @@ export function App() {
                   const seen = new Set<string>();
                   for (const g of grouped.groups) {
                     if (g.key === NO_PROJECT_KEY || !g.path) continue;
-                    const norm = g.path.trim().replace(/[\\/]+$/, '');
-                    if (!norm || seen.has(norm)) continue;
-                    seen.add(norm);
+                    const norm = normalizeProjectPath(g.path);
+                    const key = projectPathKey(norm);
+                    if (!norm || seen.has(key)) continue;
+                    seen.add(key);
                     out.push(norm);
                   }
-                  const normHome = homeDir ? homeDir.trim().replace(/[\\/]+$/, '') : '';
+                  const homeKey = homeDir ? projectPathKey(homeDir) : '';
                   for (const d of recentDirs) {
-                    const norm = d.trim().replace(/[\\/]+$/, '');
-                    if (!norm || seen.has(norm) || norm === normHome) continue;
-                    if (norm === '/tmp' || norm.startsWith('/tmp/') || norm.includes('devx-media-')) continue;
-                    seen.add(norm);
+                    const norm = normalizeProjectPath(d);
+                    const key = projectPathKey(norm);
+                    if (!norm || seen.has(key) || (homeKey && key === homeKey)) continue;
+                    if (isTempProjectPath(norm)) continue;
+                    seen.add(key);
                     out.push(norm);
                   }
                   return out;

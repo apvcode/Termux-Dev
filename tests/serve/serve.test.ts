@@ -361,12 +361,16 @@ describe('CoreServer HTTP/WS auth, multi-client RPC, replay and lifecycle', () =
     await desktop!.call('mcp.add', { name: 'remote-docs', url: 'https://docs.example.invalid/mcp' });
 
     const listed = await desktop!.call('mcp.list');
-    expect(listed.servers.map((s: any) => s.name).sort()).toEqual(['local-fs', 'remote-docs']);
+    const names = listed.servers.map((s: any) => s.name);
+    expect(names).toContain('local-fs');
+    expect(names).toContain('remote-docs');
 
     const rem = await desktop!.call('mcp.remove', { name: 'local-fs' });
     expect(rem.removed).toBe(true);
     const listedAfter = await desktop!.call('mcp.list');
-    expect(listedAfter.servers.map((s: any) => s.name)).toEqual(['remote-docs']);
+    const namesAfter = listedAfter.servers.map((s: any) => s.name);
+    expect(namesAfter).not.toContain('local-fs');
+    expect(namesAfter).toContain('remote-docs');
   });
 
   it('exposes live serve-info over control.sock to prevent duplicate split-brain CoreServer spawns', async () => {

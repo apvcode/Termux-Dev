@@ -48,7 +48,7 @@ export class CustomCommandManager {
         if (!fsSync.existsSync(dir)) continue;
         const entries = await fs.readdir(dir, { withFileTypes: true });
         for (const entry of entries) {
-          if (entry.isFile() && (entry.name.endsWith('.md') || entry.name.endsWith('.prompt'))) {
+          if (entry.isFile() && /\.(?:md|prompt)$/i.test(entry.name)) {
             const rawName = entry.name.replace(/\.(md|prompt)$/i, '').toLowerCase();
             const filePath = path.join(dir, entry.name);
             const content = await fs.readFile(filePath, 'utf8');

@@ -92,7 +92,7 @@ describe('StandaloneWidgetStore', () => {
       kind: 'badge',
       anchor: 'viewport',
       text: 'Winter Mode',
-      icon: '❄',
+      icon: '*',
     });
     expect(b.kind).toBe('badge');
     expect(b.text).toBe('Winter Mode');

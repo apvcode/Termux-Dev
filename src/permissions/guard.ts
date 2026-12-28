@@ -276,7 +276,7 @@ export function isDangerousBashCommand(commandStr?: string): boolean {
     /<\(\s*(?:curl|wget)\b/, // sh <(curl ...)
     /\$\(\s*(?:curl|wget)\b/, // sh -c "$(curl ...)"
     />\s*\/dev\/(?:sd|hd|vd|nvme|mmcblk|disk|rdisk)/, // overwrite a block device
-    />>?\s*["']?(?:~|\$\{?home\}?|\/home\/[^/\s]+|\/root|\/users\/[^/\s]+)[\\/]\.(?:ssh|bashrc|zshrc|profile|bash_profile|zprofile|gnupg|aws|netrc)/, // plant keys / shell hooks
+    />>?\s*["']?(?:~|\$\{?home\}?|\$env:userprofile|%userprofile%|\/home\/[^/\s]+|\/root|\/users\/[^/\s]+|[a-z]:\\users\\[^\\\s]+)[\\/]\.(?:ssh|bashrc|zshrc|profile|bash_profile|zprofile|gnupg|aws|netrc)/, // plant keys / shell hooks
     /\b(?:rd|rmdir)\s+(?:\/[a-z]\s+)*\/s\b/, // Windows recursive delete
     /\bdel\b[^&|]*\s\/s\b/,
     /\breg(?:\.exe)?\s+delete\b/,

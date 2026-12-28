@@ -24,6 +24,7 @@ import type { RtEvent } from './runtime.js';
 import { RELAY_MEDIA_CHUNK_BYTES } from './media.js';
 import { createWorkerApi } from './worker-api.js';
 import { plainLine } from '../core/plain-text.js';
+import { expandTilde, isPathInsideRoot, killProcessTree, normalizePathForCompare } from '../core/win-proc.js';
 import { writeFileAtomic } from '../core/atomic-file.js';
 import {
   isDeletableProjectRel,
@@ -82,7 +83,7 @@ export const spawnProcessWorker: WorkerFactory = (cwd) => new Promise((resolve, 
       waiting.set(id, { resolve: res, reject: rej, timer });
       try { proc.send({ id, m, p }); } catch (e) { clearTimeout(timer); waiting.delete(id); rej(e); }
     }),
-    kill: () => { try { proc.kill(); } catch {} },
+    kill: () => { killProcessTree(proc.pid, proc, false); },
   };
   let ready = false;
   proc.on('message', (msg: any) => {
@@ -1057,7 +1058,7 @@ export class RemoteHost {
           throw new Error(`File exceeds maximum size (${PROJECT_WRITE_MAX_BYTES} bytes).`);
         }
         const full = path.resolve(root, rel);
-        if (full !== root && !full.startsWith(root + path.sep)) {
+        if (!isPathInsideRoot(root, full)) {
           throw new Error(`Path escapes project root: ${rel}`);
         }
         await fs.mkdir(path.dirname(full), { recursive: true });
@@ -1071,7 +1072,7 @@ export class RemoteHost {
           throw new Error(`Only project rules and workflows can be deleted: ${rel}`);
         }
         const full = path.resolve(root, rel);
-        if (full !== root && !full.startsWith(root + path.sep)) {
+        if (!isPathInsideRoot(root, full)) {
           throw new Error(`Path escapes project root: ${rel}`);
         }
         try {
@@ -1817,25 +1818,31 @@ export class RemoteHost {
     const home = os.homedir();
     const startIn = this.store.settings.startIn?.trim();
     const defaultDir = !ctx.trusted && startIn
-      ? path.resolve(startIn.replace(/^~(?=[\\/]|$)/, home))
+      ? path.resolve(expandTilde(startIn))
       : home;
-    const dir = path.resolve(String(raw || defaultDir).replace(/^~(?=[\\/]|$)/, home));
+    const dir = path.resolve(raw ? expandTilde(String(raw)) : defaultDir);
     if (!ctx.trusted && !(await this.isAllowedPath(dir))) {
       throw new Error(`Directory is not allowed: ${dir}`);
     }
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => { throw new Error(`Cannot open ${dir}`); });
     const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map((e) => e.name).sort((a, b) => a.localeCompare(b));
-    const tmpRoot = path.resolve(os.tmpdir());
+    let tmpRoot = path.resolve(os.tmpdir());
+    try { tmpRoot = fsSync.realpathSync.native(tmpRoot); } catch {}
+    const tmpRootNorm = normalizePathForCompare(tmpRoot);
     const isValidRecent = (rawPath: string): boolean => {
       const resolved = path.resolve(rawPath);
+      const norm = normalizePathForCompare(resolved);
       if (
-        resolved === '/tmp' ||
-        resolved.startsWith('/tmp/') ||
-        resolved === '/private/tmp' ||
-        resolved.startsWith('/private/tmp/') ||
-        resolved === tmpRoot ||
-        resolved.startsWith(tmpRoot + path.sep) ||
-        resolved.includes('devx-media-')
+        norm === '/tmp' ||
+        norm.startsWith('/tmp/') ||
+        norm === '/private/tmp' ||
+        norm.startsWith('/private/tmp/') ||
+        norm === tmpRootNorm ||
+        norm.startsWith(tmpRootNorm + (process.platform === 'win32' ? '\\' : '/')) ||
+        norm.includes('/appdata/local/temp') ||
+        norm.includes('\\appdata\\local\\temp') ||
+        /^[a-z]:\\windows\\temp(?:\\|$)/i.test(norm) ||
+        norm.includes('devx-media-')
       ) {
         return false;
       }
@@ -1845,13 +1852,33 @@ export class RemoteHost {
         return false;
       }
     };
-    const allRecent = [...new Set((await loadChatIndex()).map((e) => e.cwd).filter((c): c is string => !!c && isValidRecent(c)))].slice(0, 10);
+    const seenRecent = new Set<string>();
+    const allRecent: string[] = [];
+    for (const entry of await loadChatIndex()) {
+      const c = entry.cwd;
+      if (!c || !isValidRecent(c)) continue;
+      const key = normalizePathForCompare(path.resolve(c));
+      if (seenRecent.has(key)) continue;
+      seenRecent.add(key);
+      allRecent.push(c);
+      if (allRecent.length >= 10) break;
+    }
     const recent = ctx.trusted
       ? allRecent
       : (await Promise.all(allRecent.map(async (c) => ((await this.isAllowedPath(path.resolve(c))) ? c : null)))).filter((c): c is string => c !== null);
     const parentRaw = path.dirname(dir);
     const parent = parentRaw === dir || (!ctx.trusted && !(await this.isAllowedPath(parentRaw))) ? null : parentRaw;
-    return { path: dir, parent, home, dirs, recent };
+    let drives: string[] | undefined;
+    if (process.platform === 'win32' && ctx.trusted) {
+      drives = [];
+      for (let code = 65; code <= 90; code++) {
+        const root = `${String.fromCharCode(code)}:\\`;
+        try {
+          if (fsSync.existsSync(root)) drives.push(root);
+        } catch {}
+      }
+    }
+    return { path: dir, parent, home, dirs, recent, ...(drives ? { drives } : {}) };
   }
 
   // ───────────────────────── providers and models ─────────────────────────
@@ -2080,7 +2107,7 @@ export class RemoteHost {
       try {
         await fs.rename(u.file, target);
       } catch (err: any) {
-        if (err?.code === 'EXDEV') {
+        if (err?.code === 'EXDEV' || err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
           await fs.copyFile(u.file, target);
         } else {
           throw err;

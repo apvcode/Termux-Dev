@@ -122,5 +122,10 @@ process.on('uncaughtException', (err: any) => {
   setTimeout(() => process.exit(1), 50).unref();
 });
 process.on('unhandledRejection', (err: any) => send({ ev: { e: 'error', text: `internal error: ${err?.message ?? err}`, fatal: false } }));
-process.on('disconnect', () => process.exit(0));
+process.on('disconnect', () => {
+  void import('../mcp/manager.js')
+    .then(({ MCPManager }) => MCPManager.getInstance().stopAll(true))
+    .catch(() => {})
+    .finally(() => process.exit(0));
+});
 send({ ready: true });

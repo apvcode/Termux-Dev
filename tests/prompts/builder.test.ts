@@ -137,7 +137,7 @@ describe('rules in the prompt', () => {
       expect(prompt).toContain('Never read, print or copy secrets');
       expect(prompt).toContain('~/.devxrc.json');
       expect(prompt).toContain('Action denied by user');
-      expect(prompt).toContain('Try one different approach at most');
+      expect(prompt).toContain('try one different approach at most');
     }
   });
 

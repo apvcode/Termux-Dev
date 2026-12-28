@@ -1,10 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import { execFileWinSafe, resolveBinaryOnPath } from '../core/win-proc.js';
 
 export const ACP_PROVIDER_PREFIX = 'acp:';
 
@@ -124,42 +121,7 @@ function isExecutable(filePath: string): boolean {
 }
 
 export function resolveBinary(cmd: string): string | null {
-  if (!cmd || /[/\\]/.test(cmd)) {
-    return isExecutable(cmd) ? cmd : null;
-  }
-  const dirs: string[] = [];
-  if (process.env.PATH) {
-    dirs.push(...process.env.PATH.split(path.delimiter).filter(Boolean));
-  }
-  const home = os.homedir();
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    dirs.push(
-      path.join(appData, 'npm'),
-      path.join(home, '.local', 'bin'),
-      path.join(home, '.cargo', 'bin'),
-    );
-  } else {
-    dirs.push(
-      path.join(home, '.local', 'bin'),
-      path.join(home, '.npm-global', 'bin'),
-      path.join(home, '.bun', 'bin'),
-      '/usr/local/bin',
-      '/opt/homebrew/bin',
-    );
-  }
-
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
-  const seen = new Set<string>();
-  for (const dir of dirs) {
-    if (seen.has(dir)) continue;
-    seen.add(dir);
-    for (const ext of exts) {
-      const candidate = path.join(dir, cmd + ext);
-      if (isExecutable(candidate)) return candidate;
-    }
-  }
-  return null;
+  return resolveBinaryOnPath(cmd);
 }
 
 const DETECT_TTL_MS = 60_000;
@@ -344,7 +306,7 @@ export async function getExternalAgentUsage(providerId: string, force = false): 
   if (providerId === 'acp:antigravity') {
     const bin = resolveBinary('agy') || 'agy';
     try {
-      const { stdout } = await execFileAsync(bin, ['usage', '--json'], { timeout: 10_000, maxBuffer: 512 * 1024 });
+      const { stdout } = await execFileWinSafe(bin, ['usage', '--json'], { timeout: 10_000, maxBuffer: 512 * 1024 });
       usage = {
         providerId,
         groups: parseAgyUsageJson(stdout),
@@ -377,7 +339,7 @@ export async function listExternalAgentModels(providerId: string, force = false)
   if (providerId === 'acp:antigravity') {
     const bin = resolveBinary('agy') || 'agy';
     try {
-      const { stdout } = await execFileAsync(bin, ['models'], { timeout: 8_000, maxBuffer: 512 * 1024 });
+      const { stdout } = await execFileWinSafe(bin, ['models'], { timeout: 8_000, maxBuffer: 512 * 1024 });
       models = parseAgyModelsOutput(stdout);
     } catch {
       models = [];

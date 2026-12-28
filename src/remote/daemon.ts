@@ -24,7 +24,9 @@ export async function runDaemon(): Promise<void> {
   const logFile = path.join(store.dir, 'host.log');
   const log = (line: string) => {
     try {
-      if (fs.existsSync(logFile) && fs.statSync(logFile).size > 512 * 1024) fs.renameSync(logFile, `${logFile}.1`);
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size > 512 * 1024) {
+        try { fs.renameSync(logFile, `${logFile}.1`); } catch {}
+      }
       fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`);
     } catch {}
   };

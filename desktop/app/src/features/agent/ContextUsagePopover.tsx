@@ -214,7 +214,7 @@ export function ContextUsagePopover({
       if (!cancelled) setAnimated(true);
     });
     void client
-      .call<{ usage?: Record<string, SubscriptionUsageData> }>('subscriptions.usage', {})
+      .call<{ usage?: Record<string, SubscriptionUsageData> }>('subscriptions.usage', { force: true })
       .then((res) => {
         if (!cancelled && res?.usage) setSubUsage(res.usage);
       })

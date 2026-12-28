@@ -105,7 +105,7 @@ impl TtsState {
         }
     }
 
-    fn kill_active_child(&self) {
+    pub fn kill_active_child(&self) {
         self.synth_cancel.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.active_child.lock() {
             if let Some(mut child) = guard.take() {
@@ -420,34 +420,61 @@ fn download_and_unpack(
         cleanup();
         format!("Cannot create unpack dir: {e}")
     })?;
-    #[cfg(windows)]
-    let tar_bin = std::env::var_os("SystemRoot")
-        .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("tar"));
-    #[cfg(not(windows))]
-    let tar_bin = PathBuf::from("tar");
-    let mut tar_cmd = Command::new(tar_bin);
-    tar_cmd
-        .arg("-xjf")
-        .arg(&archive_part)
-        .arg("-C")
-        .arg(&unpack_dir)
-        .arg("--strip-components=1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        tar_cmd.creation_flags(0x08000000);
-    }
-    let status = tar_cmd
-        .status()
-        .map_err(|e| {
-            cleanup();
-            format!("tar failed (ensure tar and bzip2 are installed): {e}")
-        })?;
-    if !status.success() {
+    let archive_file = File::open(&archive_part).map_err(|e| {
         cleanup();
-        return Err(format!("tar exited with status {status}"));
+        format!("Cannot open downloaded archive: {e}")
+    })?;
+    let bz = bzip2_rs::DecoderReader::new(std::io::BufReader::new(archive_file));
+    let mut archive = tar::Archive::new(bz);
+    let entries = archive.entries().map_err(|e| {
+        cleanup();
+        format!("Cannot read tar.bz2 archive: {e}")
+    })?;
+    for entry_res in entries {
+        if cancel.load(Ordering::Relaxed) {
+            cleanup();
+            return Err("cancelled".to_string());
+        }
+        let mut entry = entry_res.map_err(|e| {
+            cleanup();
+            format!("Corrupt archive entry: {e}")
+        })?;
+        let raw_path = entry.path().map_err(|e| {
+            cleanup();
+            format!("Invalid path in archive: {e}")
+        })?;
+        // Equivalent to `tar --strip-components=1` while blocking path traversal.
+        let mut comps = raw_path.components();
+        if comps.next().is_none() {
+            continue;
+        }
+        let mut rel = PathBuf::new();
+        for c in comps {
+            if let std::path::Component::Normal(part) = c {
+                rel.push(part);
+            }
+        }
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let out_path = unpack_dir.join(&rel);
+        if entry.header().entry_type().is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| {
+                cleanup();
+                format!("Cannot create dir {}: {e}", out_path.display())
+            })?;
+        } else if entry.header().entry_type().is_file() {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    cleanup();
+                    format!("Cannot create parent dir {}: {e}", parent.display())
+                })?;
+            }
+            entry.unpack(&out_path).map_err(|e| {
+                cleanup();
+                format!("Cannot unpack {}: {e}", out_path.display())
+            })?;
+        }
     }
     if cancel.load(Ordering::Relaxed) {
         cleanup();
@@ -462,7 +489,7 @@ fn download_and_unpack(
     if target_dir.exists() {
         let _ = fs::remove_dir_all(target_dir);
     }
-    fs::rename(&unpack_dir, target_dir).map_err(|e| {
+    crate::rename_with_retry(&unpack_dir, target_dir).map_err(|e| {
         cleanup();
         format!("Cannot move unpacked files into place: {e}")
     })?;
@@ -609,10 +636,25 @@ pub async fn tts_synthesize(
         }
         #[cfg(windows)]
         {
+            // Ensure Windows 10 1903+ / 11 passes UTF-8 Cyrillic text and %APPDATA% paths
+            // cleanly into sherpa-onnx-offline-tts.exe's ANSI main(argc, argv).
+            let manifest_path = PathBuf::from(format!("{}.manifest", bin.display()));
+            if !manifest_path.exists() {
+                let manifest = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <application>
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+                let _ = fs::write(&manifest_path, manifest);
+            }
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let child = cmd
+        let mut child = cmd
             .arg(format!(
                 "--supertonic-duration-predictor={}",
                 dir.join("duration_predictor.int8.onnx").display()
@@ -645,6 +687,15 @@ pub async fn tts_synthesize(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("sherpa-onnx-offline-tts not found: {e}"))?;
+
+        // Drain stderr on a background thread to prevent pipe buffer deadlocks on Windows.
+        let stderr_handle = child.stderr.take().map(|mut pipe| {
+            thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = pipe.read_to_string(&mut buf);
+                buf
+            })
+        });
 
         {
             let mut guard = active_child.lock().unwrap_or_else(|e| e.into_inner());
@@ -698,14 +749,11 @@ pub async fn tts_synthesize(
             thread::sleep(Duration::from_millis(40));
         };
 
-        let (exit_status, taken_child) = status;
+        let (exit_status, _taken_child) = status;
+        let stderr_buf = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
         if !exit_status.success() {
-            let mut stderr_buf = String::new();
-            if let Some(mut c) = taken_child {
-                if let Some(mut err_pipe) = c.stderr.take() {
-                    let _ = err_pipe.read_to_string(&mut stderr_buf);
-                }
-            }
             return Err(format!("TTS failed: {}", stderr_buf.trim()));
         }
 

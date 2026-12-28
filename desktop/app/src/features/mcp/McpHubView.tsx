@@ -24,6 +24,7 @@ import {
   SettingsToast,
 } from '../settings/SettingsPrimitives';
 import { McpBrandIcon } from './McpBrandIcon';
+import { splitCliArgs, formatCliArgs } from '../../utils/cliArgs';
 
 interface LiveMcpServer {
   name: string;
@@ -314,7 +315,6 @@ export function McpHubView({
           kind: 'notice',
           text: tr(lang, '{0} добавлен. При первом запуске откроется окно OAuth в браузере.', item.name),
         });
-        void client.call('mcp.reconnect', { name: item.id }).catch(() => {});
       } else {
         setToast({ kind: 'notice', text: tr(lang, '{0} добавлен и запускается.', item.name) });
       }
@@ -343,7 +343,7 @@ export function McpHubView({
 
   const openEditModal = (srv: LiveMcpServer) => {
     setEditServer(srv);
-    setEditArgs((srv.args ?? []).join(' '));
+    setEditArgs(formatCliArgs(srv.args ?? []));
     setEditUrl(srv.url ?? '');
     setEditLazy(Boolean(srv.lazy));
     const kv = srv.url ? objectToKv(srv.headers) : objectToKv(srv.env);
@@ -361,7 +361,7 @@ export function McpHubView({
         if (Object.keys(headers).length > 0) config.headers = headers;
       } else {
         config.command = editServer.command;
-        const args = editArgs.trim() ? editArgs.trim().split(/\s+/) : [];
+        const args = editArgs.trim() ? splitCliArgs(editArgs.trim()) : [];
         if (args.length > 0) config.args = args;
         const env = kvToObject(editKv);
         if (Object.keys(env).length > 0) config.env = env;
@@ -386,7 +386,7 @@ export function McpHubView({
       const config: Record<string, any> = { lazy: customLazy };
       if (customMode === 'stdio') {
         config.command = customCmd.trim();
-        const args = customArgs.trim() ? customArgs.trim().split(/\s+/) : [];
+        const args = customArgs.trim() ? splitCliArgs(customArgs.trim()) : [];
         if (args.length > 0) config.args = args;
         const env = kvToObject(customKv);
         if (Object.keys(env).length > 0) config.env = env;

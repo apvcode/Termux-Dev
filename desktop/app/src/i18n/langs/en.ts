@@ -598,6 +598,7 @@ const messages: Record<string, string> = {
   "Неверный файл .devxbook": "Invalid .devxbook file",
   "Недавние": "Recent",
   "Недавние проекты": "Recent projects",
+  "Диски": "Drives",
   "Нейтрально.": "Neutral.",
   "Необязательно": "Optional",
   "Необязательно, для детальности. Места и маршруты работают без ключей на бесплатной карте OpenStreetMap; ключ 2ГИС добавляет рейтинги, часы работы и общественный транспорт в России и странах СНГ.": "Optional, for extra detail. Places and routes work without a key via OpenStreetMap; a 2GIS key adds ratings, opening hours, and transit in Russia & CIS.",

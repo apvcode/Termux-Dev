@@ -122,7 +122,7 @@ export async function buildSystemPrompt(
     prompt += `RULES\n`;
     prompt += `- Never read, print or copy secrets: ~/.devxrc.json, ~/.devx/, .env files, private keys, tokens, API keys. If a secret appears, do not repeat it.\n`;
     prompt += `- If the user denies an action ("Action denied by user"), do not retry or bypass it. Explain and offer an alternative or ask.\n`;
-    prompt += `- If a tool or MCP server fails, state the error in one line. Try one different approach at most, then report.\n\n`;
+    prompt += `- If a tool or MCP server fails, state the error in one line. If it is a fixable local prerequisite (missing addon/package/service/config), fix it yourself via bash/mcp_manage and retry; otherwise try one different approach at most, then report.\n\n`;
 
     if (side) {
       prompt += `MODE: SIDE QUESTION. Read-only aside inside the user's chat; the main agent waits while this panel is open.\n`;
@@ -158,7 +158,10 @@ export async function buildSystemPrompt(
       if (MCPManager.getInstance().hasLazy()) {
         prompt += `- Some MCP server tools are not loaded, to save context. Load them first with 'mcp_search' ('query'), then call them; never guess names/args.\n`;
       }
-      if (!planMode && !isOrchPlan) prompt += `- To connect a service over MCP, use 'mcp_manage': 'list' first, then 'add' with the real command. Secrets go into env, not args. Verify it connected.\n`;
+      if (!planMode && !isOrchPlan) {
+        prompt += `- To connect a service over MCP, use 'mcp_manage': 'list' first, then 'add' with the real command. Secrets go into env, not args. Verify it connected.\n`;
+        prompt += `- If a local MCP server cannot reach its companion app/daemon (e.g. Blender localhost:9876, addon missing for a newer app version, local service not running), do NOT just tell the user to run a CLI setup command — run the installer/fix yourself via 'bash' (e.g. 'uvx mcp-for-blender install-addon', enabling addons/services) and reconnect via 'mcp_manage'. Only ask the user for a manual UI click if a running GUI app requires interaction you cannot perform (or use 'computer_use' when available).\n`;
+      }
     }
   }
 

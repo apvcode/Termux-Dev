@@ -1,6 +1,7 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { DEVX_VERSION, type AgentEvent } from '../core/types.js';
 import { getActionDescription } from '../core/loop.js';
+import { killProcessTree, spawnWinSafe } from '../core/win-proc.js';
 
 export type AcpPermissionDecision = 'allow_once' | 'allow_always' | 'reject_once';
 
@@ -120,16 +121,16 @@ export class AcpClient {
 
   private spawnProcess(): void {
     const finalArgs = [...this.opts.args];
-    const isAgy = /(?:^|[/\\])agy(?:\.exe|\.cmd)?$/i.test(this.opts.binary);
+    const isAgy = /(?:^|[/\\])agy(?:\.exe|\.cmd|\.bat)?$/i.test(this.opts.binary);
     if (isAgy && this.opts.autoApproveAll && !finalArgs.includes('--dangerously-skip-permissions')) {
       finalArgs.push('--dangerously-skip-permissions');
     }
 
-    const proc = spawn(this.opts.binary, finalArgs, {
+    const proc = spawnWinSafe(this.opts.binary, finalArgs, {
       cwd: this.opts.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: process.env,
-    });
+    }) as ChildProcessWithoutNullStreams;
     this.proc = proc;
     this.stdoutBuf = '';
     this.stderrTail = '';
@@ -556,9 +557,7 @@ export class AcpClient {
     this.activeQueue?.close();
     this.failAllPending(new Error('ACP client closed'));
     if (proc) {
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
+      killProcessTree(proc.pid, proc, false);
     }
   }
 }

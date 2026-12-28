@@ -15,15 +15,33 @@ export interface ProjectGroup {
 }
 
 /**
- * Strips trailing slashes/backslashes while preserving case.
- * Preserves root "/" or drive root "C:\".
+ * Normalizes a project path while preserving display case.
+ * Unifies Windows `/` -> `\`, preserves root "/" and drive root "C:\".
  */
 export function normalizeProjectPath(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^[a-zA-Z]:[\\/]?$/.test(trimmed)) return trimmed;
+  if (/^[a-zA-Z]:[\\/]*$/.test(trimmed)) {
+    return `${trimmed[0].toUpperCase()}:\\`;
+  }
+  const isWinPath = /^[a-zA-Z]:[\\/]/.test(trimmed);
+  if (isWinPath) {
+    return trimmed.replace(/\//g, '\\').replace(/\\+$/, '');
+  }
   const stripped = trimmed.replace(/[\\/]+$/, '');
   return stripped || '/';
+}
+
+/**
+ * Case-insensitive comparison key for project paths (safe for Windows drive casing & slashes).
+ */
+export function projectPathKey(raw: string): string {
+  const norm = normalizeProjectPath(raw);
+  if (!norm) return '';
+  if (/^[a-zA-Z]:\\/.test(norm)) {
+    return norm.toLowerCase();
+  }
+  return norm;
 }
 
 function basenameOf(p: string): string {
@@ -31,10 +49,24 @@ function basenameOf(p: string): string {
   return parts.length > 0 ? parts[parts.length - 1] : p;
 }
 
-function isNoProjectPath(normalized: string, normalizedHome: string): boolean {
+export function isTempProjectPath(raw: string): boolean {
+  const norm = normalizeProjectPath(raw).replace(/\\/g, '/').toLowerCase();
+  if (!norm) return false;
+  return (
+    norm === '/tmp' ||
+    norm.startsWith('/tmp/') ||
+    norm === '/private/tmp' ||
+    norm.startsWith('/private/tmp/') ||
+    norm.includes('/appdata/local/temp') ||
+    /^[a-z]:\/windows\/temp(?:\/|$)/.test(norm) ||
+    norm.includes('devx-media-')
+  );
+}
+
+function isNoProjectPath(normalized: string, homeKey: string): boolean {
   if (!normalized) return true;
-  if (normalizedHome && normalized === normalizedHome) return true;
-  if (normalized === '/tmp' || normalized.startsWith('/tmp/')) return true;
+  if (homeKey && projectPathKey(normalized) === homeKey) return true;
+  if (isTempProjectPath(normalized)) return true;
   return false;
 }
 
@@ -43,21 +75,22 @@ export function groupSessionsByProject(
   prefs: Pick<AgentProjectsPrefs, 'aliases' | 'pinned' | 'hidden' | 'showHidden'>,
   homeDir: string | null,
 ): { groups: ProjectGroup[]; hiddenCount: number } {
-  const normalizedHome = homeDir ? normalizeProjectPath(homeDir) : '';
-  const pinnedSet = new Set(prefs.pinned);
-  const hiddenSet = new Set(prefs.hidden);
+  const homeKey = homeDir ? projectPathKey(homeDir) : '';
+  const pinnedSet = new Set(prefs.pinned.map((k) => (k === NO_PROJECT_KEY ? k : projectPathKey(k))));
+  const hiddenSet = new Set(prefs.hidden.map((k) => (k === NO_PROJECT_KEY ? k : projectPathKey(k))));
 
   const byKey = new Map<string, ProjectGroup>();
 
   for (const s of sessions) {
     const rawCwd = typeof s.cwd === 'string' ? s.cwd : '';
     const norm = rawCwd ? normalizeProjectPath(rawCwd) : '';
-    const isNone = isNoProjectPath(norm, normalizedHome);
+    const isNone = isNoProjectPath(norm, homeKey);
     const key = isNone ? NO_PROJECT_KEY : norm;
+    const cmpKey = isNone ? NO_PROJECT_KEY : projectPathKey(norm);
 
-    let group = byKey.get(key);
+    let group = byKey.get(cmpKey);
     if (!group) {
-      const alias = prefs.aliases[key]?.trim();
+      const alias = prefs.aliases[key]?.trim() || prefs.aliases[cmpKey]?.trim();
       group = {
         key,
         path: isNone ? null : norm,
@@ -65,10 +98,10 @@ export function groupSessionsByProject(
         sessions: [],
         running: false,
         updatedAt: 0,
-        pinned: pinnedSet.has(key),
-        hidden: !isNone && hiddenSet.has(key),
+        pinned: pinnedSet.has(cmpKey),
+        hidden: !isNone && hiddenSet.has(cmpKey),
       };
-      byKey.set(key, group);
+      byKey.set(cmpKey, group);
     }
 
     group.sessions.push(s);

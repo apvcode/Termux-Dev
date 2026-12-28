@@ -1,8 +1,13 @@
-import { execFileSync } from 'child_process';
 import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
 import type { MCPServerConfig } from './types.js';
+import {
+  execFileSyncWinSafe,
+  execFileWinSafe,
+  resolveBinaryOnPath,
+  splitCliArgs,
+} from '../core/win-proc.js';
 
 export type McpCatalogCategory = 'oauth' | 'dev' | 'local' | 'data';
 export type McpAuthType = 'oauth' | 'token' | 'local';
@@ -35,6 +40,12 @@ export interface McpCatalogItem {
   };
   /** Prompt sent to the DevX agent when the user clicks "Setup with Agent". */
   agentSetupPrompt?: string;
+  /** Optional local setup hook run automatically on add/reconnect (e.g. install companion addon). */
+  postInstall?: {
+    command: string;
+    args: string[];
+    description: string;
+  };
   docsUrl?: string;
 }
 
@@ -162,6 +173,11 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     authType: 'local',
     requiresBin: 'uvx',
     config: { command: 'uvx', args: ['mcp-for-blender'] },
+    postInstall: {
+      command: 'uvx',
+      args: ['mcp-for-blender', 'install-addon'],
+      description: 'Install Blender MCP addon into detected Blender versions',
+    },
     agentSetupPrompt:
       'Помоги настроить локальный MCP для Blender (mcp-for-blender). Проверь, установлен ли uvx и Blender, проверь/подскажи статус аддона Blender MCP и подключи сервер через mcp_manage.',
     docsUrl: 'https://github.com/ahujasid/blender-mcp',
@@ -198,7 +214,7 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     config: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'] },
     argField: {
       label: 'Directory path',
-      placeholder: '/home/user/Documents',
+      placeholder: process.platform === 'win32' ? 'C:\\Users\\You\\Documents' : '/home/user/Documents',
       required: true,
     },
     docsUrl: 'https://github.com/modelcontextprotocol/servers',
@@ -236,13 +252,11 @@ let cachedRuntimes: Record<string, boolean> | null = null;
 let cachedRuntimesAt = 0;
 
 function hasBinary(bin: string): boolean {
-  try {
-    const cmd = process.platform === 'win32' ? 'where' : 'which';
-    execFileSync(cmd, [bin], { stdio: 'ignore', timeout: 1500 });
-    return true;
-  } catch {
-    return false;
+  if (resolveBinaryOnPath(bin)) return true;
+  if (process.platform === 'win32' && bin === 'python3') {
+    return Boolean(resolveBinaryOnPath('python'));
   }
+  return false;
 }
 
 export function detectMcpRuntimes(force = false): Record<string, boolean> {
@@ -286,7 +300,7 @@ export function parseAntigravityMcpList(output: string): Record<string, MCPServe
       }
       continue;
     }
-    const parts = splitShellArgs(target.trim());
+    const parts = splitCliArgs(target.trim());
     if (parts.length === 0) continue;
     const [command, ...args] = parts;
     out[name] = {
@@ -298,41 +312,11 @@ export function parseAntigravityMcpList(output: string): Record<string, MCPServe
   return out;
 }
 
-function splitShellArgs(input: string): string[] {
-  const tokens: string[] = [];
-  let cur = '';
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      } else if (ch === '\\' && quote === '"' && i + 1 < input.length) {
-        cur += input[++i];
-      } else {
-        cur += ch;
-      }
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (/\s/.test(ch)) {
-      if (cur) {
-        tokens.push(cur);
-        cur = '';
-      }
-    } else {
-      cur += ch;
-    }
-  }
-  if (cur) tokens.push(cur);
-  return tokens;
-}
-
 export function readAntigravityServers(): Record<string, MCPServerConfig> {
   try {
-    const out = execFileSync('agy', ['mcp', 'list'], {
+    const out = execFileSyncWinSafe('agy', ['mcp', 'list'], {
       encoding: 'utf8',
       timeout: 3000,
-      stdio: ['ignore', 'pipe', 'ignore'],
     });
     return parseAntigravityMcpList(out);
   } catch {
@@ -384,9 +368,23 @@ export function parseOpenCodeMcpConfig(raw: any): Record<string, MCPServerConfig
 }
 
 export function readOpenCodeServers(): Record<string, MCPServerConfig> {
+  const xdg = process.env.XDG_CONFIG_HOME?.trim();
+  const appData = process.env.APPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Roaming');
   const candidates = [
     path.join(os.homedir(), '.config', 'opencode', 'opencode.json'),
     path.join(os.homedir(), '.config', 'opencode', 'config.json'),
+    ...(xdg
+      ? [
+          path.join(xdg, 'opencode', 'opencode.json'),
+          path.join(xdg, 'opencode', 'config.json'),
+        ]
+      : []),
+    ...(process.platform === 'win32'
+      ? [
+          path.join(appData, 'opencode', 'opencode.json'),
+          path.join(appData, 'opencode', 'config.json'),
+        ]
+      : []),
   ];
   const merged: Record<string, MCPServerConfig> = {};
   for (const file of candidates) {
@@ -397,4 +395,58 @@ export function readOpenCodeServers(): Record<string, MCPServerConfig> {
     } catch {}
   }
   return merged;
+}
+
+function findCatalogItemForServer(name: string, cfg?: MCPServerConfig): McpCatalogItem | undefined {
+  const byId = MCP_CATALOG.find((item) => item.id === name);
+  if (byId) return byId;
+  if (!cfg) return undefined;
+  if (cfg.command && Array.isArray(cfg.args)) {
+    const argsStr = cfg.args.join(' ');
+    return MCP_CATALOG.find((item) => {
+      const iArgs = item.config.args;
+      if (!iArgs || iArgs.length === 0) return false;
+      return iArgs.some((a) => a !== '-y' && a !== 'mcp-remote' && argsStr.includes(a));
+    });
+  }
+  return undefined;
+}
+
+/**
+ * Runs a catalog server's optional postInstall hook (e.g. installing the Blender addon
+ * into newly updated Blender versions). Never throws.
+ */
+export async function runMcpPostInstall(
+  name: string,
+  cfg?: MCPServerConfig,
+): Promise<{ ran: boolean; ok: boolean; output?: string }> {
+  const item = findCatalogItemForServer(name, cfg);
+  const hook = item?.postInstall;
+  if (!hook) return { ran: false, ok: true };
+
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (process.platform === 'win32') {
+      env.PYTHONUTF8 = env.PYTHONUTF8 ?? '1';
+      env.PYTHONIOENCODING = env.PYTHONIOENCODING ?? 'utf-8';
+    }
+    const { stdout, stderr } = await execFileWinSafe(hook.command, hook.args, {
+      timeout: 60_000,
+      encoding: 'utf8',
+      env,
+    });
+    const output = `${stdout ?? ''}${stderr ? `\n${stderr}` : ''}`.trim();
+    return {
+      ran: true,
+      ok: true,
+      ...(output ? { output: output.slice(0, 1000) } : {}),
+    };
+  } catch (err: any) {
+    const output = `${err?.stdout ?? ''}${err?.stderr ? `\n${err.stderr}` : ''}`.trim() || (err instanceof Error ? err.message : String(err));
+    return {
+      ran: true,
+      ok: false,
+      output: output.slice(0, 1000),
+    };
+  }
 }

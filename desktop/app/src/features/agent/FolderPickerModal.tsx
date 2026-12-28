@@ -18,6 +18,7 @@ import {
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { tr, useAppLang } from '../../i18n';
+import { projectPathKey } from './projects/groupSessions';
 
 interface DirListing {
   path: string;
@@ -25,6 +26,7 @@ interface DirListing {
   home: string;
   dirs: string[];
   recent: string[];
+  drives?: string[];
 }
 
 function joinDir(base: string, name: string): string {
@@ -120,12 +122,12 @@ export function FolderPickerModal({
       setFilter('');
       setEditingPath(false);
 
-      if (res.home && quickLoadedForHomeRef.current !== res.home) {
-        quickLoadedForHomeRef.current = res.home;
+      if (res.home && quickLoadedForHomeRef.current !== projectPathKey(res.home)) {
+        quickLoadedForHomeRef.current = projectPathKey(res.home);
         const preferred = ['Projects', 'Desktop', 'Downloads', 'Documents'];
         const findActualDir = (dirs: string[], name: string) =>
           dirs.find((d) => d.toLowerCase() === name.toLowerCase()) ?? null;
-        if (res.path === res.home) {
+        if (projectPathKey(res.path) === projectPathKey(res.home)) {
           setQuickFolders(
             preferred
               .map((n) => findActualDir(res.dirs, n))
@@ -342,7 +344,7 @@ export function FolderPickerModal({
                 <button
                   type="button"
                   className={`devx-fp-side-item${
-                    listing.path === listing.home ? ' active' : ''
+                    projectPathKey(listing.path) === projectPathKey(listing.home) ? ' active' : ''
                   }`}
                   onClick={() => void loadDir(listing.home)}
                 >
@@ -355,7 +357,7 @@ export function FolderPickerModal({
                   key={qf.path}
                   type="button"
                   className={`devx-fp-side-item${
-                    listing?.path === qf.path ? ' active' : ''
+                    listing && projectPathKey(listing.path) === projectPathKey(qf.path) ? ' active' : ''
                   }`}
                   onClick={() => void loadDir(qf.path)}
                 >
@@ -365,12 +367,31 @@ export function FolderPickerModal({
               ))}
             </div>
 
+            {listing && listing.drives && listing.drives.length > 0 && (
+              <div className="devx-fp-side-group">
+                <div className="devx-fp-side-label">{tr(lang, 'Диски')}</div>
+                {listing.drives.map((drv) => (
+                  <button
+                    key={drv}
+                    type="button"
+                    className={`devx-fp-side-item${
+                      projectPathKey(listing.path) === projectPathKey(drv) ? ' active' : ''
+                    }`}
+                    onClick={() => void loadDir(drv)}
+                  >
+                    <IconDeviceDesktop size={15} stroke={1.8} />
+                    <span>{drv}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             {listing && listing.recent.length > 0 && (
               <div className="devx-fp-side-group">
                 <div className="devx-fp-side-label">{tr(lang, 'Недавние проекты')}</div>
                 <div className="devx-fp-recent-list">
                   {listing.recent.map((r) => {
-                    const active = listing.path === r;
+                    const active = projectPathKey(listing.path) === projectPathKey(r);
                     return (
                       <div
                         key={r}

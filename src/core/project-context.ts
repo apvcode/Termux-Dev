@@ -207,19 +207,23 @@ export function parseSimpleFrontmatter(raw: string): {
  * Never walks above `os.homedir()` or the filesystem root.
  * If no `.git` is found, returns `cwd` itself (so an unrelated `~/AGENTS.md` is not picked up).
  */
+import { isPathInsideRoot, normalizePathForCompare } from './win-proc.js';
+
 export function findRepoRoot(cwd: string): string {
   const start = path.resolve(cwd);
   const home = path.resolve(os.homedir());
+  const startNorm = normalizePathForCompare(start);
+  const homeNorm = normalizePathForCompare(home);
   let dir = start;
 
   // If cwd itself is home or outside home, still check .git along the way, stopping at home when inside it.
-  const insideHome = start === home || start.startsWith(home + path.sep);
+  const insideHome = isPathInsideRoot(home, start);
 
   while (true) {
     if (fs.existsSync(path.join(dir, '.git'))) {
       return dir;
     }
-    if (insideHome && dir === home) {
+    if (insideHome && normalizePathForCompare(dir) === homeNorm) {
       return start;
     }
     const parent = path.dirname(dir);
@@ -557,8 +561,7 @@ export async function readProjectFile(root: string, rel: string): Promise<{ text
     throw new Error(`Disallowed project file path: ${rel}`);
   }
   const full = path.resolve(root, rel);
-  const resolvedRoot = path.resolve(root);
-  if (full !== resolvedRoot && !full.startsWith(resolvedRoot + path.sep)) {
+  if (!isPathInsideRoot(root, full)) {
     throw new Error(`Path escapes project root: ${rel}`);
   }
   try {

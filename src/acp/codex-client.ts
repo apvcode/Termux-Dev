@@ -1,5 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { DEVX_VERSION, type AgentEvent } from '../core/types.js';
+import { killProcessTree, spawnWinSafe } from '../core/win-proc.js';
 import type { AcpPermissionCallback, AcpPermissionDecision, ExternalPromptOptions } from './acp-client.js';
 
 export interface CodexClientOptions {
@@ -64,11 +65,11 @@ export class CodexAppServerClient {
   constructor(private readonly opts: CodexClientOptions) {}
 
   private spawnProcess(): void {
-    const proc = spawn(this.opts.binary, this.opts.args, {
+    const proc = spawnWinSafe(this.opts.binary, this.opts.args, {
       cwd: this.opts.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: process.env,
-    });
+    }) as ChildProcessWithoutNullStreams;
     this.proc = proc;
     this.stdoutBuf = '';
     this.stderrTail = '';
@@ -414,9 +415,7 @@ export class CodexAppServerClient {
     this.finishTurn();
     this.failAllPending(new Error('Codex client closed'));
     if (proc) {
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
+      killProcessTree(proc.pid, proc, false);
     }
   }
 }

@@ -145,7 +145,7 @@ describe('the shell the model\'s commands run in', () => {
 
   it('prefers pwsh when it is installed', () => {
     const dir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'devx-pwsh-'));
-    const pwsh = path.join(dir, process.platform === 'win32' ? 'pwsh.exe' : 'pwsh');
+    const pwsh = path.join(dir, 'pwsh.EXE');
     fsSync.writeFileSync(pwsh, '');
     try {
       const inv = shellInvocation('dir', 'win32', { PATH: dir } as NodeJS.ProcessEnv);

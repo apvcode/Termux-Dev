@@ -369,23 +369,31 @@ export function AgentBrowserPanel({
 
   const handleCopyScreenshot = async () => {
     try {
-      const shot = await client.call<{ dataUrl?: string }>('browser.screenshot', { fullPage: false });
-      if (shot?.dataUrl && navigator.clipboard?.write) {
+      if (!navigator.clipboard?.write) {
+        throw new Error(tr(lang, 'Буфер обмена недоступен.'));
+      }
+      const pngPromise = (async () => {
+        const shot = await client.call<{ dataUrl?: string }>('browser.screenshot', { fullPage: false });
+        if (!shot?.dataUrl) throw new Error(tr(lang, 'Не удалось скопировать скриншот.'));
         const resp = await fetch(shot.dataUrl);
         const blob = await resp.blob();
         const img = await createImageBitmap(blob);
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0);
-        const pngBlob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
-        if (pngBlob) {
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
-          setCopiedShot(true);
-          window.setTimeout(() => setCopiedShot(false), 1600);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(img, 0, 0);
+          const pngBlob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+          if (!pngBlob) throw new Error(tr(lang, 'Не удалось скопировать скриншот.'));
+          return pngBlob;
+        } finally {
+          img.close();
         }
-      }
+      })();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngPromise })]);
+      setCopiedShot(true);
+      window.setTimeout(() => setCopiedShot(false), 1600);
     } catch (err: any) {
       setError(err?.message || tr(lang, 'Не удалось скопировать скриншот.'));
     }
@@ -428,8 +436,34 @@ export function AgentBrowserPanel({
     if (!state?.running) return;
     if (document.activeElement instanceof HTMLInputElement) return;
     const key = e.key;
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' ', 'Tab', 'Backspace'].includes(key)) {
+    const isAltGr =
+      (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph')) ||
+      (e.ctrlKey && e.altKey && key.length === 1);
+    const isFnKey = /^F([1-9]|1[0-2])$/.test(key);
+    if (
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      isFnKey ||
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' ', 'Tab', 'Backspace'].includes(key)
+    ) {
       e.preventDefault();
+    }
+    if (isAltGr && key.length === 1) {
+      sendInput({ type: 'char', text: key });
+      return;
+    }
+    // Handle Ctrl+V / Cmd+V clipboard paste into headless Chromium
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyV') {
+      void navigator.clipboard
+        ?.readText?.()
+        .then((text) => {
+          if (text) sendInput({ type: 'char', text });
+        })
+        .catch(() => {
+          sendInput({ type: 'keyDown', key, code: e.code, modifiers: getModifiers(e) });
+        });
+      return;
     }
     if (key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       sendInput({ type: 'char', text: key });
@@ -459,12 +493,13 @@ export function AgentBrowserPanel({
   const handleWheel = (e: WheelEvent<HTMLImageElement>) => {
     if (!state?.running) return;
     const pos = mapCoords(e);
+    const scale = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? (state.viewport?.height || 720) : 1;
     sendInput({
       type: 'mouseWheel',
       x: pos.x,
       y: pos.y,
-      deltaX: e.deltaX,
-      deltaY: e.deltaY,
+      deltaX: e.deltaX * scale,
+      deltaY: e.deltaY * scale,
     });
   };
 

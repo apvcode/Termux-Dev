@@ -63,9 +63,19 @@ export async function externalizeImages(
         dirReady = true;
       }
       // Written aside and renamed: a crash must not leave half a picture under the real name.
-      const part = `${target}.part`;
+      const part = `${target}.${process.pid}.${Date.now()}.part`;
       await fs.writeFile(part, Buffer.from(match[2], 'base64'), { mode: 0o600 });
-      await fs.rename(part, target);
+      try {
+        await fs.rename(part, target);
+      } catch (err: any) {
+        if (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') {
+          await fs.copyFile(part, target);
+          await fs.unlink(part).catch(() => {});
+        } else {
+          await fs.unlink(part).catch(() => {});
+          throw err;
+        }
+      }
     }
     return { path: image.path, dataUrl: '', file } as Image;
   };

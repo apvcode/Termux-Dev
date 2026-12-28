@@ -44,12 +44,14 @@ export function autostartPlan(entry: string = defaultEntry(), platform: NodeJS.P
     };
   }
   if (platform === 'win32') {
+    const cleanNode = node.replace(/^\\\\\?\\/, '');
+    const cleanEntry = entry.replace(/^\\\\\?\\/, '');
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
     const file = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'devx-remote.vbs');
     // wscript starts it without a console window.
     return {
       file,
-      text: `CreateObject("WScript.Shell").Run """${node}"" ""${entry}"" remote daemon", 0, False\r\n`,
+      text: `CreateObject("WScript.Shell").Run """${cleanNode}"" ""${cleanEntry}"" remote daemon", 0, False\r\n`,
       enable: [],
       disable: [],
     };
@@ -72,7 +74,13 @@ export function autostartOn(plan: AutostartPlan | null = autostartPlan()): boole
 export function enableAutostart(plan: AutostartPlan | null = autostartPlan(), runner: Runner = run): void {
   if (!plan) throw new Error('Starting with the computer is set up for Linux, macOS and Windows. In Termux make a service that runs: devx remote daemon');
   fs.mkdirSync(path.dirname(plan.file), { recursive: true });
-  fs.writeFileSync(plan.file, plan.text);
+  if (plan.file.toLowerCase().endsWith('.vbs')) {
+    // Write UTF-16 LE with BOM so wscript.exe preserves Cyrillic/non-ASCII Windows usernames.
+    const bom = Buffer.from([0xff, 0xfe]);
+    fs.writeFileSync(plan.file, Buffer.concat([bom, Buffer.from(plan.text, 'utf16le')]));
+  } else {
+    fs.writeFileSync(plan.file, plan.text);
+  }
   for (const command of plan.enable) runner(command);
 }
 

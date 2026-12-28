@@ -181,7 +181,7 @@ async function fetchWbPublicCatalog(query: string, limit: number): Promise<ShopP
     if (!Number.isFinite(id) || id <= 0) continue;
     const kopecks = p?.sizes?.[0]?.price?.product || p?.salePriceU || p?.priceU || 0;
     const priceStr = kopecks > 0 ? `${Math.round(kopecks / 100).toLocaleString('ru-RU')} ₽` : '';
-    const rating = p?.reviewRating > 0 ? `★ ${Number(p.reviewRating).toFixed(1)}` : '';
+    const rating = p?.reviewRating > 0 ? `${Number(p.reviewRating).toFixed(1)}/5` : '';
     const reviews = p?.feedbacks > 0 ? `${p.feedbacks} отзывов` : '';
     const title = [p?.brand, p?.name].filter(Boolean).join(' ').trim() || `WB #${id}`;
     const snippet = [priceStr, rating, reviews].filter(Boolean).join(' · ');

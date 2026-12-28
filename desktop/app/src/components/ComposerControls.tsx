@@ -21,6 +21,7 @@ import {
 } from '@tabler/icons-react';
 import type { DesktopCoreClient } from '../api/coreClient';
 import { tr, useAppLang } from '../i18n';
+import { isTempProjectPath, normalizeProjectPath, projectPathKey } from '../features/agent/projects/groupSessions';
 import { useAgentStore, type ModelInfo, type ProviderInfo, type SessionState } from '../stores/agentStore';
 import { EffortSlider } from './EffortSlider';
 import { ModelBrandIcon } from './ModelBrandIcon';
@@ -1015,14 +1016,10 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
   const rootRef = useRef<HTMLDivElement | null>(null);
   useDismissiblePopover(open, () => setOpen(false), rootRef);
 
-  const isTempDir = (dir: string) => {
-    const norm = dir.replace(/\\/g, '/');
-    return norm === '/tmp' || norm.startsWith('/tmp/') || norm.startsWith('/private/tmp/') || norm.includes('devx-media-');
-  };
-
   const labelFor = (dir: string) => {
-    const norm = dir.trim().replace(/[\\/]+$/, '');
-    return aliases?.[norm] || aliases?.[dir] || folderBaseName(dir);
+    const norm = normalizeProjectPath(dir);
+    const key = projectPathKey(dir);
+    return aliases?.[norm] || aliases?.[key] || aliases?.[dir] || folderBaseName(dir);
   };
 
   const uniqueDirs = useMemo(() => {
@@ -1030,9 +1027,10 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
     const out: string[] = [];
     const push = (d: string | null) => {
       if (!d) return;
-      const norm = d.trim().replace(/[\\/]+$/, '');
-      if (!norm || seen.has(norm) || isTempDir(norm)) return;
-      seen.add(norm);
+      const norm = normalizeProjectPath(d);
+      const key = projectPathKey(norm);
+      if (!norm || seen.has(key) || isTempProjectPath(norm)) return;
+      seen.add(key);
       out.push(norm);
     };
     push(currentCwd);
@@ -1059,7 +1057,7 @@ export const WorkspaceFolderDropdown = memo(function WorkspaceFolderDropdown({
       {open && (
         <div className="devx-popover-menu devx-ws-popover" role="menu">
           {uniqueDirs.map((dir) => {
-            const active = dir === currentCwd?.trim().replace(/[\\/]+$/, '');
+            const active = projectPathKey(dir) === projectPathKey(currentCwd || '');
             return (
               <button
                 key={dir}

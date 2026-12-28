@@ -56,7 +56,7 @@ export async function ensureHost(): Promise<ControlClient> {
     return running;
   }
   const entry = fileURLToPath(new URL('../../bin/devx.js', import.meta.url));
-  const child = spawn(process.execPath, [entry, 'remote', 'daemon'], { detached: true, stdio: 'ignore', env: process.env });
+  const child = spawn(process.execPath, [entry, 'remote', 'daemon'], { detached: true, stdio: 'ignore', env: process.env, windowsHide: true });
   child.unref();
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 150));

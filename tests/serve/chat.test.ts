@@ -260,7 +260,7 @@ describe('CoreServer Stage 5a Chat Engine & RPC', () => {
 
     // Tool isolation checks
     expect(seenTools[0]).toEqual([]);
-    expect(seenTools[1]).toEqual(['web_search', 'image_search', 'fetch_url']);
+    expect(seenTools[1]).toEqual(['web_search', 'shop_search', 'image_search', 'fetch_url']);
     for (const list of seenTools) {
       expect(list).not.toContain('bash');
       expect(list).not.toContain('read_file');

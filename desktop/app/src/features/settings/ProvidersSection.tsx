@@ -132,7 +132,7 @@ export function ProvidersSection({
     try {
       const [listRes, usageRes] = await Promise.all([
         client.call<{ subscriptions?: typeof subscriptions }>('subscriptions.list', force ? { force: true } : {}),
-        client.call<{ usage?: Record<string, SubscriptionUsageData> }>('subscriptions.usage', force ? { force: true } : {}).catch(() => null),
+        client.call<{ usage?: Record<string, SubscriptionUsageData> }>('subscriptions.usage', { force: true }).catch(() => null),
       ]);
       if (Array.isArray(listRes?.subscriptions)) {
         setSubscriptions(listRes.subscriptions);

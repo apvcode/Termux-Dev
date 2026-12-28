@@ -35,4 +35,6 @@ export {
 export {
   ExternalAgentSession,
   type ExternalAgentSessionOptions,
+  createExternalAgentLLMProvider,
+  formatMessagesForExternalPrompt,
 } from './session.js';

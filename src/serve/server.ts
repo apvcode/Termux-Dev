@@ -51,6 +51,7 @@ import {
   detectMcpRuntimes,
   readAntigravityServers,
   readOpenCodeServers,
+  runMcpPostInstall,
 } from '../mcp/catalog.js';
 import type { MCPServerConfig } from '../mcp/types.js';
 import { autostartOn, autostartPlan, disableAutostart, enableAutostart } from '../remote/autostart.js';
@@ -493,6 +494,7 @@ export class CoreServer {
       this.vaultWatcher = null;
       this.chatEngine.stopAll();
       this.syncEngine.stop();
+      MCPManager.getInstance().stopAll();
       for (const ws of [...this.sockets]) {
         try { ws.close(1001, 'Server stopping'); } catch {}
       }
@@ -1258,10 +1260,14 @@ export class CoreServer {
         if (typeof src?.disabled === 'boolean') cfg.disabled = src.disabled;
         saveUserServers({ [name]: cfg }, true);
         this.host.broadcastLocal({ e: 'mcp.updated' });
-        void MCPManager.getInstance()
-          .reload()
-          .then(() => this.host.broadcastLocal({ e: 'mcp.updated' }))
-          .catch(() => {});
+        void runMcpPostInstall(name, cfg)
+          .catch(() => {})
+          .finally(() => {
+            void MCPManager.getInstance()
+              .reload()
+              .then(() => this.host.broadcastLocal({ e: 'mcp.updated' }))
+              .catch(() => {});
+          });
         return { handled: true, result: { added: true, name } };
       }
       case 'mcp.toggle': {
@@ -1284,6 +1290,14 @@ export class CoreServer {
         await manager.init().catch(() => []);
         let status = null;
         if (name) {
+          let serverCfg: MCPServerConfig | undefined;
+          try {
+            const raw = JSON.parse(fsSync.readFileSync(userMcpFile(), 'utf8'));
+            if (raw?.mcpServers?.[name] && typeof raw.mcpServers[name] === 'object') {
+              serverCfg = raw.mcpServers[name] as MCPServerConfig;
+            }
+          } catch {}
+          await runMcpPostInstall(name, serverCfg).catch(() => {});
           status = (await manager.reconnect(name)) ?? null;
           if (!status) {
             await manager.reload().catch(() => []);

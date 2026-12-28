@@ -23,10 +23,12 @@ const PROJECT_CONFIG_FILES = [
   '.mcp.json'
 ];
 
+import { normalizePathForCompare } from '../core/win-proc.js';
+
 /** In the home folder the "project" files are the user's own files: they are not a project's, and need no approval. */
 function isUserFile(file: string): boolean {
-  const abs = path.resolve(file);
-  return USER_FILES.some((f) => path.resolve(os.homedir(), f.rel) === abs);
+  const abs = normalizePathForCompare(path.resolve(file));
+  return USER_FILES.some((f) => normalizePathForCompare(path.resolve(os.homedir(), f.rel)) === abs);
 }
 
 function readMcpServers(file: string): Record<string, MCPServerConfig> {
@@ -129,7 +131,8 @@ function writeOverrides(disabled: Record<string, boolean>): void {
   } catch {}
 }
 
-const stateKey = (scope: string, name: string, cwd = process.cwd()) => (scope === 'project' ? `${cwd}::${name}` : `user::${name}`);
+const stateKey = (scope: string, name: string, cwd = process.cwd()) =>
+  scope === 'project' ? `${normalizePathForCompare(path.resolve(cwd))}::${name}` : `user::${name}`;
 
 function toolInfo(def: { name: string; description?: string; annotations?: any; inputSchema?: any }): MCPToolInfo {
   const props = def.inputSchema?.properties && typeof def.inputSchema.properties === 'object' ? def.inputSchema.properties : {};
@@ -160,27 +163,53 @@ export const userMcpFile = () => process.env.DEVX_MCP_PATH || path.join(devxRoot
  */
 export function readClaudeServers(cwd: string = process.cwd()): Record<string, MCPServerConfig> {
   const out: Record<string, MCPServerConfig> = {};
-  let data: any;
-  try {
-    data = JSON.parse(fsSync.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8'));
-  } catch {
-    return out;
-  }
+  const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR?.trim();
+  const candidates = [
+    claudeConfigDir ? path.join(claudeConfigDir, '.claude.json') : path.join(os.homedir(), '.claude.json'),
+    ...(process.platform === 'win32'
+      ? [path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Claude', 'claude_desktop_config.json')]
+      : []),
+  ];
+  const resolvedCwd = path.resolve(cwd);
   // Claude Code keeps some servers per folder: the ones of this folder and of the folders above it count.
   const ancestors: string[] = [];
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    ancestors.unshift(dir);
+  for (let dir = resolvedCwd; ; dir = path.dirname(dir)) {
+    ancestors.unshift(normalizePathForCompare(dir));
     if (path.dirname(dir) === dir) break;
   }
-  const groups = [data?.mcpServers, ...ancestors.map((dir) => data?.projects?.[dir]?.mcpServers)];
-  for (const group of groups) {
-    if (!group || typeof group !== 'object') continue;
-    for (const [name, raw] of Object.entries<any>(group)) {
-      if (!raw || typeof raw !== 'object') continue;
-      if (typeof raw.command === 'string' && raw.command) {
-        out[name] = { command: raw.command, ...(Array.isArray(raw.args) ? { args: raw.args.map(String) } : {}), ...(raw.env && typeof raw.env === 'object' ? { env: raw.env } : {}) };
-      } else if (typeof raw.url === 'string' && raw.url) {
-        out[name] = { command: 'npx', args: ['-y', 'mcp-remote', raw.url] };
+
+  for (const file of candidates) {
+    let data: any;
+    try {
+      if (!fsSync.existsSync(file)) continue;
+      data = JSON.parse(fsSync.readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    const groups: any[] = [data?.mcpServers];
+    if (data?.projects && typeof data.projects === 'object') {
+      const normalizedProjects = new Map<string, any>();
+      for (const [k, v] of Object.entries(data.projects)) {
+        normalizedProjects.set(normalizePathForCompare(k), v);
+      }
+      for (const anc of ancestors) {
+        const entry = normalizedProjects.get(anc);
+        if (entry?.mcpServers) groups.push(entry.mcpServers);
+      }
+    }
+    for (const group of groups) {
+      if (!group || typeof group !== 'object') continue;
+      for (const [name, raw] of Object.entries<any>(group)) {
+        if (!raw || typeof raw !== 'object') continue;
+        if (typeof raw.command === 'string' && raw.command) {
+          out[name] = {
+            command: raw.command,
+            ...(Array.isArray(raw.args) ? { args: raw.args.map(String) } : {}),
+            ...(raw.env && typeof raw.env === 'object' ? { env: raw.env } : {}),
+          };
+        } else if (typeof raw.url === 'string' && raw.url) {
+          out[name] = { command: 'npx', args: ['-y', 'mcp-remote', raw.url] };
+        }
       }
     }
   }
@@ -265,9 +294,19 @@ export class MCPManager {
 
   private constructor() {}
 
+  private static exitHookInstalled = false;
+
   static getInstance(): MCPManager {
     if (!MCPManager.instance) {
       MCPManager.instance = new MCPManager();
+    }
+    if (!MCPManager.exitHookInstalled) {
+      MCPManager.exitHookInstalled = true;
+      process.on('exit', () => {
+        try {
+          MCPManager.instance?.stopAll(true);
+        } catch {}
+      });
     }
     return MCPManager.instance;
   }
@@ -590,10 +629,10 @@ export class MCPManager {
     return await this.init(undefined, this.trustProject);
   }
 
-  stopAll() {
+  stopAll(sync = false) {
     for (const client of this.clients.values()) {
       try {
-        client.close();
+        (client as any).close(sync);
       } catch {}
     }
     this.clients.clear();
@@ -657,8 +696,10 @@ export class MCPManager {
     const result = new Map<string, ServerEntry>();
 
     // User-level configuration is always trusted: the user wrote it. A later file wins over an earlier one.
+    const primaryUserFile = userMcpFile();
     for (const f of USER_FILES) {
-      for (const [name, config] of Object.entries(readMcpServers(path.join(os.homedir(), f.rel)))) {
+      const target = f.rel === path.join('.devx', 'mcp.json') ? primaryUserFile : path.join(os.homedir(), f.rel);
+      for (const [name, config] of Object.entries(readMcpServers(target))) {
         result.set(name, { config, source: f.label, scope: 'user' });
       }
     }
