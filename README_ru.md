@@ -4,11 +4,7 @@
 
 <br/>
 
-**Автономный AI-агент и рабочее пространство для терминала (CLI), ПК (Windows и Linux) и Android.**
-
-<br/>
-
-<sub>[npm](https://www.npmjs.com/package/termux-dev) &nbsp;·&nbsp; [CI](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml) &nbsp;·&nbsp; [Лицензия MIT](LICENSE) &nbsp;·&nbsp; Node.js >= 20 &nbsp;·&nbsp; [Релизы Desktop](https://github.com/apvcode/Termux-Dev/releases) &nbsp;·&nbsp; [Android APK](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)</sub>
+Агент для кода и AI-пространство для терминала, ПК и Android.
 
 <br/>
 
@@ -20,21 +16,21 @@
 <tr>
 <td valign="top" width="33%" align="left">
 <b>CLI</b><br/>
-<sub>Termux · Linux · macOS · Windows</sub><br/><br/>
+Termux, Linux, macOS, Windows<br/><br/>
 <code>npm install -g termux-dev</code><br/>
 <code>devx</code><br/><br/>
-<sub>В Termux: <code>pkg install nodejs-lts</code></sub><br/>
+В Termux сначала выполните <code>pkg install nodejs-lts</code>.<br/>
 <a href="https://www.npmjs.com/package/termux-dev">Пакет npm →</a>
 </td>
 <td valign="top" width="33%" align="left">
 <b>Desktop</b><br/>
-<sub>Windows (<code>.exe</code> / <code>.msi</code>) · Linux (<code>.AppImage</code> / <code>.deb</code>)</sub><br/><br/>
+Windows (<code>.exe</code> / <code>.msi</code>) и Linux (<code>.AppImage</code> / <code>.deb</code>)<br/><br/>
 Нативное приложение Tauri v2: Агент, Чат, MCP Hub, Консилиум, Браузер и Repo Explorer.<br/><br/>
-<a href="https://github.com/apvcode/Termux-Dev/releases">Релизы (<code>desktop-v*</code>) →</a>
+<a href="https://github.com/apvcode/Termux-Dev/releases">Релизы Desktop (<code>desktop-v*</code>) →</a>
 </td>
 <td valign="top" width="33%" align="left">
 <b>Android</b><br/>
-<sub>Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)</sub><br/><br/>
+Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
 Самостоятельный AI-ассистент и зашифрованное управление ПК через <code>devx remote</code>.<br/><br/>
 <a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">Скачать APK (<code>android-app</code>) →</a>
 </td>
@@ -53,23 +49,15 @@
 
 ---
 
-## Коротко
-
-<table>
-<tr><td valign="top" width="33%"><b>Три платформы, одно ядро</b><br/>CLI, нативный Desktop (Tauri v2) и Android с общими моделями, скиллами, каталогом MCP и E2E-синхронизацией</td><td valign="top" width="33%"><b>Безопасно по умолчанию</b><br/>спрашивает перед рискованным, прячет секреты, постоянные git-чекпоинты и откат в 1 клик, необязательный лимит расходов</td><td valign="top" width="33%"><b>319 провайдеров из коробки</b><br/>OpenRouter, Google, DeepSeek, Groq, Mistral, OpenAI, Ollama, Anthropic-совместимые шлюзы и ACP-агенты</td></tr><tr><td valign="top" width="33%"><b>MCP Hub и GameDev</b><br/>27 пресетов на ПК/CLI (включая Roblox Studio, Unity, Unreal Engine, Godot, Blender) + 15 облачных пресетов на Android</td><td valign="top" width="33%"><b>Консилиум и рои</b><br/>обсуждение несколькими моделями с 5 попытками, оркестратор Lead+Worker, параллельные субагенты и <code>/btw</code></td><td valign="top" width="33%"><b>9 языков и полный контроль</b><br/>живой контекст и стоимость, усилие размышления на модель, локальный голос (ASR/TTS) и обновления из приложения</td></tr>
-</table>
-
----
-
 ## Что нового в v3.0.0
 
-- **DevX Desktop (Tauri v2):** Нативное приложение для Windows (`nsis`, `msi`) и Linux (`AppImage`, `deb`, `x86_64` и `aarch64`): режимы **Чат** и **Агент**, Проекты, Блокноты и карта понятий, Библиотека, глобальный поиск, встроенный **Agent Browser** (CDP), **Repo Explorer** с Git diff, **Workspace Studio**, **Computer Use**, 12 тем (`system` + 11 палитр), локальный голос (**`tinyasr`** ASR и **`sherpa-onnx`** TTS), E2E-синхронизация (Папка / WebDAV) и проверка обновлений на фоне с уведомлением справа сверху.
+- **DevX Desktop (Tauri v2):** Нативное приложение для Windows (`nsis`, `msi`) и Linux (`AppImage`, `deb`, `x86_64` и `aarch64`): режимы **Чат** и **Агент**, Проекты, Блокноты и карта понятий, Библиотека, глобальный поиск, встроенный **Agent Browser** (CDP), **Repo Explorer** с Git diff, **Workspace Studio**, **Computer Use**, 12 тем (`system` + 11 палитр), локальный голос (`tinyasr` ASR и `sherpa-onnx` TTS), E2E-синхронизация (Папка / WebDAV) и проверка обновлений на фоне с уведомлением справа сверху.
 - **Консилиум (`/council`):** Обсуждение задачи несколькими моделями (до 5 участников, 1–3 раунда, итог председателя), автоматический повтор при ошибках провайдера (до 5 попыток) и нормальный рендер Markdown в рассуждениях.
-- **Оркестратор и рои субагентов:** Режим Lead+Worker и параллельные субагенты (`/orchestra`, `/worker`, `/swarm`, `/subagents`), инспектор субагентов и боковой чат **`/btw`** без изменения файлов.
-- **Постоянные чекпоинты и док проверки правок:** Правки агента сохраняются на диск сразу (не теряются при следующем сообщении или закрытии приложения), а git-чекпоинты живут между перезапусками — с панелью **Принять всё / Отклонить всё** и откатом любого хода в 1 клик.
-- **Расширенный MCP Hub:** **27** встроенных пресетов в 5 категориях на ПК/CLI — **OAuth** (9: Notion, Linear, Figma, Supabase, Cloudflare Docs, Stripe, Vercel, Sentry, Slack), **Игры и 3D** (5: **Roblox Studio**, **Unity**, **Unreal Engine**, **Godot**, **Blender**), **Разработка** (5: GitHub, Context7, Brave Search, Firecrawl, Sequential Thinking), **Локальные** (5: Playwright, Chrome DevTools, Filesystem, Docker, Obsidian) и **Данные** (3: PostgreSQL, Knowledge Memory, SQLite) — плюс **15** облачных пресетов на Android (включая Vercel, Sentry, Linear, Notion, Supabase, Stripe).
-- **Единые скиллы между всеми режимами:** Двусторонний мост `~/.devx/skills/` ↔ `~/.devx/skills.json` для CLI, Агента, Обычного чата и Sync на Android; инструмент **`skill_install`** во всех режимах; массовый импорт **`.zip`** в Настройках на ПК и Android.
-- **Внешние CLI-агенты (ACP):** Подключение **Antigravity** (`agy acp`), **ChatGPT / Codex** (`codex app-server`), **Gemini CLI** (`gemini --acp`) и **Claude Code** (`claude-code-acp`) с просмотром квот подписки.
+- **Оркестратор и рои субагентов:** Режим Lead+Worker и параллельные субагенты (`/orchestra`, `/worker`, `/swarm`, `/subagents`), инспектор субагентов и боковой чат `/btw` без изменения файлов.
+- **Постоянные чекпоинты и док проверки правок:** Правки агента сохраняются на диск сразу (не теряются при следующем сообщении или закрытии приложения), а git-чекпоинты живут между перезапусками, с панелью **Принять всё / Отклонить всё** и откатом любого хода в 1 клик.
+- **Расширенный MCP Hub:** 27 встроенных пресетов в 5 категориях на ПК и CLI: **OAuth** (9: Notion, Linear, Figma, Supabase, Cloudflare Docs, Stripe, Vercel, Sentry, Slack), **Игры и 3D** (5: Roblox Studio, Unity, Unreal Engine, Godot, Blender), **Разработка** (5: GitHub, Context7, Brave Search, Firecrawl, Sequential Thinking), **Локальные** (5: Playwright, Chrome DevTools, Filesystem, Docker, Obsidian) и **Данные** (3: PostgreSQL, Knowledge Memory, SQLite), плюс 15 облачных пресетов на Android (включая Vercel, Sentry, Linear, Notion, Supabase, Stripe).
+- **Единые скиллы между всеми режимами:** Двусторонний мост `~/.devx/skills/` и `~/.devx/skills.json` для CLI, Агента, Обычного чата и Sync на Android, инструмент `skill_install` во всех режимах и массовый импорт `.zip` в Настройках на ПК и Android.
+- **Внешние CLI-агенты (ACP):** Подключение Antigravity (`agy acp`), ChatGPT / Codex (`codex app-server`), Gemini CLI (`gemini --acp`) и Claude Code (`claude-code-acp`) с просмотром квот подписки.
 - **DevX Android 3.0:** Полный перевод на 9 языков, 15 облачных MCP-пресетов, импорт пачки скиллов из `.zip` и `skill_install`, а также встроенное обновление APK в «О приложении» (выбирает самую свежую версию из релиза `android-app`).
 
 ---

@@ -4,11 +4,7 @@
 
 <br/>
 
-**Autonomous AI coding agent & workspace for Terminal (CLI), Desktop (Windows & Linux), and Android.**
-
-<br/>
-
-<sub>[npm](https://www.npmjs.com/package/termux-dev) &nbsp;·&nbsp; [CI](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml) &nbsp;·&nbsp; [MIT License](LICENSE) &nbsp;·&nbsp; Node.js >= 20 &nbsp;·&nbsp; [Desktop Releases](https://github.com/apvcode/Termux-Dev/releases) &nbsp;·&nbsp; [Android APK](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)</sub>
+Coding agent and AI workspace across Terminal, Desktop, and Android.
 
 <br/>
 
@@ -20,22 +16,22 @@
 <tr>
 <td valign="top" width="33%" align="left">
 <b>CLI</b><br/>
-<sub>Termux · Linux · macOS · Windows</sub><br/><br/>
+Termux, Linux, macOS, Windows<br/><br/>
 <code>npm install -g termux-dev</code><br/>
 <code>devx</code><br/><br/>
-<sub>On Termux: <code>pkg install nodejs-lts</code></sub><br/>
+On Termux, run <code>pkg install nodejs-lts</code> first.<br/>
 <a href="https://www.npmjs.com/package/termux-dev">npm package →</a>
 </td>
 <td valign="top" width="33%" align="left">
 <b>Desktop</b><br/>
-<sub>Windows (<code>.exe</code> / <code>.msi</code>) · Linux (<code>.AppImage</code> / <code>.deb</code>)</sub><br/><br/>
-Native Tauri v2 workspace with Agent, Chat, MCP Hub, Council, Browser &amp; Repo Explorer.<br/><br/>
-<a href="https://github.com/apvcode/Termux-Dev/releases">Releases (<code>desktop-v*</code>) →</a>
+Windows (<code>.exe</code> / <code>.msi</code>) and Linux (<code>.AppImage</code> / <code>.deb</code>)<br/><br/>
+Native Tauri v2 app with Agent, Chat, MCP Hub, Council, Browser, and Repo Explorer.<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases">Desktop releases (<code>desktop-v*</code>) →</a>
 </td>
 <td valign="top" width="33%" align="left">
 <b>Android</b><br/>
-<sub>Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)</sub><br/><br/>
-Standalone AI assistant &amp; encrypted remote control for your PC <code>devx remote</code> host.<br/><br/>
+Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
+Standalone AI assistant and encrypted remote control for your PC <code>devx remote</code> host.<br/><br/>
 <a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">Download APK (<code>android-app</code>) →</a>
 </td>
 </tr>
@@ -53,24 +49,16 @@ Standalone AI assistant &amp; encrypted remote control for your PC <code>devx re
 
 ---
 
-## At a glance
-
-<table>
-<tr><td valign="top" width="33%"><b>Three platforms, one core</b><br/>CLI, native Desktop (Tauri v2), and Android sharing the same models, skills, MCP catalog, and E2E encrypted sync</td><td valign="top" width="33%"><b>Safe by default</b><br/>asks before risky actions, hides secrets, persistent git checkpoints &amp; 1-click rollback, optional cost limit</td><td valign="top" width="33%"><b>319 providers built in</b><br/>OpenRouter, Google, DeepSeek, Groq, Mistral, OpenAI, Ollama, Anthropic-compatible gateways, and ACP agents</td></tr><tr><td valign="top" width="33%"><b>MCP Hub + GameDev</b><br/>27 built-in presets on Desktop/CLI (including Roblox Studio, Unity, Unreal Engine, Godot, Blender) + 15 cloud presets on Android</td><td valign="top" width="33%"><b>Council &amp; Swarms</b><br/>multi-model deliberation with 5x retry, Lead+Worker orchestration, parallel subagents, and read-only <code>/btw</code> side chat</td><td valign="top" width="33%"><b>9 languages, full control</b><br/>live cost &amp; context meters, reasoning effort per model, offline voice (ASR/TTS), and in-app updates</td></tr>
-</table>
-
----
-
 ## What's new in v3.0.0
 
-- **DevX Desktop (Tauri v2):** Native app for Windows (`nsis`, `msi`) and Linux (`AppImage`, `deb`, `x86_64` & `aarch64`) with **Chat** and **Agent** modes, Projects/Spaces, Notebooks & Concept Map, Library, Global Search, embedded **Agent Browser** (CDP), **Repo Explorer** & Git diff viewer, **Workspace Studio**, **Computer Use**, 12 themes (`system` + 11 palettes), offline voice (**`tinyasr`** ASR + **`sherpa-onnx`** TTS), E2E encrypted sync (Folder / WebDAV), and background in-app updates.
-- **Council Mode (`/council`):** Multi-model deliberation with up to 5 members, 1–3 rounds, chairman synthesis, automatic retry (up to 5 attempts on transient provider errors), and Markdown-rendered reasoning.
-- **Orchestra & Subagent Swarms:** Lead+Worker orchestration and parallel subagents (`/orchestra`, `/worker`, `/swarm`, `/subagents`), live inspector drawers, and read-only **`/btw`** side chat.
-- **Persistent Turn Checkpoints & Review Dock:** Agent edits are saved immediately on disk (never discarded when sending the next prompt or closing the app), while git checkpoints persist across restarts with an **Accept all / Reject all** review dock and 1-click per-turn rollback.
-- **Expanded MCP Hub:** **27** built-in presets across 5 categories on Desktop/CLI — **OAuth** (9: Notion, Linear, Figma, Supabase, Cloudflare Docs, Stripe, Vercel, Sentry, Slack), **GameDev & 3D** (5: **Roblox Studio**, **Unity**, **Unreal Engine**, **Godot**, **Blender**), **Dev** (5: GitHub, Context7, Brave Search, Firecrawl, Sequential Thinking), **Local** (5: Playwright, Chrome DevTools, Filesystem, Docker, Obsidian), and **Data** (3: PostgreSQL, Knowledge Memory, SQLite) — plus **15** cloud presets on Android (including Vercel, Sentry, Linear, Notion, Supabase, Stripe).
-- **Unified Cross-Mode Skills:** Two-way bridge between `~/.devx/skills/` and `~/.devx/skills.json` across CLI, Desktop Agent, Desktop Chat, and Android Sync; **`skill_install`** tool in every mode; and multi-skill **`.zip`** batch import in Settings on both Desktop and Android.
-- **External Agent Providers (ACP):** Delegate to installed CLI agents — **Antigravity** (`agy acp`), **ChatGPT / Codex** (`codex app-server`), **Gemini CLI** (`gemini --acp`), and **Claude Code** (`claude-code-acp`) — with subscription quota inspection.
-- **DevX Android 3.0:** Full 9-language localization, 15 cloud MCP presets, multi-skill `.zip` import & `skill_install`, and an in-app APK updater (Settings → About) that picks the newest release from `android-app` and launches the system installer.
+- **DevX Desktop (Tauri v2):** Native app for Windows (`nsis`, `msi`) and Linux (`AppImage`, `deb`, `x86_64` and `aarch64`) with **Chat** and **Agent** modes, Projects, Notebooks and Concept Map, Library, Global Search, embedded **Agent Browser** (CDP), **Repo Explorer** with Git diff, **Workspace Studio**, **Computer Use**, 12 themes (`system` + 11 palettes), offline voice (`tinyasr` ASR and `sherpa-onnx` TTS), E2E encrypted sync (Folder / WebDAV), and background in-app updates.
+- **Council Mode (`/council`):** Multi-model deliberation with up to 5 members, 1 to 3 rounds, chairman synthesis, automatic retry (up to 5 attempts on transient provider errors), and Markdown-rendered reasoning.
+- **Orchestra and Subagent Swarms:** Lead+Worker orchestration and parallel subagents (`/orchestra`, `/worker`, `/swarm`, `/subagents`), live inspector drawers, and read-only `/btw` side chat.
+- **Persistent Turn Checkpoints and Review Dock:** Agent edits are saved immediately on disk (never discarded when sending the next prompt or closing the app), while git checkpoints persist across restarts with an **Accept all / Reject all** review dock and 1-click per-turn rollback.
+- **Expanded MCP Hub:** 27 built-in presets across 5 categories on Desktop and CLI: **OAuth** (9: Notion, Linear, Figma, Supabase, Cloudflare Docs, Stripe, Vercel, Sentry, Slack), **GameDev & 3D** (5: Roblox Studio, Unity, Unreal Engine, Godot, Blender), **Dev** (5: GitHub, Context7, Brave Search, Firecrawl, Sequential Thinking), **Local** (5: Playwright, Chrome DevTools, Filesystem, Docker, Obsidian), and **Data** (3: PostgreSQL, Knowledge Memory, SQLite), plus 15 cloud presets on Android (including Vercel, Sentry, Linear, Notion, Supabase, Stripe).
+- **Unified Cross-Mode Skills:** Two-way bridge between `~/.devx/skills/` and `~/.devx/skills.json` across CLI, Desktop Agent, Desktop Chat, and Android Sync, with the `skill_install` tool in every mode and multi-skill `.zip` import in Settings on both Desktop and Android.
+- **External Agent Providers (ACP):** Delegate to installed CLI agents: Antigravity (`agy acp`), ChatGPT / Codex (`codex app-server`), Gemini CLI (`gemini --acp`), and Claude Code (`claude-code-acp`), with subscription quota inspection.
+- **DevX Android 3.0:** Full 9-language localization, 15 cloud MCP presets, multi-skill `.zip` import and `skill_install`, and an in-app APK updater (Settings → About) that picks the newest release from `android-app` and launches the system installer.
 
 ---
 

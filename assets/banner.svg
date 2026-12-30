@@ -1,31 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 260" width="100%" role="img" aria-label="DEVX: CLI, Desktop, and Android AI workspace">
-  <title>DEVX — CLI · Desktop · Android</title>
-  <defs>
-    <radialGradient id="sheen" cx="50%" cy="0%" r="65%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="card">
-      <rect x="1" y="1" width="998" height="258" rx="20"/>
-    </clipPath>
-  </defs>
-
-  <g clip-path="url(#card)">
-    <rect width="1000" height="260" fill="#09090b"/>
-    <rect width="1000" height="260" fill="url(#sheen)"/>
-  </g>
-  <rect x="1" y="1" width="998" height="258" rx="20" fill="none" stroke="#222228" stroke-width="1.25"/>
-
-  <g transform="translate(500, 62)" text-anchor="middle">
-    <text x="-38" y="0" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="12" font-weight="600" letter-spacing="4.2" fill="#8b8d98">CLI · DESKTOP · ANDROID</text>
-    <rect x="114" y="-15" width="58" height="22" rx="11" fill="#18181b" stroke="#2e2e36" stroke-width="1"/>
-    <text x="143" y="0" font-family="'JetBrains Mono','SF Mono',ui-monospace,Menlo,Consolas,monospace" font-size="11" font-weight="600" fill="#e4e4e7">v3.0.0</text>
-  </g>
-
-  <text x="500" y="158" text-anchor="middle" font-family="'JetBrains Mono','Fira Code','SF Mono',ui-monospace,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="104" font-weight="800" letter-spacing="14" fill="#f4f4f5">DEVX</text>
-
-  <g transform="translate(500, 206)">
-    <rect x="-184" y="-20" width="368" height="36" rx="10" fill="#111114" stroke="#26262e" stroke-width="1"/>
-    <text x="0" y="3" text-anchor="middle" font-family="'JetBrains Mono','Fira Code','SF Mono',ui-monospace,Menlo,Consolas,monospace" font-size="16"><tspan fill="#71717a" font-weight="600">❯ </tspan><tspan fill="#e4e4e7">npm install -g termux-dev</tspan></text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 156" width="100%" role="img" aria-label="DEVX">
+  <title>DEVX</title>
+  <style>
+    .word { fill: #18181b; }
+    .sub { fill: #52525b; }
+    .rule { stroke: #d4d4d8; }
+    @media (prefers-color-scheme: dark) {
+      .word { fill: #f4f4f5; }
+      .sub { fill: #a1a1aa; }
+      .rule { stroke: #27272a; }
+    }
+  </style>
+  <text class="word" x="28" y="112" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="96" font-weight="800" letter-spacing="-3.8">DEVX</text>
+  <line class="rule" x1="322" y1="42" x2="322" y2="114" stroke-width="1.5"/>
+  <text class="sub" x="352" y="72" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="22" font-weight="500" letter-spacing="-0.3">Terminal, Desktop, and Android</text>
+  <text class="sub" x="352" y="102" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="16" font-weight="400">Version 3.0.0</text>
 </svg>
