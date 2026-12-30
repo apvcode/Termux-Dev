@@ -99,11 +99,15 @@ fn take_pending_launch_args(
 }
 
 #[tauri::command]
-fn bootstrap_core(
+async fn bootstrap_core(
     app: tauri::AppHandle,
-    state: tauri::State<'_, CoreState>,
 ) -> Result<CoreConnectionInfo, String> {
-    ensure_core_running(&app, &state)
+    tauri::async_runtime::spawn_blocking(move || {
+        let core_state = app.state::<CoreState>();
+        ensure_core_running(&app, &core_state)
+    })
+    .await
+    .map_err(|e| format!("Core bootstrap task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -194,7 +198,7 @@ fn computer_use_end_overlay(app: tauri::AppHandle, state: tauri::State<'_, Compu
 }
 
 #[tauri::command]
-fn read_dropped_file(
+async fn read_dropped_file(
     path: String,
     dropped: tauri::State<'_, DroppedFiles>,
 ) -> Result<tauri::ipc::Response, String> {
@@ -203,18 +207,22 @@ fn read_dropped_file(
     if !allowed {
         return Err("File was not dropped into the window".to_string());
     }
-    let meta = std::fs::metadata(&canon).map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err("Not a file".to_string());
-    }
-    if meta.len() > MAX_DROPPED_FILE_BYTES {
-        return Err(format!(
-            "Dropped file exceeds maximum inline size ({} MB)",
-            MAX_DROPPED_FILE_BYTES / (1024 * 1024)
-        ));
-    }
-    let bytes = std::fs::read(&canon).map_err(|e| e.to_string())?;
-    Ok(tauri::ipc::Response::new(bytes))
+    tauri::async_runtime::spawn_blocking(move || {
+        let meta = std::fs::metadata(&canon).map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("Not a file".to_string());
+        }
+        if meta.len() > MAX_DROPPED_FILE_BYTES {
+            return Err(format!(
+                "Dropped file exceeds maximum inline size ({} MB)",
+                MAX_DROPPED_FILE_BYTES / (1024 * 1024)
+            ));
+        }
+        let bytes = std::fs::read(&canon).map_err(|e| e.to_string())?;
+        Ok(tauri::ipc::Response::new(bytes))
+    })
+    .await
+    .map_err(|e| format!("Read dropped file task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -665,7 +673,7 @@ async fn pick_open_path(
 }
 
 #[tauri::command]
-fn write_saved_file(
+async fn write_saved_file(
     path: String,
     data_base64: String,
     allowed_save: tauri::State<'_, AllowedSavePaths>,
@@ -682,36 +690,40 @@ fn write_saved_file(
         return Err("Save path was not selected via the native save dialog".to_string());
     }
 
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(data_base64)
-        .map_err(|e| format!("Invalid base64 payload: {e}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(data_base64)
+            .map_err(|e| format!("Invalid base64 payload: {e}"))?;
 
-    let parent = target
-        .parent()
-        .ok_or_else(|| "Invalid save destination path".to_string())?;
-    let base_name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file".to_string());
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path = parent.join(format!(".{base_name}.devx-tmp-{}-{nonce}", std::process::id()));
+        let parent = target
+            .parent()
+            .ok_or_else(|| "Invalid save destination path".to_string())?;
+        let base_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".to_string());
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_path = parent.join(format!(".{base_name}.devx-tmp-{}-{nonce}", std::process::id()));
 
-    let write_res = (|| -> Result<(), String> {
-        let mut tmp_file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
-        tmp_file.write_all(&data).map_err(|e| e.to_string())?;
-        tmp_file.sync_all().map_err(|e| e.to_string())?;
-        drop(tmp_file);
-        rename_with_retry(&tmp_path, &target).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
+        let write_res = (|| -> Result<(), String> {
+            let mut tmp_file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+            tmp_file.write_all(&data).map_err(|e| e.to_string())?;
+            tmp_file.sync_all().map_err(|e| e.to_string())?;
+            drop(tmp_file);
+            rename_with_retry(&tmp_path, &target).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
 
-    if write_res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    write_res
+        if write_res.is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+        write_res
+    })
+    .await
+    .map_err(|e| format!("Save file task failed: {e}"))?
 }
 
 pub(crate) fn rename_with_retry(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
@@ -787,18 +799,20 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        let mut child = std::process::Command::new("open")
             .arg(trimmed)
             .spawn()
             .map_err(|e| format!("Failed to open URL: {e}"))?;
+        std::thread::spawn(move || { let _ = child.wait(); });
         return Ok(());
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open")
+        let mut child = std::process::Command::new("xdg-open")
             .arg(trimmed)
             .spawn()
             .map_err(|e| format!("Failed to open URL: {e}"))?;
+        std::thread::spawn(move || { let _ = child.wait(); });
         return Ok(());
     }
 }
@@ -823,26 +837,30 @@ fn open_folder_path(path: String) -> Result<(), String> {
             .unwrap_or_else(|_| p.to_path_buf())
             .to_string_lossy()
             .to_string();
-        let clean = normalized
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&normalized)
-            .replace('/', "\\");
+        let clean = if let Some(rest) = normalized.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else {
+            normalized.strip_prefix(r"\\?\").unwrap_or(&normalized).to_string()
+        }
+        .replace('/', "\\");
         return shell_execute_open("explore", &clean);
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open")
+        let mut child = std::process::Command::new("open")
             .arg(p)
             .spawn()
             .map_err(|e| format!("Failed to open folder: {e}"))?;
+        std::thread::spawn(move || { let _ = child.wait(); });
         return Ok(());
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open")
+        let mut child = std::process::Command::new("xdg-open")
             .arg(p)
             .spawn()
             .map_err(|e| format!("Failed to open folder: {e}"))?;
+        std::thread::spawn(move || { let _ = child.wait(); });
         return Ok(());
     }
 }
@@ -1200,6 +1218,7 @@ pub fn run() {
                 }
                 if let Some(win) = handle.get_webview_window("main") {
                     let _ = win.show();
+                    let _ = win.unminimize();
                     let _ = win.set_focus();
                 }
             });
@@ -1290,6 +1309,8 @@ pub fn run() {
         .expect("error while building DevX Desktop")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                let asr = app_handle.state::<AsrState>();
+                asr.stop_all();
                 let tts = app_handle.state::<TtsState>();
                 tts.kill_active_child();
                 let state = app_handle.state::<ComputerUseState>();

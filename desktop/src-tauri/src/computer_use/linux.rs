@@ -618,7 +618,31 @@ pub fn focus_window(id: Option<&str>, title: Option<&str>) -> Result<(), String>
     };
 
     if is_hyprland() && has_bin("hyprctl") {
-        let addr = target.strip_prefix("address:").unwrap_or(&target);
+        let addr = target.strip_prefix("address:").unwrap_or(&target).trim();
+        if addr.is_empty() || !addr.chars().all(|c| c.is_ascii_hexdigit() || c == 'x' || c == 'X') {
+            return Err(format!("Invalid Hyprland window address: '{addr}'"));
+        }
+
+        // Hyprland 0.56+ uses Lua dispatchers via `hyprctl eval`.
+        let lua = format!("return hl.dispatch(hl.dsp.focus({{ window = \"address:{addr}\" }}))");
+        let mut eval_cmd = Command::new("hyprctl");
+        eval_cmd.args(["eval", &lua]);
+        let eval_err = match run_cmd_with_timeout(&mut eval_cmd, Duration::from_secs(3)) {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if out.status.success() && (stdout.is_empty() || stdout.eq_ignore_ascii_case("ok")) {
+                    return Ok(());
+                }
+                if !stdout.is_empty() {
+                    stdout
+                } else {
+                    String::from_utf8_lossy(&out.stderr).trim().to_string()
+                }
+            }
+            Err(e) => format!("Failed to run hyprctl eval: {e}"),
+        };
+
+        // Fallback for older Hyprland releases.
         let mut cmd = Command::new("hyprctl");
         cmd.args(["dispatch", "focuswindow", &format!("address:{addr}")]);
         let out = run_cmd_with_timeout(&mut cmd, Duration::from_secs(3))
@@ -627,10 +651,12 @@ pub fn focus_window(id: Option<&str>, title: Option<&str>) -> Result<(), String>
         if out.status.success() && (stdout.is_empty() || stdout.eq_ignore_ascii_case("ok")) {
             return Ok(());
         }
-        return Err(format!(
-            "hyprctl focuswindow failed: {}",
-            if !stdout.is_empty() { stdout } else { String::from_utf8_lossy(&out.stderr).trim().to_string() }
-        ));
+        let legacy_err = if !stdout.is_empty() {
+            stdout
+        } else {
+            String::from_utf8_lossy(&out.stderr).trim().to_string()
+        };
+        return Err(format!("hyprctl focuswindow failed: {eval_err} | fallback: {legacy_err}"));
     }
     if has_bin("wmctrl") {
         let mut cmd = Command::new("wmctrl");

@@ -39,22 +39,28 @@ for (const sigFile of sigFiles) {
   const targetPath = sigFile.slice(0, -4);
   const name = path.basename(targetPath);
   const sig = fs.readFileSync(sigFile, 'utf8').trim();
-  const url = `${downloadBase}/${encodeURIComponent(name)}`;
+  // GitHub Releases rewrites spaces in uploaded asset filenames to dots.
+  const ghAssetName = name.replace(/\s+/g, '.');
+  const url = `${downloadBase}/${encodeURIComponent(ghAssetName)}`;
+  const isArm = /aarch64|arm64/i.test(name);
 
   let key = null;
   let priority = 0;
   if (name.endsWith('.AppImage.tar.gz')) {
-    key = name.includes('aarch64') || name.includes('arm64') ? 'linux-aarch64' : 'linux-x86_64';
+    key = isArm ? 'linux-aarch64' : 'linux-x86_64';
     priority = 2; // Prefer tar.gz updater bundle over bare AppImage
   } else if (name.endsWith('.AppImage')) {
-    key = name.includes('aarch64') || name.includes('arm64') ? 'linux-aarch64' : 'linux-x86_64';
+    key = isArm ? 'linux-aarch64' : 'linux-x86_64';
     priority = 1;
   } else if (name.endsWith('-setup.nsis.zip')) {
-    key = 'windows-x86_64';
-    priority = 2;
+    key = isArm ? 'windows-aarch64' : 'windows-x86_64';
+    priority = 3;
   } else if (name.endsWith('-setup.exe')) {
-    key = 'windows-x86_64';
-    priority = 1;
+    key = isArm ? 'windows-aarch64' : 'windows-x86_64';
+    priority = 2;
+  } else if (name.endsWith('.msi.zip') || name.endsWith('.msi')) {
+    key = isArm ? 'windows-aarch64' : 'windows-x86_64';
+    priority = name.endsWith('.msi.zip') ? 2 : 1;
   }
 
   if (key && priority >= (platformPriority[key] ?? 0)) {

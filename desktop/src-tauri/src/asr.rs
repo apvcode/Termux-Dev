@@ -129,6 +129,11 @@ impl AsrState {
             session: Mutex::new(None),
         }
     }
+
+    pub fn stop_all(&self) {
+        self.download_cancel.store(true, Ordering::SeqCst);
+        stop_active_session(self, true, None);
+    }
 }
 
 fn model_dir(app: &AppHandle) -> PathBuf {
@@ -362,36 +367,49 @@ pub async fn asr_download_model(
             );
 
             {
-                let gz_file = File::open(&part_gz).map_err(|e| format!("Open error: {e}"))?;
-                let mut decoder = GzDecoder::new(BufReader::with_capacity(64 * 1024, gz_file));
-                let mut raw_out =
-                    File::create(&part_raw).map_err(|e| format!("Unpack error: {e}"))?;
-                let mut ubuf = [0u8; 256 * 1024];
-                let mut unpacked: u64 = 0;
-                loop {
-                    if cancel.load(Ordering::Relaxed) {
-                        let _ = fs::remove_file(&part_gz);
-                        let _ = fs::remove_file(&part_raw);
-                        return Err("cancelled".to_string());
+                let mut cancel_hit = false;
+                let mut mismatch: Option<(u64, u64)> = None;
+                {
+                    let gz_file = File::open(&part_gz).map_err(|e| format!("Open error: {e}"))?;
+                    let mut decoder = GzDecoder::new(BufReader::with_capacity(64 * 1024, gz_file));
+                    let mut raw_out =
+                        File::create(&part_raw).map_err(|e| format!("Unpack error: {e}"))?;
+                    let mut ubuf = [0u8; 256 * 1024];
+                    let mut unpacked: u64 = 0;
+                    loop {
+                        if cancel.load(Ordering::Relaxed) {
+                            cancel_hit = true;
+                            break;
+                        }
+                        let n = decoder
+                            .read(&mut ubuf)
+                            .map_err(|e| format!("Corrupt gzip for {}: {e}", spec.name))?;
+                        if n == 0 {
+                            break;
+                        }
+                        raw_out
+                            .write_all(&ubuf[..n])
+                            .map_err(|e| format!("Disk write error: {e}"))?;
+                        unpacked += n as u64;
                     }
-                    let n = decoder
-                        .read(&mut ubuf)
-                        .map_err(|e| format!("Corrupt gzip for {}: {e}", spec.name))?;
-                    if n == 0 {
-                        break;
+                    if !cancel_hit {
+                        raw_out.sync_all().ok();
+                        if unpacked != spec.raw_bytes {
+                            mismatch = Some((unpacked, spec.raw_bytes));
+                        }
                     }
-                    raw_out
-                        .write_all(&ubuf[..n])
-                        .map_err(|e| format!("Disk write error: {e}"))?;
-                    unpacked += n as u64;
                 }
-                raw_out.sync_all().ok();
-                if unpacked != spec.raw_bytes {
+                if cancel_hit {
+                    let _ = fs::remove_file(&part_gz);
+                    let _ = fs::remove_file(&part_raw);
+                    return Err("cancelled".to_string());
+                }
+                if let Some((unpacked, expected)) = mismatch {
                     let _ = fs::remove_file(&part_gz);
                     let _ = fs::remove_file(&part_raw);
                     return Err(format!(
                         "Unpacked size mismatch for {}: {} vs {}",
-                        spec.name, unpacked, spec.raw_bytes
+                        spec.name, unpacked, expected
                     ));
                 }
             }
@@ -834,7 +852,13 @@ fn pipewire_capture_available() -> bool {
 }
 
 #[tauri::command]
-pub fn asr_list_input_devices() -> Vec<AsrInputDevice> {
+pub async fn asr_list_input_devices() -> Vec<AsrInputDevice> {
+    tauri::async_runtime::spawn_blocking(list_input_devices_blocking)
+        .await
+        .unwrap_or_default()
+}
+
+fn list_input_devices_blocking() -> Vec<AsrInputDevice> {
     #[cfg(target_os = "linux")]
     if pipewire_capture_available() {
         let (devs, _) = list_pipewire_sources();
@@ -1333,6 +1357,27 @@ pub fn asr_stop_listening(state: tauri::State<'_, AsrState>, session_id: Option<
 }
 
 #[tauri::command]
-pub fn asr_cancel_listening(state: tauri::State<'_, AsrState>, session_id: Option<String>) {
-    stop_active_session(&state, true, session_id.as_deref());
+pub async fn asr_cancel_listening(
+    state: tauri::State<'_, AsrState>,
+    session_id: Option<String>,
+) -> Result<(), String> {
+    let prev = state.session.lock().ok().and_then(|mut g| {
+        if let Some(target_sid) = session_id.as_deref() {
+            if g.as_ref().is_some_and(|s| s.session_id != target_sid) {
+                return None;
+            }
+        }
+        g.take()
+    });
+    if let Some(mut s) = prev {
+        s.cancel_flag.store(true, Ordering::SeqCst);
+        s.stop_flag.store(true, Ordering::SeqCst);
+        if let Some(handle) = s.handle.take() {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
+        }
+    }
+    Ok(())
 }

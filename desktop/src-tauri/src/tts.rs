@@ -420,61 +420,56 @@ fn download_and_unpack(
         cleanup();
         format!("Cannot create unpack dir: {e}")
     })?;
-    let archive_file = File::open(&archive_part).map_err(|e| {
-        cleanup();
-        format!("Cannot open downloaded archive: {e}")
-    })?;
-    let bz = bzip2_rs::DecoderReader::new(std::io::BufReader::new(archive_file));
-    let mut archive = tar::Archive::new(bz);
-    let entries = archive.entries().map_err(|e| {
-        cleanup();
-        format!("Cannot read tar.bz2 archive: {e}")
-    })?;
-    for entry_res in entries {
-        if cancel.load(Ordering::Relaxed) {
-            cleanup();
-            return Err("cancelled".to_string());
-        }
-        let mut entry = entry_res.map_err(|e| {
-            cleanup();
-            format!("Corrupt archive entry: {e}")
-        })?;
-        let raw_path = entry.path().map_err(|e| {
-            cleanup();
-            format!("Invalid path in archive: {e}")
-        })?;
-        // Equivalent to `tar --strip-components=1` while blocking path traversal.
-        let mut comps = raw_path.components();
-        if comps.next().is_none() {
-            continue;
-        }
-        let mut rel = PathBuf::new();
-        for c in comps {
-            if let std::path::Component::Normal(part) = c {
-                rel.push(part);
+    let unpack_res: Result<(), String> = (|| {
+        let archive_file = File::open(&archive_part)
+            .map_err(|e| format!("Cannot open downloaded archive: {e}"))?;
+        let bz = bzip2_rs::DecoderReader::new(std::io::BufReader::new(archive_file));
+        let mut archive = tar::Archive::new(bz);
+        let entries = archive
+            .entries()
+            .map_err(|e| format!("Cannot read tar.bz2 archive: {e}"))?;
+        for entry_res in entries {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
+            let mut entry = entry_res.map_err(|e| format!("Corrupt archive entry: {e}"))?;
+            let raw_path = entry
+                .path()
+                .map_err(|e| format!("Invalid path in archive: {e}"))?;
+            // Equivalent to `tar --strip-components=1` while blocking path traversal.
+            let mut comps = raw_path.components();
+            if comps.next().is_none() {
+                continue;
+            }
+            let mut rel = PathBuf::new();
+            for c in comps {
+                if let std::path::Component::Normal(part) = c {
+                    rel.push(part);
+                }
+            }
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            let out_path = unpack_dir.join(&rel);
+            if entry.header().entry_type().is_dir() {
+                fs::create_dir_all(&out_path)
+                    .map_err(|e| format!("Cannot create dir {}: {e}", out_path.display()))?;
+            } else if entry.header().entry_type().is_file() {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!("Cannot create parent dir {}: {e}", parent.display())
+                    })?;
+                }
+                entry
+                    .unpack(&out_path)
+                    .map_err(|e| format!("Cannot unpack {}: {e}", out_path.display()))?;
             }
         }
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let out_path = unpack_dir.join(&rel);
-        if entry.header().entry_type().is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| {
-                cleanup();
-                format!("Cannot create dir {}: {e}", out_path.display())
-            })?;
-        } else if entry.header().entry_type().is_file() {
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    cleanup();
-                    format!("Cannot create parent dir {}: {e}", parent.display())
-                })?;
-            }
-            entry.unpack(&out_path).map_err(|e| {
-                cleanup();
-                format!("Cannot unpack {}: {e}", out_path.display())
-            })?;
-        }
+        Ok(())
+    })();
+    if let Err(err) = unpack_res {
+        cleanup();
+        return Err(err);
     }
     if cancel.load(Ordering::Relaxed) {
         cleanup();
@@ -682,7 +677,11 @@ pub async fn tts_synthesize(
             .arg(format!("--lang={language}"))
             .arg("--num-threads=4")
             .arg(format!("--output-filename={}", tmp_wav.display()))
-            .arg(&trimmed)
+            .arg(if trimmed.starts_with('-') {
+                format!(" {trimmed}")
+            } else {
+                trimmed.clone()
+            })
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()

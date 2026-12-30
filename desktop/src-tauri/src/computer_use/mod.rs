@@ -419,8 +419,30 @@ fn generate_token() -> Result<String, String> {
     }
     let mut hasher = Sha256::new();
     hasher.update(raw);
-    // No external CSPRNG crate is in Cargo.toml; mix OS-CSPRNG-seeded RandomState
-    // on all platforms (primary entropy source on Windows).
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                raw.as_mut_ptr(),
+                raw.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(format!("BCryptGenRandom failed: 0x{status:08x}"));
+        }
+    }
     for i in 0u64..4 {
         let rs = RandomState::new();
         let mut h = rs.build_hasher();
@@ -998,6 +1020,27 @@ pub fn smooth_move_points(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
     pts
 }
 
+fn split_key_combo(raw_key: &str, extra_modifiers: &[String]) -> (String, Vec<String>) {
+    let mut mods: Vec<String> = extra_modifiers.to_vec();
+    let trimmed = raw_key.trim();
+    if trimmed.contains('+') && trimmed != "+" {
+        let parts: Vec<&str> = trimmed
+            .split('+')
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() >= 2 {
+            for p in &parts[..parts.len() - 1] {
+                if !mods.iter().any(|existing| existing.eq_ignore_ascii_case(p)) {
+                    mods.push((*p).to_string());
+                }
+            }
+            return (parts[parts.len() - 1].to_string(), mods);
+        }
+    }
+    (trimmed.to_string(), mods)
+}
+
 fn format_key_combo_badge(key: &str, modifiers: &[String]) -> String {
     let nice_mod = |m: &str| match m.to_lowercase().as_str() {
         "ctrl" | "control" | "lctrl" => "Ctrl".to_string(),
@@ -1224,15 +1267,27 @@ fn dispatch_action(
         }
         "key_hold" => {
             state.check_input_allowed(app)?;
-            let keys: Vec<String> = params
-                .get("keys")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .ok_or("key_hold requires 'keys' array.")?;
+            let raw_keys: Vec<String> = if let Some(arr) = params.get("keys").and_then(|v| v.as_array()) {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            } else if let Some(single) = params.get("key").and_then(|v| v.as_str()) {
+                vec![single.to_string()]
+            } else {
+                return Err("key_hold requires 'keys' array.".to_string());
+            };
+            let mut keys: Vec<String> = Vec::new();
+            for rk in raw_keys {
+                let (primary, mods) = split_key_combo(&rk, &[]);
+                for m in mods {
+                    if !keys.iter().any(|existing| existing.eq_ignore_ascii_case(&m)) {
+                        keys.push(m);
+                    }
+                }
+                if !primary.is_empty() && !keys.iter().any(|existing| existing.eq_ignore_ascii_case(&primary)) {
+                    keys.push(primary);
+                }
+            }
             if keys.is_empty() {
                 return Err("key_hold requires at least 1 key.".to_string());
             }
@@ -1247,7 +1302,12 @@ fn dispatch_action(
                 .collect::<Vec<_>>()
                 .join(" + ");
             state.set_active_action(app, "key_hold", &format!("Удержание: {label} ({ms} мс)"));
-            platform_key_hold(&keys, ms, &state.cancel_flag)?;
+            if let Err(e) = platform_key_hold(&keys, ms, &state.cancel_flag) {
+                if platform_is_escape_pressed() || (e.contains("paused or cancelled") && !state.is_cancelled()) {
+                    state.stop(Some(app));
+                }
+                return Err(e);
+            }
             Ok(json!({ "ok": true, "keys": keys, "ms": ms }))
         }
         "mouse_click" => {
@@ -1290,7 +1350,12 @@ fn dispatch_action(
                 &format!("Перетаскивание ({}, {}) → ({}, {})", p1.0, p1.1, p2.0, p2.1),
             );
             smooth_mouse_move(p1.0, p1.1, app, state)?;
-            platform_draw_path(&pts, button, step_ms, &state.cancel_flag)?;
+            if let Err(e) = platform_draw_path(&pts, button, step_ms, &state.cancel_flag) {
+                if platform_is_escape_pressed() || (e.contains("paused or cancelled") && !state.is_cancelled()) {
+                    state.stop(Some(app));
+                }
+                return Err(e);
+            }
             Ok(json!({ "ok": true, "points": pts.len() }))
         }
         "draw_path" => {
@@ -1337,7 +1402,12 @@ fn dispatch_action(
             if let Some(first) = interp.first() {
                 smooth_mouse_move(first.0, first.1, app, state)?;
             }
-            platform_draw_path(&interp, button, step_ms, &state.cancel_flag)?;
+            if let Err(e) = platform_draw_path(&interp, button, step_ms, &state.cancel_flag) {
+                if platform_is_escape_pressed() || (e.contains("paused or cancelled") && !state.is_cancelled()) {
+                    state.stop(Some(app));
+                }
+                return Err(e);
+            }
             Ok(json!({ "ok": true, "interpolatedPoints": interp.len() }))
         }
         "draw_strokes" => {
@@ -1399,7 +1469,12 @@ fn dispatch_action(
                 if let Some(first) = interp.first() {
                     platform_mouse_move(first.0, first.1)?;
                 }
-                platform_draw_path(&interp, button, step_ms, &state.cancel_flag)?;
+                if let Err(e) = platform_draw_path(&interp, button, step_ms, &state.cancel_flag) {
+                if platform_is_escape_pressed() || (e.contains("paused or cancelled") && !state.is_cancelled()) {
+                    state.stop(Some(app));
+                }
+                return Err(e);
+            }
                 total_pts += interp.len();
                 thread::sleep(Duration::from_millis(25));
             }
@@ -1469,7 +1544,12 @@ fn dispatch_action(
                 if let Some(first) = interp.first() {
                     platform_mouse_move(first.0, first.1)?;
                 }
-                platform_draw_path(&interp, button, step_ms, &state.cancel_flag)?;
+                if let Err(e) = platform_draw_path(&interp, button, step_ms, &state.cancel_flag) {
+                if platform_is_escape_pressed() || (e.contains("paused or cancelled") && !state.is_cancelled()) {
+                    state.stop(Some(app));
+                }
+                return Err(e);
+            }
                 total_pts += interp.len();
                 thread::sleep(Duration::from_millis(25));
             }
@@ -1565,7 +1645,12 @@ fn dispatch_action(
                 format!("⌨ «{preview}»")
             };
             state.set_active_action(app, "type", &detail);
-            platform_type_text(text, &state.cancel_flag)?;
+            if let Err(e) = platform_type_text(text, &state.cancel_flag) {
+                if platform_is_escape_pressed() || (e.contains("paused or cancelled") && !state.is_cancelled()) {
+                    state.stop(Some(app));
+                }
+                return Err(e);
+            }
             if press_enter {
                 platform_key_press("Return", &[])?;
             }
@@ -1573,8 +1658,8 @@ fn dispatch_action(
         }
         "key_press" => {
             state.check_input_allowed(app)?;
-            let key = params.get("key").and_then(|v| v.as_str()).ok_or("Missing key")?;
-            let modifiers: Vec<String> = params
+            let raw_key = params.get("key").and_then(|v| v.as_str()).ok_or("Missing key")?;
+            let raw_modifiers: Vec<String> = params
                 .get("modifiers")
                 .and_then(|v| v.as_array())
                 .map(|arr| {
@@ -1583,9 +1668,10 @@ fn dispatch_action(
                         .collect()
                 })
                 .unwrap_or_default();
-            let badge = format_key_combo_badge(key, &modifiers);
+            let (key, modifiers) = split_key_combo(raw_key, &raw_modifiers);
+            let badge = format_key_combo_badge(&key, &modifiers);
             state.set_active_action(app, "key", &format!("Клавиши: {badge}"));
-            platform_key_press(key, &modifiers)?;
+            platform_key_press(&key, &modifiers)?;
             Ok(json!({ "ok": true, "key": badge }))
         }
         "wait" => {
@@ -1917,9 +2003,9 @@ pub fn show_cu_overlay(app: &AppHandle) {
         const OVERLAY_W: f64 = 320.0;
         const OVERLAY_H: f64 = 38.0;
 
-        let compute_pos = || -> Option<(i32, i32)> {
+        let compute_pos = || -> Option<(i32, i32, i32, i32)> {
             let mon = handle.primary_monitor().ok().flatten()?;
-            let scale = mon.scale_factor();
+            let scale = mon.scale_factor().max(0.5);
             let mon_pos = mon.position();
             let mon_size = mon.size();
             let w_px = OVERLAY_W * scale;
@@ -1929,13 +2015,15 @@ pub fn show_cu_overlay(app: &AppHandle) {
             #[cfg(not(target_os = "linux"))]
             let top_offset = 16.0;
             let y = mon_pos.y as f64 + top_offset * scale;
-            Some((x.round() as i32, y.round() as i32))
+            let lx = (x / scale).round() as i32;
+            let ly = (y / scale).round() as i32;
+            Some((x.round() as i32, y.round() as i32, lx, ly))
         };
 
         let pos = compute_pos();
         #[cfg(target_os = "linux")]
-        if let Some((x, y)) = pos {
-            register_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, x, y);
+        if let Some((_, _, lx, ly)) = pos {
+            register_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, lx, ly);
         }
 
         if let Some(win) = handle.get_webview_window(OVERLAY_LABEL) {
@@ -1948,10 +2036,10 @@ pub fn show_cu_overlay(app: &AppHandle) {
                 width: OVERLAY_W,
                 height: OVERLAY_H,
             }));
-            if let Some((x, y)) = pos {
+            if let Some((x, y, lx, ly)) = pos {
                 let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
                 #[cfg(target_os = "linux")]
-                apply_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, x, y);
+                apply_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, lx, ly);
             }
             let _ = win.show();
             return;
@@ -1983,15 +2071,15 @@ pub fn show_cu_overlay(app: &AppHandle) {
 
         match builder.build() {
             Ok(win) => {
-                if let Some((x, y)) = pos {
+                if let Some((x, y, _, _)) = pos {
                     let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
                 }
                 let _ = win.set_always_on_top(true);
                 let _ = win.set_visible_on_all_workspaces(true);
                 let _ = win.show();
                 #[cfg(target_os = "linux")]
-                if let Some((x, y)) = pos {
-                    apply_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, x, y);
+                if let Some((_, _, lx, ly)) = pos {
+                    apply_hyprland_overlay_rules(OVERLAY_W.round() as i32, OVERLAY_H.round() as i32, lx, ly);
                 }
             }
             Err(err) => {
@@ -2056,6 +2144,25 @@ mod tests {
         assert!(pts.len() >= 6 && pts.len() <= 22);
         assert_eq!(pts.last().copied(), Some((400, 200)));
         assert_eq!(smooth_move_points((10, 10), (11, 11)), vec![(11, 11)]);
+    }
+
+    #[test]
+    fn split_key_combo_parses_chords() {
+        let (k, m) = split_key_combo("Alt+Tab", &[]);
+        assert_eq!(k, "Tab");
+        assert_eq!(m, vec!["Alt".to_string()]);
+
+        let (k2, m2) = split_key_combo("Ctrl+Shift+T", &["ctrl".to_string()]);
+        assert_eq!(k2, "T");
+        assert_eq!(m2, vec!["ctrl".to_string(), "Shift".to_string()]);
+
+        let (k3, m3) = split_key_combo("+", &[]);
+        assert_eq!(k3, "+");
+        assert!(m3.is_empty());
+
+        let (k4, m4) = split_key_combo("Return", &[]);
+        assert_eq!(k4, "Return");
+        assert!(m4.is_empty());
     }
 
     #[test]

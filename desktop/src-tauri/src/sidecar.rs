@@ -98,6 +98,21 @@ impl CoreState {
                 }
                 #[cfg(not(windows))]
                 {
+                    let pgid = format!("-{}", child.id());
+                    let _ = Command::new("kill")
+                        .args(["-TERM", &pgid])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let _ = child.try_wait();
+                    std::thread::sleep(Duration::from_millis(120));
+                    let _ = Command::new("kill")
+                        .args(["-KILL", &pgid])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
                     let _ = child.kill();
                 }
                 let _ = child.wait();
@@ -188,6 +203,7 @@ fn find_sidecar_paths(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf, Optio
     Some((node_bin, serve_mjs, worker_mjs.exists().then_some(worker_mjs)))
 }
 
+#[cfg(debug_assertions)]
 fn find_dev_core_entry() -> Option<(PathBuf, PathBuf)> {
     // When running from desktop/src-tauri via `tauri dev`, fall back to ../../bin/devx.js
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -197,6 +213,11 @@ fn find_dev_core_entry() -> Option<(PathBuf, PathBuf)> {
         let bin_name = if cfg!(windows) { "node.exe" } else { "node" };
         return Some((PathBuf::from(bin_name), devx_js));
     }
+    None
+}
+
+#[cfg(not(debug_assertions))]
+fn find_dev_core_entry() -> Option<(PathBuf, PathBuf)> {
     None
 }
 
@@ -275,7 +296,11 @@ pub fn ensure_core_running(app: &tauri::AppHandle, state: &CoreState) -> Result<
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(8);
+    #[cfg(windows)]
+    let startup_timeout = Duration::from_secs(25);
+    #[cfg(not(windows))]
+    let startup_timeout = Duration::from_secs(8);
+    let deadline = Instant::now() + startup_timeout;
     while Instant::now() < deadline {
         if let Some(info) = read_serve_json() {
             if probe_healthz(&info) {

@@ -16,6 +16,7 @@ function currentTriple() {
   if (p === 'linux' && a === 'x64') return 'x86_64-unknown-linux-gnu';
   if (p === 'linux' && a === 'arm64') return 'aarch64-unknown-linux-gnu';
   if (p === 'win32' && a === 'x64') return 'x86_64-pc-windows-msvc';
+  if (p === 'win32' && a === 'arm64') return 'aarch64-pc-windows-msvc';
   if (p === 'darwin' && a === 'arm64') return 'aarch64-apple-darwin';
   if (p === 'darwin' && a === 'x64') return 'x86_64-apple-darwin';
   throw new Error(`Unsupported host platform/arch: ${p}/${a}`);
@@ -51,6 +52,11 @@ const outFile = path.join(binDir, `node-${triple}${isWin ? '.exe' : ''}`);
 fs.mkdirSync(binDir, { recursive: true });
 
 if (useSystem) {
+  const hostTriple = currentTriple();
+  if (triple !== hostTriple) {
+    console.error(`Refusing --use-system-node: requested target ${triple} does not match host ${hostTriple}.`);
+    process.exit(1);
+  }
   fs.copyFileSync(process.execPath, outFile);
   if (!isWin) fs.chmodSync(outFile, 0o755);
   console.log(`Copied system Node binary (${process.version}) -> ${outFile}`);

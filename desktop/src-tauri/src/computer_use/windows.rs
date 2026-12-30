@@ -98,14 +98,17 @@ unsafe extern "system" fn enum_monitors_cb(
     _lprect: *mut RECT,
     lparam: LPARAM,
 ) -> BOOL {
-    let ctx = &mut *(lparam as *mut MonitorCtx);
-    let mut info: MONITORINFO = std::mem::zeroed();
-    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(hmon, &mut info) != 0 {
-        let is_primary = (info.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
-        ctx.monitors.push((is_primary, info.rcMonitor));
-    }
-    1
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ctx = &mut *(lparam as *mut MonitorCtx);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut info) != 0 {
+            let is_primary = (info.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
+            ctx.monitors.push((is_primary, info.rcMonitor));
+        }
+        1
+    }));
+    result.unwrap_or(1)
 }
 
 pub fn capture_screen(window: Option<&str>, monitor: Option<i32>) -> Result<RawCapture, String> {
