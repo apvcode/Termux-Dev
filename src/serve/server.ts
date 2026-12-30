@@ -157,6 +157,7 @@ const LIVE_SYNC_MUTATING_METHODS = new Set<string>([
   'memory.summary.refresh',
   'memory.summary.revise',
   'skills.create',
+  'skills.importZip',
   'skills.update',
   'skills.toggle',
   'skills.delete',
@@ -2211,6 +2212,11 @@ export class CoreServer {
         });
         this.host.broadcastLocal({ e: 'skills.updated' });
         return { handled: true, result: { skill } };
+      }
+      case 'skills.importZip': {
+        const skills = await this.personalStore.importSkillsZip(String(params?.dataBase64 ?? ''));
+        this.host.broadcastLocal({ e: 'skills.updated' });
+        return { handled: true, result: { skills } };
       }
       case 'skills.update': {
         const skill = this.personalStore.updateSkill(String(params?.id ?? ''), {

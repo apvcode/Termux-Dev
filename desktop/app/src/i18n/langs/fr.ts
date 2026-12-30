@@ -2447,5 +2447,6 @@ const messages: Record<string, string> = {
   "Проверить обновления": "Vérifier les mises à jour",
   "Скачать и установить": "Télécharger et installer",
   "Скачать обновление": "Télécharger la mise à jour",
+  "Добавлено навыков: {0}": "Compétences ajoutées : {0}",
 };
 export default messages;

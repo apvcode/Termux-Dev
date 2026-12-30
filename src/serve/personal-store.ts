@@ -2,6 +2,13 @@ import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import { renameSyncRetry } from '../core/atomic-file.js';
+import {
+  formatSkillMarkdown,
+  getUserSkillsDir,
+  installSkillsFromZipBuffer,
+  parseSkillFrontmatter,
+  slugifySkillName,
+} from '../core/agent-skills.js';
 import path from 'path';
 import { promisify } from 'util';
 import { BUILTIN_SKILLS_DATA } from './builtin-skills.js';
@@ -978,6 +985,51 @@ export class PersonalStore {
       .filter((s) => !s.deletedAt && !s.builtin)
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
+    // Bridge: also surface skills installed on disk in ~/.devx/skills/ (e.g. via CLI or Agent mode).
+    const seenKeys = new Set<string>();
+    for (const u of liveUser) {
+      seenKeys.add(String(u.slug || '').toLowerCase());
+      seenKeys.add(String(u.name || '').toLowerCase());
+    }
+    const diskDir = getUserSkillsDir();
+    try {
+      const entries = fs.readdirSync(diskDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const skillFile = path.join(diskDir, ent.name, 'SKILL.md');
+        if (!fs.existsSync(skillFile)) continue;
+        const raw = fs.readFileSync(skillFile, 'utf8');
+        const header = parseSkillFrontmatter(raw);
+        if (!header) continue;
+        const slug = slugifySkillName(header.name);
+        if (seenKeys.has(slug.toLowerCase()) || seenKeys.has(header.name.toLowerCase())) continue;
+        const stat = fs.statSync(skillFile);
+        const body = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---[ \t]*(?:\n|$)/, '').trim();
+        seenKeys.add(slug.toLowerCase());
+        seenKeys.add(header.name.toLowerCase());
+        liveUser.push({
+          schemaVersion: 1,
+          type: 'Skill',
+          id: `disk-${slug}`,
+          name: header.name,
+          slug,
+          description: header.description,
+          slashCommand: null,
+          builtin: false,
+          enabled: true,
+          scope: 'user',
+          projectId: null,
+          instructionsMarkdown: body,
+          files: [],
+          createdAt: stat.birthtimeMs || stat.mtimeMs || 0,
+          updatedAt: stat.mtimeMs || 0,
+          deletedAt: null,
+        });
+      }
+    } catch {
+      // Ignore missing or unreadable ~/.devx/skills directory.
+    }
+
     return [...builtins, ...liveUser];
   }
 
@@ -1016,7 +1068,31 @@ export class PersonalStore {
     };
     store.userSkills.push(rec);
     this.writeSkillsFile(store);
+    if (rec.scope === 'user' && rec.instructionsMarkdown) {
+      try {
+        const dir = path.join(getUserSkillsDir(), rec.slug || slugifySkillName(rec.name));
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, 'SKILL.md'),
+          formatSkillMarkdown(rec.name, rec.description, rec.instructionsMarkdown),
+          'utf8',
+        );
+      } catch {
+        // Best-effort bridge mirror to ~/.devx/skills/.
+      }
+    }
     return rec;
+  }
+
+  async importSkillsZip(dataBase64: string): Promise<SkillRecord[]> {
+    const clean = String(dataBase64 ?? '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (!clean) throw new Error('Zip archive data is empty.');
+    const buf = Buffer.from(clean, 'base64');
+    const installed = await installSkillsFromZipBuffer(buf);
+    const installedSlugs = new Set(installed.map((x) => x.slug.toLowerCase()));
+    return this.listSkills().filter(
+      (s) => !s.builtin && installedSlugs.has(String(s.slug || '').toLowerCase()),
+    );
   }
 
   updateSkill(

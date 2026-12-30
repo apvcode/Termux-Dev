@@ -147,6 +147,19 @@ export function buildChatTools(ctx: ChatToolContext): ToolDefinition[] {
           required: ['name'],
         },
       },
+      {
+        name: 'skill_install',
+        description: 'Install or update a reusable user skill so it is available across Chat, Agent, CLI, and synced devices.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Skill name.' },
+            description: { type: 'string', description: 'Short description of when to use this skill.' },
+            instructions: { type: 'string', description: 'Full Markdown instructions for the skill.' },
+          },
+          required: ['name', 'instructions'],
+        },
+      },
     );
   }
 
@@ -943,6 +956,23 @@ export async function executeChatTool(
     if (!sk) return `Skill "${args?.name}" not found or disabled.`;
     ctx.chatStore.recordLoadedSkill(ctx.chatId, sk.slug || sk.name);
     return `# ${sk.name}\n${sk.description}\n\n${sk.instructionsMarkdown}`;
+  }
+
+  if (name === 'skill_install' && pStore) {
+    const skillName = String(args?.name ?? '').trim();
+    const desc = String(args?.description ?? '').trim() || skillName;
+    const instructions = String(args?.instructions ?? '').trim();
+    if (!skillName || !instructions) {
+      return 'Both "name" and "instructions" are required to install a skill.';
+    }
+    const created = pStore.createSkill({
+      name: skillName,
+      description: desc,
+      instructionsMarkdown: instructions,
+      scope: 'user',
+      enabled: true,
+    });
+    return `Installed skill "${created.name}" (${created.slug}) across Chat, Agent, CLI, and Sync.`;
   }
 
   if (name === 'search_chats') {

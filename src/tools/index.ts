@@ -31,6 +31,7 @@ import {
   discoverAgentSkills,
   formatAgentSkillsCatalog,
   createAgentSkillTool,
+  createInstallSkillTool,
 } from '../core/agent-skills.js';
 import { diagnoseCodeTool } from './diagnostics.js';
 import { installPackageTool } from './packages.js';
@@ -96,6 +97,7 @@ export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
     searchChatsTool,
     searchSessionHistoryTool,
     createAgentSkillTool(),
+    createInstallSkillTool(),
     ...loadCapTool,
     ...studioTools,
     ...cuVisionTools,
@@ -197,6 +199,6 @@ export function getToolSource(planMode: boolean, opts?: ToolSourceOptions): Tool
   };
 }
 
-export { webSearchTool, imageSearchTool, fetchUrlTool, diagnoseCodeTool, installPackageTool, saveMemoryTool, planReadyTool, lastPlanReady, resetPlanReady, todoListTool, currentTodoList, resetTodoList, servePreviewTool, workspaceThemeTool, workspaceWallpaperTool, workspaceWidgetsTool, CapabilitySession, createLoadCapabilityTool, WORKSPACE_STUDIO_GUIDE, buildComputerUseGuide, discoverAgentSkills, formatAgentSkillsCatalog, createAgentSkillTool };
+export { webSearchTool, imageSearchTool, fetchUrlTool, diagnoseCodeTool, installPackageTool, saveMemoryTool, planReadyTool, lastPlanReady, resetPlanReady, todoListTool, currentTodoList, resetTodoList, servePreviewTool, workspaceThemeTool, workspaceWallpaperTool, workspaceWidgetsTool, CapabilitySession, createLoadCapabilityTool, WORKSPACE_STUDIO_GUIDE, buildComputerUseGuide, discoverAgentSkills, formatAgentSkillsCatalog, createAgentSkillTool, createInstallSkillTool };
 
 

@@ -1711,11 +1711,35 @@ export function SkillsSection({
 
   const handleImportFile = async (file: File) => {
     if (!client || !connected) return;
-    if (file.size > 20 * 1024 * 1024) {
+    if (file.size > 25 * 1024 * 1024) {
       onError(tr(lang, 'Файл слишком большой.'));
       return;
     }
     try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.zip') || lower.endsWith('.skill')) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const isZip = buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b;
+        if (isZip) {
+          let binary = '';
+          const chunk = 0x8000;
+          for (let i = 0; i < buf.length; i += chunk) {
+            binary += String.fromCharCode(...buf.subarray(i, i + chunk));
+          }
+          const dataBase64 = btoa(binary);
+          const res = await client.call<{ skills?: Array<{ name: string }> }>('skills.importZip', {
+            dataBase64,
+          });
+          await load();
+          const list = Array.isArray(res?.skills) ? res.skills : [];
+          if (list.length === 1) {
+            onNotice(tr(lang, 'Добавлен: {0}', list[0].name));
+          } else {
+            onNotice(tr(lang, 'Добавлено навыков: {0}', list.length));
+          }
+          return;
+        }
+      }
       const raw = await file.text();
       let parsedName = file.name.replace(/\.(md|markdown|skill|txt)$/i, '').trim() || 'imported-skill';
       let parsedDesc = '';
@@ -1947,7 +1971,7 @@ export function SkillsSection({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".md,.markdown,.txt,.skill"
+        accept=".md,.markdown,.txt,.skill,.zip"
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files?.[0];
