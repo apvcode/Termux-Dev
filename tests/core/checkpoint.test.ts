@@ -4,7 +4,7 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import os from 'os';
 import path from 'path';
-import { createCheckpoint, diffCheckpoint, restoreCheckpoint } from '../../src/core/checkpoint.js';
+import { createCheckpoint, diffCheckpoint, resolveCheckpoint, restoreCheckpoint } from '../../src/core/checkpoint.js';
 
 const WIN = process.platform === 'win32';
 
@@ -27,6 +27,16 @@ describe.skipIf(!hasGit)('git checkpoints', () => {
 
   it('is not available outside a git repository', async () => {
     expect(await createCheckpoint(dir)).toBeNull();
+    expect(await resolveCheckpoint(dir, 'deadbeef')).toBeNull();
+  });
+
+  it('resolves an existing checkpoint commit across restarts and rejects invalid SHAs', async () => {
+    await repo();
+    const cp = (await createCheckpoint(dir))!;
+    const resolved = await resolveCheckpoint(dir, cp.sha);
+    expect(resolved).toEqual({ sha: cp.sha, root: path.resolve(dir) });
+    expect(await resolveCheckpoint(dir, '0000000000000000000000000000000000000000')).toBeNull();
+    expect(await resolveCheckpoint(dir, 'not-a-sha')).toBeNull();
   });
 
   it('sees nothing changed right after a snapshot', async () => {

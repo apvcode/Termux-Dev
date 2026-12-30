@@ -53,6 +53,20 @@ async function snapshotTree(root: string): Promise<string> {
   }
 }
 
+/** Resolves a persisted checkpoint commit SHA if the folder is in a git repo and the commit still exists. */
+export async function resolveCheckpoint(cwd: string, sha: string): Promise<Checkpoint | null> {
+  if (!sha || !/^[0-9a-f]{7,64}$/i.test(sha)) return null;
+  try {
+    const rawRoot = (await git(cwd, ['rev-parse', '--show-toplevel'])).toString().trim();
+    if (!rawRoot) return null;
+    const root = path.resolve(rawRoot);
+    await git(root, ['cat-file', '-e', `${sha}^{commit}`]);
+    return { sha, root };
+  } catch {
+    return null;
+  }
+}
+
 /** Takes a snapshot, or returns null when the folder is not in a git repository or git is too slow or missing. */
 export async function createCheckpoint(cwd: string, parent?: string): Promise<Checkpoint | null> {
   try {

@@ -2425,5 +2425,13 @@ const messages: Record<string, string> = {
   "5ч": "5h",
   "Неделя": "Semaine",
   "нед": "sem",
+  "Отклонить всё": "Tout rejeter",
+  "Принять всё": "Tout accepter",
+  "Откатить файлы этого шага": "Restaurer les fichiers de cette étape",
+  "Откатить": "Restaurer",
+  "Не удалось откатить файлы.": "Impossible de restaurer les fichiers.",
+  "Откатить к этому шагу": "Revenir à cette étape",
+  "Откатить к этому шагу?": "Revenir à cette étape ?",
+  "Только файлы": "Fichiers uniquement",
 };
 export default messages;

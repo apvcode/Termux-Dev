@@ -76,6 +76,7 @@ export function createWorkerApi(io: {
       case 'initAgents': return rt.initAgentsMd();
       case 'rewindList': return rt.rewindList();
       case 'rewindTo': return rt.rewindTo(Number(p?.turnIndex ?? -1), p?.restoreFiles !== false);
+      case 'revertTurnFiles': return rt.revertTurnFiles(Number(p?.turnIndex ?? -1));
       case 'permissions': return rt.permissions(p?.action ? String(p.action) : 'list');
       case 'memory': return rt.memory(p?.action ? String(p.action) : 'get', p?.fact ? String(p.fact) : '');
       case 'doctor': return rt.doctor();

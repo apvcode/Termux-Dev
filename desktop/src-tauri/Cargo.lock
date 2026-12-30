@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "devx-desktop"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
  "bzip2-rs",

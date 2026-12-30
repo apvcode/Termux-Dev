@@ -42,6 +42,7 @@ import {
 } from '../../components/ComposerControls';
 import { SubscriptionQuotaRing } from '../../components/SubscriptionQuotaRing';
 import { type SlashCommand, useAgentStore } from '../../stores/agentStore';
+import { ComposerChangesDock, type PendingTurnChange } from './ComposerChangesDock';
 import { type AgentTaskStep, ComposerPlanDock } from './ComposerPlanDock';
 import { QueuedMessagesPanel } from './QueuedMessagesPanel';
 import {
@@ -125,6 +126,7 @@ export const Composer = memo(function Composer({
   draftRestore,
   hudMetrics,
   planTasks = EMPTY_PLAN_TASKS,
+  pendingChanges = null,
 }: {
   client: DesktopCoreClient;
   running: boolean;
@@ -142,6 +144,13 @@ export const Composer = memo(function Composer({
   draftRestore?: { key: number; text: string } | null;
   hudMetrics?: WorkspaceHudMetrics;
   planTasks?: AgentTaskStep[];
+  pendingChanges?: {
+    entries: PendingTurnChange[];
+    reverting: boolean;
+    onAcceptAll: () => void;
+    onRejectAll: () => void;
+    onOpenFileDiff: (entry: PendingTurnChange) => void;
+  } | null;
 }) {
   const lang = useAppLang();
   const sessionState = useAgentStore((s) => s.sessionState);
@@ -553,6 +562,17 @@ export const Composer = memo(function Composer({
           <ComposerDecorLayer />
           <StandaloneWidgetsLayer anchor="composer" viewContext="agent" />
           <ComposerResizeHandles />
+          {pendingChanges && (
+            <ComposerChangesDock
+              entries={pendingChanges.entries}
+              visible={!running && pendingChanges.entries.length > 0}
+              reverting={pendingChanges.reverting}
+              sessionKey={sessionState.id}
+              onAcceptAll={pendingChanges.onAcceptAll}
+              onRejectAll={pendingChanges.onRejectAll}
+              onOpenFileDiff={pendingChanges.onOpenFileDiff}
+            />
+          )}
           <ComposerPlanDock
             tasks={planTasks}
             running={running}

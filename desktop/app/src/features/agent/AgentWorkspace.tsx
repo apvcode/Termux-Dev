@@ -2,6 +2,7 @@ import { type CSSProperties, memo, useCallback, useEffect, useLayoutEffect, useM
 import {
   IconAlertCircle,
   IconAlertTriangle,
+  IconArrowBackUp,
   IconCheck,
   IconChevronRight,
   IconCircle,
@@ -50,6 +51,7 @@ import {
 import { consumeFreshSendPin } from '../chat/composerFlight';
 import { formatDurationHms } from '../../utils/formatDuration';
 import { Composer } from './Composer';
+import type { PendingTurnChange } from './ComposerChangesDock';
 import { AgentStepsList, type AgentTaskStep } from './ComposerPlanDock';
 import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
@@ -581,8 +583,12 @@ const SettledPlanCard = memo(function SettledPlanCard({
 
 const TurnDiffSummaryCard = memo(function TurnDiffSummaryCard({
   entries,
+  onRevert,
+  reverting = false,
 }: {
   entries: DiffSummaryEntry[];
+  onRevert?: () => void;
+  reverting?: boolean;
 }) {
   const lang = useAppLang();
   const [expanded, setExpanded] = useState(false);
@@ -606,14 +612,28 @@ const TurnDiffSummaryCard = memo(function TurnDiffSummaryCard({
           <span className="devx-ag-diff-del">-{totalRemoved}</span>
           <IconChevronRight size={14} className={`devx-tool-chev${expanded ? ' rot' : ''}`} />
         </button>
-        <button
-          type="button"
-          className="devx-ag-review-btn"
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <IconFileDiff size={14} />
-          <span>{expanded ? tr(lang, 'Скрыть') : tr(lang, 'Обзор')}</span>
-        </button>
+        <div className="devx-ag-diff-bar-actions">
+          {onRevert && (
+            <button
+              type="button"
+              className="devx-ag-review-btn"
+              disabled={reverting}
+              onClick={onRevert}
+              title={tr(lang, 'Откатить файлы этого шага')}
+            >
+              <IconArrowBackUp size={14} />
+              <span>{tr(lang, 'Откатить')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="devx-ag-review-btn"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            <IconFileDiff size={14} />
+            <span>{expanded ? tr(lang, 'Скрыть') : tr(lang, 'Обзор')}</span>
+          </button>
+        </div>
       </div>
       <SmoothCollapse open={expanded}>
         <div className="devx-ag-diff-body">
@@ -1207,6 +1227,10 @@ export function AgentWorkspace({
   const [commitModal, setCommitModal] = useState<{ message: string; status: string; diff: string; busy?: boolean } | null>(null);
   const [rewindModal, setRewindModal] = useState<Array<{ turnIndex: number; msgIndex: number; label: string; timeAgo: string; hasCheckpoint: boolean }> | null>(null);
   const [rewindRestoreFiles, setRewindRestoreFiles] = useState(true);
+  const [confirmRewindTurn, setConfirmRewindTurn] = useState<{ turnIndex: number; label: string } | null>(null);
+  const [acceptedTurnKey, setAcceptedTurnKey] = useState<Record<string, string>>({});
+  const [revertingTurnKey, setRevertingTurnKey] = useState<string | null>(null);
+  const [fileDiffPreview, setFileDiffPreview] = useState<{ title: string; diff: string } | null>(null);
   const [bgTasksOpenSignal, setBgTasksOpenSignal] = useState(0);
   const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
 
@@ -1893,9 +1917,40 @@ export function AgentWorkspace({
 
   const sendTextRef = useRef<(raw: string, attachments?: DraftAttachment[]) => Promise<void>>(async () => {});
   const isSwitchingSessionRef = useRef(false);
-  const handleComposerSend = useCallback((t: string, atts: DraftAttachment[]) => {
-    void sendTextRef.current(t, atts);
+  const lastTurnForDock = turns.length > 0 ? turns[turns.length - 1] : null;
+
+  const markTurnAccepted = useCallback((sessionId: string, turnKey: string) => {
+    setAcceptedTurnKey((prev) => (prev[sessionId] === turnKey ? prev : { ...prev, [sessionId]: turnKey }));
   }, []);
+
+  const handleRevertTurnFiles = useCallback(async (turnIndex: number, turnKey: string) => {
+    if (!activeSessionId || isSwitchingSessionRef.current) return;
+    setRevertingTurnKey(turnKey);
+    setErrorBanner(null);
+    try {
+      const res = await client.call<{ ok?: boolean; restoredFiles?: number; text?: string }>(
+        'session.revertTurnFiles',
+        { s: activeSessionId, turnIndex },
+      );
+      if (res?.ok) {
+        markTurnAccepted(activeSessionId, turnKey);
+        if (res.text) appendSystemNotice(res.text);
+      } else {
+        setErrorBanner(res?.text || tr(lang, 'Не удалось откатить файлы.'));
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || tr(lang, 'Не удалось откатить файлы.'));
+    } finally {
+      setRevertingTurnKey(null);
+    }
+  }, [activeSessionId, appendSystemNotice, client, lang, markTurnAccepted]);
+
+  const handleComposerSend = useCallback((t: string, atts: DraftAttachment[]) => {
+    if (activeSessionId && lastTurnForDock && lastTurnForDock.diffs.length > 0) {
+      markTurnAccepted(activeSessionId, lastTurnForDock.key);
+    }
+    void sendTextRef.current(t, atts);
+  }, [activeSessionId, lastTurnForDock, markTurnAccepted]);
   const handleComposerStop = useCallback(() => {
     if (isSwitchingSessionRef.current || !activeSessionId) return;
     void client.call('session.stop', { s: activeSessionId });
@@ -2543,6 +2598,23 @@ export function AgentWorkspace({
                                     <IconEdit size={14} />
                                   </button>
                                 )}
+                                {turn.userTurnIndex !== null && (
+                                  <button
+                                    type="button"
+                                    className="devx-msg-act-btn"
+                                    disabled={Boolean(sessionState.running)}
+                                    onClick={() => {
+                                      setRewindRestoreFiles(true);
+                                      setConfirmRewindTurn({
+                                        turnIndex: turn.userTurnIndex!,
+                                        label: item.text.slice(0, 80),
+                                      });
+                                    }}
+                                    title={tr(lang, 'Откатить к этому шагу')}
+                                  >
+                                    <IconArrowBackUp size={14} />
+                                  </button>
+                                )}
                               </div>
                             )}
                           </div>
@@ -2577,7 +2649,15 @@ export function AgentWorkspace({
                       {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem, handleOpenFileMention))}
 
                       {!isLiveTurn && turn.diffs.length > 0 && (
-                        <TurnDiffSummaryCard entries={turn.diffs} />
+                        <TurnDiffSummaryCard
+                          entries={turn.diffs}
+                          reverting={revertingTurnKey === turn.key}
+                          onRevert={
+                            !sessionState.running && turn.userTurnIndex !== null
+                              ? () => void handleRevertTurnFiles(turn.userTurnIndex!, turn.key)
+                              : undefined
+                          }
+                        />
                       )}
 
                       {displayAssistantText && (
@@ -2735,6 +2815,29 @@ export function AgentWorkspace({
           onScrollToBottom={scrollToBottomSmooth}
           draftRestore={draftRestore}
           planTasks={activePlanTasks}
+          pendingChanges={
+            !sessionState.running &&
+            lastTurnForDock &&
+            lastTurnForDock.diffs.length > 0 &&
+            lastTurnForDock.userTurnIndex !== null &&
+            acceptedTurnKey[activeSessionId] !== lastTurnForDock.key
+              ? {
+                  entries: lastTurnForDock.diffs.map((d) => ({
+                    id: d.id,
+                    desc: d.desc || d.name,
+                    diff: d.diff,
+                    added: d.added,
+                    removed: d.removed,
+                  })) as PendingTurnChange[],
+                  reverting: revertingTurnKey === lastTurnForDock.key,
+                  onAcceptAll: () => markTurnAccepted(activeSessionId, lastTurnForDock.key),
+                  onRejectAll: () =>
+                    void handleRevertTurnFiles(lastTurnForDock.userTurnIndex!, lastTurnForDock.key),
+                  onOpenFileDiff: (entry) =>
+                    setFileDiffPreview({ title: entry.desc, diff: entry.diff }),
+                }
+              : null
+          }
         />
       </div>
 
@@ -2861,6 +2964,94 @@ export function AgentWorkspace({
                 }}
               >
                 {commitModal.busy ? tr(lang, 'Выполняю…') : tr(lang, 'Закоммитить')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {fileDiffPreview && (
+        <div className="devx-modal-backdrop" onClick={() => setFileDiffPreview(null)}>
+          <div className="devx-modal" style={{ maxWidth: 820, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="devx-modal-head">
+              <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <FileTypeIcon name={fileDiffPreview.title} size={15} strokeWidth={1.9} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {fileDiffPreview.title}
+                </span>
+              </h3>
+              <button type="button" className="devx-icon-btn" onClick={() => setFileDiffPreview(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '12px 18px', maxHeight: '70vh', overflowY: 'auto' }}>
+              <DiffBlock text={fileDiffPreview.diff} />
+            </div>
+            <div className="devx-modal-foot">
+              <button type="button" className="devx-btn" onClick={() => setFileDiffPreview(null)}>
+                {tr(lang, 'Закрыть')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmRewindTurn && (
+        <div className="devx-modal-backdrop" onClick={() => setConfirmRewindTurn(null)}>
+          <div className="devx-modal" style={{ maxWidth: 480, width: '92vw' }} onClick={(e) => e.stopPropagation()}>
+            <div className="devx-modal-head">
+              <h3>{tr(lang, 'Откатить к этому шагу?')}</h3>
+              <button type="button" className="devx-icon-btn" onClick={() => setConfirmRewindTurn(null)}>
+                <IconX size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '12px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ fontSize: 13, opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {confirmRewindTurn.label}
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={rewindRestoreFiles}
+                  onChange={(e) => setRewindRestoreFiles(e.target.checked)}
+                />
+                {tr(lang, 'Восстановить файлы из checkpoint (если доступен)')}
+              </label>
+            </div>
+            <div className="devx-modal-foot" style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button type="button" className="devx-btn" onClick={() => setConfirmRewindTurn(null)}>
+                {tr(lang, 'Отмена')}
+              </button>
+              <button
+                type="button"
+                className="devx-btn"
+                onClick={async () => {
+                  const target = confirmRewindTurn;
+                  setConfirmRewindTurn(null);
+                  await handleRevertTurnFiles(target.turnIndex, `turn-${target.turnIndex}`);
+                }}
+              >
+                {tr(lang, 'Только файлы')}
+              </button>
+              <button
+                type="button"
+                className="devx-btn primary"
+                onClick={async () => {
+                  const target = confirmRewindTurn;
+                  setConfirmRewindTurn(null);
+                  const res = await client.call<{ ok?: boolean; draft?: string; text?: string }>(
+                    'session.rewindTo',
+                    { s: activeSessionId, turnIndex: target.turnIndex, restoreFiles: rewindRestoreFiles },
+                  );
+                  if (res?.ok) {
+                    if (res.draft) setDraftRestore({ key: Date.now(), text: res.draft });
+                    if (res.text) appendSystemNotice(res.text);
+                  } else {
+                    setErrorBanner(res?.text || tr(lang, 'Не удалось выполнить откат.'));
+                  }
+                }}
+              >
+                {tr(lang, 'Откатить шаг')}
               </button>
             </div>
           </div>

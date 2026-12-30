@@ -50,6 +50,16 @@ On Android, first run `pkg install nodejs-lts` in Termux.
 
 ---
 
+## What's new in v3.0.0
+
+- **DevX Desktop (Tauri v2):** Native desktop workspace for Linux and Windows with Agent mode, embedded browser, Repo Explorer, Git diff viewer, and full 9-language localization.
+- **Council Mode:** Multi-model deliberation with structured rounds, automatic retries (up to 5 attempts on transient provider errors), and Markdown-rendered reasoning.
+- **Expanded MCP Hub:** Built-in catalog with OAuth, API key, and local servers including **GameDev & 3D** presets (**Roblox Studio**, **Unity**, **Unreal Engine**, **Godot**, **Blender**), plus Vercel, Sentry, Slack, Firecrawl, Sequential Thinking, Docker, Obsidian, and SQLite.
+- **Persistent Turn Checkpoints & Review Dock:** Agent edits are saved immediately on disk (never discarded when sending the next prompt or closing the app), while git checkpoints remain persisted across restarts for 1-click **Accept all / Reject all** review and per-turn rollback.
+- **DevX Android 3.0:** Companion mobile app synced to `v3.0.0` with remote daemon control and expanded cloud MCP presets (Vercel, Sentry, Linear, Notion, Supabase, Stripe).
+
+---
+
 ## Highlights
 
 The terminal interface is built around a framed prompt that carries the status in its borders — mode (`agent` / `plan` / `yolo`), model, folder, git branch, context meter and cost — a header card, a shaded echo of your message, a `●` gutter for the assistant, `◆` lines for tool calls with quiet one-line results and diff boxes for edits, and a live working indicator. Every layout has a narrow variant for Termux in portrait and measures emoji and CJK text correctly.

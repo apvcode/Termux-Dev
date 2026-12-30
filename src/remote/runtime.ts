@@ -31,7 +31,7 @@ import { refreshCapabilities } from '../core/capabilities.js';
 import { MCPManager, discoverProjectMcpServers, hashProjectMcpServers, readClaudeServers, saveUserServers } from '../mcp/manager.js';
 import { getBackgroundManager } from '../core/background.js';
 import { globalSnapshotManager } from '../core/snapshot.js';
-import { Checkpoint, createCheckpoint, diffCheckpoint, restoreCheckpoint } from '../core/checkpoint.js';
+import { Checkpoint, createCheckpoint, diffCheckpoint, resolveCheckpoint, restoreCheckpoint } from '../core/checkpoint.js';
 import { generateChatTitle, provisionalTitle } from '../core/title.js';
 import { savePlanFile, planToMarkdown } from '../core/planfile.js';
 import { effectiveReasoning, isLevel, withEffort } from '../core/reasoning.js';
@@ -291,6 +291,7 @@ export class SessionRuntime {
   }
 
   private adopt(saved: ChatSession): void {
+    this.checkpoints.length = 0;
     this.sessions.setLoadedSession(saved);
     this.history = new History();
     for (const m of saved.messages) this.history.addMessage(m);
@@ -2028,13 +2029,33 @@ export class SessionRuntime {
     }
   }
 
+  private async resolveTurnCheckpoint(sha?: string): Promise<Checkpoint | null> {
+    if (!sha) return null;
+    const cached = this.checkpoints.find((c) => c.sha === sha);
+    if (cached) return cached;
+    const resolved = await resolveCheckpoint(this.opts.cwd, sha);
+    if (resolved) this.checkpoints.push(resolved);
+    return resolved;
+  }
+
   async undo(): Promise<{ ok: boolean; text: string }> {
     if (this.running) return { ok: false, text: 'Stop the answer first.' };
-    const cp = this.checkpoints[this.checkpoints.length - 1];
+    let cp: Checkpoint | null = this.checkpoints[this.checkpoints.length - 1] ?? null;
+    if (!cp) {
+      const msgs = this.history.getMessages();
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m.role === 'user' && m.checkpoint) {
+          cp = await this.resolveTurnCheckpoint(m.checkpoint);
+          if (cp) break;
+        }
+      }
+    }
     const diff = cp ? await diffCheckpoint(cp).catch(() => null) : null;
     if (cp && diff && diff.modified.length + diff.created.length + diff.deleted.length > 0) {
       await restoreCheckpoint(cp, diff);
-      this.checkpoints.pop();
+      const cpIdx = this.checkpoints.findIndex((c) => c.sha === cp!.sha);
+      if (cpIdx >= 0) this.checkpoints.splice(cpIdx, 1);
       await globalSnapshotManager.undoLastTurn().catch(() => null);
       this.history.popLastTurn();
       this.btwChat?.reset();
@@ -2307,17 +2328,19 @@ export class SessionRuntime {
   async rewindList(): Promise<Array<{ turnIndex: number; msgIndex: number; label: string; timeAgo: string; hasCheckpoint: boolean }>> {
     const msgs = this.history.getMessages();
     const userIdxs = this.nonCompactUserIndices();
-    return userIdxs.map((msgIndex, turnIndex) => {
-      const m = msgs[msgIndex];
-      const hasCheckpoint = Boolean(m.checkpoint && this.checkpoints.some((c) => c.sha === m.checkpoint));
-      return {
-        turnIndex,
-        msgIndex,
-        label: messageLabel(m.content, 72) || '(empty)',
-        timeAgo: timeAgo(m.at),
-        hasCheckpoint,
-      };
-    });
+    return Promise.all(
+      userIdxs.map(async (msgIndex, turnIndex) => {
+        const m = msgs[msgIndex];
+        const cp = m.checkpoint ? await this.resolveTurnCheckpoint(m.checkpoint) : null;
+        return {
+          turnIndex,
+          msgIndex,
+          label: messageLabel(m.content, 72) || '(empty)',
+          timeAgo: timeAgo(m.at),
+          hasCheckpoint: Boolean(cp),
+        };
+      }),
+    );
   }
 
   async rewindTo(turnIndex: number, restoreFiles = true): Promise<{ ok: boolean; draft?: string; restoredFiles?: number; text?: string }> {
@@ -2328,17 +2351,19 @@ export class SessionRuntime {
     const msgIdx = userIdxs[turnIndex];
     const target = msgs[msgIdx];
     let restoredFiles = 0;
-    const cpIndex = target.checkpoint ? this.checkpoints.findIndex((c) => c.sha === target.checkpoint) : -1;
-    if (cpIndex >= 0) {
+    const cp = await this.resolveTurnCheckpoint(target.checkpoint);
+    if (cp) {
       if (restoreFiles) {
-        const diff = await diffCheckpoint(this.checkpoints[cpIndex]).catch(() => null);
+        const diff = await diffCheckpoint(cp).catch(() => null);
         const total = diff ? diff.modified.length + diff.created.length + diff.deleted.length : 0;
         if (diff && total > 0) {
-          await restoreCheckpoint(this.checkpoints[cpIndex], diff);
+          await restoreCheckpoint(cp, diff);
           restoredFiles = total;
         }
       }
-      this.checkpoints.length = cpIndex;
+      const cpIndex = this.checkpoints.findIndex((c) => c.sha === cp.sha);
+      if (cpIndex >= 0) this.checkpoints.length = cpIndex;
+      else this.checkpoints.length = 0;
     } else if (target.checkpoint) {
       this.checkpoints.length = 0;
     }
@@ -2353,6 +2378,33 @@ export class SessionRuntime {
       restoredFiles,
       text: restoredFiles > 0 ? `Rewound conversation and restored ${restoredFiles} file(s).` : 'Rewound conversation.',
     };
+  }
+
+  async revertTurnFiles(turnIndex: number): Promise<{ ok: boolean; restoredFiles: number; text: string }> {
+    if (this.running) return { ok: false, restoredFiles: 0, text: 'Stop the answer first.' };
+    const msgs = this.history.getMessages();
+    const userIdxs = this.nonCompactUserIndices();
+    if (turnIndex < 0 || turnIndex >= userIdxs.length) {
+      return { ok: false, restoredFiles: 0, text: 'Message not found.' };
+    }
+    const target = msgs[userIdxs[turnIndex]];
+    const cp = await this.resolveTurnCheckpoint(target.checkpoint);
+    if (cp) {
+      const diff = await diffCheckpoint(cp).catch(() => null);
+      const total = diff ? diff.modified.length + diff.created.length + diff.deleted.length : 0;
+      if (diff && total > 0) {
+        await restoreCheckpoint(cp, diff);
+        return { ok: true, restoredFiles: total, text: `Restored ${total} file(s).` };
+      }
+      return { ok: true, restoredFiles: 0, text: 'Files already match the checkpoint.' };
+    }
+    if (turnIndex === userIdxs.length - 1) {
+      const { count } = await globalSnapshotManager.undoLastTurn();
+      if (count > 0) {
+        return { ok: true, restoredFiles: count, text: `Restored ${count} file(s).` };
+      }
+    }
+    return { ok: false, restoredFiles: 0, text: 'No checkpoint available for this step.' };
   }
 
   async permissions(action = 'list'): Promise<{ ok: boolean; bash: string[]; tools: string[]; text: string }> {

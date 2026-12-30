@@ -1223,6 +1223,7 @@ export class RemoteHost {
       case 'session.initAgents': return s.worker.call('initAgents');
       case 'session.rewindList': return s.worker.call('rewindList');
       case 'session.rewindTo': return s.worker.call('rewindTo', { turnIndex: Number(p.turnIndex ?? -1), restoreFiles: p.restoreFiles !== false });
+      case 'session.revertTurnFiles': return s.worker.call('revertTurnFiles', { turnIndex: Number(p.turnIndex ?? -1) });
       case 'session.permissions': return s.worker.call('permissions', { action: p.action ? String(p.action) : 'list' });
       case 'session.memory': return s.worker.call('memory', { action: p.action ? String(p.action) : 'get', fact: p.fact ? String(p.fact) : '' });
       case 'session.doctor': return s.worker.call('doctor');
