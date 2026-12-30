@@ -19,6 +19,30 @@ describe('MCP catalog & importers', () => {
     expect(ids.has('notion')).toBe(true);
     expect(ids.has('blender')).toBe(true);
     expect(ids.has('playwright')).toBe(true);
+
+    const expectedNewIds = [
+      'roblox-studio',
+      'unity',
+      'unreal-engine',
+      'godot',
+      'vercel',
+      'sentry',
+      'slack',
+      'firecrawl',
+      'sequential-thinking',
+      'docker',
+      'obsidian',
+      'sqlite',
+    ];
+    for (const id of expectedNewIds) {
+      expect(ids.has(id)).toBe(true);
+    }
+
+    const gamedevIds = ['roblox-studio', 'unity', 'unreal-engine', 'godot', 'blender'];
+    for (const id of gamedevIds) {
+      const item = MCP_CATALOG.find((entry) => entry.id === id);
+      expect(item?.category).toBe('gamedev');
+    }
   });
 
   it('parses agy mcp list output accurately', () => {

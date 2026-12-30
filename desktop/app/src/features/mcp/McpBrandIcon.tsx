@@ -262,5 +262,146 @@ export function McpBrandIcon({ id, size = 20 }: { id: string; size?: number }) {
     );
   }
 
+  if (key.includes('roblox')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M5.7 3L21 6.9 18.3 21 3 17.1 5.7 3zm4.8 7.5l-.9 3.6 3.6.9.9-3.6-3.6-.9z"
+          fill="#FFFFFF"
+          fillRule="evenodd"
+          clipRule="evenodd"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes('unreal')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="#111111" stroke="#FFFFFF" strokeWidth="1.5" />
+        <path
+          d="M8.5 7.5v5.8c0 2.1 1.4 3.7 3.5 3.7 1.1 0 2.1-.4 2.8-1.2l1.2 1v-2.1l-.5-.4V7.5h-2.1v6.1c0 .8-.5 1.3-1.4 1.3-.9 0-1.4-.5-1.4-1.3V7.5H8.5z"
+          fill="#FFFFFF"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes('godot')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M12 3l1.6 2.1 2.6-.7.5 2.7 2.5 1.2v6.6c0 3.2-3.2 5.6-7.2 5.6s-7.2-2.4-7.2-5.6V8.3l2.5-1.2.5-2.7 2.6.7L12 3z"
+          fill="#478CBF"
+        />
+        <circle cx="8.6" cy="12.5" r="2.1" fill="#FFFFFF" />
+        <circle cx="15.4" cy="12.5" r="2.1" fill="#FFFFFF" />
+        <circle cx="8.6" cy="12.5" r="1.05" fill="#1F2937" />
+        <circle cx="15.4" cy="12.5" r="1.05" fill="#1F2937" />
+        <path
+          d="M6.8 16.5h2.4l.8 1.2h4l.8-1.2h2.4"
+          stroke="#FFFFFF"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes('vercel')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 3.5L21.5 20h-19L12 3.5z" fill="#FFFFFF" />
+      </svg>
+    );
+  }
+
+  if (key.includes('sentry')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M12 3.5a2 2 0 0 1 1.73 1l7.1 12.3a2 2 0 0 1-1.73 3H15.5v-1.8h3.3l-6.8-11.8-2.4 4.1A8.5 8.5 0 0 1 14 18v1.8h-1.8V18a6.7 6.7 0 0 0-3.5-5.9l-.9-.5-.9 1.6A4.9 4.9 0 0 1 10.4 18v1.8H4.9a2 2 0 0 1-1.73-3l2.2-3.8 1.6.9-2.2 3.8h3.7a3.1 3.1 0 0 0-2.5-3.1L8.5 10l2-3.5L12 3.5z"
+          fill="#FFFFFF"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes('slack')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M6.2 14.3a1.9 1.9 0 1 1-1.9-1.9h1.9v1.9zm.95 0a1.9 1.9 0 1 1 3.8 0v4.8a1.9 1.9 0 1 1-3.8 0v-4.8z" fill="#E01E5A" />
+        <path d="M9.7 6.2a1.9 1.9 0 1 1 1.9-1.9v1.9H9.7zm0 .95a1.9 1.9 0 1 1 0 3.8H4.9a1.9 1.9 0 1 1 0-3.8h4.8z" fill="#36C5F0" />
+        <path d="M17.8 9.7a1.9 1.9 0 1 1 1.9 1.9h-1.9V9.7zm-.95 0a1.9 1.9 0 1 1-3.8 0V4.9a1.9 1.9 0 1 1 3.8 0v4.8z" fill="#2EB67D" />
+        <path d="M14.3 17.8a1.9 1.9 0 1 1-1.9 1.9v-1.9h1.9zm0-.95a1.9 1.9 0 1 1 0-3.8h4.8a1.9 1.9 0 1 1 0 3.8h-4.8z" fill="#ECB22E" />
+      </svg>
+    );
+  }
+
+  if (key.includes('firecrawl')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M12.5 2.5c.4 3.1-1.4 5-2.6 6.4-.8 1-1.4 2-1.4 3.3 0 .8.3 1.5.7 2.1-.6-.4-1.1-1.1-1.3-2-.7 1.1-1.2 2.4-1.2 3.8 0 3.1 2.4 5.4 5.5 5.4 3.4 0 6-2.5 6-5.8 0-3.1-1.8-5.3-3.1-7-.9-1.1-1.8-2.4-2.1-4.1-.2-.8-.3-1.5-.5-2.1z"
+          fill="#FF4D00"
+        />
+        <path
+          d="M12.4 10.2c.2 1.5-.5 2.4-1.2 3.2-.6.7-1 1.4-1 2.3 0 1.4 1.1 2.5 2.4 2.5s2.5-1.1 2.5-2.5c0-1.6-.9-2.7-1.6-3.6-.5-.6-.9-1.2-1.1-1.9z"
+          fill="#FDBA74"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes('sequential')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M7.5 6.5h6l-3 5.5h6l-3 5.5" stroke="#E5E7EB" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <circle cx="6.5" cy="6.5" r="2.2" fill="#FFFFFF" />
+        <circle cx="13.5" cy="12" r="2.2" fill="#D4D4D8" />
+        <circle cx="16.5" cy="17.5" r="2.2" fill="#A1A1AA" />
+      </svg>
+    );
+  }
+
+  if (key.includes('docker')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          d="M13 7h2.2v2.2H13V7zm-2.8 0h2.2v2.2h-2.2V7zm-2.8 0h2.2v2.2H7.4V7zm5.6-2.8h2.2v2.2H13V4.2zm-2.8 0h2.2v2.2h-2.2V4.2zm0 5.6h2.2V12h-2.2V9.8zm-2.8 0h2.2V12H7.4V9.8zm-2.8 0h2.2V12H4.6V9.8zm8.4 0h2.2V12H13V9.8z"
+          fill="#2496ED"
+        />
+        <path
+          d="M21.4 11.7c-.6-.4-1.7-.5-2.6-.3-.2-.8-.7-1.5-1.4-2l-.3-.2-.2.3c-.4.7-.5 1.9-.2 2.7.1.3.2.5.4.7-.6.3-1.4.4-2.1.4H2.6l-.1.4c-.2 1.7.1 3.4 1.1 4.7 1.1 1.4 2.8 2.1 5.1 2.1 4.8 0 8.5-2.2 10.2-6.2.8 0 2-.1 2.7-1.3.1-.1.2-.4.3-.6l.1-.3-.6-.4z"
+          fill="#2496ED"
+        />
+      </svg>
+    );
+  }
+
+  if (key.includes('obsidian')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M13.8 2.5L7.5 6.8l-2 7.5 4.8 7.2 6.8-3.4 1.8-7.4-5.1-8.2z" fill="#7C3AED" />
+        <path d="M13.8 2.5L9.5 11l7.6 7.1 1.8-7.4-5.1-8.2z" fill="#A855F7" />
+        <path d="M7.5 6.8L9.5 11l-4 3.3 2-7.5z" fill="#5B21B6" />
+        <path d="M9.5 11l.8 10.5 6.8-3.4L9.5 11z" fill="#8B5CF6" />
+      </svg>
+    );
+  }
+
+  if (key.includes('sqlite')) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <ellipse cx="11" cy="6" rx="6.5" ry="2.8" fill="#5BB5E5" />
+        <path d="M4.5 6v5.2c0 1.55 2.9 2.8 6.5 2.8s6.5-1.25 6.5-2.8V6c0 1.55-2.9 2.8-6.5 2.8S4.5 7.55 4.5 6z" fill="#0F80CC" />
+        <path d="M4.5 11.2v5.3c0 1.55 2.9 2.8 6.5 2.8 1.2 0 2.3-.14 3.3-.38-.2-.9-.1-1.85.3-2.75.4-.9 1.2-1.7 2.2-2.25.5-.4.7-.9.7-1.42v-1.3c0 1.55-2.9 2.8-6.5 2.8s-6.5-1.25-6.5-2.8z" fill="#0B5C94" />
+        <path d="M19.8 12.2c-2.2.8-3.9 2.8-4.7 5.3-.3.9-.4 1.9-.3 2.8.8-1.1 1.8-2.2 2.9-3.1 1-.8 1.8-1.7 2.3-2.7.2-.8.1-1.6-.2-2.3z" fill="#E0F2FE" />
+      </svg>
+    );
+  }
+
   return <IconPlug size={size} stroke={1.65} />;
 }

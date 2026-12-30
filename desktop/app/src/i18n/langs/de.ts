@@ -1967,5 +1967,6 @@ const messages: Record<string, string> = {
   "Выйти из показа": "Präsentation beenden",
   "Анимация": "Animation",
   "Нажмите или Space — следующий элемент ({0}/{1})": "Klicken oder Leertaste — nächstes Element ({0}/{1})",
+  "Игры и 3D": "Spiele & 3D",
 };
 export default messages;

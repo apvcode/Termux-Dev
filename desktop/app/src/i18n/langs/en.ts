@@ -2122,6 +2122,7 @@ const messages: Record<string, string> = {
   "Поиск MCP…": "Search MCP…",
   "Разработка": "Dev Tools",
   "Локальные": "Local",
+  "Игры и 3D": "Games & 3D",
   "Подключить": "Connect",
   "Подключён": "Connected",
   "Через агента": "With Agent",

@@ -59,7 +59,7 @@ interface CatalogItem {
   id: string;
   name: string;
   description: string;
-  category: 'oauth' | 'dev' | 'local' | 'data';
+  category: 'oauth' | 'gamedev' | 'dev' | 'local' | 'data';
   authType: 'oauth' | 'token' | 'local';
   requiresBin?: 'npx' | 'uvx' | 'node' | 'docker';
   config: {
@@ -82,7 +82,7 @@ interface CatalogItem {
 }
 
 type HubTab = 'installed' | 'catalog' | 'custom';
-type CatFilter = 'all' | 'oauth' | 'dev' | 'local' | 'data';
+type CatFilter = 'all' | 'oauth' | 'gamedev' | 'dev' | 'local' | 'data';
 
 interface KvRow {
   key: string;
@@ -579,6 +579,7 @@ export function McpHubView({
                   [
                     ['all', tr(lang, 'Все')],
                     ['oauth', 'OAuth'],
+                    ['gamedev', tr(lang, 'Игры и 3D')],
                     ['dev', tr(lang, 'Разработка')],
                     ['local', tr(lang, 'Локальные')],
                     ['data', tr(lang, 'Данные')],

@@ -9,7 +9,7 @@ import {
   splitCliArgs,
 } from '../core/win-proc.js';
 
-export type McpCatalogCategory = 'oauth' | 'dev' | 'local' | 'data';
+export type McpCatalogCategory = 'oauth' | 'gamedev' | 'dev' | 'local' | 'data';
 export type McpAuthType = 'oauth' | 'token' | 'local';
 
 export interface McpCatalogField {
@@ -111,6 +111,103 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     config: { command: 'npx', args: ['-y', 'mcp-remote', 'https://mcp.stripe.com'] },
     docsUrl: 'https://docs.stripe.com/mcp',
   },
+  {
+    id: 'vercel',
+    name: 'Vercel',
+    description: 'Inspect deployments, build logs, domains, and projects in Vercel via OAuth.',
+    category: 'oauth',
+    authType: 'oauth',
+    requiresBin: 'npx',
+    config: { command: 'npx', args: ['-y', 'mcp-remote', 'https://mcp.vercel.com'] },
+    docsUrl: 'https://vercel.com/docs/mcp/vercel-mcp',
+  },
+  {
+    id: 'sentry',
+    name: 'Sentry',
+    description: 'Search issues, stack traces, releases, and root-cause errors in Sentry via OAuth.',
+    category: 'oauth',
+    authType: 'oauth',
+    requiresBin: 'npx',
+    config: { command: 'npx', args: ['-y', 'mcp-remote', 'https://mcp.sentry.dev/mcp'] },
+    docsUrl: 'https://docs.sentry.io/product/sentry-mcp/',
+  },
+  {
+    id: 'slack',
+    name: 'Slack',
+    description: 'Search messages, read channels, and post updates in Slack via OAuth.',
+    category: 'oauth',
+    authType: 'oauth',
+    requiresBin: 'npx',
+    config: { command: 'npx', args: ['-y', 'mcp-remote', 'https://mcp.slack.com/mcp'] },
+    docsUrl: 'https://docs.slack.dev/ai/mcp-server',
+  },
+
+  // Games & 3D
+  {
+    id: 'roblox-studio',
+    name: 'Roblox Studio',
+    description: 'Edit Luau scripts, instances, terrain, and run playtests directly in Roblox Studio.',
+    category: 'gamedev',
+    authType: 'local',
+    requiresBin: 'npx',
+    config: { command: 'npx', args: ['-y', '@chrrxs/robloxstudio-mcp@latest', '--auto-install-plugin'] },
+    agentSetupPrompt:
+      'Помоги настроить MCP для Roblox Studio (@chrrxs/robloxstudio-mcp). Проверь npx, установи/проверь плагин для Roblox Studio (--auto-install-plugin) и подключи сервер через mcp_manage.',
+    docsUrl: 'https://github.com/Chrrxs/robloxstudio-mcp',
+  },
+  {
+    id: 'unity',
+    name: 'Unity',
+    description: 'Control Unity Editor scenes, GameObjects, C# scripts, assets, and play mode.',
+    category: 'gamedev',
+    authType: 'local',
+    requiresBin: 'uvx',
+    config: { command: 'uvx', args: ['--from', 'mcpforunityserver', 'mcp-for-unity', '--transport', 'stdio'] },
+    agentSetupPrompt:
+      'Помоги настроить MCP для Unity (CoplayDev/unity-mcp). Проверь uvx, подскажи как установить пакет https://github.com/CoplayDev/unity-mcp.git?path=/MCPForUnity#main через Unity Package Manager и подключи сервер через mcp_manage.',
+    docsUrl: 'https://github.com/CoplayDev/unity-mcp',
+  },
+  {
+    id: 'unreal-engine',
+    name: 'Unreal Engine',
+    description: 'Drive Unreal Engine 5 levels, Blueprints, actors, materials, and PIE via Remote Control.',
+    category: 'gamedev',
+    authType: 'local',
+    requiresBin: 'uvx',
+    config: { command: 'uvx', args: ['unreal-engine-mcp'] },
+    agentSetupPrompt:
+      'Помоги настроить MCP для Unreal Engine 5 (unreal-engine-mcp). Проверь uvx, проверь включение встроенных плагинов Python Editor Script Plugin и Remote Control API (порт 30010) и подключи сервер через mcp_manage.',
+    docsUrl: 'https://github.com/FFZackFair92/unreal-engine-mcp',
+  },
+  {
+    id: 'godot',
+    name: 'Godot',
+    description: 'Control live Godot 4 scenes, nodes, GDScript files, and project workflows.',
+    category: 'gamedev',
+    authType: 'local',
+    requiresBin: 'uvx',
+    config: { command: 'uvx', args: ['godot-editor-mcp'] },
+    agentSetupPrompt:
+      'Помоги настроить MCP для Godot (godot-editor-mcp). Проверь uvx, подскажи как установить аддон Godot Editor MCP в проект и подключи сервер через mcp_manage.',
+    docsUrl: 'https://github.com/hybridindie/godot-mcp',
+  },
+  {
+    id: 'blender',
+    name: 'Blender',
+    description: 'Control Blender scenes, run Python scripts, inspect objects, and render 3D.',
+    category: 'gamedev',
+    authType: 'local',
+    requiresBin: 'uvx',
+    config: { command: 'uvx', args: ['mcp-for-blender'] },
+    postInstall: {
+      command: 'uvx',
+      args: ['mcp-for-blender', 'install-addon'],
+      description: 'Install Blender MCP addon into detected Blender versions',
+    },
+    agentSetupPrompt:
+      'Помоги настроить локальный MCP для Blender (mcp-for-blender). Проверь, установлен ли uvx и Blender, проверь/подскажи статус аддона Blender MCP и подключи сервер через mcp_manage.',
+    docsUrl: 'https://github.com/ahujasid/blender-mcp',
+  },
 
   // Dev Tools / Token
   {
@@ -163,25 +260,38 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     ],
     docsUrl: 'https://brave.com/search/api/',
   },
-
-  // Local & Creative
   {
-    id: 'blender',
-    name: 'Blender',
-    description: 'Control Blender scenes, run Python scripts, inspect objects, and render 3D.',
-    category: 'local',
-    authType: 'local',
-    requiresBin: 'uvx',
-    config: { command: 'uvx', args: ['mcp-for-blender'] },
-    postInstall: {
-      command: 'uvx',
-      args: ['mcp-for-blender', 'install-addon'],
-      description: 'Install Blender MCP addon into detected Blender versions',
-    },
-    agentSetupPrompt:
-      'Помоги настроить локальный MCP для Blender (mcp-for-blender). Проверь, установлен ли uvx и Blender, проверь/подскажи статус аддона Blender MCP и подключи сервер через mcp_manage.',
-    docsUrl: 'https://github.com/ahujasid/blender-mcp',
+    id: 'firecrawl',
+    name: 'Firecrawl',
+    description: 'Scrape, crawl, and extract clean Markdown or structured data from websites.',
+    category: 'dev',
+    authType: 'token',
+    requiresBin: 'npx',
+    config: { command: 'npx', args: ['-y', 'firecrawl-mcp'] },
+    envFields: [
+      {
+        key: 'FIRECRAWL_API_KEY',
+        label: 'Firecrawl API Key',
+        placeholder: 'fc-…',
+        secret: true,
+        required: true,
+        prefix: 'fc-',
+      },
+    ],
+    docsUrl: 'https://docs.firecrawl.dev/mcp-server',
   },
+  {
+    id: 'sequential-thinking',
+    name: 'Sequential Thinking',
+    description: 'Structured step-by-step reasoning scratchpad for complex problem solving.',
+    category: 'dev',
+    authType: 'local',
+    requiresBin: 'npx',
+    config: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking'] },
+    docsUrl: 'https://github.com/modelcontextprotocol/servers',
+  },
+
+  // Local
   {
     id: 'playwright',
     name: 'Playwright',
@@ -220,6 +330,29 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     docsUrl: 'https://github.com/modelcontextprotocol/servers',
   },
   {
+    id: 'docker',
+    name: 'Docker',
+    description: 'Manage local Docker containers, images, volumes, networks, and compose stacks.',
+    category: 'local',
+    authType: 'local',
+    requiresBin: 'uvx',
+    config: { command: 'uvx', args: ['mcp-server-docker'] },
+    agentSetupPrompt:
+      'Помоги подключить Docker MCP (mcp-server-docker). Проверь uvx и доступность docker daemon и подключи сервер через mcp_manage.',
+    docsUrl: 'https://github.com/ckreiling/mcp-server-docker',
+  },
+  {
+    id: 'obsidian',
+    name: 'Obsidian',
+    description: 'Search, read, and edit notes in your local Obsidian vault via MCP plugin.',
+    category: 'local',
+    authType: 'local',
+    config: { url: 'http://127.0.0.1:27123/mcp' },
+    agentSetupPrompt:
+      'Помоги подключить локальный Obsidian MCP (http://127.0.0.1:27123/mcp). Проверь, запущен ли Obsidian с включённым MCP/Local REST API плагином, уточни порт/ключ если нужно и подключи через mcp_manage.',
+    docsUrl: 'https://obsidian.md',
+  },
+  {
     id: 'postgres',
     name: 'PostgreSQL',
     description: 'Read-only schema inspection and SQL queries against a PostgreSQL database.',
@@ -244,6 +377,23 @@ export const MCP_CATALOG: McpCatalogItem[] = [
     authType: 'local',
     requiresBin: 'npx',
     config: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] },
+    docsUrl: 'https://github.com/modelcontextprotocol/servers',
+  },
+  {
+    id: 'sqlite',
+    name: 'SQLite',
+    description: 'Inspect schemas and run SQL queries against a local SQLite database file.',
+    category: 'data',
+    authType: 'local',
+    requiresBin: 'uvx',
+    config: { command: 'uvx', args: ['mcp-server-sqlite', '--db-path'] },
+    argField: {
+      label: 'SQLite database path',
+      placeholder: process.platform === 'win32' ? 'C:\\Users\\You\\app.db' : '/home/user/app.db',
+      required: true,
+    },
+    agentSetupPrompt:
+      'Помоги подключить SQLite MCP (mcp-server-sqlite). Спроси путь к .db файлу или найди его в проекте и настрой сервер через mcp_manage.',
     docsUrl: 'https://github.com/modelcontextprotocol/servers',
   },
 ];
