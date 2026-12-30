@@ -252,11 +252,11 @@ describe('DevX Desktop Orchestra & Subagents UI', () => {
       }),
     );
     expect(drawerHtml).toContain('devx-subagent-drawer open');
-    expect(drawerHtml).toContain('devx-qwen-timeline');
-    expect(drawerHtml).toContain('devx-qwen-rail');
+    expect(drawerHtml).toContain('devx-subv-head');
+    expect(drawerHtml).toContain('devx-subv-body');
+    expect(drawerHtml).toContain('devx-subv-live-row');
     expect(drawerHtml).toContain('Security Reviewer');
-    expect(drawerHtml).toContain('Audit jwt.ts');
-    expect(drawerHtml).toContain('Checking expiry logic');
+    expect(drawerHtml).toContain('Читаю jwt.ts');
 
     const sliderHtml = renderToStaticMarkup(
       React.createElement(EffortSlider, {

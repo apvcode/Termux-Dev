@@ -455,8 +455,10 @@ export function ProvidersSection({
               <PillButton variant="outline" onClick={() => void setActiveProvider(existing.id)}>
                 {tr(lang, 'Выбрать текущим')} </PillButton>
             ) : existing?.current ? (
-              <span className="devx-pill">
-                <IconCheck size={14} stroke={2.2} />  {tr(lang, 'Текущий')} </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: 'var(--devx-text-secondary)' }}>
+                <IconCheck size={14} stroke={2} />
+                {tr(lang, 'Текущий')}
+              </span>
             ) : undefined
           }
         />
@@ -788,10 +790,12 @@ export function ProvidersSection({
                           }}
                         />
                         <span className="devx-android-row-title">{sub.name}</span>
-                        {matched?.current && <span className="devx-pill">{tr(lang, 'Текущий')}</span>}
-                        {sub.installed && (
-                          <span className="devx-pill" style={{ fontSize: 10 }}>
-                            {tr(lang, 'Подключён ({0})', sub.command)}
+                        {(matched?.current || sub.installed) && (
+                          <span style={{ fontSize: 12, color: 'var(--devx-text-secondary)' }}>
+                            {[
+                              matched?.current ? tr(lang, 'Текущий') : null,
+                              sub.installed ? tr(lang, 'Подключён ({0})', sub.command) : null,
+                            ].filter(Boolean).join(' · ')}
                           </span>
                         )}
                       </div>
@@ -876,7 +880,11 @@ export function ProvidersSection({
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <span className="devx-android-row-title">{p.name}</span>
-                      {p.current && <span className="devx-pill">{tr(lang, 'Текущий')}</span>}
+                      {p.current && (
+                        <span style={{ fontSize: 12, color: 'var(--devx-text-secondary)' }}>
+                          · {tr(lang, 'Текущий')}
+                        </span>
+                      )}
                     </div>
                     <div className="devx-session-meta" style={{ marginTop: 2 }}>
                       {loadedModels || customCount > 0 ? tr(lang, '{0} · Моделей: {1}', host, totalCount) : host}

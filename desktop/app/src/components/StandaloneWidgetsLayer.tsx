@@ -781,10 +781,8 @@ const numInputStyle: React.CSSProperties = {
 };
 
 const sectionLabelStyle: React.CSSProperties = {
-  fontSize: 10,
+  fontSize: 11,
   fontWeight: 600,
-  textTransform: 'uppercase',
-  letterSpacing: '0.05em',
   color: UI_MUTED,
   marginBottom: 4,
 };

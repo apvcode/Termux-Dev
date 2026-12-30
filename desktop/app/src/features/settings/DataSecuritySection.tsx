@@ -16,6 +16,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotebookStore } from '../../stores/notebookStore';
 import { BackupProgressCard, type BackupProgressState } from './BackupProgressCard';
+import { HelpTooltip } from '../../components/HelpTooltip';
 import {
   AndroidModal,
   AndroidSwitch,
@@ -702,7 +703,13 @@ export function DataSecuritySection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">{tr(lang, 'Автокопия')}</div>
+            <div className="devx-android-row-title devx-title-with-tip">
+              <span>{tr(lang, 'Автокопия')}</span>
+              <HelpTooltip
+                title={tr(lang, 'Автокопия')}
+                text="Раз в неделю автоматически сохраняет резервную копию ваших чатов, блокнотов, памяти и настроек в локальную папку (или WebDAV, если подключён)."
+              />
+            </div>
             <div className="devx-session-meta">
               {autoBackupOn
                 ? tr(lang, 'Раз в неделю в папку ~/.devx/backups')
@@ -767,7 +774,13 @@ export function DataSecuritySection({
               }}
             >
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="devx-android-row-title">{tr(lang, 'Ключи в еженедельной копии')}</div>
+                <div className="devx-android-row-title devx-title-with-tip">
+                  <span>{tr(lang, 'Ключи в еженедельной копии')}</span>
+                  <HelpTooltip
+                    title={tr(lang, 'Ключи в копии')}
+                    text="Включает API-ключи провайдеров в зашифрованный архив под отдельным паролем. Без этой опции при восстановлении ключи нужно будет ввести заново."
+                  />
+                </div>
                 <div className="devx-session-meta">
                   {tr(lang, 'Закрыты паролем, который хранится в локальном хранилище этого устройства')} </div>
               </div>
@@ -800,7 +813,13 @@ export function DataSecuritySection({
               }}
             >
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="devx-android-row-title">{tr(lang, 'Лёгкая еженедельная копия')}</div>
+                <div className="devx-android-row-title devx-title-with-tip">
+                  <span>{tr(lang, 'Лёгкая еженедельная копия')}</span>
+                  <HelpTooltip
+                    title={tr(lang, 'Лёгкая копия')}
+                    text="Исключает тяжёлые вложения (фото, видео и большие файлы), чтобы архив создавался быстрее и занимал меньше места. Все тексты, настройки и память сохраняются."
+                  />
+                </div>
                 <div className="devx-session-meta">
                   {tr(lang, 'Без прикреплённых фото, видео и файлов (чаты, блокноты, память и настройки остаются)')} </div>
               </div>

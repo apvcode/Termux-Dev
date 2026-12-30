@@ -2,7 +2,10 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ComputerUseOverlay } from './components/ComputerUseOverlay';
+import { initDisplayPrefs } from './utils/displayPrefs';
 import './styles/global.css';
+
+initDisplayPrefs();
 
 const isCuOverlay =
   typeof window !== 'undefined' &&

@@ -591,9 +591,8 @@ export function AgentProjectPage({
                           {rule.description && (
                             <div className="devx-agent-proj-item-desc">{rule.description}</div>
                           )}
-                          <div className="devx-agent-proj-item-badges">
-                            <span className="devx-agent-proj-badge">{rule.trigger}</span>
-                            <span className="devx-agent-proj-badge">{rule.source}</span>
+                          <div style={{ fontSize: 11.5, color: 'var(--devx-text-secondary)', fontFamily: 'var(--font-mono, monospace)', marginTop: 2 }}>
+                            {rule.trigger} · {rule.source}
                           </div>
                         </div>
                         <button

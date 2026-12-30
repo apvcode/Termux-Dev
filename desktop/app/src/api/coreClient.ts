@@ -202,6 +202,11 @@ export class DesktopCoreClient {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    for (const entry of this.waiting.values()) {
+      window.clearTimeout(entry.timer);
+      entry.reject(new Error('client closed'));
+    }
+    this.waiting.clear();
     try { this.ws?.close(); } catch {}
     this.ws = null;
     if (activeCoreClient === this) {

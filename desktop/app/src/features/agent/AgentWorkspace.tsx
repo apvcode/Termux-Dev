@@ -31,6 +31,7 @@ import { FileTypeIcon } from '../../components/FileTypeIcon';
 import { MarkdownView, StreamingMarkdownView } from '../../components/MarkdownView';
 import { SmoothCollapse } from '../../components/SmoothCollapse';
 import { isFileEditDiff, ToolCard } from '../../components/ToolCard';
+import { CouncilCard } from './CouncilCard';
 import { WorkspaceHudLayer, type WorkspaceHudMetrics } from '../../components/WorkspaceHudLayer';
 import { useFileDrop } from '../../hooks/useFileDropAndPaste';
 import { saveDataUrlWithDialog, saveTextWithDialog } from '../../api/saveFile';
@@ -52,7 +53,8 @@ import { Composer } from './Composer';
 import { AgentStepsList, type AgentTaskStep } from './ComposerPlanDock';
 import { BackgroundTasksWidget } from './BackgroundTasksWidget';
 import { ContextUsagePopover } from './ContextUsagePopover';
-import { RepoExplorer } from './RepoExplorer';
+import { RepoExplorer, type RepoTargetFile } from './RepoExplorer';
+import { resolveFileOpenTarget } from '../../utils/fileLinks';
 import {
   AgentBrowserPanel,
   type BrowserActionEvent,
@@ -89,7 +91,7 @@ interface AgentTurnGroup {
   userItem: IndexedItem<Extract<FeedItem, { k: 'user' }>> | null;
   userTurnIndex: number | null;
   workItems: IndexedItem<
-    Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' }>
+    Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' | 'council' }>
   >[];
   specialItems: IndexedItem<
     Extract<FeedItem, { k: 'plan' | 'compact' | 'media' | 'note' | 'system' | 'error' }>
@@ -148,7 +150,7 @@ function cleanToolDetail(desc?: string): string | undefined {
 }
 
 export function buildTurnThinkingData(
-  workItems: Array<IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' }>>>,
+  workItems: Array<IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' | 'council' }>>>,
   liveReasoning = '',
 ): { reasoning: string; steps: ChatStep[] } {
   let reasoning = '';
@@ -184,6 +186,15 @@ export function buildTurnThinkingData(
         label: parsed.label,
         detail: [parsed.statusText, parsed.duration].filter(Boolean).join(' · ') || undefined,
         note: out,
+        status: 'done',
+        at: reasoning.length,
+      });
+    } else if (item.k === 'note' && item.kind === 'call') {
+      steps.push({
+        id: `call-${idx}`,
+        name: 'phone_call',
+        kind: 'terminal',
+        label: item.text,
         status: 'done',
         at: reasoning.length,
       });
@@ -401,7 +412,7 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
 
     const specialItems: AgentTurnGroup['specialItems'] = [];
     const trailingItems: AgentTurnGroup['trailingItems'] = [];
-    const flowItems: IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' }>>[] = [];
+    const flowItems: IndexedItem<Extract<FeedItem, { k: 'thought' | 'tool' | 'assistant' | 'note' | 'council' }>>[] = [];
 
     const isLiveTurn = isLastTurn && running;
     let lastAssistantRawPos = -1;
@@ -419,6 +430,9 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
       const entry = turn.rawBody[rawPos];
       const { item, idx } = entry;
       if (item.k === 'tool') {
+        if (item.name === 'council_discuss') {
+          continue;
+        }
         if (typeof item.durationSec === 'number' && item.durationSec > 0) {
           explicitDurationSec = item.durationSec;
         }
@@ -454,7 +468,9 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
           explicitDurationSec = item.durationSec;
         }
         flowItems.push({ item, idx });
-      } else if (item.k === 'note' && item.kind === 'bg') {
+      } else if (item.k === 'note' && (item.kind === 'bg' || item.kind === 'call')) {
+        flowItems.push({ item, idx });
+      } else if (item.k === 'council') {
         flowItems.push({ item, idx });
       } else {
         const specialEntry = {
@@ -478,7 +494,7 @@ function groupItemsIntoTurns(items: FeedItem[], running: boolean): AgentTurnGrou
     if (!isLiveTurn && flowItems.length > 0) {
       for (let i = flowItems.length - 1; i >= 0; i -= 1) {
         const candidate = flowItems[i];
-        if (candidate.item.k === 'note') continue;
+        if (candidate.item.k === 'note' || candidate.item.k === 'council') continue;
         if (candidate.item.k === 'assistant') {
           finalAssistant = { item: candidate.item, idx: candidate.idx };
           flowItems.splice(i, 1);
@@ -707,6 +723,7 @@ const CollapsibleTurnWork = memo(function CollapsibleTurnWork({
   hasTurnThinking = false,
   visibleLiveToolsCount = 0,
   onOpenThinking,
+  onOpenFile,
 }: {
   turn: AgentTurnGroup;
   isLastTurn: boolean;
@@ -717,6 +734,7 @@ const CollapsibleTurnWork = memo(function CollapsibleTurnWork({
   hasTurnThinking?: boolean;
   visibleLiveToolsCount?: number;
   onOpenThinking: () => void;
+  onOpenFile?: (filePath: string, line?: number, endLine?: number) => void;
 }) {
   const lang = useAppLang();
   const [workOpen, setWorkOpen] = useState(false);
@@ -745,8 +763,15 @@ const CollapsibleTurnWork = memo(function CollapsibleTurnWork({
       turn.workItems.some(
         (e) =>
           (e.item.k === 'thought' && Boolean(e.item.text.trim())) ||
-          (e.item.k === 'note' && e.item.kind === 'bg'),
+          (e.item.k === 'note' && (e.item.kind === 'bg' || e.item.kind === 'call')),
       ),
+    [turn.workItems],
+  );
+  const callNotes = useMemo(
+    () =>
+      turn.workItems.filter(
+        (e) => e.item.k === 'note' && e.item.kind === 'call',
+      ) as IndexedItem<Extract<FeedItem, { k: 'note' }>>[],
     [turn.workItems],
   );
   const midNotes = useMemo(
@@ -756,11 +781,18 @@ const CollapsibleTurnWork = memo(function CollapsibleTurnWork({
       >[],
     [turn.workItems],
   );
+  const councils = useMemo(
+    () =>
+      turn.workItems.filter((e) => e.item.k === 'council') as IndexedItem<
+        Extract<FeedItem, { k: 'council' }>
+      >[],
+    [turn.workItems],
+  );
   const toolSummaryLabel = useMemo(() => summarizeToolCategories(lang, tools), [lang, tools]);
 
   const completedSteps = turn.tasks.filter((t) => t.status === 'completed').length;
   const totalSteps = turn.tasks.length;
-  const hasWork = tools.length > 0 || hasThought || midNotes.length > 0;
+  const hasWork = tools.length > 0 || hasThought || midNotes.length > 0 || councils.length > 0 || callNotes.length > 0;
   const hasLiveThinking = Boolean(liveReasoning.trim()) || hasTurnThinking;
   const hasExpandableLiveDetails = hasLiveThinking || tools.length > 0 || visibleLiveToolsCount > 0;
 
@@ -871,19 +903,56 @@ const CollapsibleTurnWork = memo(function CollapsibleTurnWork({
               </div>
             )}
 
+            {councils.map((entry) => (
+              <CouncilCard
+                key={`council-settled-${entry.item.id}-${entry.idx}`}
+                data={entry.item.data}
+                onOpenFile={onOpenFile}
+              />
+            ))}
+
+            {callNotes.length > 0 && (
+              <div className="devx-ag-call-log">
+                <div className="devx-ag-call-log-head">{tr(lang, 'Звонок')}</div>
+                {callNotes.map((entry) => (
+                  <div key={`call-settled-${entry.idx}`} className="devx-ag-call-line">
+                    {entry.item.text}
+                  </div>
+                ))}
+              </div>
+            )}
+
             {midNotes.map((entry) => (
               <div key={`mid-asst-${entry.idx}`} className="devx-ag-mid-note">
-                <MarkdownView text={entry.item.text} serif={false} />
+                <MarkdownView text={entry.item.text} serif={false} onOpenFile={onOpenFile} />
               </div>
             ))}
           </div>
         </SmoothCollapse>
       )}
 
+      {isLiveTurn && councils.map((entry) => (
+        <CouncilCard
+          key={`council-live-${entry.item.id}-${entry.idx}`}
+          data={entry.item.data}
+          onOpenFile={onOpenFile}
+        />
+      ))}
+
+      {isLiveTurn && callNotes.length > 0 && (
+        <div className="devx-ag-call-log live">
+          {callNotes.map((entry) => (
+            <div key={`call-live-${entry.idx}`} className="devx-ag-call-line">
+              {entry.item.text}
+            </div>
+          ))}
+        </div>
+      )}
+
       {isLiveTurn && midNotes.map((entry) => (
         <SmoothRevealNote key={`live-asst-${entry.idx}`}>
           <div className="devx-msg-assistant-wrap">
-            <MarkdownView text={entry.item.text} serif />
+            <MarkdownView text={entry.item.text} serif={false} onOpenFile={onOpenFile} />
           </div>
         </SmoothRevealNote>
       ))}
@@ -1024,6 +1093,7 @@ function renderSpecialFeedItem(
   lang: ReturnType<typeof useAppLang>,
   onCompactSeen?: () => void,
   onDismissError?: (idx: number) => void,
+  _onOpenFile?: (filePath: string, line?: number, endLine?: number) => void,
 ) {
   const { item, idx } = entry;
   switch (item.k) {
@@ -1694,6 +1764,7 @@ export function AgentWorkspace({
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [selectedRepoPath, setSelectedRepoPath] = useState<string | null>(null);
   const [repoExplorerOpen, setRepoExplorerOpen] = useState(false);
+  const [repoTargetFile, setRepoTargetFile] = useState<RepoTargetFile | null>(null);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserState, setBrowserState] = useState<BrowserState | null>(null);
   const [browserFrame, setBrowserFrame] = useState<BrowserFrameEvent | null>(null);
@@ -1765,15 +1836,40 @@ export function AgentWorkspace({
     return repos[0];
   }, [repos, selectedRepoPath]);
 
-  const openRepoExplorer = useCallback((nextTab: RepoExplorerTab) => {
-    setRepoExplorerTab(nextTab);
-    setRepoExplorerOpen(true);
-  }, []);
-
   const closeRepoExplorer = useCallback(() => {
     setRepoExplorerOpen(false);
     void scanAgentRepos();
   }, [scanAgentRepos]);
+
+  const openRepoExplorer = useCallback(
+    (nextTab: RepoExplorerTab) => {
+      if (repoExplorerOpen && repoExplorerTab === nextTab) {
+        closeRepoExplorer();
+        return;
+      }
+      setBrowserOpen(false);
+      setRepoExplorerTab(nextTab);
+      setRepoExplorerOpen(true);
+    },
+    [repoExplorerOpen, repoExplorerTab, closeRepoExplorer],
+  );
+
+  const handleOpenFileMention = useCallback(
+    (filePath: string, line?: number, endLine?: number) => {
+      const target = resolveFileOpenTarget(filePath, sessionState?.cwd ?? '');
+      setBrowserOpen(false);
+      setRepoExplorerTab('files');
+      setRepoTargetFile({
+        root: target.root,
+        rel: target.rel,
+        line,
+        endLine,
+        nonce: Date.now(),
+      });
+      setRepoExplorerOpen(true);
+    },
+    [sessionState?.cwd],
+  );
 
   const agentHudMetrics = useMemo<WorkspaceHudMetrics>(() => ({
     mode: 'agent',
@@ -2176,7 +2272,7 @@ export function AgentWorkspace({
   const visibleLiveToolsCount = liveTools.filter((t) => t.name !== 'todo_list').length;
 
   return (
-    <div className="devx-chat-layout">
+    <div className="devx-chat-layout devx-agent-workspace">
       <div className="devx-workspace devx-chat-workspace" {...dropProps}>
         <WorkspaceHudLayer slot="top-left" metrics={agentHudMetrics} />
         <WorkspaceHudLayer slot="top-center" metrics={agentHudMetrics} />
@@ -2202,7 +2298,7 @@ export function AgentWorkspace({
           {primaryRepo && (
             <button
               type="button"
-              className="devx-topbar-space-pill devx-rx-trigger"
+              className={`devx-topbar-space-pill devx-rx-trigger${repoExplorerOpen && repoExplorerTab === 'changes' ? ' active' : ''}`}
               onClick={() => openRepoExplorer('changes')}
               title={`${primaryRepo.rel === '.' ? primaryRepo.name : primaryRepo.rel} · ${primaryRepo.branch}`}
             >
@@ -2215,7 +2311,7 @@ export function AgentWorkspace({
           )}
           <button
             type="button"
-            className="devx-topbar-space-pill devx-rx-trigger"
+            className={`devx-topbar-space-pill devx-rx-trigger${repoExplorerOpen && repoExplorerTab === 'files' ? ' active' : ''}`}
             onClick={() => openRepoExplorer('files')}
             title={tr(lang, 'Файлы')}
           >
@@ -2460,6 +2556,7 @@ export function AgentWorkspace({
                         liveStatus={isLiveTurn ? liveStatus : undefined}
                         elapsedSec={isLiveTurn ? elapsedSec : null}
                         liveReasoning={isLiveTurn ? liveReasoning : ''}
+                        onOpenFile={handleOpenFileMention}
                         hasTurnThinking={hasTurnThinking}
                         visibleLiveToolsCount={isLiveTurn ? visibleLiveToolsCount : 0}
                         onOpenThinking={() => {
@@ -2477,7 +2574,7 @@ export function AgentWorkspace({
                         }}
                       />
 
-                      {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem))}
+                      {turn.specialItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem, handleOpenFileMention))}
 
                       {!isLiveTurn && turn.diffs.length > 0 && (
                         <TurnDiffSummaryCard entries={turn.diffs} />
@@ -2489,10 +2586,15 @@ export function AgentWorkspace({
                             <StreamingMarkdownView
                               text={displayAssistantText}
                               streaming={isLiveTurn}
-                              serif
+                              serif={false}
+                              onOpenFile={handleOpenFileMention}
                             />
                           ) : (
-                            <MarkdownView text={displayAssistantText} serif />
+                            <MarkdownView
+                              text={displayAssistantText}
+                              serif={false}
+                              onOpenFile={handleOpenFileMention}
+                            />
                           )}
                           {!isLiveTurn && (
                             <div className="devx-msg-actions">
@@ -2532,7 +2634,7 @@ export function AgentWorkspace({
                         </div>
                       )}
 
-                      {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem))}
+                      {turn.trailingItems.map((entry) => renderSpecialFeedItem(entry, lang, markCompactSeen, dismissErrorItem, handleOpenFileMention))}
                     </div>
                   );
                 })}
@@ -2568,7 +2670,8 @@ export function AgentWorkspace({
                 <StreamingMarkdownView
                   text={liveText}
                   streaming={Boolean(sessionState.running)}
-                  serif
+                  serif={false}
+                  onOpenFile={handleOpenFileMention}
                 />
               </div>
             )}
@@ -2886,6 +2989,7 @@ export function AgentWorkspace({
         selectedRepoPath={selectedRepoPath}
         onSelectRepo={setSelectedRepoPath}
         onReposChanged={setRepos}
+        targetFile={repoTargetFile}
         onClose={closeRepoExplorer}
       />
     </div>

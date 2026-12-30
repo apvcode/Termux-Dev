@@ -1,5 +1,5 @@
 import { isValidElement, memo, useEffect, useId, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -8,6 +8,8 @@ import 'katex/dist/katex.min.css';
 import hljs from 'highlight.js';
 import { IconCheck, IconCode, IconCopy, IconDownload, IconGraph, IconSend, IconTable } from '@tabler/icons-react';
 import { tr, useAppLang } from '../i18n';
+import { FileTypeIcon } from './FileTypeIcon';
+import { parseLocalFileHref } from '../utils/fileLinks';
 import { DevxInlineSpan, remarkDevxInline } from './blocks/InlineRichText';
 import { buildCsvFromRows, buildMarkdownTable, downloadCsvFile, extractTableFromDom } from './blocks/tableExport';
 import {
@@ -208,6 +210,7 @@ interface MarkdownViewProps {
   text: string;
   serif?: boolean;
   onFormSubmit?: (formattedAnswer: string) => void;
+  onOpenFile?: (filePath: string, line?: number, endLine?: number) => void;
 }
 
 interface InlineFormField {
@@ -673,10 +676,17 @@ function CodeBlock({
   return <PlainCodeCard raw={raw} lang={lang} appLang={_appLang} />;
 }
 
+function devxUrlTransform(url: string): string {
+  const trimmed = url.trim();
+  if (/^file:\/\//i.test(trimmed)) return trimmed;
+  return defaultUrlTransform(url);
+}
+
 export const MarkdownView = memo(function MarkdownView({
   text,
   serif = false,
   onFormSubmit,
+  onOpenFile,
 }: MarkdownViewProps) {
   const normalizedText = useMemo(() => preprocessDevxMarkdown(text), [text]);
   const components = useMemo(
@@ -707,6 +717,35 @@ export const MarkdownView = memo(function MarkdownView({
         return <DevxInlineSpan {...props} />;
       },
       a(props: any) {
+        const href = typeof props.href === 'string' ? props.href : undefined;
+        const fileLink = onOpenFile ? parseLocalFileHref(href) : null;
+        if (fileLink && onOpenFile) {
+          const lineSuffix = fileLink.line
+            ? `:${fileLink.line}${fileLink.endLine && fileLink.endLine !== fileLink.line ? `–${fileLink.endLine}` : ''}`
+            : '';
+          const childText = typeof props.children === 'string'
+            ? props.children
+            : Array.isArray(props.children)
+              ? props.children.map((c: any) => (typeof c === 'string' ? c : '')).join('')
+              : '';
+          const showLineSuffix = Boolean(lineSuffix && !childText.includes(`:${fileLink.line}`) && !childText.includes(`#L${fileLink.line}`));
+          return (
+            <button
+              type="button"
+              className="devx-file-mention"
+              title={fileLink.line ? `${fileLink.path}${lineSuffix}` : fileLink.path}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenFile(fileLink.path, fileLink.line, fileLink.endLine);
+              }}
+            >
+              <FileTypeIcon name={fileLink.basename} size={13.5} strokeWidth={1.8} />
+              <span className="devx-file-mention-name">{props.children || fileLink.basename}</span>
+              {showLineSuffix && <span className="devx-file-mention-line">{lineSuffix}</span>}
+            </button>
+          );
+        }
         return (
           <a {...props} target="_blank" rel="noreferrer noopener">
             {props.children}
@@ -756,12 +795,17 @@ export const MarkdownView = memo(function MarkdownView({
         return <p>{children}</p>;
       },
     }),
-    [onFormSubmit],
+    [onFormSubmit, onOpenFile],
   );
 
   return (
     <div className={`devx-md ${serif ? 'devx-md-serif' : ''}`}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        urlTransform={devxUrlTransform}
+        components={components}
+      >
         {normalizedText}
       </ReactMarkdown>
     </div>
@@ -890,10 +934,11 @@ const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
   text,
   serif,
   onFormSubmit,
+  onOpenFile,
 }: MarkdownViewProps) {
   return (
     <div className="devx-md-settled-block">
-      <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} />
+      <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} onOpenFile={onOpenFile} />
     </div>
   );
 });
@@ -1034,6 +1079,7 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
   streaming,
   serif = true,
   onFormSubmit,
+  onOpenFile,
 }: MarkdownViewProps & { streaming: boolean }) {
   const targetRef = useRef(text);
   const streamingRef = useRef(streaming);
@@ -1123,17 +1169,17 @@ export const StreamingMarkdownView = memo(function StreamingMarkdownView({
   );
 
   if (!keepStreamTree) {
-    return <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} />;
+    return <MarkdownView text={text} serif={serif} onFormSubmit={onFormSubmit} onOpenFile={onOpenFile} />;
   }
 
   return (
     <div className={`devx-md-stream${serif ? ' serif' : ''}`}>
       {settled.map((block, idx) => (
-        <SettledMarkdownBlock key={idx} text={block} serif={serif} onFormSubmit={onFormSubmit} />
+        <SettledMarkdownBlock key={idx} text={block} serif={serif} onFormSubmit={onFormSubmit} onOpenFile={onOpenFile} />
       ))}
       {renderedTail && (
         <div className="devx-md-live-tail">
-          <MarkdownView text={renderedTail} serif={serif} onFormSubmit={onFormSubmit} />
+          <MarkdownView text={renderedTail} serif={serif} onFormSubmit={onFormSubmit} onOpenFile={onOpenFile} />
         </div>
       )}
     </div>

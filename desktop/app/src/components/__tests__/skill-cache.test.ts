@@ -27,7 +27,7 @@ describe('per-chat LRU skill caching', () => {
     }
   });
 
-  it('injects loaded skills in full and omits them from Available skills catalog', () => {
+  it('keeps skills in Available skills catalog in compact mode to preserve prefix caching', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'devx-skill-prompt-'));
     try {
       const pStore = new PersonalStore(tmp, new ChatStore(tmp));
@@ -35,10 +35,9 @@ describe('per-chat LRU skill caching', () => {
         compact: true,
         loadedSkills: ['xlsx'],
       });
-      expect(prompt).toContain('Loaded Skill (already active in this chat');
-      expect(prompt).toMatch(/### Loaded Skill[^\n]*xlsx/i);
-      const availablePart = prompt.split('### Loaded Skill')[0] ?? '';
-      expect(availablePart).not.toMatch(/-\s+\*\*xlsx\*\*/i);
+      expect(prompt).toContain('Available skills:');
+      expect(prompt).toMatch(/-\s+\*\*xlsx\*\*/i);
+      expect(prompt).not.toContain('Loaded Skill (already active in this chat');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

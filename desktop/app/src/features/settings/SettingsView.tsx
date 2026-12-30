@@ -34,7 +34,18 @@ import { MemorySection, PersonaSection, presetTitleFor, SkillsSection } from './
 import { AvailableProvider, ProvidersSection } from './ProvidersSection';
 import { AndroidSwitch, DevxField, PillButton, SettingsToast } from './SettingsPrimitives';
 import { ThinkingOrb } from '../../components/ThinkingOrb';
+import { HelpTooltip } from '../../components/HelpTooltip';
 import { ORB_CATALOG, OrbKind, OrbStyleMode, setOrbPrefs, useOrbPrefs } from '../../lib/orbPrefs';
+import {
+  DEFAULT_AGENT_TEXT_SIZE_PX,
+  DEFAULT_UI_SCALE,
+  MAX_TEXT_SIZE_PX,
+  MIN_TEXT_SIZE_PX,
+  resetDisplayPrefs,
+  UI_SCALE_OPTIONS,
+  updateDisplayPrefs,
+  useDisplayPrefs,
+} from '../../utils/displayPrefs';
 import {
   getNotifySoundTheme,
   isNotifyEnabled,
@@ -136,7 +147,17 @@ export function SettingsView({
   const orbPrefs = useOrbPrefs();
   const [orbPreviewKind, setOrbPreviewKind] = useState<OrbKind>('thinking');
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+  const [appVersion, setAppVersion] = useState<string>('');
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void import('@tauri-apps/api/app')
+      .then(({ getVersion }) => getVersion())
+      .then((v) => { if (active && v) setAppVersion(v); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const showError = useCallback((msg: string | null) => {
     if (msg) setToast({ msg, kind: 'error' });
@@ -146,6 +167,7 @@ export function SettingsView({
   }, []);
 
   // Local profile/appearance flags
+  const displayPrefs = useDisplayPrefs();
   const [nickname, setNickname] = useState<string>(() => {
     try {
       return localStorage.getItem('devx.nickname') || '';
@@ -663,7 +685,13 @@ export function SettingsView({
                       onSubmit={(e) => void saveLimits(e)}
                     >
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        <div className="devx-android-row-title">{s.maxIterationsLabel}</div>
+                        <div className="devx-android-row-title devx-title-with-tip">
+                          <span>{s.maxIterationsLabel}</span>
+                          <HelpTooltip
+                            title={s.maxIterationsLabel}
+                            text="Максимальное число циклов «вызов инструмента → анализ результата» за один запрос. Помогает не уйти в бесконечный цикл и контролировать расход токенов."
+                          />
+                        </div>
                         <div className="devx-session-meta">
                           {tr(
                             lang,
@@ -736,6 +764,81 @@ export function SettingsView({
             {section === 'appearance' && (
               <div className="devx-settings-stack" style={{ gap: 14 }}>
                 <h2 className="devx-settings-page-title">{s.tabAppearance}</h2>
+
+                <div className="devx-android-sec-label">{tr(lang, 'Размер интерфейса и текста')}</div>
+                <div className="devx-settings-card devx-display-prefs-card">
+                  <div className="devx-display-prefs-row">
+                    <div className="devx-display-prefs-meta">
+                      <span className="devx-display-prefs-title">{tr(lang, 'Размер интерфейса')}</span>
+                      <span className="devx-display-prefs-sub">{tr(lang, 'Общий масштаб окон, панелей и кнопок')}</span>
+                    </div>
+                    <div className="devx-display-scale-group">
+                      {UI_SCALE_OPTIONS.map((opt) => {
+                        const pct = Math.round(opt * 100);
+                        const active = Math.abs(displayPrefs.uiScale - opt) < 0.005;
+                        return (
+                          <button
+                            key={pct}
+                            type="button"
+                            className={`devx-display-scale-pill${active ? ' active' : ''}`}
+                            onClick={() => updateDisplayPrefs({ uiScale: opt })}
+                          >
+                            {pct}%
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="devx-display-prefs-sep" />
+                  <div className="devx-display-prefs-row">
+                    <div className="devx-display-prefs-meta">
+                      <span className="devx-display-prefs-title">{tr(lang, 'Размер текста')}</span>
+                      <span className="devx-display-prefs-sub">{tr(lang, 'Шрифт ответов и сообщений в режиме агента')}</span>
+                    </div>
+                    <div className="devx-display-text-ctrl">
+                      <input
+                        type="range"
+                        min={MIN_TEXT_SIZE_PX}
+                        max={MAX_TEXT_SIZE_PX}
+                        step={0.5}
+                        value={displayPrefs.textSizePx}
+                        onChange={(e) => updateDisplayPrefs({ textSizePx: Number(e.target.value) })}
+                        className="devx-display-slider"
+                        aria-label={tr(lang, 'Размер текста')}
+                      />
+                      <span className="devx-display-text-val">{displayPrefs.textSizePx}px</span>
+                    </div>
+                  </div>
+                  <div className="devx-display-presets">
+                    {[
+                      { val: 13, label: '13px' },
+                      { val: 13.5, label: '13.5px' },
+                      { val: 15, label: '15px' },
+                      { val: 17, label: '17px' },
+                    ].map((p) => (
+                      <button
+                        key={p.val}
+                        type="button"
+                        className={`devx-display-scale-pill${Math.abs(displayPrefs.textSizePx - p.val) < 0.1 ? ' active' : ''}`}
+                        onClick={() => updateDisplayPrefs({ textSizePx: p.val })}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    {(displayPrefs.uiScale !== DEFAULT_UI_SCALE || displayPrefs.textSizePx !== DEFAULT_AGENT_TEXT_SIZE_PX) && (
+                      <button
+                        type="button"
+                        className="devx-sec-mini-btn"
+                        style={{ marginLeft: 'auto' }}
+                        onClick={() => resetDisplayPrefs()}
+                      >
+                        <IconRotate size={12} />
+                        <span>{tr(lang, 'Сброс')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 <div className="devx-android-sec-label">{s.quickThemes}</div>
                 <div className="devx-theme-grid">{QUICK_THEMES.map(renderThemeTile)}</div>
 
@@ -1019,7 +1122,13 @@ export function SettingsView({
                 <div className="devx-android-group devx-effects-group">
                   <div className="devx-android-row devx-android-row-glass devx-effects-row" data-effect="glass" data-mode={glassMode}>
                     <div className="devx-effects-copy">
-                      <div className="devx-android-row-title">{tr(lang, 'Эффект стекла')}</div>
+                      <div className="devx-android-row-title devx-title-with-tip">
+                        <span>{tr(lang, 'Эффект стекла')}</span>
+                        <HelpTooltip
+                          title={tr(lang, 'Эффект стекла')}
+                          text={"Нет — обычные непрозрачные панели (минимум нагрузки).\nБлюр — полупрозрачное размытие фона.\nЖидкое — линзовое преломление по краям и блик (выше нагрузка на GPU)."}
+                        />
+                      </div>
                       <div key={glassMode} className="devx-session-meta devx-glass-meta">
                         {glassMode === 'liquid'
                           ? tr(lang, 'Линзовое преломление по краям и блик, как на видео')
@@ -1091,7 +1200,13 @@ export function SettingsView({
                     }}
                   >
                     <div className="devx-effects-copy">
-                      <div className="devx-android-row-title">{tr(lang, 'Космос при бездействии')}</div>
+                      <div className="devx-android-row-title devx-title-with-tip">
+                        <span>{tr(lang, 'Космос при бездействии')}</span>
+                        <HelpTooltip
+                          title={tr(lang, 'Космос при бездействии')}
+                          text="Если 5 минут не трогать мышь и клавиатуру, поверх окна плавно включается спокойный звёздный скринсейвер. Пропадает при любом действии."
+                        />
+                      </div>
                       <div className="devx-session-meta">{tr(lang, 'Показывает звёздное небо через 5 минут бездействия')}</div>
                     </div>
                     <AndroidSwitch
@@ -1178,7 +1293,13 @@ export function SettingsView({
                         onClick={() => setOrbPrefs({ cursorGravity: !orbPrefs.cursorGravity })}
                       >
                         <div className="devx-effects-copy">
-                          <div className="devx-android-row-title">{tr(lang, 'Притяжение к курсору')}</div>
+                          <div className="devx-android-row-title devx-title-with-tip">
+                            <span>{tr(lang, 'Притяжение к курсору')}</span>
+                            <HelpTooltip
+                              title={tr(lang, 'Притяжение к курсору')}
+                              text="Частицы 3D-сферы (Kinetic Orbs) реагируют на положение мыши и мягко смещаются к курсору при наведении."
+                            />
+                          </div>
                           <div className="devx-session-meta">{tr(lang, 'Частицы сферы плавно тянутся к указателю мыши')}</div>
                         </div>
                         <AndroidSwitch
@@ -1378,7 +1499,6 @@ export function SettingsView({
                     {tr(lang, 'Синхронизация и Remote')}
                   </h2>
                   <div className={`devx-sync-core-pill ${connected ? 'online' : 'offline'}`}>
-                    <span className="devx-sync-live-dot" />
                     <span>
                       {connected && serveStatus
                         ? `${tr(lang, 'Ядро работает')} · PID ${serveStatus.pid} · :${serveStatus.port}`
@@ -1398,7 +1518,13 @@ export function SettingsView({
                   <div className="devx-android-divider" />
                   <div className="devx-android-static-row">
                     <div>
-                      <div className="devx-android-row-title">{s.remoteLabel}</div>
+                      <div className="devx-android-row-title devx-title-with-tip">
+                        <span>{s.remoteLabel}</span>
+                        <HelpTooltip
+                          title={s.remoteLabel}
+                          text="Позволяет подключаться к этому ПК с приложения DevX на Android: смотреть живую работу агента, одобрять действия и отправлять сообщения."
+                        />
+                      </div>
                       <div className="devx-session-meta">
                         {coreSettings?.remote?.enabled
                           ? tr(lang, 'Сервер удалённого доступа активен на порту {0}', coreSettings.remote.port || '—')
@@ -1409,7 +1535,6 @@ export function SettingsView({
                       {connected && coreSettings && (
                         coreSettings.remote.enabled ? (
                           <span className="devx-sync-remote-on">
-                            <span className="devx-sync-live-dot" />
                             <span>{tr(lang, 'Порт {0}', coreSettings.remote.port || '—')}</span>
                           </span>
                         ) : (
@@ -1426,7 +1551,13 @@ export function SettingsView({
                   <div className="devx-android-group">
                     <div className="devx-android-static-row">
                       <div>
-                        <div className="devx-android-row-title">{tr(lang, 'Сообщения от агента на телефон')}</div>
+                        <div className="devx-android-row-title devx-title-with-tip">
+                          <span>{tr(lang, 'Сообщения от агента на телефон')}</span>
+                          <HelpTooltip
+                            title={tr(lang, 'Сообщения на телефон')}
+                            text="Когда агент ждёт подтверждения или завершил долгую задачу, он может прислать уведомление на ваш спаренный телефон с возможностью ответить прямо оттуда."
+                          />
+                        </div>
                         <div className="devx-session-meta">
                           {tr(lang, 'Агент сможет отправлять уведомления с быстрым ответом (нужно включить и на телефоне)')}
                         </div>
@@ -1446,7 +1577,13 @@ export function SettingsView({
                     <div className="devx-android-divider" />
                     <div className="devx-android-static-row">
                       <div>
-                        <div className="devx-android-row-title">{tr(lang, 'Звонки от агента на телефон')}</div>
+                        <div className="devx-android-row-title devx-title-with-tip">
+                          <span>{tr(lang, 'Звонки от агента на телефон')}</span>
+                          <HelpTooltip
+                            title={tr(lang, 'Звонки на телефон')}
+                            text="Разрешает агенту инициировать голосовой вызов на подключённый телефон. Если локальная озвучка (Supertonic 3) не установлена, используется текстовый вариант."
+                          />
+                        </div>
                         <div className="devx-session-meta">
                           {coreSettings.remote.ttsReady
                             ? tr(lang, 'Озвучка на ПК готова (Supertonic 3). Агент сможет звонить на подключённый телефон.')
@@ -1498,7 +1635,7 @@ export function SettingsView({
                 <div className="devx-android-group">
                   <div className="devx-android-static-row">
                     <span className="devx-android-row-title">DevX Desktop</span>
-                    <span className="devx-android-row-val">v0.1.0</span>
+                    <span className="devx-android-row-val">{appVersion ? `v${appVersion}` : 'v0.1.0'}</span>
                   </div>
                   <div className="devx-android-divider" />
                   <div className="devx-android-static-row">

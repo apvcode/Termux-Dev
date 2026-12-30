@@ -5,6 +5,8 @@ import type { ProviderInfo } from '../../stores/agentStore';
 import { tr, useAppLang } from '../../i18n';
 import { splitCliArgs } from '../../utils/cliArgs';
 import { useWorkspaceThemeStore } from '../../stores/workspaceThemeStore';
+import { CouncilSettingsCard } from './CouncilSettingsCard';
+import { HelpTooltip } from '../../components/HelpTooltip';
 import {
   AndroidModal,
   AndroidSwitch,
@@ -500,7 +502,13 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">{tr(lang, 'Кастомизация рабочей области')}</div>
+            <div className="devx-android-row-title devx-title-with-tip">
+              <span>{tr(lang, 'Кастомизация рабочей области')}</span>
+              <HelpTooltip
+                title={tr(lang, 'Кастомизация рабочей области')}
+                text="Даёт ассистенту инструменты Workspace Studio: смена темы, цветов, обоев, шрифтов, стилей ввода и добавление интерактивных виджетов прямо в интерфейсе. Все изменения можно откатить."
+              />
+            </div>
             <div className="devx-session-meta">
               {tr(lang, 'Разрешить ИИ менять тему, цвета, обои, шрифты, строку ввода и виджеты в реальном времени (в чате и агенте). По умолчанию включено.')}
             </div>
@@ -528,7 +536,13 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">{tr(lang, 'Просмотр экрана в чате (только чтение)')}</div>
+            <div className="devx-android-row-title devx-title-with-tip">
+              <span>{tr(lang, 'Просмотр экрана в чате (только чтение)')}</span>
+              <HelpTooltip
+                title={tr(lang, 'Просмотр экрана')}
+                text="Модель видит скриншоты экрана, может приближать нужные области (zoom) и читать список окон. Мышь и клавиатуру она при этом НЕ трогает."
+              />
+            </div>
             <div className="devx-session-meta">
               {tr(lang, 'Разрешает модели делать скриншоты, приближать область (zoom) и смотреть список окон в обычном чате без управления мышью и клавиатурой.')}
             </div>
@@ -556,7 +570,13 @@ export function CapabilitiesSection({
           }}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">{tr(lang, 'Computer Use — управление ПК (только Агент)')}</div>
+            <div className="devx-android-row-title devx-title-with-tip">
+              <span>{tr(lang, 'Computer Use — управление ПК (только Агент)')}</span>
+              <HelpTooltip
+                title="Computer Use"
+                text="Полное управление рабочим столом в режиме Агента: клики, ввод текста, горячие клавиши, прокрутка и перетаскивание. При любом движении физической мыши агент автоматически встаёт на паузу."
+              />
+            </div>
             <div className="devx-session-meta">
               {tr(lang, 'Клики, ввод текста (Unicode), хоткеи, скролл, перетаскивание и плавное рисование траекториями. Автопауза при движении физической мыши.')}
               {cuStatus?.capabilities ? (
@@ -577,6 +597,15 @@ export function CapabilitiesSection({
         </div>
 
         <div className="devx-android-divider" />
+
+        {/* 1.5 Консилиум */}
+        <CouncilSettingsCard
+          client={client}
+          connected={connected}
+          configuredProviders={configuredProviders}
+          onError={onError}
+          onNotice={onNotice}
+        />
 
         {/* 2. Файлы и архивы */}
         <div
@@ -670,7 +699,13 @@ export function CapabilitiesSection({
           onClick={() => onThinkingGlowChange(!thinkingGlow)}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">{tr(lang, 'Свечение при размышлении')}</div>
+            <div className="devx-android-row-title devx-title-with-tip">
+              <span>{tr(lang, 'Свечение при размышлении')}</span>
+              <HelpTooltip
+                title={tr(lang, 'Свечение при размышлении')}
+                text="Во время генерации ответа или рассуждений сверху окна появляется мягкая цветная подсветка в тон активной темы."
+              />
+            </div>
             <div className="devx-session-meta">
               {tr(lang, 'Мягкий цветной свет сверху чата, пока ждёте ответ. По умолчанию выключено.')} </div>
           </div>
@@ -736,7 +771,13 @@ export function CapabilitiesSection({
           onClick={() => setServiceChoiceOpen(true)}
         >
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="devx-android-row-title">{tr(lang, 'Поисковый сервис')}</div>
+            <div className="devx-android-row-title devx-title-with-tip">
+              <span>{tr(lang, 'Поисковый сервис')}</span>
+              <HelpTooltip
+                title={tr(lang, 'Поисковый сервис')}
+                text="Бесплатный режим работает без ключей через прямое чтение страниц поиска. Brave, Tavily, Serper, DeepSeek и Exa дают более стабильную выдачу при наличии API-ключа."
+              />
+            </div>
             <div className="devx-session-meta">
               {tr(lang, 'Кто отвечает на веб-поиск ассистента. Без ключа он сам читает страницы поиска.')} </div>
           </div>
@@ -898,7 +939,13 @@ export function CapabilitiesSection({
               disabled={!connected}
               onClick={() => setImgBackendChoiceOpen(true)}
             >
-              <span className="devx-android-row-title">{tr(lang, 'Локальный движок')}</span>
+              <span className="devx-android-row-title devx-title-with-tip">
+                <span>{tr(lang, 'Локальный движок')}</span>
+                <HelpTooltip
+                  title={tr(lang, 'Локальный движок')}
+                  text="Формат API вашего локального сервера генерации картинок: SD WebUI / Forge, ComfyUI, OpenAI-совместимый API или автоопределение."
+                />
+              </span>
               <span className="devx-android-row-right">
                 <span className="devx-android-row-val">
                   {getImageLocalBackends(lang).find((b) => b.id === imgLocalBackend)?.label ||

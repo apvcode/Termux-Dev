@@ -3,24 +3,35 @@ import hljs from 'highlight.js';
 import {
   IconArrowDown,
   IconArrowUp,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconCode,
   IconCopy,
+  IconEye,
   IconFolder,
   IconFolderOpen,
   IconGitBranch,
   IconGitCommit,
   IconHistory,
+  IconLayoutSidebarRightCollapse,
+  IconLayoutSidebarRightExpand,
   IconLoader2,
   IconMinus,
   IconPlus,
   IconRefresh,
+  IconSearch,
   IconX,
 } from '@tabler/icons-react';
+import { invoke } from '@tauri-apps/api/core';
 import type { DesktopCoreClient } from '../../api/coreClient';
+import { isTauriRuntime } from '../../api/coreClient';
 import { DiffBlock } from '../../components/DiffBlock';
 import { FileTypeIcon } from '../../components/FileTypeIcon';
+import { MarkdownView } from '../../components/MarkdownView';
+import { parentDirOf } from '../../utils/fileLinks';
 import { tr, useAppLang } from '../../i18n';
 import {
   buildStatusMap,
@@ -43,6 +54,14 @@ import {
   type RepoSummary,
 } from './repoExplorerUtils';
 
+export interface RepoTargetFile {
+  root?: string;
+  rel: string;
+  line?: number;
+  endLine?: number;
+  nonce: number;
+}
+
 interface RepoExplorerProps {
   open: boolean;
   initialTab: RepoExplorerTab;
@@ -52,10 +71,10 @@ interface RepoExplorerProps {
   selectedRepoPath: string | null;
   onSelectRepo: (repoPath: string | null) => void;
   onReposChanged: (repos: RepoSummary[]) => void;
+  targetFile?: RepoTargetFile | null;
   onClose: () => void;
 }
 
-const EXIT_ANIM_MS = 220;
 const LOG_PAGE_SIZE = 60;
 const HLJS_MAX_BYTES = 300 * 1024;
 const HLJS_AUTO_MAX_BYTES = 50 * 1024;
@@ -165,12 +184,17 @@ const ReadOnlyCodeView = memo(function ReadOnlyCodeView({
   filename,
   text,
   truncatedSize,
+  highlightLine,
+  highlightEndLine,
 }: {
   filename: string;
   text: string;
   truncatedSize?: number;
+  highlightLine?: number;
+  highlightEndLine?: number;
 }) {
   const lang = useAppLang();
+  const hlRef = useRef<HTMLDivElement | null>(null);
   const { lines, highlightedLines } = useMemo(() => {
     const normText = text.replace(/\r\n?/g, '\n');
     const rawLines = normText.split('\n');
@@ -188,11 +212,38 @@ const ReadOnlyCodeView = memo(function ReadOnlyCodeView({
       } else {
         return { lines: rawLines, highlightedLines: null as string[] | null };
       }
-      return { lines: rawLines, highlightedLines: html.split('\n') };
+      // Balance open <span> tags across per-line splits so multi-line comments/strings highlight properly.
+      const balanced: string[] = [];
+      const openTags: string[] = [];
+      for (const raw of html.split('\n')) {
+        const prefix = openTags.join('');
+        const tagRe = /<span\b[^>]*>|<\/span>/g;
+        let m: RegExpExecArray | null;
+        while ((m = tagRe.exec(raw)) !== null) {
+          if (m[0] === '</span>') openTags.pop();
+          else openTags.push(m[0]);
+        }
+        const suffix = '</span>'.repeat(openTags.length);
+        balanced.push(prefix + raw + suffix);
+      }
+      return { lines: rawLines, highlightedLines: balanced };
     } catch {
       return { lines: rawLines, highlightedLines: null as string[] | null };
     }
   }, [filename, text]);
+
+  const hlStart = highlightLine && highlightLine > 0 ? highlightLine : 0;
+  const hlEnd = highlightEndLine && highlightEndLine >= hlStart ? highlightEndLine : hlStart;
+
+  useEffect(() => {
+    if (hlStart > 0 && hlRef.current) {
+      const el = hlRef.current;
+      const raf = window.requestAnimationFrame(() => {
+        el.scrollIntoView({ block: 'center', behavior: 'auto' });
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [filename, hlStart, hlEnd]);
 
   return (
     <div className="devx-rx-code-wrap">
@@ -209,27 +260,44 @@ const ReadOnlyCodeView = memo(function ReadOnlyCodeView({
       <div className="devx-rx-code-scroll">
         <div className="devx-rx-code-grid">
           <div className="devx-rx-code-gutter" aria-hidden="true">
-            {lines.map((_, i) => (
-              <div key={i} className="devx-rx-code-ln">
-                {i + 1}
-              </div>
-            ))}
+            {lines.map((_, i) => {
+              const ln = i + 1;
+              const isHl = hlStart > 0 && ln >= hlStart && ln <= hlEnd;
+              return (
+                <div key={i} className={`devx-rx-code-ln${isHl ? ' highlighted' : ''}`}>
+                  {ln}
+                </div>
+              );
+            })}
           </div>
           <pre className="devx-rx-code-body">
             <code>
               {highlightedLines
-                ? highlightedLines.map((html, i) => (
-                    <div
-                      key={i}
-                      className="devx-rx-code-line"
-                      dangerouslySetInnerHTML={{ __html: html || ' ' }}
-                    />
-                  ))
-                : lines.map((line, i) => (
-                    <div key={i} className="devx-rx-code-line">
-                      {line || ' '}
-                    </div>
-                  ))}
+                ? highlightedLines.map((html, i) => {
+                    const ln = i + 1;
+                    const isHl = hlStart > 0 && ln >= hlStart && ln <= hlEnd;
+                    return (
+                      <div
+                        key={i}
+                        ref={ln === hlStart ? hlRef : undefined}
+                        className={`devx-rx-code-line${isHl ? ' highlighted' : ''}`}
+                        dangerouslySetInnerHTML={{ __html: html || ' ' }}
+                      />
+                    );
+                  })
+                : lines.map((line, i) => {
+                    const ln = i + 1;
+                    const isHl = hlStart > 0 && ln >= hlStart && ln <= hlEnd;
+                    return (
+                      <div
+                        key={i}
+                        ref={ln === hlStart ? hlRef : undefined}
+                        className={`devx-rx-code-line${isHl ? ' highlighted' : ''}`}
+                      >
+                        {line || ' '}
+                      </div>
+                    );
+                  })}
             </code>
           </pre>
         </div>
@@ -247,15 +315,31 @@ export function RepoExplorer({
   selectedRepoPath,
   onSelectRepo,
   onReposChanged,
+  targetFile,
   onClose,
 }: RepoExplorerProps) {
   const lang = useAppLang();
-  const [rendered, setRendered] = useState(open);
-  const [phase, setPhase] = useState<'entering' | 'open' | 'exiting'>(open ? 'open' : 'exiting');
   const [tab, setTab] = useState<RepoExplorerTab>(initialTab);
   const [busyCount, setBusyCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(true);
+  const [fileFilter, setFileFilter] = useState('');
+  const [panelWidth, setPanelWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('devx.rxWidth'));
+      if (Number.isFinite(saved) && saved >= 380 && saved <= 1200) return saved;
+    } catch {}
+    return 560;
+  });
+  const [dragging, setDragging] = useState(false);
+  const [overrideRoot, setOverrideRoot] = useState<string | null>(null);
+  const [highlightRange, setHighlightRange] = useState<{ start?: number; end?: number } | null>(null);
+  const [mdPreview, setMdPreview] = useState(false);
+  const [openCrumbDir, setOpenCrumbDir] = useState<string | null>(null);
+  const [crumbMenuPos, setCrumbMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const lastTargetNonceRef = useRef<number | null>(null);
 
   // Changes state
   const [status, setStatus] = useState<RepoStatusResult | null>(null);
@@ -294,7 +378,7 @@ export function RepoExplorer({
     return repos[0];
   }, [repos, selectedRepoPath]);
 
-  const treeRoot = activeRepo?.path || cwd;
+  const treeRoot = (tab === 'files' && overrideRoot) ? overrideRoot : (activeRepo?.path || cwd);
 
   const withBusy = useCallback(async <T,>(fn: () => Promise<T>): Promise<T | null> => {
     setBusyCount((c) => c + 1);
@@ -310,28 +394,137 @@ export function RepoExplorer({
   }, []);
 
   const commitsReqRef = useRef(0);
-  const renderedRef = useRef(false);
-  renderedRef.current = rendered;
+  const statusReqRef = useRef(0);
+  const lastRepoPathRef = useRef<string | null>(activeRepo?.path ?? null);
 
-  // Mount/unmount animation
+  const resetRepoScopedState = useCallback(() => {
+    commitsReqRef.current += 1;
+    statusReqRef.current += 1;
+    setError(null);
+    setNotice(null);
+    setStatus(null);
+    setSelectedChange(null);
+    setWorkingPatch('');
+    setCommits([]);
+    setHasMoreCommits(false);
+    setSelectedCommitHash(null);
+    setCommitDetail(null);
+    setExpandedPatchPaths({});
+    setLoadingCommits(false);
+    setDiffLoading(false);
+  }, []);
+
+  const handleSelectRepo = useCallback(
+    (nextRepoPath: string) => {
+      if (nextRepoPath !== (activeRepo?.path ?? '')) {
+        lastRepoPathRef.current = nextRepoPath || null;
+        resetRepoScopedState();
+      }
+      onSelectRepo(nextRepoPath);
+    },
+    [activeRepo?.path, onSelectRepo, resetRepoScopedState],
+  );
+
+  // Reset repo-scoped state if activeRepo changes externally (e.g. session switch)
+  useEffect(() => {
+    const nextPath = activeRepo?.path ?? null;
+    if (lastRepoPathRef.current !== nextPath) {
+      lastRepoPathRef.current = nextPath;
+      resetRepoScopedState();
+    }
+  }, [activeRepo?.path, resetRepoScopedState]);
+
+  // Sync tab & transient notices when opening/closing (panel stays mounted for smooth width animation)
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setError(null);
       setNotice(null);
-      setRendered(true);
-      setPhase('entering');
-      const raf = window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => setPhase('open'));
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }
-    if (renderedRef.current) {
-      setPhase('exiting');
-      const timer = window.setTimeout(() => setRendered(false), EXIT_ANIM_MS);
-      return () => window.clearTimeout(timer);
+      setOpenCrumbDir(null);
+    } else {
+      setOpenCrumbDir(null);
+      setExpanded(false);
     }
   }, [open, initialTab]);
+
+  // Escape exits fullscreen first, then closes the panel
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (openCrumbDir !== null) {
+        setOpenCrumbDir(null);
+        return;
+      }
+      if (expanded) {
+        setExpanded(false);
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, expanded, openCrumbDir, onClose]);
+
+  // Open a specific file when clicked from an inline file mention
+  useEffect(() => {
+    if (!open || !targetFile || !targetFile.rel) return;
+    if (lastTargetNonceRef.current === targetFile.nonce) return;
+    lastTargetNonceRef.current = targetFile.nonce;
+    const baseRoot = activeRepo?.path || cwd;
+    const nextRoot = targetFile.root && targetFile.root !== baseRoot ? targetFile.root : null;
+    setTab('files');
+    setOverrideRoot(nextRoot);
+    setSelectedFilePath(targetFile.rel);
+    setHighlightRange(targetFile.line ? { start: targetFile.line, end: targetFile.endLine } : null);
+    setMdPreview(false);
+    setOpenCrumbDir(null);
+    // Keep split view clean when jumping from chat; Workspace tree toggles with 1 click
+    if (!expanded && panelWidth < 700) {
+      setTreeOpen(false);
+    }
+    const parts = targetFile.rel.split('/').filter(Boolean);
+    if (parts.length > 1) {
+      const parents: Record<string, boolean> = { '': true };
+      let acc = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        parents[acc] = true;
+      }
+      setExpandedDirs((prev) => ({ ...prev, ...parents }));
+    }
+  }, [open, targetFile, activeRepo?.path, cwd]);
+
+  // Close breadcrumb dropdown on outside click
+  useEffect(() => {
+    if (openCrumbDir === null) return;
+    const onDocClick = () => setOpenCrumbDir(null);
+    window.addEventListener('click', onDocClick);
+    return () => window.removeEventListener('click', onDocClick);
+  }, [openCrumbDir]);
+
+  // Reset per-repo state when switching repos or roots
+  const prevTreeRootRef = useRef<string>(treeRoot);
+  useEffect(() => {
+    const rootChanged = prevTreeRootRef.current !== treeRoot;
+    prevTreeRootRef.current = treeRoot;
+    if (!rootChanged) return;
+    setStatus(null);
+    setSelectedChange(null);
+    setWorkingPatch('');
+    setCommits([]);
+    setHasMoreCommits(false);
+    setSelectedCommitHash(null);
+    setCommitDetail(null);
+    setHistoryFileFilter(null);
+    setDirCache({});
+    setDirTruncated({});
+    setExpandedDirs({ '': true });
+    if (!targetFile || lastTargetNonceRef.current !== targetFile.nonce) {
+      setSelectedFilePath(null);
+      setFileContent(null);
+    }
+  }, [treeRoot, activeRepo?.path, targetFile]);
 
   // Esc key to close
   useEffect(() => {
@@ -359,17 +552,26 @@ export function RepoExplorer({
   }, [client, cwd, onReposChanged]);
 
   const refreshStatus = useCallback(async () => {
+    const reqId = ++statusReqRef.current;
     if (!activeRepo) {
       setStatus(null);
       return;
     }
-    const res = await withBusy(() =>
-      client.call<RepoStatusResult>('git.status', { repo: activeRepo.path }),
-    );
-    if (res) {
-      setStatus(res);
+    setBusyCount((c) => c + 1);
+    setError(null);
+    try {
+      const res = await client.call<RepoStatusResult>('git.status', { repo: activeRepo.path });
+      if (reqId !== statusReqRef.current) return;
+      if (res) {
+        setStatus(res);
+      }
+    } catch (err: any) {
+      if (reqId !== statusReqRef.current) return;
+      setError(err?.message || String(err));
+    } finally {
+      setBusyCount((c) => Math.max(0, c - 1));
     }
-  }, [activeRepo, client, withBusy]);
+  }, [activeRepo, client]);
 
   const loadCommits = useCallback(
     async (reset: boolean) => {
@@ -424,22 +626,7 @@ export function RepoExplorer({
     [client, treeRoot],
   );
 
-  // Reset per-repo state when switching repos or roots
-  useEffect(() => {
-    setStatus(null);
-    setSelectedChange(null);
-    setWorkingPatch('');
-    setCommits([]);
-    setHasMoreCommits(false);
-    setSelectedCommitHash(null);
-    setCommitDetail(null);
-    setHistoryFileFilter(null);
-    setDirCache({});
-    setDirTruncated({});
-    setExpandedDirs({ '': true });
-    setSelectedFilePath(null);
-    setFileContent(null);
-  }, [treeRoot, activeRepo?.path]);
+  // Keep loadDir reset separated — handled above with targetFile awareness
 
   // Initial load on open / tab switch
   useEffect(() => {
@@ -504,30 +691,41 @@ export function RepoExplorer({
     }
   }, [status, selectedChange]);
 
-  // Load commit details
+  // Load commit details (only when selectedCommitHash belongs to the loaded commits list)
   useEffect(() => {
     if (!open || tab !== 'history' || !activeRepo || !selectedCommitHash) {
       return;
     }
+    if (!commits.some((c) => c.hash === selectedCommitHash)) {
+      return;
+    }
     let cancelled = false;
-    void withBusy(() =>
-      client.call<CommitShowResult>('git.show', {
+    setBusyCount((c) => c + 1);
+    void client
+      .call<CommitShowResult>('git.show', {
         repo: activeRepo.path,
         hash: selectedCommitHash,
-      }),
-    ).then((res) => {
-      if (cancelled || !res) return;
-      setCommitDetail(res);
-      const nextExpanded: Record<string, boolean> = {};
-      res.files.forEach((f, idx) => {
-        nextExpanded[f.path] = idx < 10;
+      })
+      .then((res) => {
+        if (cancelled || !res) return;
+        setCommitDetail(res);
+        const nextExpanded: Record<string, boolean> = {};
+        res.files.forEach((f, idx) => {
+          nextExpanded[f.path] = idx < 10;
+        });
+        setExpandedPatchPaths(nextExpanded);
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        setError(err?.message || String(err));
+      })
+      .finally(() => {
+        setBusyCount((c) => Math.max(0, c - 1));
       });
-      setExpandedPatchPaths(nextExpanded);
-    });
     return () => {
       cancelled = true;
     };
-  }, [open, tab, activeRepo, selectedCommitHash, client, withBusy]);
+  }, [open, tab, activeRepo, selectedCommitHash, commits, client]);
 
   // Infinite scroll sentinel for history
   useEffect(() => {
@@ -703,9 +901,13 @@ export function RepoExplorer({
   const renderTree = (parentRel: string, depth: number): React.ReactNode => {
     const entries = dirCache[parentRel];
     if (!entries) return null;
+    const needle = fileFilter.trim().toLowerCase();
+    const filtered = needle
+      ? entries.filter((entry) => entry.dir || entry.name.toLowerCase().includes(needle) || entry.rel.toLowerCase().includes(needle))
+      : entries;
     return (
       <>
-        {entries.map((entry) => {
+        {filtered.map((entry) => {
           const isOpen = Boolean(expandedDirs[entry.rel]);
           const st = !entry.dir ? statusMap.get(entry.rel.replace(/\\/g, '/')) : undefined;
           const badge = st
@@ -755,58 +957,88 @@ export function RepoExplorer({
     );
   };
 
-  if (!rendered) return null;
-
   const isBusy = busyCount > 0;
   const ahead = status?.ahead ?? activeRepo?.ahead ?? 0;
   const behind = status?.behind ?? activeRepo?.behind ?? 0;
+  const isMarkdownFile = Boolean(selectedFilePath && /\.(md|markdown|mdx)$/i.test(selectedFilePath));
+  const rootLabel = treeRoot.split(/[\\/]/).filter(Boolean).pop() || treeRoot;
+  const fileParts = selectedFilePath ? selectedFilePath.split('/').filter(Boolean) : [];
+  const activeBasename = fileParts[fileParts.length - 1] || '';
+  const fullSelectedPath = selectedFilePath
+    ? `${treeRoot.replace(/[\\/]+$/, '')}/${selectedFilePath.replace(/^\/+/, '')}`
+    : '';
+  const panelStyle: React.CSSProperties = {
+    width: !open ? '0px' : expanded ? '100%' : `${panelWidth}px`,
+  };
+
+  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = panelWidth;
+    setDragging(true);
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(Math.max(380, startW + (startX - ev.clientX)), Math.round(window.innerWidth * 0.78));
+      setPanelWidth(next);
+    };
+    const onUp = (ev: PointerEvent) => {
+      setDragging(false);
+      const finalW = Math.min(Math.max(380, startW + (startX - ev.clientX)), Math.round(window.innerWidth * 0.78));
+      try {
+        localStorage.setItem('devx.rxWidth', String(finalW));
+      } catch {}
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const revealInFileManager = () => {
+    if (!fullSelectedPath || !isTauriRuntime()) return;
+    void invoke('open_folder_path', { path: parentDirOf(fullSelectedPath) }).catch(() => {});
+  };
+
+  const toggleCrumbDir = (relDir: string, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (openCrumbDir === relDir) {
+      setOpenCrumbDir(null);
+      setCrumbMenuPos(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - 260);
+    setCrumbMenuPos({
+      left: Math.min(Math.max(8, rect.left), maxLeft),
+      top: rect.bottom + 4,
+    });
+    setOpenCrumbDir(relDir);
+    if (!dirCache[relDir]) {
+      void loadDir(relDir);
+    }
+  };
 
   return (
-    <div
-      className={`devx-rx-scrim ${phase}`}
-      role="dialog"
-      aria-modal="true"
+    <aside
+      className={`devx-rx-panel${open ? ' open' : ''}${expanded ? ' expanded' : ''}${dragging ? ' dragging' : ''}`}
+      style={panelStyle}
+      aria-hidden={!open}
+      role="complementary"
       aria-label={tr(lang, 'Обозреватель репозитория')}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
     >
-      <div className={`devx-rx-sheet ${phase}`} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="devx-rx-resizer" onPointerDown={startResize} aria-hidden="true" />
+      <div className="devx-rx-inner">
         <header className="devx-rx-header">
           <div className="devx-rx-header-left">
-            {repos.length > 0 ? (
-              <div className="devx-rx-repo-select-wrap">
-                <IconGitBranch size={15} stroke={1.85} />
-                <select
-                  className="devx-rx-repo-select"
-                  value={activeRepo?.path ?? ''}
-                  onChange={(e) => onSelectRepo(e.target.value)}
-                  aria-label={tr(lang, 'Выбор репозитория')}
-                >
-                  {repos.map((r) => (
-                    <option key={r.path} value={r.path}>
-                      {r.rel === '.' ? r.name : r.rel} ({r.branch}
-                      {r.changed > 0 ? ` · ${r.changed}` : ''})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="devx-rx-repo-empty">
-                <IconFolder size={15} stroke={1.85} />
-                <span>{cwd.split(/[\\/]/).filter(Boolean).pop() || cwd}</span>
-                <button
-                  type="button"
-                  className="devx-rx-btn primary"
-                  disabled={isBusy}
-                  onClick={() => void handleInitRepo()}
-                >
-                  {tr(lang, 'Инициализировать git')}
-                </button>
-              </div>
-            )}
-
             <nav className="devx-rx-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'files'}
+                className={`devx-rx-tab${tab === 'files' ? ' active' : ''}`}
+                onClick={() => setTab('files')}
+              >
+                {tr(lang, 'Файлы')}
+              </button>
               <button
                 type="button"
                 role="tab"
@@ -830,54 +1062,69 @@ export function RepoExplorer({
               >
                 {tr(lang, 'История')}
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === 'files'}
-                className={`devx-rx-tab${tab === 'files' ? ' active' : ''}`}
-                onClick={() => setTab('files')}
-              >
-                {tr(lang, 'Файлы')}
-              </button>
             </nav>
+
+            {tab === 'files' && selectedFilePath && activeBasename && (
+              <div className="devx-rx-file-tab" title={fullSelectedPath}>
+                <FileTypeIcon name={activeBasename} size={13.5} strokeWidth={1.8} />
+                <span className="devx-rx-file-tab-name">{activeBasename}</span>
+                <button
+                  type="button"
+                  className="devx-rx-file-tab-close"
+                  aria-label={tr(lang, 'Закрыть')}
+                  onClick={() => {
+                    setSelectedFilePath(null);
+                    setHighlightRange(null);
+                  }}
+                >
+                  <IconX size={11} />
+                </button>
+              </div>
+            )}
+
+            {tab !== 'files' && repos.length > 0 && (
+              <div className="devx-rx-repo-select-wrap">
+                <IconGitBranch size={13} stroke={1.85} />
+                <select
+                  className="devx-rx-repo-select"
+                  value={activeRepo?.path ?? ''}
+                  onChange={(e) => handleSelectRepo(e.target.value)}
+                  aria-label={tr(lang, 'Выбор репозитория')}
+                >
+                  {repos.map((r) => (
+                    <option key={r.path} value={r.path}>
+                      {r.rel === '.' ? r.name : r.rel} ({r.branch}
+                      {r.changed > 0 ? ` · ${r.changed}` : ''})
+                    </option>
+                  ))}
+                </select>
+                <IconChevronDown size={12} stroke={1.85} className="devx-rx-repo-select-caret" aria-hidden="true" />
+              </div>
+            )}
           </div>
 
           <div className="devx-rx-header-right">
-            {isBusy && <IconLoader2 size={15} className="devx-rx-spin" aria-hidden="true" />}
-            {activeRepo && (
-              <>
-                <button
-                  type="button"
-                  className="devx-rx-btn"
-                  disabled={isBusy}
-                  onClick={() => void handleRemoteOp('fetch')}
-                  title="git fetch --prune"
-                >
-                  <IconRefresh size={14} stroke={1.85} />
-                  <span>Fetch</span>
-                </button>
-                <button
-                  type="button"
-                  className="devx-rx-btn"
-                  disabled={isBusy}
-                  onClick={() => void handleRemoteOp('pull')}
-                  title="git pull --ff-only"
-                >
-                  <IconArrowDown size={14} stroke={1.85} />
-                  <span>Pull{behind > 0 ? ` ${behind}` : ''}</span>
-                </button>
-                <button
-                  type="button"
-                  className="devx-rx-btn"
-                  disabled={isBusy}
-                  onClick={() => void handleRemoteOp('push')}
-                  title="git push"
-                >
-                  <IconArrowUp size={14} stroke={1.85} />
-                  <span>Push{ahead > 0 ? ` ${ahead}` : ''}</span>
-                </button>
-              </>
+            {isBusy && <IconLoader2 size={14} className="devx-rx-spin" aria-hidden="true" />}
+            {tab === 'files' && (
+              <button
+                type="button"
+                className="devx-rx-icon-btn"
+                onClick={() => setTreeOpen((v) => !v)}
+                aria-label={treeOpen ? tr(lang, 'Скрыть дерево файлов') : tr(lang, 'Показать дерево файлов')}
+                title={treeOpen ? tr(lang, 'Скрыть дерево файлов') : tr(lang, 'Показать дерево файлов')}
+              >
+                {treeOpen ? <IconLayoutSidebarRightCollapse size={15} stroke={1.85} /> : <IconLayoutSidebarRightExpand size={15} stroke={1.85} />}
+              </button>
             )}
+            <button
+              type="button"
+              className="devx-rx-icon-btn"
+              onClick={() => setExpanded((v) => !v)}
+              aria-label={expanded ? tr(lang, 'Обычная ширина') : tr(lang, 'Развернуть панель')}
+              title={expanded ? tr(lang, 'Обычная ширина') : tr(lang, 'Развернуть панель')}
+            >
+              {expanded ? <IconArrowsMinimize size={15} stroke={1.85} /> : <IconArrowsMaximize size={15} stroke={1.85} />}
+            </button>
             <button
               type="button"
               className="devx-rx-icon-btn"
@@ -885,7 +1132,7 @@ export function RepoExplorer({
               aria-label={tr(lang, 'Закрыть')}
               title={tr(lang, 'Закрыть')}
             >
-              <IconX size={17} stroke={1.9} />
+              <IconX size={16} stroke={1.9} />
             </button>
           </div>
         </header>
@@ -911,6 +1158,40 @@ export function RepoExplorer({
           {tab === 'changes' && (
             <>
               <aside className="devx-rx-side">
+                {activeRepo && (
+                  <div className="devx-rx-git-bar">
+                    <button
+                      type="button"
+                      className="devx-rx-btn"
+                      disabled={isBusy}
+                      onClick={() => void handleRemoteOp('fetch')}
+                      title="git fetch --prune"
+                    >
+                      <IconRefresh size={13} stroke={1.85} />
+                      <span>Fetch</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="devx-rx-btn"
+                      disabled={isBusy}
+                      onClick={() => void handleRemoteOp('pull')}
+                      title="git pull --ff-only"
+                    >
+                      <IconArrowDown size={13} stroke={1.85} />
+                      <span>Pull{behind > 0 ? ` ${behind}` : ''}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="devx-rx-btn"
+                      disabled={isBusy}
+                      onClick={() => void handleRemoteOp('push')}
+                      title="git push"
+                    >
+                      <IconArrowUp size={13} stroke={1.85} />
+                      <span>Push{ahead > 0 ? ` ${ahead}` : ''}</span>
+                    </button>
+                  </div>
+                )}
                 <div className="devx-rx-side-scroll">
                   <div className="devx-rx-section">
                     <div className="devx-rx-section-head">
@@ -1178,25 +1459,144 @@ export function RepoExplorer({
 
           {tab === 'files' && (
             <>
-              <aside className="devx-rx-side">
-                <div className="devx-rx-side-scroll devx-rx-tree">{renderTree('', 0)}</div>
-              </aside>
               <main className="devx-rx-main">
                 {selectedFilePath ? (
                   <>
                     <div className="devx-rx-pane-head">
-                      <FileTypeIcon name={selectedFilePath} size={15} strokeWidth={1.85} />
-                      <span className="devx-rx-pane-path">{selectedFilePath}</span>
+                      <div className="devx-rx-breadcrumbs" role="navigation" aria-label={tr(lang, 'Путь к файлу')} title={fullSelectedPath}>
+                        <div className="devx-rx-crumb-wrap is-root">
+                          <button
+                            type="button"
+                            className="devx-rx-crumb"
+                            onClick={(e) => toggleCrumbDir('', e)}
+                            title={rootLabel}
+                          >
+                            {rootLabel}
+                          </button>
+                        </div>
+                        {(() => {
+                          const collapseMiddle = !expanded && fileParts.length > 3;
+                          const visibleParts = collapseMiddle
+                            ? [
+                                { type: 'ellipsis' as const, key: '__ellipsis__' },
+                                ...fileParts.slice(-2).map((part, i) => ({
+                                  type: 'part' as const,
+                                  part,
+                                  idx: fileParts.length - 2 + i,
+                                  key: fileParts.slice(0, fileParts.length - 2 + i + 1).join('/'),
+                                })),
+                              ]
+                            : fileParts.map((part, idx) => ({
+                                type: 'part' as const,
+                                part,
+                                idx,
+                                key: fileParts.slice(0, idx + 1).join('/'),
+                              }));
+                          return visibleParts.map((item) => {
+                            if (item.type === 'ellipsis') {
+                              const targetParent = fileParts.slice(0, fileParts.length - 2).join('/');
+                              return (
+                                <div key={item.key} className="devx-rx-crumb-wrap is-ellipsis">
+                                  <IconChevronRight size={12} className="devx-rx-crumb-sep" />
+                                  <button
+                                    type="button"
+                                    className="devx-rx-crumb"
+                                    onClick={(e) => toggleCrumbDir(targetParent, e)}
+                                    title={fileParts.slice(0, fileParts.length - 2).join('/')}
+                                  >
+                                    …
+                                  </button>
+                                </div>
+                              );
+                            }
+                            const isLast = item.idx === fileParts.length - 1;
+                            return (
+                              <div
+                                key={item.key}
+                                className={`devx-rx-crumb-wrap${isLast ? ' is-current' : ''}`}
+                              >
+                                <IconChevronRight size={12} className="devx-rx-crumb-sep" />
+                                {isLast ? (
+                                  <span className="devx-rx-crumb-current" title={item.part}>
+                                    <FileTypeIcon name={item.part} size={13.5} strokeWidth={1.8} />
+                                    <span>{item.part}</span>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="devx-rx-crumb"
+                                    onClick={(e) => toggleCrumbDir(item.key, e)}
+                                    title={item.part}
+                                  >
+                                    {item.part}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          });
+                        })()}
+                      </div>
+                      {openCrumbDir !== null && crumbMenuPos && (
+                        <div
+                          className="devx-rx-crumb-menu"
+                          style={{ left: crumbMenuPos.left, top: crumbMenuPos.top }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {(dirCache[openCrumbDir] ?? []).map((entry) => {
+                            const entryRel = openCrumbDir ? `${openCrumbDir}/${entry.name}` : entry.name;
+                            return (
+                              <button
+                                key={entryRel}
+                                type="button"
+                                className="devx-rx-crumb-item"
+                                onClick={() => {
+                                  setOpenCrumbDir(null);
+                                  setCrumbMenuPos(null);
+                                  if (entry.dir) {
+                                    setExpandedDirs((prev) => ({
+                                      ...prev,
+                                      ...(openCrumbDir ? { [openCrumbDir]: true } : { '': true }),
+                                      [entryRel]: true,
+                                    }));
+                                    setTreeOpen(true);
+                                    void loadDir(entryRel);
+                                  } else {
+                                    setSelectedFilePath(entryRel);
+                                    setHighlightRange(null);
+                                  }
+                                }}
+                              >
+                                {entry.dir ? <IconFolder size={13.5} /> : <FileTypeIcon name={entry.name} size={13.5} strokeWidth={1.8} />}
+                                <span>{entry.name}</span>
+                              </button>
+                            );
+                          })}
+                          {!dirCache[openCrumbDir] && (
+                            <div className="devx-rx-crumb-empty"><IconLoader2 size={13} className="devx-rx-spin" /></div>
+                          )}
+                        </div>
+                      )}
                       <div className="devx-rx-pane-actions">
+                        {isMarkdownFile && fileContent?.kind === 'text' && (
+                          <button
+                            type="button"
+                            className={`devx-rx-btn${mdPreview ? ' active' : ''}`}
+                            onClick={() => setMdPreview((v) => !v)}
+                            title={mdPreview ? tr(lang, 'Показать код') : tr(lang, 'Предпросмотр Markdown')}
+                          >
+                            {mdPreview ? <IconCode size={13} /> : <IconEye size={13} />}
+                            <span>{mdPreview ? tr(lang, 'Код') : tr(lang, 'Превью')}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="devx-rx-btn"
                           onClick={() => void handleCopyPath()}
+                          title={tr(lang, 'Копировать путь')}
                         >
                           {copiedPath ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                          <span>{copiedPath ? tr(lang, 'Скопировано') : tr(lang, 'Копировать путь')}</span>
                         </button>
-                        {activeRepo && (
+                        {activeRepo && !overrideRoot && (
                           <button
                             type="button"
                             className="devx-rx-btn"
@@ -1204,9 +1604,9 @@ export function RepoExplorer({
                               setHistoryFileFilter(selectedFilePath);
                               setTab('history');
                             }}
+                            title={tr(lang, 'История файла')}
                           >
                             <IconHistory size={13} />
-                            <span>{tr(lang, 'История файла')}</span>
                           </button>
                         )}
                       </div>
@@ -1216,12 +1616,25 @@ export function RepoExplorer({
                         <IconLoader2 size={18} className="devx-rx-spin" />
                       </div>
                     ) : fileContent?.kind === 'text' ? (
-                      <ReadOnlyCodeView filename={selectedFilePath} text={fileContent.text} />
+                      isMarkdownFile && mdPreview ? (
+                        <div className="devx-rx-md-preview">
+                          <MarkdownView text={fileContent.text} serif={false} />
+                        </div>
+                      ) : (
+                        <ReadOnlyCodeView
+                          filename={selectedFilePath}
+                          text={fileContent.text}
+                          highlightLine={highlightRange?.start}
+                          highlightEndLine={highlightRange?.end}
+                        />
+                      )
                     ) : fileContent?.kind === 'large' ? (
                       <ReadOnlyCodeView
                         filename={selectedFilePath}
                         text={fileContent.text}
                         truncatedSize={fileContent.size}
+                        highlightLine={highlightRange?.start}
+                        highlightEndLine={highlightRange?.end}
                       />
                     ) : fileContent?.kind === 'image' ? (
                       <div className="devx-rx-image-wrap">
@@ -1231,21 +1644,93 @@ export function RepoExplorer({
                         />
                       </div>
                     ) : fileContent?.kind === 'binary' ? (
-                      <div className="devx-rx-empty">
-                        {tr(lang, 'Бинарный файл ({0})', formatBytes(fileContent.size))}
+                      <div className="devx-rx-binary-card">
+                        <FileTypeIcon name={selectedFilePath} size={36} strokeWidth={1.5} />
+                        <div className="devx-rx-binary-name">{fileParts[fileParts.length - 1] || selectedFilePath}</div>
+                        <div className="devx-rx-binary-meta">
+                          {tr(lang, 'Бинарный файл ({0})', formatBytes(fileContent.size))}
+                        </div>
+                        {isTauriRuntime() && (
+                          <button type="button" className="devx-rx-btn" onClick={revealInFileManager}>
+                            <IconFolderOpen size={14} />
+                            <span>{tr(lang, 'Показать в проводнике')}</span>
+                          </button>
+                        )}
                       </div>
                     ) : (
-                      <div className="devx-rx-empty">{tr(lang, 'Не удалось загрузить файл')}</div>
+                      <div className="devx-rx-binary-card">
+                        <FileTypeIcon name={selectedFilePath} size={36} strokeWidth={1.5} />
+                        <div className="devx-rx-binary-name">{fileParts[fileParts.length - 1] || selectedFilePath}</div>
+                        <div className="devx-rx-binary-meta">{tr(lang, 'Не удалось загрузить файл')}</div>
+                        {isTauriRuntime() && (
+                          <button type="button" className="devx-rx-btn" onClick={revealInFileManager}>
+                            <IconFolderOpen size={14} />
+                            <span>{tr(lang, 'Показать в проводнике')}</span>
+                          </button>
+                        )}
+                      </div>
                     )}
                   </>
                 ) : (
-                  <div className="devx-rx-empty">{tr(lang, 'Выберите файл для просмотра')}</div>
+                  <div className="devx-rx-empty">
+                    <div className="devx-rx-empty-actions">
+                      {!treeOpen && (
+                        <button
+                          type="button"
+                          className="devx-rx-btn"
+                          onClick={() => setTreeOpen(true)}
+                        >
+                          <IconFolderOpen size={14} />
+                          <span>{tr(lang, 'Показать дерево файлов')}</span>
+                        </button>
+                      )}
+                      {treeOpen && <span>{tr(lang, 'Выберите файл для просмотра')}</span>}
+                    </div>
+                  </div>
                 )}
               </main>
+              <aside className={`devx-rx-side devx-rx-side-right${treeOpen ? ' open' : ''}`}>
+                <div className="devx-rx-ws-head">
+                  <span className="devx-rx-ws-title" title={treeRoot}>
+                    Workspace
+                  </span>
+                  <button
+                    type="button"
+                    className="devx-rx-icon-btn"
+                    title={tr(lang, 'Обновить')}
+                    aria-label={tr(lang, 'Обновить')}
+                    onClick={() => void loadDir('')}
+                  >
+                    <IconRefresh size={13} stroke={1.85} />
+                  </button>
+                </div>
+                <div className="devx-rx-filter-wrap">
+                  <IconSearch size={12.5} className="devx-rx-filter-ico" />
+                  <input
+                    type="text"
+                    className="devx-rx-filter-input"
+                    value={fileFilter}
+                    onChange={(e) => setFileFilter(e.target.value)}
+                    placeholder="Filter files..."
+                    aria-label="Filter files"
+                  />
+                  {fileFilter && (
+                    <button
+                      type="button"
+                      className="devx-rx-filter-clear"
+                      onClick={() => setFileFilter('')}
+                      aria-label={tr(lang, 'Очистить')}
+                    >
+                      <IconX size={11} />
+                    </button>
+                  )}
+                </div>
+                <div className="devx-rx-side-scroll devx-rx-tree">{renderTree('', 0)}</div>
+              </aside>
             </>
           )}
         </div>
       </div>
-    </div>
+    </aside>
   );
 }

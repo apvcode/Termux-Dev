@@ -220,7 +220,6 @@ export const BtwSideDrawer = memo(function BtwSideDrawer({
         <div className="devx-thinking-drawer-head">
           <div className="devx-thinking-drawer-title-wrap">
             <span className="devx-thinking-drawer-title">/btw</span>
-            <span className="devx-btw-readonly-badge">{tr(lang, 'только чтение')}</span>
           </div>
           <div className="devx-btw-head-actions">
             {btw.messages.length > 0 && !running && (

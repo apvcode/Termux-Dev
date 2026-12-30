@@ -2188,5 +2188,17 @@ const messages: Record<string, string> = {
   "Не удалось скопировать скриншот.": "Failed to copy screenshot.",
   "Включить звук": "Unmute audio",
   "Выключить звук": "Mute audio",
+  "Размер интерфейса и текста": "Interface & text size",
+  "Размер интерфейса": "Interface scale",
+  "Общий масштаб окон, панелей и кнопок": "Overall scale of windows, panels, and controls",
+  "Размер текста": "Text size",
+  "Шрифт ответов и сообщений в режиме агента": "Message and response font size in Agent mode",
+  "Показать в проводнике": "Show in File Manager",
+  "Скрыть дерево файлов": "Hide file tree",
+  "Показать дерево файлов": "Show file tree",
+  "Показать код": "Show code",
+  "Предпросмотр Markdown": "Markdown preview",
+  "Превью": "Preview",
+  "Путь к файлу": "File path",
 };
 export default messages;

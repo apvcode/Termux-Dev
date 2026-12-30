@@ -775,7 +775,6 @@ export function VoiceWaveStage({
                 size={22}
                 respectPrefs
               />
-              <span className="devx-voice-status-dot" />
               <span className="devx-voice-status-label">
                 {phase === 'finishing'
                   ? tr(lang, 'Обработка')

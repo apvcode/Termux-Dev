@@ -289,6 +289,10 @@ function ensureLinuxSafePasteListener(): void {
       .then(async (payload) => {
         if (!payload || payload.kind === 'empty') return;
         if (payload.kind === 'text') {
+          if (activeEl?.closest?.('.devx-browser-viewport')) {
+            window.dispatchEvent(new CustomEvent<string>('devx://browser-paste', { detail: payload.text }));
+            return;
+          }
           if (activeEl && activeEl.isConnected && document.activeElement === activeEl) {
             insertTextIntoElement(activeEl, payload.text);
           }

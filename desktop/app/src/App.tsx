@@ -1452,9 +1452,13 @@ export function App() {
       const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
       if (!anchor) return;
       const href = anchor.getAttribute('href') || '';
-      if (anchor.target === '_blank' && /^https?:\/\//i.test(href)) {
-        e.preventDefault();
-        openExternalUrl(href);
+      if (anchor.target === '_blank') {
+        if (/^https?:\/\//i.test(href)) {
+          e.preventDefault();
+          openExternalUrl(href);
+        } else {
+          e.preventDefault();
+        }
       }
     };
     document.addEventListener('click', onDocClick);

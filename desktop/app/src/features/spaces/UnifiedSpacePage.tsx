@@ -897,7 +897,7 @@ export function UnifiedSpacePage({
             <div className="devx-sp-eyebrow" style={{ color: tint }}>
               <span>{eyebrowText}</span>
               {space.pinned && !space.archived && <IconPin size={13} />}
-              {space.archived && <span className="devx-sp-arch-tag">{tr(lang, 'Архив')}</span>}
+              {space.archived && <span>· {tr(lang, 'Архив')}</span>}
             </div>
 
             <h1 className="devx-sp-title">{space.name}</h1>
@@ -937,7 +937,7 @@ export function UnifiedSpacePage({
               </button>
 
               {isStudy && space.lessons.length > 0 && (
-                <div className="devx-sp-stat-chip static">
+                <div className="devx-sp-stat-chip static" style={{ background: 'transparent', borderColor: 'transparent', cursor: 'default' }}>
                   <div className="devx-sp-stat-val">
                     <CountUpNumber value={doneLessons} />
                     <span className="devx-sp-stat-sfx">/{space.lessons.length}</span>

@@ -290,6 +290,22 @@ export function McpHubView({
     extra?: { arg?: string; env?: Record<string, string>; headers?: Record<string, string> },
   ) => {
     if (!client) return;
+    if (item.argField?.required && !(extra?.arg ?? '').trim()) {
+      setToast({ kind: 'error', text: tr(lang, 'Заполните обязательное поле: {0}', item.argField.label) });
+      return;
+    }
+    for (const f of item.envFields ?? []) {
+      if (f.required && !(extra?.env?.[f.key] ?? '').trim()) {
+        setToast({ kind: 'error', text: tr(lang, 'Заполните обязательное поле: {0}', f.label) });
+        return;
+      }
+    }
+    for (const f of item.headerFields ?? []) {
+      if (f.required && !(extra?.headers?.[f.key] ?? '').trim()) {
+        setToast({ kind: 'error', text: tr(lang, 'Заполните обязательное поле: {0}', f.label) });
+        return;
+      }
+    }
     setBusyServer(item.id);
     try {
       const config: Record<string, any> = {};
@@ -597,7 +613,7 @@ export function McpHubView({
                         </div>
                         <div className="devx-mcp-card-title">{item.name}</div>
                       </div>
-                      <span className="devx-mcp-badge">
+                      <span className="devx-mcp-meta-count">
                         {item.authType === 'oauth'
                           ? 'OAuth'
                           : item.authType === 'token'
@@ -689,13 +705,13 @@ export function McpHubView({
                         <div className="devx-mcp-server-title-row">
                           <span className={`devx-mcp-dot ${srv.status}`} aria-hidden="true" />
                           <span className="devx-mcp-server-name">{srv.name}</span>
-                          <span className="devx-mcp-badge">{statusLabel(srv.status, lang)}</span>
-                          {srv.toolsCount > 0 && (
-                            <span className="devx-mcp-meta-count">
-                              {srv.toolsCount} tools
-                            </span>
-                          )}
-                          {srv.lazy && <span className="devx-mcp-badge">lazy</span>}
+                          <span className="devx-mcp-meta-count">
+                            {[
+                              statusLabel(srv.status, lang),
+                              srv.toolsCount > 0 ? `${srv.toolsCount} tools` : null,
+                              srv.lazy ? 'lazy' : null,
+                            ].filter(Boolean).join(' · ')}
+                          </span>
                         </div>
                         <div className="devx-mcp-server-cmd">
                           {srv.command

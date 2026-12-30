@@ -23,6 +23,7 @@ import {
 import { DesktopCoreClient } from '../../api/coreClient';
 import { LangId, localeFor, tr, trStatic, useAppLang } from '../../i18n';
 import { AndroidSwitch, DevxField, PillButton, SettingsToast } from './SettingsPrimitives';
+import { HelpTooltip } from '../../components/HelpTooltip';
 
 interface SyncStats {
   pulled: number;
@@ -285,7 +286,7 @@ export function SyncSection({
           setActivePeerName(ev.status.activePeerName);
         }
         if (!ev.status.syncing && !ev.status.activePeerName) {
-          setProgress((prev) => (prev ? prev : null));
+          setProgress(null);
         }
       } else if (ev?.e === 'sync.progress' && ev.progress) {
         if (ev.progress.phase === 'done') setProgress(null);
@@ -730,7 +731,6 @@ export function SyncSection({
                       ),
                     )}
                   </svg>
-                  <div className="devx-sync-qr-scanline" aria-hidden="true" />
                 </div>
               )}
               <div className="devx-sync-qr-timer">
@@ -984,7 +984,13 @@ export function SyncSection({
               <div className="devx-android-group">
                 <div className="devx-android-static-row">
                   <div style={{ flex: 1, minWidth: 0, paddingRight: 12 }}>
-                    <div className="devx-android-row-title">{tr(lang, 'Мгновенная синхронизация')}</div>
+                    <div className="devx-android-row-title devx-title-with-tip">
+                      <span>{tr(lang, 'Мгновенная синхронизация')}</span>
+                      <HelpTooltip
+                        title={tr(lang, 'Мгновенная синхронизация')}
+                        text="Автоматически отправляет новые сообщения, чаты, проекты и блокноты на телефон сразу после изменений, не дожидаясь ручного запуска синхронизации."
+                      />
+                    </div>
                     <div className="devx-session-meta">
                       {tr(lang, 'Сразу отправлять новые чаты, сообщения, проекты, блокноты и файлы на телефон при любых изменениях')}
                     </div>
@@ -1234,7 +1240,13 @@ export function SyncSection({
             <div className="devx-android-group" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
                 <div>
-                  <div className="devx-android-row-title">{tr(lang, 'Спаривание по коду Vault (SRK)')}</div>
+                  <div className="devx-android-row-title devx-title-with-tip">
+                    <span>{tr(lang, 'Спаривание по коду Vault (SRK)')}</span>
+                    <HelpTooltip
+                      title={tr(lang, 'Код спаривания Vault (SRK)')}
+                      text="SRK — корневой ключ шифрования (end-to-end). Код позволяет безопасно подключить второй ПК или телефон к тому же зашифрованному хранилищу без передачи открытых данных."
+                    />
+                  </div>
                   <div className="devx-session-meta">
                     {tr(lang, 'Передайте корневой ключ (SRK) другому ПК или телефону через общий WebDAV/папку.')} </div>
                 </div>

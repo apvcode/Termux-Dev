@@ -1058,7 +1058,7 @@ export function FullscreenFileViewer({
                       <span>{slideshowMode ? tr(lang, 'Выйти из показа') : tr(lang, 'Показ')}</span>
                     </button>
                     {currentSlide.hasAnimations && (
-                      <span className="devx-fv-slide-anim-badge">{tr(lang, 'Анимация')}</span>
+                      <span style={{ fontSize: 12, color: 'var(--devx-text-secondary)' }}>· {tr(lang, 'Анимация')}</span>
                     )}
                   </div>
 

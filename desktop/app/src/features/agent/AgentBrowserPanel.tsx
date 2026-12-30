@@ -202,8 +202,21 @@ export function AgentBrowserPanel({
       const ly = Math.max(0, Math.min(100, (lastAction.y / Math.max(1, vh)) * 100));
       pushRipple(lx, ly, 'agent');
       setAgentClicking(true);
-      window.setTimeout(() => setAgentClicking(false), 150);
+      const clickTimer = window.setTimeout(() => setAgentClicking(false), 150);
+      return () => {
+        window.clearTimeout(clickTimer);
+        if (agentFadeRef.current !== null) {
+          window.clearTimeout(agentFadeRef.current);
+          agentFadeRef.current = null;
+        }
+      };
     }
+    return () => {
+      if (agentFadeRef.current !== null) {
+        window.clearTimeout(agentFadeRef.current);
+        agentFadeRef.current = null;
+      }
+    };
   }, [lastAction, open, vw, vh, pushRipple]);
 
   useEffect(() => {
@@ -440,12 +453,14 @@ export function AgentBrowserPanel({
       (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph')) ||
       (e.ctrlKey && e.altKey && key.length === 1);
     const isFnKey = /^F([1-9]|1[0-2])$/.test(key);
+    const isPasteShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyV';
     if (
-      e.ctrlKey ||
-      e.metaKey ||
-      e.altKey ||
-      isFnKey ||
-      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' ', 'Tab', 'Backspace'].includes(key)
+      !isPasteShortcut &&
+      (e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isFnKey ||
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', ' ', 'Tab', 'Backspace'].includes(key))
     ) {
       e.preventDefault();
     }
@@ -453,16 +468,8 @@ export function AgentBrowserPanel({
       sendInput({ type: 'char', text: key });
       return;
     }
-    // Handle Ctrl+V / Cmd+V clipboard paste into headless Chromium
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyV') {
-      void navigator.clipboard
-        ?.readText?.()
-        .then((text) => {
-          if (text) sendInput({ type: 'char', text });
-        })
-        .catch(() => {
-          sendInput({ type: 'keyDown', key, code: e.code, modifiers: getModifiers(e) });
-        });
+    // Let DOM `paste` event handle Ctrl+V / Cmd+V without triggering WebView2 clipboard permission prompts.
+    if (isPasteShortcut) {
       return;
     }
     if (key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -487,6 +494,25 @@ export function AgentBrowserPanel({
         code: e.code,
         modifiers: getModifiers(e),
       });
+    }
+  };
+
+  useEffect(() => {
+    const onBrowserPaste = (ev: Event) => {
+      const text = (ev as CustomEvent<string>).detail;
+      if (text) sendInput({ type: 'char', text });
+    };
+    window.addEventListener('devx://browser-paste', onBrowserPaste);
+    return () => window.removeEventListener('devx://browser-paste', onBrowserPaste);
+  }, [sendInput]);
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (!state?.running) return;
+    if (document.activeElement instanceof HTMLInputElement) return;
+    const text = e.clipboardData?.getData('text');
+    if (text) {
+      e.preventDefault();
+      sendInput({ type: 'char', text });
     }
   };
 
@@ -787,6 +813,7 @@ export function AgentBrowserPanel({
           tabIndex={0}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
+          onPaste={handlePaste}
           onMouseLeave={() => setUserHover((h) => ({ ...h, active: false, pressed: false }))}
         >
           {!running ? (

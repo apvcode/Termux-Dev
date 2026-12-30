@@ -166,15 +166,63 @@ export interface CompactingState {
   tokens: number;
 }
 
+export interface CouncilMemberMeta {
+  id: string;
+  label: string;
+  role: string;
+  provider: string;
+  model: string;
+}
+
+export interface CouncilMemberRun {
+  memberId: string;
+  status: 'pending' | 'thinking' | 'responding' | 'done' | 'error';
+  role: string;
+  provider: string;
+  model: string;
+  reasoning: string;
+  content: string;
+  startedAt?: number;
+  endedAt?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  cost?: number;
+  error?: string;
+}
+
+export interface CouncilFeedData {
+  id: string;
+  topic: string;
+  goal: string;
+  draft: string;
+  totalRounds: number;
+  chairman: 'first' | 'lead';
+  status: 'running' | 'completed' | 'error' | 'aborted';
+  currentPhase: 'round' | 'synthesis' | 'done';
+  currentRound: number;
+  announcement: string;
+  members: CouncilMemberMeta[];
+  rounds: Record<number, Record<string, CouncilMemberRun>>;
+  synthesis?: CouncilMemberRun;
+  finalAnswer?: string;
+  totalTokens?: number;
+  totalCost?: number;
+  startedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  error?: string;
+}
+
 export type FeedItem =
   | { k: 'user'; text: string; files?: string[]; images?: number; imageUrls?: string[]; at?: number; optimistic?: boolean; archived?: boolean }
   | { k: 'thought'; text: string; sec?: string; archived?: boolean }
   | { k: 'assistant'; text: string; durationSec?: number; archived?: boolean }
   | { k: 'tool'; id: string; name: string; args: string; desc?: string; result: string | null; durationSec?: number; images?: Array<{ path: string; dataUrl: string }>; archived?: boolean }
+  | { k: 'council'; id: string; data: CouncilFeedData; archived?: boolean }
   | { k: 'plan'; id: string; summary: string; files: string[]; steps: string[]; choice?: 'go' | 'compact' | 'edit'; archived?: boolean }
   | { k: 'compact'; text: string; before?: number; after?: number; count?: number; seconds?: number; originals?: CompactOriginal[]; fresh?: boolean }
   | { k: 'media'; id: string; name: string; mime: string; size: number; by?: string; archived?: boolean }
-  | { k: 'note'; text: string; kind?: 'bg' | 'subagent'; archived?: boolean }
+  | { k: 'note'; text: string; kind?: 'bg' | 'subagent' | 'call'; archived?: boolean }
   | { k: 'system'; text: string; archived?: boolean }
   | { k: 'error'; text: string; fatal?: boolean; count?: number; archived?: boolean };
 
@@ -855,6 +903,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         pendingAsk = null;
         pendingPlan = null;
         turnStartedAt = null;
+        workStartedAt = null;
+        compacting = null;
         break;
       case 'reset':
         items.length = 0;
@@ -906,6 +956,120 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         inspectedSubagentId = null;
         subagentDetails = {};
         break;
+      case 'council_start': {
+        const cid = String(ev.id ?? `council-${Date.now()}`);
+        const data: CouncilFeedData = {
+          id: cid,
+          topic: String(ev.topic ?? ''),
+          goal: String(ev.goal ?? ''),
+          draft: String(ev.draft ?? ''),
+          totalRounds: Number(ev.totalRounds) || 2,
+          chairman: ev.chairman === 'lead' ? 'lead' : 'first',
+          status: 'running',
+          currentPhase: 'round',
+          currentRound: 1,
+          announcement: 'Собираем участников Консилиума…',
+          members: Array.isArray(ev.members) ? ev.members : [],
+          rounds: {},
+          startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : Date.now(),
+        };
+        const existingIdx = items.findIndex((it) => it.k === 'council' && it.id === cid);
+        if (existingIdx >= 0) {
+          items[existingIdx] = { k: 'council', id: cid, data };
+        } else {
+          items.push({ k: 'council', id: cid, data });
+        }
+        break;
+      }
+      case 'council_phase': {
+        const cid = String(ev.id ?? '');
+        const idx = items.findIndex((it) => it.k === 'council' && it.id === cid);
+        if (idx >= 0) {
+          const cur = (items[idx] as Extract<FeedItem, { k: 'council' }>).data;
+          items[idx] = {
+            k: 'council',
+            id: cid,
+            data: {
+              ...cur,
+              currentPhase: ev.phase === 'synthesis' ? 'synthesis' : 'round',
+              currentRound: Number(ev.round) || cur.currentRound,
+              announcement: String(ev.announcement ?? cur.announcement),
+            },
+          };
+        }
+        break;
+      }
+      case 'council_member_update': {
+        const cid = String(ev.id ?? '');
+        const idx = items.findIndex((it) => it.k === 'council' && it.id === cid);
+        if (idx >= 0) {
+          const cur = (items[idx] as Extract<FeedItem, { k: 'council' }>).data;
+          const memberId = String(ev.memberId ?? '');
+          const round = Number(ev.round) || cur.currentRound || 1;
+          const run: CouncilMemberRun = {
+            memberId,
+            status: (ev.status as CouncilMemberRun['status']) || 'thinking',
+            role: String(ev.role ?? ''),
+            provider: String(ev.provider ?? ''),
+            model: String(ev.model ?? ''),
+            reasoning: String(ev.reasoning ?? ''),
+            content: String(ev.content ?? ''),
+            startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : undefined,
+            endedAt: typeof ev.endedAt === 'number' ? ev.endedAt : undefined,
+            tokensIn: typeof ev.tokensIn === 'number' ? ev.tokensIn : undefined,
+            tokensOut: typeof ev.tokensOut === 'number' ? ev.tokensOut : undefined,
+            cost: typeof ev.cost === 'number' ? ev.cost : undefined,
+            error: typeof ev.error === 'string' ? ev.error : undefined,
+          };
+          if (memberId === '__synthesis__') {
+            items[idx] = {
+              k: 'council',
+              id: cid,
+              data: { ...cur, synthesis: run },
+            };
+          } else {
+            const roundMap = { ...(cur.rounds[round] ?? {}), [memberId]: run };
+            items[idx] = {
+              k: 'council',
+              id: cid,
+              data: { ...cur, rounds: { ...cur.rounds, [round]: roundMap } },
+            };
+          }
+        }
+        break;
+      }
+      case 'council_done': {
+        const cid = String(ev.id ?? '');
+        const idx = items.findIndex((it) => it.k === 'council' && it.id === cid);
+        if (idx >= 0) {
+          const cur = (items[idx] as Extract<FeedItem, { k: 'council' }>).data;
+          const status =
+            ev.status === 'error' ? 'error' : ev.status === 'aborted' ? 'aborted' : 'completed';
+          const announcement =
+            status === 'completed'
+              ? 'Консилиум завершил обсуждение'
+              : status === 'aborted'
+                ? 'Обсуждение прервано'
+                : (ev.error ? `Ошибка: ${String(ev.error)}` : 'Ошибка обсуждения');
+          items[idx] = {
+            k: 'council',
+            id: cid,
+            data: {
+              ...cur,
+              status,
+              currentPhase: 'done',
+              announcement,
+              finalAnswer: typeof ev.finalAnswer === 'string' ? ev.finalAnswer : cur.finalAnswer,
+              totalTokens: typeof ev.totalTokens === 'number' ? ev.totalTokens : cur.totalTokens,
+              totalCost: typeof ev.totalCost === 'number' ? ev.totalCost : cur.totalCost,
+              durationMs: typeof ev.durationMs === 'number' ? ev.durationMs : undefined,
+              endedAt: typeof ev.endedAt === 'number' ? ev.endedAt : Date.now(),
+              error: typeof ev.error === 'string' ? ev.error : undefined,
+            },
+          };
+        }
+        break;
+      }
       case 'btw_start': {
         const turnId = String(ev.id ?? `btw-${Date.now()}`);
         const question = String(ev.question ?? '');
@@ -1017,12 +1181,17 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
         if (rawText.startsWith(ACTIVE_PLAN_NOTE_MARK)) break;
         const isBg = ev.kind === 'bg' || rawText.startsWith(BG_NOTE_MARK);
         const isSub = ev.kind === 'subagent' || rawText.startsWith(SUBAGENT_NOTE_MARK);
+        const isCall = ev.kind === 'call';
         const text = rawText.startsWith(BG_NOTE_MARK)
           ? rawText.slice(BG_NOTE_MARK.length).trim()
           : rawText.startsWith(SUBAGENT_NOTE_MARK)
             ? rawText.slice(SUBAGENT_NOTE_MARK.length).trim()
             : rawText;
-        items.push({ k: 'note', ...(isSub ? { kind: 'subagent' as const } : isBg ? { kind: 'bg' as const } : {}), text });
+        items.push({
+          k: 'note',
+          ...(isCall ? { kind: 'call' as const } : isSub ? { kind: 'subagent' as const } : isBg ? { kind: 'bg' as const } : {}),
+          text,
+        });
         break;
       }
       case 'system':

@@ -388,6 +388,11 @@ export function applyTheme(mode: ThemeId, persist = true): Palette {
   if (root.style.colorScheme !== nextScheme) {
     root.style.colorScheme = nextScheme;
   }
+  if (root.dataset.mode !== nextScheme) {
+    root.dataset.mode = nextScheme;
+  }
+  setCssVar(root, '--devx-scrollbar-thumb', palette.light ? 'rgba(0, 0, 0, 0.18)' : 'rgba(255, 255, 255, 0.16)');
+  setCssVar(root, '--devx-scrollbar-thumb-hover', palette.light ? 'rgba(0, 0, 0, 0.30)' : 'rgba(255, 255, 255, 0.28)');
   if (persist) {
     try {
       if (localStorage.getItem(STORAGE_KEY) !== mode) {
@@ -827,6 +832,12 @@ export function applyWorkspaceTheme(
     if (root.style.colorScheme !== config.mode) {
       root.style.colorScheme = config.mode;
     }
+    if (root.dataset.mode !== config.mode) {
+      root.dataset.mode = config.mode;
+    }
+    const isLight = config.mode === 'light';
+    setCssVar(root, '--devx-scrollbar-thumb', isLight ? 'rgba(0, 0, 0, 0.18)' : 'rgba(255, 255, 255, 0.16)');
+    setCssVar(root, '--devx-scrollbar-thumb-hover', isLight ? 'rgba(0, 0, 0, 0.30)' : 'rgba(255, 255, 255, 0.28)');
   }
 
   const t = config.typography ?? {};

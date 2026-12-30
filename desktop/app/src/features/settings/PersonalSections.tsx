@@ -871,15 +871,18 @@ export function PersonaSection({
             }
           }}
         >
-          <span className="devx-android-row-left" style={{ alignItems: 'center', gap: 12 }}>
+          <span className="devx-android-row-left" style={{ alignItems: 'center', gap: 12, flex: 1, minWidth: 0 }}>
             <span className="devx-persona-react-preview" aria-hidden="true">
               <span>👍</span>
               <span>❤️</span>
               <span>🔥</span>
             </span>
-            <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 }}>
               <span className="devx-android-row-title">{tr(lang, 'Реакции на сообщения')}</span>
-              <span className="devx-hint-caption" style={{ padding: 0 }}>
+              <span
+                className="devx-hint-caption"
+                style={{ padding: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+              >
                 {tr(lang, 'ИИ иногда ставит эмодзи-реакцию на ваши сообщения после ответа. При отключении старые реакции сохраняются.')}
               </span>
             </span>
@@ -887,6 +890,7 @@ export function PersonaSection({
           <AndroidSwitch
             checked={persona.reactionsEnabled}
             onChange={(v) => scheduleSave({ ...persona, reactionsEnabled: v })}
+            label={tr(lang, 'Реакции на сообщения')}
           />
         </div>
       </div>
