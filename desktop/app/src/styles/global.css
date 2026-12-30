@@ -3988,12 +3988,14 @@ body,
   bottom: 0;
   left: 0;
   right: 0;
-  height: 16px;
+  height: 68px;
   z-index: 8;
   pointer-events: none;
   background: linear-gradient(
     to top,
-    var(--devx-bg) 10%,
+    var(--devx-bg) 0%,
+    var(--devx-bg) 38%,
+    color-mix(in srgb, var(--devx-bg) 84%, transparent) 64%,
     transparent 100%
   );
 }
@@ -28703,15 +28705,33 @@ html[data-sidebar-animating='1'] .devx-composer-decor-fx * {
 
 .devx-council-thinking-body {
   margin: 0;
-  padding: 0 10px 9px;
-  font-size: 11.5px;
-  line-height: 1.48;
+  padding: 2px 10px 9px;
+  font-size: 12px;
+  line-height: 1.5;
   color: var(--devx-text-secondary);
-  white-space: pre-wrap;
+  white-space: normal;
   word-break: break-word;
-  max-height: 240px;
+  max-height: 260px;
   overflow-y: auto;
-  font-family: var(--devx-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: inherit;
+}
+
+.devx-council-thinking-body p {
+  margin: 0 0 6px;
+}
+
+.devx-council-thinking-body p:last-child {
+  margin-bottom: 0;
+}
+
+.devx-council-thinking-body ul,
+.devx-council-thinking-body ol {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.devx-council-thinking-body strong {
+  color: var(--devx-text);
 }
 
 .devx-council-member-body {

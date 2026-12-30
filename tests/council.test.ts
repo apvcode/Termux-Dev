@@ -95,6 +95,7 @@ describe('Консилиум (council)', () => {
           },
         },
         onEvent: (ev) => events.push(ev),
+        retryDelayMs: 0,
         providerFactory: (cfg) =>
           makeMockProvider(`${cfg.provider}:${cfg.model}`, (req) => {
             const sys = req.messages[0]?.content || '';
@@ -143,6 +144,7 @@ describe('Консилиум (council)', () => {
           },
         },
         onEvent: (ev) => events.push(ev),
+        retryDelayMs: 0,
         providerFactory: (cfg) =>
           makeMockProvider(cfg.model, () => {
             if (cfg.model === 'bad-model') {
@@ -154,6 +156,57 @@ describe('Консилиум (council)', () => {
     );
 
     expect(result).toContain('Ответ от');
+    expect(result).toContain('не ответили');
+    expect(events.some((e) => e.type === 'council_done' && e.status === 'completed')).toBe(true);
+  });
+
+  it('retries failing council member up to 5 times and succeeds when a retry works', async () => {
+    const calls: Record<string, number> = { flaky: 0, alwaysBad: 0, good: 0 };
+    const events: CouncilRuntimeEvent[] = [];
+
+    const result = await runCouncilDiscussion(
+      {
+        topic: 'Проверка ретраев',
+        draft: 'Черновик',
+        goal: 'Дождаться ответа при временных сбоях',
+        rounds: 1,
+      },
+      {
+        config: {
+          maxContextTokens: 8192,
+          maxIterations: 10,
+          council: {
+            enabled: true,
+            rounds: 1,
+            chairman: 'lead',
+            members: [
+              { id: 'm1', provider: 'p1', model: 'flaky' },
+              { id: 'm2', provider: 'p2', model: 'alwaysBad' },
+              { id: 'm3', provider: 'p3', model: 'good' },
+            ],
+          },
+        },
+        retryDelayMs: 0,
+        onEvent: (ev) => events.push(ev),
+        providerFactory: (cfg) =>
+          makeMockProvider(cfg.model, () => {
+            calls[cfg.model] = (calls[cfg.model] ?? 0) + 1;
+            if (cfg.model === 'flaky' && calls.flaky < 5) {
+              return { content: '', shouldThrow: new Error('Request blocked') };
+            }
+            if (cfg.model === 'alwaysBad') {
+              return { content: '', shouldThrow: new Error('Request blocked permanently') };
+            }
+            return { content: `OK from ${cfg.model}` };
+          }),
+      },
+    );
+
+    expect(calls.flaky).toBe(5);
+    expect(calls.alwaysBad).toBe(5);
+    expect(calls.good).toBe(1);
+    expect(result).toContain('OK from flaky');
+    expect(result).toContain('OK from good');
     expect(result).toContain('не ответили');
     expect(events.some((e) => e.type === 'council_done' && e.status === 'completed')).toBe(true);
   });

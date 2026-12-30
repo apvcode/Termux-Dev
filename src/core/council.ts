@@ -22,6 +22,8 @@ export const DEFAULT_COUNCIL_ROLES = [
 const ANON_LABELS = ['Участник A', 'Участник B', 'Участник C', 'Участник D', 'Участник E'];
 const STREAM_THROTTLE_MS = 75;
 const SYNTHESIS_MEMBER_ID = '__synthesis__';
+const DEFAULT_MAX_MEMBER_ATTEMPTS = 5;
+const DEFAULT_RETRY_BASE_DELAY_MS = 800;
 
 export type CouncilMemberStatus = 'pending' | 'thinking' | 'responding' | 'done' | 'error';
 
@@ -95,6 +97,8 @@ export interface CouncilRunOptions {
   onEvent?: (ev: CouncilRuntimeEvent) => void;
   onUsage?: (usage: TokenUsage) => void;
   providerFactory?: (config: any) => LLMProvider;
+  maxMemberAttempts?: number;
+  retryDelayMs?: number;
 }
 
 export function normalizeCouncilConfig(raw: any): CouncilConfig {
@@ -229,6 +233,25 @@ function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   return (err as any)?.name === 'AbortError' || /aborted|cancelled/i.test(msg);
 }
 
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function runSingleMemberCall(args: {
   councilId: string;
   round: number;
@@ -242,6 +265,8 @@ async function runSingleMemberCall(args: {
   signal?: AbortSignal;
   onEvent?: (ev: CouncilRuntimeEvent) => void;
   onUsage?: (usage: TokenUsage) => void;
+  maxAttempts?: number;
+  retryDelayMs?: number;
 }): Promise<MemberTurnResult> {
   const {
     councilId,
@@ -256,8 +281,12 @@ async function runSingleMemberCall(args: {
     signal,
     onEvent,
     onUsage,
+    maxAttempts,
+    retryDelayMs,
   } = args;
 
+  const attempts = Math.max(1, Math.round(maxAttempts ?? DEFAULT_MAX_MEMBER_ATTEMPTS));
+  const baseDelay = Math.max(0, retryDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS);
   const startedAt = Date.now();
   let reasoning = '';
   let content = '';
@@ -285,92 +314,137 @@ async function runSingleMemberCall(args: {
     });
   };
 
-  emit(true);
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    reasoning = '';
+    content = '';
+    status = 'thinking';
+    lastEmitAt = 0;
+    emit(true);
 
-  try {
-    let response: LLMResponse;
-    if (typeof llm.chatStream === 'function') {
-      const gen = llm.chatStream({ messages, signal });
-      let finalRes: LLMResponse | undefined;
-      while (true) {
-        if (signal?.aborted) {
-          throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    try {
+      let response: LLMResponse;
+      if (typeof llm.chatStream === 'function') {
+        const gen = llm.chatStream({ messages, signal });
+        let finalRes: LLMResponse | undefined;
+        while (true) {
+          if (signal?.aborted) {
+            throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+          }
+          const step = await gen.next();
+          if (step.done) {
+            finalRes = step.value;
+            break;
+          }
+          const chunk = step.value;
+          if (chunk.type === 'reasoning_delta' && chunk.delta) {
+            reasoning += chunk.delta;
+            if (status !== 'thinking' && !content) status = 'thinking';
+            emit(false);
+          } else if (chunk.type === 'content_delta' && chunk.delta) {
+            content += chunk.delta;
+            const becameResponding = status !== 'responding';
+            status = 'responding';
+            emit(becameResponding);
+          } else if (chunk.type === 'done' && chunk.response) {
+            finalRes = chunk.response;
+          }
         }
-        const step = await gen.next();
-        if (step.done) {
-          finalRes = step.value;
-          break;
-        }
-        const chunk = step.value;
-        if (chunk.type === 'reasoning_delta' && chunk.delta) {
-          reasoning += chunk.delta;
-          if (status !== 'thinking' && !content) status = 'thinking';
-          emit(false);
-        } else if (chunk.type === 'content_delta' && chunk.delta) {
-          content += chunk.delta;
-          const becameResponding = status !== 'responding';
-          status = 'responding';
-          emit(becameResponding);
-        } else if (chunk.type === 'done' && chunk.response) {
-          finalRes = chunk.response;
-        }
+        response = finalRes ?? { content };
+      } else {
+        status = 'responding';
+        emit(true);
+        response = await llm.chat({ messages, signal });
       }
-      response = finalRes ?? { content };
-    } else {
-      status = 'responding';
-      emit(true);
-      response = await llm.chat({ messages, signal });
-    }
 
-    if (response.content && !content) {
-      content = response.content;
-    }
-    const usage = response.usage;
-    const tokensIn = usage?.promptTokens ?? 0;
-    const tokensOut = usage?.completionTokens ?? 0;
-    const cost = usage?.cost ?? 0;
-    if (usage && onUsage) {
-      try { onUsage(usage); } catch {}
-    }
+      if (response.content && !content) {
+        content = response.content;
+      }
+      const usage = response.usage;
+      const tokensIn = usage?.promptTokens ?? 0;
+      const tokensOut = usage?.completionTokens ?? 0;
+      const cost = usage?.cost ?? 0;
+      if (usage && onUsage) {
+        try { onUsage(usage); } catch {}
+      }
 
-    status = 'done';
-    const endedAt = Date.now();
-    emit(true, { endedAt, tokensIn, tokensOut, cost });
-    return {
-      memberId,
-      label,
-      role,
-      provider,
-      model,
-      ok: true,
-      reasoning,
-      content: content.trim(),
-      tokensIn,
-      tokensOut,
-      cost,
-    };
-  } catch (err: any) {
-    status = 'error';
-    const endedAt = Date.now();
-    const errorMsg = isAbortError(err, signal)
-      ? 'Прервано пользователем'
-      : (err?.message ? String(err.message) : String(err));
-    emit(true, { endedAt, error: errorMsg });
-    return {
-      memberId,
-      label,
-      role,
-      provider,
-      model,
-      ok: false,
-      reasoning,
-      content: content.trim(),
-      tokensIn: 0,
-      tokensOut: 0,
-      cost: 0,
-      error: errorMsg,
-    };
+      status = 'done';
+      const endedAt = Date.now();
+      emit(true, { endedAt, tokensIn, tokensOut, cost });
+      return {
+        memberId,
+        label,
+        role,
+        provider,
+        model,
+        ok: true,
+        reasoning,
+        content: content.trim(),
+        tokensIn,
+        tokensOut,
+        cost,
+      };
+    } catch (err: any) {
+      if (isAbortError(err, signal) || attempt >= attempts) {
+        status = 'error';
+        const endedAt = Date.now();
+        const errorMsg = isAbortError(err, signal)
+          ? 'Прервано пользователем'
+          : (err?.message ? String(err.message) : String(err));
+        emit(true, { endedAt, error: errorMsg });
+        return {
+          memberId,
+          label,
+          role,
+          provider,
+          model,
+          ok: false,
+          reasoning,
+          content: content.trim(),
+          tokensIn: 0,
+          tokensOut: 0,
+          cost: 0,
+          error: errorMsg,
+        };
+      }
+
+      try {
+        await sleepWithAbort(baseDelay * Math.min(attempt, 4), signal);
+      } catch {
+        status = 'error';
+        const endedAt = Date.now();
+        emit(true, { endedAt, error: 'Прервано пользователем' });
+        return {
+          memberId,
+          label,
+          role,
+          provider,
+          model,
+          ok: false,
+          reasoning,
+          content: content.trim(),
+          tokensIn: 0,
+          tokensOut: 0,
+          cost: 0,
+          error: 'Прервано пользователем',
+        };
+      }
+    }
   }
+
+  return {
+    memberId,
+    label,
+    role,
+    provider,
+    model,
+    ok: false,
+    reasoning,
+    content: content.trim(),
+    tokensIn: 0,
+    tokensOut: 0,
+    cost: 0,
+    error: 'Не удалось получить ответ участника.',
+  };
 }
 
 function buildRound1Messages(params: CouncilRunParams, role: string): Message[] {
@@ -607,6 +681,8 @@ export async function runCouncilDiscussion(
             signal: opts.signal,
             onEvent: emitEvent,
             onUsage: trackUsage,
+            maxAttempts: opts.maxMemberAttempts,
+            retryDelayMs: opts.retryDelayMs,
           });
         }),
       );
@@ -691,6 +767,8 @@ export async function runCouncilDiscussion(
         signal: opts.signal,
         onEvent: emitEvent,
         onUsage: trackUsage,
+        maxAttempts: opts.maxMemberAttempts,
+        retryDelayMs: opts.retryDelayMs,
       });
 
       abortIfNeeded();

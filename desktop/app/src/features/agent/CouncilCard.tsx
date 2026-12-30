@@ -36,18 +36,37 @@ function statusText(status: CouncilMemberRun['status']): string {
   }
 }
 
+function stripInlineMarkdown(line: string): string {
+  return line
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^[-*+]\s+/, '')
+    .replace(/^\d+\.\s+/, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/_([^_\n]+)_/g, '$1')
+    .replace(/~~([^~\n]+)~~/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 const CouncilThinkingBlock = memo(function CouncilThinkingBlock({
   reasoning,
   isThinking,
+  onOpenFile,
 }: {
   reasoning: string;
   isThinking: boolean;
+  onOpenFile?: (filePath: string, line?: number, endLine?: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   const trimmed = reasoning.trim();
   if (!trimmed) return null;
 
-  const previewLine = trimmed.split('\n').filter(Boolean).slice(-1)[0] || '';
+  const rawPreviewLine = trimmed.split('\n').filter(Boolean).slice(-1)[0] || '';
+  const previewLine = stripInlineMarkdown(rawPreviewLine);
 
   return (
     <div className="devx-council-thinking">
@@ -67,7 +86,9 @@ const CouncilThinkingBlock = memo(function CouncilThinkingBlock({
       </button>
       <div className={`devx-council-collapse${open ? ' open' : ''}`}>
         <div className="devx-council-collapse-inner">
-          <pre className="devx-council-thinking-body">{trimmed}</pre>
+          <div className="devx-council-thinking-body">
+            <MarkdownView text={trimmed} serif={false} onOpenFile={onOpenFile} />
+          </div>
         </div>
       </div>
     </div>
@@ -131,7 +152,11 @@ const CouncilMemberCard = memo(function CouncilMemberCard({
       </div>
 
       {run?.reasoning ? (
-        <CouncilThinkingBlock reasoning={run.reasoning} isThinking={status === 'thinking'} />
+        <CouncilThinkingBlock
+          reasoning={run.reasoning}
+          isThinking={status === 'thinking'}
+          onOpenFile={onOpenFile}
+        />
       ) : null}
 
       {run?.error ? (
@@ -352,6 +377,7 @@ export const CouncilCard = memo(function CouncilCard({
                     <CouncilThinkingBlock
                       reasoning={data.synthesis.reasoning}
                       isThinking={data.synthesis.status === 'thinking'}
+                      onOpenFile={onOpenFile}
                     />
                   ) : null}
                   {data.finalAnswer || data.synthesis?.content ? (
