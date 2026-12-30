@@ -73,6 +73,7 @@ export class CodexAppServerClient {
     this.proc = proc;
     this.stdoutBuf = '';
     this.stderrTail = '';
+    proc.stdin.on('error', () => {});
 
     proc.stdout.on('data', (chunk: Buffer) => {
       this.stdoutBuf += chunk.toString('utf8');

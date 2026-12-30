@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { Tool, ToolExecutionContext } from './types.js';
+import { isPathInsideRoot } from './win-proc.js';
 
 export interface AgentSkill {
   name: string;
@@ -109,7 +110,7 @@ function scanSkillsDir(dir: string, source: 'project' | 'user'): AgentSkill[] {
     try {
       const realRoot = fs.realpathSync(skillDir);
       const realFile = fs.realpathSync(skillFile);
-      if (!realFile.startsWith(realRoot + path.sep)) continue;
+      if (!isPathInsideRoot(realRoot, realFile)) continue;
       const stat = fs.statSync(realFile);
       if (!stat.isFile() || stat.size > MAX_SKILL_READ_BYTES) continue;
       const raw = fs.readFileSync(realFile, 'utf8');
@@ -235,7 +236,7 @@ export function createAgentSkillTool(getCwd: () => string = () => process.cwd())
       }
 
       const candidate = path.resolve(realRoot, relPath);
-      if (candidate !== realRoot && !candidate.startsWith(realRoot + path.sep)) {
+      if (candidate !== realRoot && !isPathInsideRoot(realRoot, candidate)) {
         return `Access denied: "${relPath}" escapes skill directory.`;
       }
 
@@ -249,7 +250,7 @@ export function createAgentSkillTool(getCwd: () => string = () => process.cwd())
       if (realTarget === realRoot) {
         return `Path "${relPath}" is the skill directory, not a file.`;
       }
-      if (!realTarget.startsWith(realRoot + path.sep)) {
+      if (!isPathInsideRoot(realRoot, realTarget)) {
         return `Access denied: "${relPath}" escapes skill directory.`;
       }
 

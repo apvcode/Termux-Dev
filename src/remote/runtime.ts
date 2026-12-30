@@ -10,7 +10,9 @@ import crypto from 'crypto';
 import { Agent, getActionDescription } from '../core/loop.js';
 import { History } from '../core/history.js';
 import { SessionManager, ChatSession, SessionExecMode } from '../core/session.js';
-import { AgentConfig, DEVX_VERSION, LLMProvider, Message, OrchestraConfig, PermissionGuard, TokenUsage, Tool, ToolSource } from '../core/types.js';
+import { AgentConfig, CouncilConfig, DEVX_VERSION, LLMProvider, Message, OrchestraConfig, PermissionGuard, TokenUsage, Tool, ToolSource } from '../core/types.js';
+import { type CouncilRuntimeEvent, isCouncilReady, normalizeCouncilConfig } from '../core/council.js';
+import { createCouncilTool } from '../tools/council.js';
 import { SubagentManager, SUBAGENT_NOTE_MARK, resolveSubagentConfig } from '../core/orchestrator.js';
 import { PlanExecuteSession, PlanExecutePhase, ORCHESTRATOR_EXECUTE_MARK, ORCHESTRATOR_REVIEW_MARK } from '../core/plan-execute.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
@@ -167,6 +169,8 @@ export class SessionRuntime {
   private closed = false;
   private bgChangeListener: (() => void) | null = null;
   private subagents!: SubagentManager;
+  private activeCouncil: Record<string, any> | null = null;
+  private pendingCallLines: string[] = [];
   private activePlanExec: PlanExecuteSession | null = null;
   private externalSession: ExternalAgentSession | null = null;
   private userStopped = false;
@@ -552,6 +556,18 @@ export class SessionRuntime {
       else void this.save().catch(() => null);
     }
     return this.state().orchestra;
+  }
+
+  setCouncilConfig(raw: Partial<CouncilConfig>): void {
+    const next = normalizeCouncilConfig(raw);
+    this.config = { ...this.config, council: next };
+    void this.systemPrompt()
+      .then((prompt) => {
+        if (this.config.council === next) {
+          this.history.updateSystemPrompt(prompt);
+        }
+      })
+      .catch(() => null);
   }
 
   listSubagents() {
@@ -989,12 +1005,141 @@ export class SessionRuntime {
     return provider;
   }
 
+  private recordCouncilEvent(ev: CouncilRuntimeEvent): void {
+    const capText = (v: unknown) => {
+      const s = typeof v === 'string' ? v : '';
+      return s.length > 24000 ? `${s.slice(0, 24000)}\n… (${s.length - 24000} more characters)` : s;
+    };
+    if (ev.type === 'council_start') {
+      this.activeCouncil = {
+        id: ev.id,
+        topic: ev.topic,
+        goal: ev.goal,
+        draft: capText(ev.draft),
+        totalRounds: ev.totalRounds,
+        chairman: ev.chairman,
+        status: 'running',
+        currentPhase: 'round',
+        currentRound: 1,
+        announcement: 'Собираем участников Консилиума…',
+        members: ev.members,
+        rounds: {},
+        startedAt: ev.startedAt,
+      };
+      return;
+    }
+    const cur = this.activeCouncil;
+    if (!cur || cur.id !== ev.id) return;
+    if (ev.type === 'council_phase') {
+      cur.currentPhase = ev.phase === 'synthesis' ? 'synthesis' : 'round';
+      cur.currentRound = ev.round;
+      cur.announcement = ev.announcement;
+    } else if (ev.type === 'council_member_update') {
+      const run = {
+        memberId: ev.memberId,
+        status: ev.status,
+        role: ev.role,
+        provider: ev.provider,
+        model: ev.model,
+        reasoning: capText(ev.reasoning),
+        content: capText(ev.content),
+        ...(typeof ev.startedAt === 'number' ? { startedAt: ev.startedAt } : {}),
+        ...(typeof ev.endedAt === 'number' ? { endedAt: ev.endedAt } : {}),
+        ...(typeof ev.tokensIn === 'number' ? { tokensIn: ev.tokensIn } : {}),
+        ...(typeof ev.tokensOut === 'number' ? { tokensOut: ev.tokensOut } : {}),
+        ...(typeof ev.cost === 'number' ? { cost: ev.cost } : {}),
+        ...(typeof ev.error === 'string' ? { error: ev.error } : {}),
+      };
+      if (ev.memberId === '__synthesis__') {
+        cur.synthesis = run;
+      } else {
+        const r = Number(ev.round) || cur.currentRound || 1;
+        cur.rounds = cur.rounds || {};
+        cur.rounds[r] = cur.rounds[r] || {};
+        cur.rounds[r][ev.memberId] = run;
+      }
+    } else if (ev.type === 'council_done') {
+      cur.status = ev.status;
+      cur.currentPhase = 'done';
+      cur.announcement =
+        ev.status === 'completed'
+          ? 'Консилиум завершил обсуждение'
+          : ev.status === 'aborted'
+            ? 'Обсуждение прервано'
+            : (ev.error ? `Ошибка: ${ev.error}` : 'Ошибка обсуждения');
+      cur.finalAnswer = capText(ev.finalAnswer);
+      cur.totalTokens = ev.totalTokens;
+      cur.totalCost = ev.totalCost;
+      cur.durationMs = ev.durationMs;
+      cur.endedAt = ev.endedAt;
+      if (ev.error) cur.error = ev.error;
+    }
+  }
+
+  private attachCouncilToHistory(toolCallId: string): void {
+    const snap = this.activeCouncil;
+    if (!snap) return;
+    const msgs = this.history.getMessages();
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role === 'tool' && m.tool_call_id === toolCallId) {
+        m.council = JSON.parse(JSON.stringify(snap));
+        break;
+      }
+    }
+    this.activeCouncil = null;
+  }
+
+  recordCallTranscript(line: string): void {
+    const trimmed = String(line ?? '').trim();
+    if (!trimmed) return;
+    const msgs = this.history.getMessages();
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role === 'user') break;
+      if (m.role === 'tool' && (m.name === 'phone_call' || m.name === 'phone_call_end')) {
+        if (!Array.isArray(m.callTranscript)) m.callTranscript = [];
+        m.callTranscript.push(trimmed);
+        void this.save().catch(() => null);
+        return;
+      }
+    }
+    this.pendingCallLines.push(trimmed);
+  }
+
+  private attachPendingCallTranscript(toolCallId: string): void {
+    if (this.pendingCallLines.length === 0) return;
+    const msgs = this.history.getMessages();
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role === 'tool' && m.tool_call_id === toolCallId) {
+        if (!Array.isArray(m.callTranscript)) m.callTranscript = [];
+        m.callTranscript.push(...this.pendingCallLines);
+        this.pendingCallLines = [];
+        void this.save().catch(() => null);
+        return;
+      }
+    }
+  }
+
   private tools(): ToolSource {
+    const councilTool = isCouncilReady(this.config.council)
+      ? createCouncilTool({
+          getConfig: () => this.config,
+          onEvent: (ev) => {
+            this.recordCouncilEvent(ev);
+            this.emit({ e: ev.type, ...ev });
+          },
+          onUsage: (u) => this.onUsage(u),
+          providerFactory: this.opts.providerFactory,
+        })
+      : null;
     const toolOpts = {
       subagentManager: this.subagents,
       isOrchestraActive: () => !!this.config.orchestra?.enabled || !!this.subagents?.isSwarmTurn(),
       orchestratorPhase: () => this.activePlanExec?.getPhase() ?? null,
       planExecuteTools: () => this.activePlanExec?.getTools() ?? [],
+      councilTool,
       lazyCapabilities: true,
       capabilitySession: this.capabilitySession,
     };
@@ -1168,6 +1313,12 @@ export class SessionRuntime {
             }
             case 'tool_end':
               this.live.tools.delete(event.id);
+              if (event.name === 'council_discuss') {
+                this.attachCouncilToHistory(event.id);
+              }
+              if (event.name === 'phone_call' || event.name === 'phone_call_end') {
+                this.attachPendingCallTranscript(event.id);
+              }
               this.emit({
                 e: 'tool_end',
                 id: event.id,
@@ -1313,6 +1464,12 @@ export class SessionRuntime {
           }
           case 'tool_end':
             this.live.tools.delete(event.id);
+            if (event.name === 'council_discuss') {
+              this.attachCouncilToHistory(event.id);
+            }
+            if (event.name === 'phone_call' || event.name === 'phone_call_end') {
+              this.attachPendingCallTranscript(event.id);
+            }
             this.emit({
               e: 'tool_end',
               id: event.id,
@@ -2433,6 +2590,16 @@ export function snapshotItems(messages: Message[], cwd?: string, onMedia?: (ref:
         t.result = clip(m.content, TOOL_RESULT_CAP);
         if (includeToolImages && keepSnapshotImgs.has(i) && m.images && m.images.length > 0) {
           t.images = m.images.slice(0, 6).map(({ path, dataUrl }) => ({ path, dataUrl }));
+        }
+      }
+      if (m.council && typeof m.council === 'object') {
+        items.push({ k: 'council', id: String(m.council.id || m.tool_call_id), data: m.council });
+      }
+      if (Array.isArray(m.callTranscript) && m.callTranscript.length > 0) {
+        for (const text of m.callTranscript) {
+          if (typeof text === 'string' && text.trim()) {
+            items.push({ k: 'note', kind: 'call', text });
+          }
         }
       }
       // The chat of a phone shows the pictures that were looked at and the files that were sent, right after the tool.

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { Tool } from '../core/types.js';
+import { Tool, ToolExecutionContext } from '../core/types.js';
 import { MAX_MEDIA_BYTES, mimeFor } from '../remote/media.js';
 
 /** Turned on in a chat that is open on a phone (see SessionRuntime); in a plain terminal chat there is nobody to send to. */
@@ -31,9 +31,9 @@ export const sendFileTool: Tool = {
   validateArgs(args: any) {
     if (typeof args?.path !== 'string' || !args.path.trim()) throw new Error('path is required');
   },
-  async execute(args: any): Promise<string> {
+  async execute(args: any, _config?: any, context?: ToolExecutionContext): Promise<string> {
     const raw = String(args.path).trim().replace(/^~(?=[\\/]|$)/, os.homedir());
-    const abs = path.resolve(process.cwd(), raw);
+    const abs = path.resolve(context?.cwd || process.cwd(), raw);
     let st: fs.Stats;
     try { st = fs.statSync(abs); } catch { return `Error: no such file: ${abs}`; }
     if (!st.isFile()) return `Error: ${abs} is not a file. Pack a folder into an archive first (for example with zip or tar).`;

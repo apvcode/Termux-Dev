@@ -11,7 +11,7 @@ export type WriteRunner = (command: string, args: string[], input: string) => Pr
 export const runWriter: WriteRunner = (command, args, input) =>
   new Promise((resolve) => {
     try {
-      const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'] });
+      const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
       let settled = false;
       const done = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
       const timer = setTimeout(() => { try { child.kill(); } catch {} done(false); }, 5000);
@@ -50,8 +50,8 @@ export async function copyToClipboard(text: string, ctx: CopyContext = {}): Prom
   const candidates: Array<[CopyMethod, string, string[]]> = [];
   if (env.TERMUX_VERSION || env.PREFIX?.includes('com.termux')) candidates.push(['termux', 'termux-clipboard-set', []]);
   if (platform === 'darwin') candidates.push(['pbcopy', 'pbcopy', []]);
-  else if (platform === 'win32') candidates.push(['powershell', 'powershell', ['-NoProfile', '-Command', 'Set-Clipboard -Value ([Console]::In.ReadToEnd())']]);
-  else {
+  else if (platform === 'win32') candidates.push(['powershell', 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())']]);
+  else if (platform === 'linux') {
     if (env.WAYLAND_DISPLAY) candidates.push(['wl-copy', 'wl-copy', []]);
     candidates.push(['xclip', 'xclip', ['-selection', 'clipboard']], ['xsel', 'xsel', ['--clipboard', '--input']]);
   }

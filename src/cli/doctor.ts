@@ -11,6 +11,7 @@ import { columnsOf, frameMode } from './width.js';
 import { lastProbe } from './termprobe.js';
 import { configSaveHealth } from '../core/local-config.js';
 import { shellName } from '../tools/bash.js';
+import { resolveBinaryOnPath } from '../core/win-proc.js';
 
 interface CheckItem {
   name: string;
@@ -20,7 +21,9 @@ interface CheckItem {
 
 function checkCmd(cmd: string): string | null {
   try {
-    const out = execSync(cmd, { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' }).trim();
+    const bin = cmd.trim().split(/\s+/)[0];
+    if (bin && !resolveBinaryOnPath(bin)) return null;
+    const out = execSync(cmd, { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', windowsHide: true }).trim();
     return out.split('\n')[0];
   } catch {
     return null;
@@ -135,7 +138,7 @@ export async function runDoctor(config: AgentConfig): Promise<void> {
   envChecks.push({
     name: 'Platform / Environment',
     status: 'ok',
-    details: termux ? 'Android (Termux ARM64)' : `${os.platform()} ${os.arch()} (${os.release()})`
+    details: termux ? `Android (Termux ${os.arch()})` : `${os.platform()} ${os.arch()} (${os.release()})`
   });
 
   const cwd = process.cwd();
@@ -146,7 +149,11 @@ export async function runDoctor(config: AgentConfig): Promise<void> {
   });
 
   // What the terminal says about itself: these four are what a frame that breaks is looked at with.
-  const term = process.env.TERM_PROGRAM ? `${process.env.TERM_PROGRAM}${process.env.WT_SESSION ? ' (Windows Terminal)' : ''}` : process.env.TERM || 'unknown';
+  const term = process.env.TERM_PROGRAM
+    ? `${process.env.TERM_PROGRAM}${process.env.WT_SESSION ? ' (Windows Terminal)' : ''}`
+    : process.env.WT_SESSION
+      ? 'Windows Terminal'
+      : process.env.TERM || 'unknown';
   const isTTY = !!process.stdout.isTTY;
   const cols = columnsOf(process.stdout.columns);
   const rows = process.stdout.rows || 0;
@@ -218,17 +225,23 @@ export async function runDoctor(config: AgentConfig): Promise<void> {
 
   // 3. AI Providers & Keys
   const activeProvider = config.provider || 'openrouter';
-  const hasActiveKey = !!config.apiKey;
+  const keylessProvider = ['ollama', 'lmstudio', 'vllm'].includes(activeProvider) || activeProvider.startsWith('acp:');
+  const hasActiveKey = !!config.apiKey || keylessProvider;
   keyChecks.push({
     name: `Active Provider (${activeProvider})`,
     status: hasActiveKey ? 'ok' : 'fail',
-    details: hasActiveKey ? `Configured (Model: ${config.model})` : 'Missing API Key! Set via /provider or ~/.devxrc.json'
+    details: config.apiKey
+      ? `Configured (Model: ${config.model})`
+      : keylessProvider
+        ? `No API key required (Model: ${config.model})`
+        : 'Missing API Key! Set via /provider or ~/.devxrc.json'
   });
 
-  const envOpenRouter = !!process.env.OPENROUTER_API_KEY;
-  const envOpenAI = !!process.env.OPENAI_API_KEY;
-  const envAnthropic = !!process.env.ANTHROPIC_API_KEY;
-  const envGoogle = !!process.env.GEMINI_API_KEY;
+  const cfgKeys = (config as any).apiKeys || {};
+  const envOpenRouter = !!process.env.OPENROUTER_API_KEY || !!cfgKeys.openrouter;
+  const envOpenAI = !!process.env.OPENAI_API_KEY || !!cfgKeys.openai;
+  const envAnthropic = !!process.env.ANTHROPIC_API_KEY || !!cfgKeys.anthropic;
+  const envGoogle = !!process.env.GEMINI_API_KEY || !!cfgKeys.gemini || !!cfgKeys.google;
 
   keyChecks.push({
     name: 'OpenRouter Key',

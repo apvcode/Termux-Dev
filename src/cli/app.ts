@@ -28,7 +28,7 @@ export interface DesktopInstallInfo {
 }
 
 export interface PlatformAsset {
-  platformKey: 'linux-x86_64' | 'linux-aarch64' | 'windows-x86_64';
+  platformKey: 'linux-x86_64' | 'linux-aarch64' | 'windows-x86_64' | 'windows-aarch64';
   version: string;
   url: string;
   signature?: string;
@@ -45,6 +45,7 @@ export function platformKey(
   if (platform === 'linux' && arch === 'x64') return 'linux-x86_64';
   if (platform === 'linux' && arch === 'arm64') return 'linux-aarch64';
   if (platform === 'win32' && arch === 'x64') return 'windows-x86_64';
+  if (platform === 'win32' && arch === 'arm64') return 'windows-aarch64';
   return null;
 }
 
@@ -70,14 +71,10 @@ export function buildOpenArgs(targetPath?: string, extraFlags: string[] = []): s
   return ['--open-cwd', abs, ...extraFlags];
 }
 
+import { resolveBinaryOnPath } from '../core/win-proc.js';
+
 function defaultWhich(bin: string): string | null {
-  try {
-    const cmd = process.platform === 'win32' ? 'where' : 'which';
-    const out = execFileSync(cmd, [bin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out.split(/\r?\n/)[0] || null;
-  } catch {
-    return null;
-  }
+  return resolveBinaryOnPath(bin);
 }
 
 export interface DetectInstallDeps {
@@ -247,7 +244,7 @@ export async function runAppCli(args: string[]): Promise<number> {
         const softwareRender = rest.includes('--software-render');
         const target = rest.find((a) => !a.startsWith('-'));
         const openArgs = buildOpenArgs(target, softwareRender ? ['--software-render'] : []);
-        const child = spawn(inst.binPath, openArgs, { detached: true, stdio: 'ignore' });
+        const child = spawn(inst.binPath, openArgs, { detached: true, stdio: 'ignore', windowsHide: true });
         child.unref();
         console.log(`\n  ${pc.green('✓')} Opened DevX Desktop (${path.resolve(target || '.')})\n`);
         return 0;

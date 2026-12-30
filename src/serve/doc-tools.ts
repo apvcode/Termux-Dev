@@ -1610,6 +1610,12 @@ function findUnicodeFontPaths(): { regular?: string; bold?: string } {
     ['/usr/share/fonts/noto/NotoSans-Regular.ttf', '/usr/share/fonts/noto/NotoSans-Bold.ttf'],
     ['/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf', '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf'],
     ['/usr/share/fonts/liberation/LiberationSans-Regular.ttf', '/usr/share/fonts/liberation/LiberationSans-Bold.ttf'],
+    ...(process.env.PREFIX
+      ? [[`${process.env.PREFIX}/share/fonts/TTF/DejaVuSans.ttf`, `${process.env.PREFIX}/share/fonts/TTF/DejaVuSans-Bold.ttf`]]
+      : []),
+    ['/system/fonts/Roboto-Regular.ttf', '/system/fonts/Roboto-Bold.ttf'],
+    ['/system/fonts/NotoSans-Regular.ttf', '/system/fonts/NotoSans-Bold.ttf'],
+    ['/system/fonts/DroidSans.ttf', '/system/fonts/DroidSans-Bold.ttf'],
     ['/System/Library/Fonts/Supplemental/Arial.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf'],
     ['C:\\Windows\\Fonts\\arial.ttf', 'C:\\Windows\\Fonts\\arialbd.ttf'],
   ];

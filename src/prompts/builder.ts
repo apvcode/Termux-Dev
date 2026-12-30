@@ -2,6 +2,7 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs/promises';
 import { MemoryManager, memoryForPrompt } from '../core/memory.js';
+import { isCouncilReady } from '../core/council.js';
 import { loadPlanForPrompt } from '../core/planfile.js';
 import { codebaseMapEnabled } from '../core/local-config.js';
 import { MCPManager } from '../mcp/manager.js';
@@ -61,7 +62,7 @@ export async function buildSystemPrompt(
   const subagent = mode === 'subagent';
   const isTermux = process.env.PREFIX?.includes('com.termux') || false;
   const isWindows = process.platform === 'win32';
-  const envDesc = isTermux ? 'Android (Termux, ARM64)' : `${os.platform()} (${os.arch()})`;
+  const envDesc = isTermux ? `Android (Termux, ${os.arch()})` : `${os.platform()} (${os.arch()})`;
   const cwd = subagent && extras?.subagent?.cwd ? extras.subagent.cwd : process.cwd();
 
   let prompt = '';
@@ -108,6 +109,7 @@ export async function buildSystemPrompt(
     prompt += `- Write plainly and briefly, the way you would explain it to a colleague. No filler, no flattery, no repeating the question, no closing recap.\n`;
     prompt += `- Lead with the result, then only details that matter. Use the user's language. Never use emoji.\n`;
     prompt += `- Use lists or headings only for real lists or sections. Short answers are plain text.\n`;
+    prompt += `- Cite files as links: [a.ts](file:///abs/path/a.ts#L1).\n`;
     prompt += `- If unsure or something failed, say so directly with what you tried. Do not claim it worked.\n\n`;
 
     prompt += `WHEN TO ACT\n`;
@@ -149,7 +151,14 @@ export async function buildSystemPrompt(
       if (MemoryManager.enabled) prompt += `- Save lasting decisions and preferences with 'save_memory'.\n`;
       prompt += `- End with a few lines: what changed, what was verified, and anything to check.\n`;
 
-      prompt += `- Subagents ('spawn_subagent', 'spawn_swarm', 'send_to_subagent', 'manage_subagents', 'wait_subagents') are always available for broad read-only audits, parallel research, or disjoint multi-module work (resume/message existing subagents instead of respawning); handle 1-3 file edits directly.\n`;
+      prompt += `- Subagents ('spawn_subagent', 'spawn_swarm', 'send_to_subagent', 'manage_subagents', 'wait_subagents'): use for broad audits, parallel research, or disjoint edits; handle 1-3 files directly.\n`;
+      prompt += `- Built-in browser ('browser_open', 'browser_*'): use for websites, logins, and "your browser"; use 'computer_use' only for native apps.\n`;
+    }
+
+    if (!side && isCouncilReady((config as any)?.council)) {
+      prompt += `\nCONSILIUM ('council_discuss')\n`;
+      prompt += `- For important, creative, strategic, or high-stakes tasks (proposals, copywriting, architecture, tricky decisions) or when the user asks to convene the Council, first write your own concrete 'draft', then call 'council_discuss' with 'topic', 'draft', and 'goal' so the configured models debate and refine it.\n`;
+      prompt += `- Do not call 'council_discuss' for trivial edits or quick factual questions.\n`;
     }
 
     if (!side) {
@@ -159,8 +168,8 @@ export async function buildSystemPrompt(
         prompt += `- Some MCP server tools are not loaded, to save context. Load them first with 'mcp_search' ('query'), then call them; never guess names/args.\n`;
       }
       if (!planMode && !isOrchPlan) {
-        prompt += `- To connect a service over MCP, use 'mcp_manage': 'list' first, then 'add' with the real command. Secrets go into env, not args. Verify it connected.\n`;
-        prompt += `- If a local MCP server cannot reach its companion app/daemon (e.g. Blender localhost:9876, addon missing for a newer app version, local service not running), do NOT just tell the user to run a CLI setup command — run the installer/fix yourself via 'bash' (e.g. 'uvx mcp-for-blender install-addon', enabling addons/services) and reconnect via 'mcp_manage'. Only ask the user for a manual UI click if a running GUI app requires interaction you cannot perform (or use 'computer_use' when available).\n`;
+        prompt += `- To connect an MCP service, use 'mcp_manage' ('list', then 'add'). Secrets go into env. Verify connection.\n`;
+        prompt += `- If a local MCP daemon/addon is missing (e.g. Blender localhost:9876), fix it via 'bash' and reconnect. Ask user only for GUI clicks.\n`;
       }
     }
   }

@@ -111,10 +111,18 @@ export async function restoreCheckpoint(cp: Checkpoint, diff?: CheckpointDiff): 
   for (const file of changes.created) {
     await fs.rm(path.join(cp.root, file), { force: true });
     // An empty folder left by it goes too (up to the repository root).
-    let dir = path.dirname(path.join(cp.root, file));
-    while (dir.startsWith(cp.root + path.sep)) {
+    const rootResolved = path.resolve(cp.root);
+    const rootPrefix = rootResolved.endsWith(path.sep) ? rootResolved : rootResolved + path.sep;
+    const isInside = (d: string) =>
+      process.platform === 'win32'
+        ? d.toLowerCase().startsWith(rootPrefix.toLowerCase())
+        : d.startsWith(rootPrefix);
+    let dir = path.resolve(path.dirname(path.join(cp.root, file)));
+    while (isInside(dir)) {
       try { await fs.rmdir(dir); } catch { break; }
-      dir = path.dirname(dir);
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
     }
   }
   return changes;

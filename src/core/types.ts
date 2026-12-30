@@ -49,6 +49,10 @@ export interface Message {
   at?: number;
   /** The snapshot of the folder taken before this turn (for /rewind); screen and session only. */
   checkpoint?: string;
+  /** Persisted Консилиум (council) discussion transcript for screen/session history only. */
+  council?: Record<string, any>;
+  /** Persisted phone call transcript lines for screen/session history only. */
+  callTranscript?: string[];
 }
 
 export type ThinkingBlock =
@@ -166,6 +170,21 @@ export interface OrchestraConfig {
   autoApproveWorkers?: boolean;
 }
 
+export interface CouncilMemberConfig {
+  id: string;
+  provider: string;
+  model: string;
+  role?: string;
+  effort?: string | null;
+}
+
+export interface CouncilConfig {
+  enabled?: boolean;
+  members?: CouncilMemberConfig[];
+  rounds?: number;
+  chairman?: 'first' | 'lead';
+}
+
 export interface SubagentStepPreview {
   kind: 'tool_start' | 'tool_end' | 'thought' | 'assistant' | 'error';
   text: string;
@@ -219,6 +238,8 @@ export interface AgentConfig {
   cwd?: string;
   /** Orchestra mode configuration (lead + worker subagent pool). */
   orchestra?: OrchestraConfig;
+  /** Council ("Консилиум") multi-model discussion configuration. */
+  council?: CouncilConfig;
   /** Interface language id (see core/i18n.ts); English when missing. */
   language?: string;
   maxContextTokens: number;

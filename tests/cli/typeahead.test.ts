@@ -751,9 +751,9 @@ describe('commands, the list of them, and the history on the line under the outp
   it('a message that begins with a path is a message, not a command', () => {
     const taken: string[] = [];
     const composer = start((c) => { c.onCommand = (text) => { taken.push(text); return true; }; });
-    composer.handleData('/home/mega/boot.img flash it\r');
+    composer.handleData('/home/user/boot.img flash it\r');
     expect(taken).toEqual([]);
-    expect(composer.queued).toEqual(['/home/mega/boot.img flash it']);
+    expect(composer.queued).toEqual(['/home/user/boot.img flash it']);
     composer.stop();
   });
 

@@ -23,7 +23,8 @@ export class GitStatusCache {
       const branch = execSync('git branch --show-current', {
         stdio: ['ignore', 'pipe', 'ignore'],
         encoding: 'utf8',
-        timeout: 1000
+        timeout: 1000,
+        windowsHide: true,
       }).trim();
 
       if (!branch) {
@@ -34,7 +35,8 @@ export class GitStatusCache {
       const status = execSync('git status --porcelain', {
         stdio: ['ignore', 'pipe', 'ignore'],
         encoding: 'utf8',
-        timeout: 1000
+        timeout: 1000,
+        windowsHide: true,
       }).trim();
 
       const isDirty = status.length > 0;

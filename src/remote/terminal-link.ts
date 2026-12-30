@@ -7,13 +7,14 @@ import { plainBlock } from '../core/plain-text.js';
 import { MediaRef, mediaForPath, mediaFromResult, publicMedia, readMediaChunk } from './media.js';
 import { setPhoneAttached } from '../tools/send-file.js';
 import { isCredentialStore, isSecretFile } from '../permissions/guard.js';
+import { isPathInsideRoot } from '../core/win-proc.js';
 
 /** True when [file] is [folder] itself or under it, with symlinks followed (a link out of the folder is not in it). */
 function insideFolder(folder: string, file: string): boolean {
   try {
     const root = fs.realpathSync(folder);
     const real = fs.realpathSync(file);
-    return real === root || real.startsWith(root + path.sep);
+    return isPathInsideRoot(root, real);
   } catch { return false; }
 }
 

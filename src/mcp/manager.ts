@@ -312,6 +312,7 @@ export class MCPManager {
   }
 
   private initPromise: Promise<Tool[]> | null = null;
+  private initGen = 0;
 
   /**
    * @param explicitConfigs use exactly these servers instead of reading config files
@@ -325,28 +326,36 @@ export class MCPManager {
     if (this.initPromise) {
       return this.initPromise;
     }
-    this.initPromise = this.doInit(explicitConfigs, trustProject).finally(() => {
-      this.initPromise = null;
+    const gen = ++this.initGen;
+    this.initPromise = this.doInit(gen, explicitConfigs, trustProject).finally(() => {
+      if (this.initGen === gen) {
+        this.initPromise = null;
+      }
     });
     return this.initPromise;
   }
 
-  private async doInit(explicitConfigs?: Record<string, MCPServerConfig>, trustProject = false): Promise<Tool[]> {
+  private async doInit(gen: number, explicitConfigs?: Record<string, MCPServerConfig>, trustProject = false): Promise<Tool[]> {
     this.trustProject = trustProject;
 
-    this.entries.clear();
+    const loaded = new Map<string, ServerEntry>();
     if (explicitConfigs) {
-      for (const [name, config] of Object.entries(explicitConfigs)) this.entries.set(name, { config, source: 'explicit', scope: 'user' });
+      for (const [name, config] of Object.entries(explicitConfigs)) loaded.set(name, { config, source: 'explicit', scope: 'user' });
     } else {
-      for (const [name, entry] of await this.loadEntries(trustProject)) this.entries.set(name, entry);
+      for (const [name, entry] of await this.loadEntries(trustProject)) loaded.set(name, entry);
     }
+    if (this.initGen !== gen) return this.tools;
+
+    this.entries.clear();
+    for (const [name, entry] of loaded) this.entries.set(name, entry);
 
     if (this.entries.size === 0) {
       this.isInitialized = true;
       return [];
     }
 
-    await Promise.all(Array.from(this.entries.keys()).map((name) => this.startServer(name)));
+    await Promise.all(Array.from(this.entries.keys()).map((name) => this.startServer(name, gen)));
+    if (this.initGen !== gen) return this.tools;
     this.isInitialized = true;
     return this.tools;
   }
@@ -358,7 +367,7 @@ export class MCPManager {
   }
 
   /** Starts one server and registers its tools. Never throws: a failure becomes the server's status. */
-  private async startServer(name: string): Promise<void> {
+  private async startServer(name: string, gen = this.initGen): Promise<void> {
     const entry = this.entries.get(name);
     if (!entry) return;
     const { config: cfg, source, scope } = entry;
@@ -366,7 +375,9 @@ export class MCPManager {
     const base = { name, command, source, scope, toolsCount: 0, tools: [] as string[] };
 
     if (this.isDisabled(name)) {
-      this.serverStatuses.set(name, { ...base, status: 'disabled' });
+      if (this.initGen === gen) {
+        this.serverStatuses.set(name, { ...base, status: 'disabled' });
+      }
       return;
     }
 
@@ -376,6 +387,10 @@ export class MCPManager {
       client = cfg.url ? new HttpMCPClient(name, { ...cfg, disabled: false }) : new MCPClient(name, { ...cfg, disabled: false });
       this.clients.set(name, client);
       const mcpTools = await client.start();
+      if (this.initGen !== gen) {
+        try { (client as any).close(); } catch {}
+        return;
+      }
       this.serverStatuses.set(name, {
         ...base,
         status: 'connected',
@@ -619,6 +634,8 @@ export class MCPManager {
   }
 
   async reload(): Promise<Tool[]> {
+    this.initGen++;
+    this.initPromise = null;
     this.stopAll();
     this.isInitialized = false;
     this.clients.clear();

@@ -457,6 +457,12 @@ export class BackgroundManager extends EventEmitter {
     }
   }
 
+  /** Release exit-hook registration when a session manager is torn down. */
+  dispose() {
+    this.killAllNow();
+    liveManagers.delete(this);
+  }
+
   /** Nothing started by devx may outlive it. */
   private installExitHook() {
     liveManagers.add(this);

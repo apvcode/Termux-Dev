@@ -56,6 +56,7 @@ export interface ToolSourceOptions {
   orchestratorPhase?: () => 'plan' | 'execute' | null;
   planExecuteTools?: () => Tool[];
   extraTools?: () => Tool[];
+  councilTool?: Tool | null;
   lazyCapabilities?: boolean;
   capabilitySession?: CapabilitySession;
 }
@@ -98,6 +99,7 @@ export function getTools(planMode: boolean, opts?: ToolSourceOptions): Tool[] {
     ...loadCapTool,
     ...studioTools,
     ...cuVisionTools,
+    ...(opts?.councilTool ? [opts.councilTool] : []),
     ...(isPhoneAttached() ? [sendFileTool] : []),
   ];
   const manager = MCPManager.getInstance();

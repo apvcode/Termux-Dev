@@ -928,8 +928,11 @@ export class ThemeStore {
     if (normalized.startsWith('active/')) {
       const file = normalized.slice('active/'.length);
       if (!SAFE_FILENAME_RE.test(file)) return null;
-      abs = path.resolve(this.activeAssetsDir, file);
-      if (!abs.startsWith(path.resolve(this.activeAssetsDir) + path.sep)) return null;
+      const activeBase = path.resolve(this.activeAssetsDir);
+      abs = path.resolve(activeBase, file);
+      if (process.platform === 'win32'
+        ? !abs.toLowerCase().startsWith(activeBase.toLowerCase() + path.sep)
+        : !abs.startsWith(activeBase + path.sep)) return null;
     } else if (normalized.startsWith('custom/')) {
       const parts = normalized.slice('custom/'.length).split('/');
       if (parts.length !== 2) return null;
@@ -937,7 +940,9 @@ export class ThemeStore {
       if (!SAFE_ID_RE.test(id) || !SAFE_FILENAME_RE.test(file)) return null;
       const base = path.resolve(this.customDir, id, 'assets');
       abs = path.resolve(base, file);
-      if (!abs.startsWith(base + path.sep)) return null;
+      if (process.platform === 'win32'
+        ? !abs.toLowerCase().startsWith(base.toLowerCase() + path.sep)
+        : !abs.startsWith(base + path.sep)) return null;
     } else {
       return null;
     }

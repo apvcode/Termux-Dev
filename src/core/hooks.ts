@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { getEnvValueCaseInsensitive, killProcessTree } from './win-proc.js';
 
 /**
  * Hooks: commands the user runs around the tools of the agent, set in `hooks` of ~/.devxrc.json:
@@ -61,12 +62,23 @@ export function matchingHooks(entries: HookEntry[] | undefined, toolName: string
 export const runHookProcess: HookRunner = (entry, payload, env) =>
   new Promise((resolve) => {
     const isWindows = process.platform === 'win32';
-    const child = spawn(isWindows ? 'cmd' : 'sh', isWindows ? ['/c', entry.command] : ['-c', entry.command], {
-      env: { ...process.env, ...env },
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-      detached: !isWindows,
-    });
+    const child = isWindows
+      ? spawn(
+          getEnvValueCaseInsensitive(process.env, 'COMSPEC') || 'cmd.exe',
+          ['/d', '/s', '/c', `"${entry.command}"`],
+          {
+            env: { ...process.env, ...env },
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+            windowsVerbatimArguments: true,
+          },
+        )
+      : spawn('sh', ['-c', entry.command], {
+          env: { ...process.env, ...env },
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          detached: true,
+        });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -80,9 +92,8 @@ export const runHookProcess: HookRunner = (entry, payload, env) =>
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        if (isWindows && child.pid) {
-          const killer = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
-          killer.on('error', () => {});
+        if (isWindows) {
+          killProcessTree(child.pid, child, false);
         } else if (child.pid) {
           try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         } else {

@@ -1,7 +1,7 @@
-import { spawn } from 'child_process';
 import fsSync from 'fs';
 import path from 'path';
-import { Tool } from '../core/types.js';
+import { Tool, ToolExecutionContext } from '../core/types.js';
+import { killProcessTree, spawnWinSafe } from '../core/win-proc.js';
 
 export const installPackageTool: Tool = {
   name: 'install_package',
@@ -37,7 +37,7 @@ export const installPackageTool: Tool = {
       throw new Error(`Unsupported package manager: "${args.manager}".`);
     }
   },
-  async execute(args: { package: string; dev?: boolean; manager?: string }, _config?: any, context?: { cwd?: string }) {
+  async execute(args: { package: string; dev?: boolean; manager?: string }, _config?: any, context?: ToolExecutionContext) {
     const cwd = context?.cwd || process.cwd();
     const has = (name: string) => fsSync.existsSync(path.join(cwd, name));
     let pkgManager = args.manager;
@@ -95,22 +95,50 @@ export const installPackageTool: Tool = {
 
     const isWin = process.platform === 'win32';
     return new Promise((resolve) => {
-      const proc = spawn(executable, cmdArgs, { shell: isWin, windowsHide: true, cwd });
+      const proc = spawnWinSafe(executable, cmdArgs, {
+        cwd,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
       let output = '';
+      let settled = false;
+      const done = (msg: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (context?.signal) {
+          context.signal.removeEventListener('abort', onAbort);
+        }
+        resolve(msg);
+      };
+      const onAbort = () => {
+        killProcessTree(proc.pid, proc, isWin);
+        done(`Installation cancelled: ${args.package} (${pkgManager})\n${output.trim()}`);
+      };
+      const timer = setTimeout(() => {
+        killProcessTree(proc.pid, proc, isWin);
+        done(`Installation timed out after 180s: ${args.package} (${pkgManager})\n${output.trim()}`);
+      }, 180_000);
+      if (context?.signal) {
+        if (context.signal.aborted) {
+          onAbort();
+          return;
+        }
+        context.signal.addEventListener('abort', onAbort, { once: true });
+      }
 
-      proc.stdout.on('data', (d) => { output += d.toString(); });
-      proc.stderr.on('data', (d) => { output += d.toString(); });
+      proc.stdout?.on('data', (d) => { output += d.toString(); });
+      proc.stderr?.on('data', (d) => { output += d.toString(); });
 
       proc.on('close', (code) => {
         if (code === 0) {
-          resolve(`Successfully installed ${args.package} (${pkgManager})\n${output.trim()}`);
+          done(`Successfully installed ${args.package} (${pkgManager})\n${output.trim()}`);
         } else {
-          resolve(`Installation exited with code ${code}:\n${output.trim()}`);
+          done(`Installation exited with code ${code}:\n${output.trim()}`);
         }
       });
 
       proc.on('error', (err) => {
-        resolve(`Failed to run ${executable} ${cmdArgs.join(' ')}: ${err.message}`);
+        done(`Failed to run ${executable} ${cmdArgs.join(' ')}: ${err.message}`);
       });
     });
   }

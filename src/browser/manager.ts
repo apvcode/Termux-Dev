@@ -324,19 +324,10 @@ export class BrowserManager extends EventEmitter {
   private registerExitHooks(): void {
     if (this.cleanupRegistered) return;
     this.cleanupRegistered = true;
-    const stop = () => {
+    process.once('exit', () => {
       try {
-        this.killProcess();
+        this.killProcess(true);
       } catch {}
-    };
-    process.once('exit', stop);
-    process.once('SIGTERM', () => {
-      stop();
-      process.exit(0);
-    });
-    process.once('SIGINT', () => {
-      stop();
-      process.exit(130);
     });
   }
 

@@ -11,6 +11,7 @@ import { RemoteStore, remoteDir } from './store.js';
 import { autostartOn, autostartPlan, disableAutostart, enableAutostart } from './autostart.js';
 import { plainLine } from '../core/plain-text.js';
 import { DEVX_VERSION } from '../core/types.js';
+import { killProcessTree } from '../core/win-proc.js';
 
 const HELP = `
 ${pc.bold('devx remote')}: control devx on this computer from the devx app on your phone
@@ -211,7 +212,11 @@ export async function runRemoteCli(args: string[]): Promise<number> {
         }
         const remainingPid = readPid() ?? pidBefore;
         if (remainingPid && remainingPid !== process.pid && isAlive(remainingPid)) {
-          try { process.kill(remainingPid, 'SIGTERM'); } catch {}
+          if (process.platform === 'win32') {
+            killProcessTree(remainingPid, null, true);
+          } else {
+            try { process.kill(remainingPid, 'SIGTERM'); } catch {}
+          }
           for (let i = 0; i < 30; i++) {
             if (!isAlive(remainingPid)) break;
             await new Promise((r) => setTimeout(r, 100));

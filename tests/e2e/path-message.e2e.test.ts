@@ -9,7 +9,7 @@ describe.skipIf(!canRunE2E)('a message that begins with a path', () => {
   afterEach(async () => { await provider.close(); await box.cleanup(); });
 
   it('is sent to the model and opens no command list', async () => {
-    const text = '/home/mega/Downloads/recovery_k4.19.img flash it';
+    const text = '/home/user/Downloads/recovery_k4.19.img flash it';
     const r = await runDevx(box, [
       { wait: 'Ask or describe', timeout: 30 },
       // typed in small pieces: one big chunk would be taken for a paste

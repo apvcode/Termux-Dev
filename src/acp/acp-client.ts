@@ -132,6 +132,7 @@ export class AcpClient {
       env: process.env,
     }) as ChildProcessWithoutNullStreams;
     this.proc = proc;
+    proc.stdin.on('error', () => {});
     this.stdoutBuf = '';
     this.stderrTail = '';
 

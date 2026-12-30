@@ -12,6 +12,8 @@ import { Agent } from '../core/loop.js';
 import { buildSystemPrompt } from '../prompts/builder.js';
 import { createProvider } from '../providers/index.js';
 import { getTools, getToolSource, getSubagentWorkerTools, lastPlanReady, resetPlanReady, CapabilitySession, discoverAgentSkills, formatAgentSkillsCatalog } from '../tools/index.js';
+import { createCouncilTool } from '../tools/council.js';
+import { isCouncilReady, normalizeCouncilConfig } from '../core/council.js';
 import { PHONE_CONTACT_PROMPT, createCliPhoneTools, isCliPhoneToolsEnabled } from '../tools/phone.js';
 import { SubagentManager, SUBAGENT_NOTE_MARK, resolveSubagentConfig } from '../core/orchestrator.js';
 import { PlanExecuteSession, PlanExecutePhase } from '../core/plan-execute.js';
@@ -781,9 +783,12 @@ async function loadConfig(interactive: boolean = true): Promise<any> {
   return effectiveConfig;
 }
 
+let isDarkThemeApplied = false;
+
 function enableDarkTheme(enabled = true) {
   if (!enabled) return;
   if (process.stdout.isTTY) {
+    isDarkThemeApplied = true;
     // Deep OLED / Obsidian Black background (#0a0a0c) and bright crisp foreground (#f0f6fc)
     process.stdout.write('\x1b]11;#0a0a0c\x07');
     process.stdout.write('\x1b]10;#f0f6fc\x07');
@@ -798,13 +803,16 @@ function resetTerminalTheme() {
 }
 
 let activeAbortHandler: (() => void) | null = null;
+let didSaveTerminalTitle = false;
 
 process.on('exit', () => {
   if (process.stdin.isTTY) {
-    process.stdin.setRawMode(false);
+    try { process.stdin.setRawMode(false); } catch {}
   }
-  if (process.stdout.isTTY) process.stdout.write(extendedKeysOff() + '\x1B[?1004l' + RESTORE_TERMINAL_TITLE + '\x1B[?25h');
-  resetTerminalTheme();
+  if (process.stdout.isTTY && (didSaveTerminalTitle || isDarkThemeApplied)) {
+    process.stdout.write(extendedKeysOff() + '\x1B[?1004l' + (didSaveTerminalTitle ? RESTORE_TERMINAL_TITLE : '') + '\x1B[?25h');
+  }
+  if (isDarkThemeApplied) resetTerminalTheme();
 });
 
 process.on('SIGINT', () => {
@@ -812,11 +820,13 @@ process.on('SIGINT', () => {
     activeAbortHandler();
   } else {
     if (process.stdin.isTTY) {
-      process.stdin.setRawMode(false);
+      try { process.stdin.setRawMode(false); } catch {}
       process.stdin.pause();
     }
-    process.stdout.write(extendedKeysOff() + '\x1B[?1004l' + RESTORE_TERMINAL_TITLE + '\x1B[?25h'); // restore cursor
-    resetTerminalTheme();
+    if (process.stdout.isTTY) {
+      process.stdout.write(extendedKeysOff() + '\x1B[?1004l' + (didSaveTerminalTitle ? RESTORE_TERMINAL_TITLE : '') + '\x1B[?25h'); // restore cursor
+    }
+    if (isDarkThemeApplied) resetTerminalTheme();
     process.exit(0);
   }
 });
@@ -1040,7 +1050,10 @@ function mentionOptions(fromPhone: boolean): MentionOptions | undefined {
   return {
     allow: (p) => {
       const r = real(p);
-      if (r === uploads || r.startsWith(uploads + path.sep)) return true;
+      const isInsideUploads = process.platform === 'win32'
+        ? r.toLowerCase() === uploads.toLowerCase() || r.toLowerCase().startsWith(uploads.toLowerCase() + path.sep)
+        : r === uploads || r.startsWith(uploads + path.sep);
+      if (isInsideUploads) return true;
       // The checks are about the file the name leads to, not the name: `notes.txt` may be a link to a .env.
       return !isPathOutsideCwd(r) && !isCredentialStore(r) && !isSecretFile(r);
     },
@@ -1073,15 +1086,16 @@ export async function main() {
   traceStartup({ argv: process.argv.slice(2, 4) });
 
   // === Termux / Android Stability: Global Signal Handlers ===
-  // On Android SIGHUP means "the app was minimized": the process stays alive. On Windows it is what
-  // a closed terminal window sends, and then the settings and the chat have to be written first.
+  // On Android/Termux SIGHUP means "the app was minimized": the process stays alive. On desktop Linux/macOS/Windows
+  // it is what a closed terminal window sends, and then the settings and the chat have to be written first.
   process.on('SIGHUP', () => {
-    if (process.platform !== 'win32') return;
+    if (process.env.TERMUX_VERSION || process.platform === 'android') return;
     emergencyExit('sighup');
   });
 
   // A closed console may end stdin before any signal arrives (Windows Terminal with a Store build).
-  if (process.platform === 'win32') {
+  // Attach only for interactive TTY sessions so headless `devx -p` / piped stdin never exits prematurely.
+  if (process.platform === 'win32' && process.stdin.isTTY) {
     process.stdin.on('end', () => emergencyExit('stdin-end'));
     process.stdin.on('close', () => emergencyExit('stdin-close'));
   }
@@ -1438,7 +1452,10 @@ export async function main() {
     windowTitle = title;
     if (process.stdout.isTTY) process.stdout.write(terminalTitleSequence(title));
   };
-  if (process.stdout.isTTY) process.stdout.write(SAVE_TERMINAL_TITLE);
+  if (process.stdout.isTTY) {
+    didSaveTerminalTitle = true;
+    process.stdout.write(SAVE_TERMINAL_TITLE);
+  }
   /** Clears the screen and draws the whole conversation again, folded or unfolded as the switches say. */
   const redrawChat = () => {
     drawLogo(config.banner || 'clean');
@@ -1453,6 +1470,7 @@ export async function main() {
     await sessionManager.flush().catch(() => undefined);
     sessionManager.startNewSession(config.model, planMode);
     // The tasks belonged to the conversation that is being left.
+    closeExternalSession();
     await bg.stopAll().catch(() => 0);
     bg.clearFinished();
     bg.takeNotes();
@@ -1522,6 +1540,7 @@ export async function main() {
       if (!res.content || !res.content.trim()) throw new Error('the model returned an empty summary');
 
       const summaryText = res.content.trim();
+      closeExternalSession();
       const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       cachedRepoMap = null;
       cachedSkillsCatalog = null;
@@ -1764,7 +1783,7 @@ export async function main() {
     }
     if (cmd === '/status') {
       try {
-        const statusOutput = execSync('git status --short', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        const statusOutput = execSync('git status --short', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         if (!statusOutput.trim()) {
           log.success('Working directory clean, no modified files.');
         } else {
@@ -1830,9 +1849,28 @@ export async function main() {
       if (sub === 'reload' || sub === 'restart' || sub === 'r') {
         const s = new UiSpinner();
         s.start('Reloading MCP servers...');
-        await MCPManager.getInstance().reload();
-        s.stop();
+        try {
+          await MCPManager.getInstance().reload();
+        } finally {
+          s.stop();
+        }
         console.log('\n' + MCPManager.getInstance().renderStatusCard());
+      } else if (sub === 'remove' || sub === 'rm') {
+        const name = parts[2];
+        if (!name) {
+          console.log(renderNotice('warn', t('mcp.removeUsage')));
+        } else if (!removeUserServer(name)) {
+          console.log(renderNotice('warn', t('mcp.removeNotFound', { name })));
+        } else {
+          const sp = new UiSpinner();
+          sp.start('Reloading MCP servers...');
+          try {
+            await MCPManager.getInstance().reload();
+          } finally {
+            sp.stop();
+          }
+          console.log(renderNotice('ok', t('mcp.removed', { name })));
+        }
       } else if (sub === 'import') {
         // The servers that Claude Code already knows (~/.claude.json) become devx servers.
         const found = readClaudeServers();
@@ -1843,8 +1881,11 @@ export async function main() {
           const skipped = Object.keys(found).filter((n) => !added.includes(n));
           const s = new UiSpinner();
           s.start('Starting MCP servers...');
-          await MCPManager.getInstance().reload();
-          s.stop();
+          try {
+            await MCPManager.getInstance().reload();
+          } finally {
+            s.stop();
+          }
           console.log(renderNotice('ok', added.length ? `imported: ${added.join(', ')} (saved to ~/.devx/mcp.json)` : 'nothing new to import'));
           if (skipped.length) console.log(renderNotice('info', `already in devx: ${skipped.join(', ')}`));
           console.log('\n' + MCPManager.getInstance().renderStatusCard());
@@ -1859,8 +1900,11 @@ export async function main() {
           saveUserServers({ [name]: /^https?:\/\//i.test(command) ? { url: command } : { command, ...(rest.length ? { args: rest } : {}) } }, true);
           const s = new UiSpinner();
           s.start(`Starting ${name}...`);
-          await MCPManager.getInstance().reload();
-          s.stop();
+          try {
+            await MCPManager.getInstance().reload();
+          } finally {
+            s.stop();
+          }
           const st = MCPManager.getInstance().getStatus(name);
           console.log(st?.status === 'connected'
             ? renderNotice('ok', `${name} connected, ${st.toolsCount} tools (saved to ~/.devx/mcp.json)`)
@@ -1904,6 +1948,28 @@ export async function main() {
       } else {
         log.info('Worker model selection cancelled.');
       }
+      return true;
+    }
+    if (cmd === '/council') {
+      const sub = (parts[1] || '').toLowerCase();
+      const cur = normalizeCouncilConfig(config.council);
+      if (sub === 'on' || sub === 'off') {
+        config.council = { ...cur, enabled: sub === 'on' };
+        await saveConfig(config);
+        history.updateSystemPrompt(await buildMainPrompt());
+        const count = config.council.members?.length ?? 0;
+        announce(`council ${sub}${sub === 'on' && count < 2 ? ' (добавьте минимум 2 модели в настройках Desktop или ~/.devxrc.json)' : ''}`);
+        return true;
+      }
+      if (sub === 'rounds') {
+        const n = Math.max(1, Math.min(3, Math.round(Number(parts[2]) || 2)));
+        config.council = { ...cur, rounds: n };
+        await saveConfig(config);
+        announce(`council rounds: ${n}`);
+        return true;
+      }
+      const members = (cur.members || []).map((m, i) => `  ${i + 1}. ${m.provider}/${m.model}${m.role ? ` (${m.role})` : ''}`).join('\n') || '  (не выбраны)';
+      announce(`Консилиум: ${cur.enabled ? 'включён' : 'выключен'} · раундов: ${cur.rounds ?? 2} · финализация: ${cur.chairman === 'lead' ? 'главный агент' : 'председатель'}\n${members}`);
       return true;
     }
     if (cmd === '/orchestra') {
@@ -2223,7 +2289,7 @@ export async function main() {
     // A message that begins with a path (/home/me/boot.img ...) is a message, not a command. So is everything a phone wrote:
     // the commands of a chat are typed at this computer (a phone has its own menu, and those requests are checked).
     if (isCommandLine(answer, { fromPhone, exists: pathExists })) {
-      const parts = answer.split(' ');
+      const parts = answer.trim().split(/\s+/);
       let cmd = parts[0];
 
       // 1. Check for custom slash commands (.devx/commands/*.md)
@@ -2297,7 +2363,13 @@ export async function main() {
               await handleSessionDelete(config.banner || 'clean');
               continue;
             }
-            cmd = picked;
+            const pickedCustom = await CustomCommandManager.findCommand(picked);
+            if (pickedCustom) {
+              answer = CustomCommandManager.expandTemplate(pickedCustom.promptTemplate, '');
+              log.info(pc.cyan(`Executing custom command: ${pc.bold(pickedCustom.cmd)} (${pickedCustom.desc})`));
+            } else {
+              cmd = picked;
+            }
           } catch {
             continue;
           }
@@ -2312,7 +2384,9 @@ export async function main() {
         continue;
       }
 
-      if (cmd === '/exit') {
+      if (cmd === '/exit' || cmd === '/quit') {
+        await sessionManager.flush().catch(() => undefined);
+        resetTerminalTheme();
         printFarewell(t('confirm.goodbye'));
         break;
       }
@@ -2331,7 +2405,7 @@ export async function main() {
           announce('new session started');
           continue;
         }
-      } else if (cmd === '/session' || cmd === '/sessions' || cmd === '/resume' || cmd === '/history') {
+      } else if ((cmd === '/session' && (parts[1] || '').toLowerCase().match(/^(del|delete|rm)$/)) || cmd === '/sessions' || cmd === '/resume' || cmd === '/history') {
         const sub = (parts[1] || '').toLowerCase();
         if (sub === 'del' || sub === 'delete' || sub === 'rm') {
           await handleSessionDelete(config.banner || 'clean');
@@ -2363,6 +2437,13 @@ export async function main() {
         if (loaded) {
           // The chat that is being left keeps what the turn has written so far.
           await sessionManager.flush().catch(() => undefined);
+          closeExternalSession();
+          await bg.stopAll().catch(() => 0);
+          bg.clearFinished();
+          bg.takeNotes();
+          await subagents.clear().catch(() => undefined);
+          checkpoints.length = 0;
+          globalSnapshotManager.reset();
           sessionManager.setLoadedSession(loaded);
           history = new History();
           for (const m of loaded.messages) {
@@ -2467,7 +2548,7 @@ export async function main() {
       }
       if (cmd === '/diff') {
         try {
-          const diffOutput = execSync('git diff', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          const diffOutput = execSync('git diff', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
           if (!diffOutput.trim()) {
             log.info('No uncommitted changes in git repository.');
           } else {
@@ -2492,12 +2573,12 @@ export async function main() {
       }
       if (cmd === '/commit') {
         try {
-          const status = execSync('git status --short', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          const status = execSync('git status --short', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
           if (!status.trim()) {
             log.info('No changes to commit.');
             continue;
           }
-          const diff = execSync('git diff', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          const diff = execSync('git diff', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
           const userMsg = parts.slice(1).join(' ').trim();
           let commitMsg = userMsg;
 
@@ -2518,16 +2599,15 @@ export async function main() {
                 }
               ]
             };
-            const genRes = await provider.chat(promptReq);
-            s.stop();
+            const genRes = await provider.chat(promptReq).finally(() => s.stop());
             commitMsg = (genRes.content || 'chore: update project files').trim().replace(/^["'`]|["'`]$/g, '').split('\n')[0];
           }
 
           const confirmed = await askConfirm({ title: 'commit', question: t('confirm.commit'), details: [commitMsg], initial: true });
 
           if (confirmed) {
-            execFileSync('git', ['add', '-A'], { stdio: 'ignore' });
-            execFileSync('git', ['commit', '-m', commitMsg], { stdio: 'ignore' });
+            execFileSync('git', ['add', '-A'], { stdio: 'ignore', windowsHide: true });
+            execFileSync('git', ['commit', '-m', commitMsg], { stdio: 'ignore', windowsHide: true });
             log.success(pc.bold(pc.green(`Committed: ${commitMsg}`)));
           } else {
             log.info('Commit cancelled.');
@@ -2621,6 +2701,7 @@ export async function main() {
         }
 
         // The conversation after the message is burned: the model forgets it as well.
+        closeExternalSession();
         history.rewindBefore(chosen);
         // The conversation the aside was forked from is gone.
         resetBtw();
@@ -2677,19 +2758,6 @@ export async function main() {
           await MemoryManager.clearMemory();
           history.updateSystemPrompt(await buildMainPrompt(planMode));
           log.success('Cleared project memory bank (.devx/memory.md).');
-        } else if (sub === 'remove' || sub === 'rm') {
-          const name = parts[2];
-          if (!name) {
-            console.log(renderNotice('warn', t('mcp.removeUsage')));
-          } else if (!removeUserServer(name)) {
-            console.log(renderNotice('warn', t('mcp.removeNotFound', { name })));
-          } else {
-            const sp = new UiSpinner();
-            sp.start('Reloading MCP servers...');
-            await MCPManager.getInstance().reload();
-            sp.stop();
-            console.log(renderNotice('ok', t('mcp.removed', { name })));
-          }
         } else if (sub === 'add') {
           const fact = parts.slice(2).join(' ').trim();
           if (!fact) {
@@ -2874,11 +2942,25 @@ export async function main() {
       });
       history.updateSystemPrompt(await buildMainPrompt(false, 'plan'));
     }
+    const councilTool = isCouncilReady(config.council)
+      ? createCouncilTool({
+          getConfig: () => config,
+          onEvent: (ev) => {
+            if (ev.type === 'council_phase') {
+              console.log(pc.dim(`  [Консилиум] ${ev.announcement}`));
+            } else if (ev.type === 'council_done') {
+              const sec = Math.round(ev.durationMs / 1000);
+              console.log(pc.dim(`  [Консилиум] ${ev.status === 'completed' ? `готово за ${sec}с` : ev.status}`));
+            }
+          },
+        })
+      : null;
     const tools = getToolSource(planMode, {
       subagentManager: subagents,
       isOrchestraActive: () => !!config.orchestra?.enabled || subagents.isSwarmTurn(),
       orchestratorPhase: () => planExec?.getPhase() ?? null,
       planExecuteTools: () => planExec?.getTools() ?? [],
+      councilTool,
       extraTools: () => (isCliPhoneToolsEnabled() ? cliPhoneTools : []),
       lazyCapabilities: true,
       capabilitySession,

@@ -335,6 +335,7 @@ export class RemoteHost {
             ? `Вы: ${entry.text}`
             : entry.text;
         this.send(s, { e: 'note', kind: 'call', text: line });
+        void s.worker.call('recordCallTranscript', { line }).catch(() => null);
         if (s.terminal) {
           (s.worker as any).sendRaw?.({ t: 'call_transcript', callId: entry.callId, speaker: entry.speaker, text: entry.text, line });
         }
@@ -1478,6 +1479,12 @@ export class RemoteHost {
   broadcastComputerUseState(state: { connected: boolean; enabled: boolean; chatVisionEnabled: boolean }): void {
     for (const s of this.sessions) {
       try { s.worker.notify?.({ computerUseState: state }); } catch {}
+    }
+  }
+
+  broadcastCouncilConfig(council: any): void {
+    for (const s of this.sessions) {
+      try { s.worker.notify?.({ councilConfig: council }); } catch {}
     }
   }
 

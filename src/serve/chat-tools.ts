@@ -1,10 +1,10 @@
 import { execFile } from 'child_process';
+import { runShell } from '../tools/bash.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type { ToolDefinition } from '../core/types.js';
 import { fetchUrlTool } from '../tools/web.js';
-import { shellInvocation } from '../tools/bash.js';
 import type { ChatStore } from './chat-store.js';
 import type { NotebookStore } from './notebook-store.js';
 import type { PersonalStore } from './personal-store.js';
@@ -1097,28 +1097,17 @@ export async function executeChatTool(
     } catch {
       // ignore sync errors
     }
-    return await new Promise<string>((resolve) => {
-      const isWin = process.platform === 'win32';
-      const inv = isWin ? shellInvocation(command, 'win32') : null;
-      execFile(
-        inv ? inv.file : '/bin/bash',
-        inv ? inv.args : ['-lc', command],
-        {
-          cwd: sandboxDir,
-          timeout: 60_000,
-          maxBuffer: 256 * 1024,
-          windowsHide: true,
-          ...(isWin ? { env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } } : {}),
-        },
-        (err, stdout, stderr) => {
-          const out = [stdout, stderr, err ? `Exit: ${err.message}` : '']
-            .filter(Boolean)
-            .join('\n')
-            .slice(0, 16_000);
-          resolve(out || '(no output)');
-        },
-      );
+    const res = await runShell(command, {
+      cwd: sandboxDir,
+      timeoutSeconds: 60,
+      signal: ctx.signal,
     });
+    const parts: string[] = [];
+    if (res.output) parts.push(res.output);
+    if (res.stopReason) parts.push(`Exit: ${res.stopReason}`);
+    else if (res.code !== 0 && res.code !== null) parts.push(`Exit: code ${res.code}`);
+    const out = parts.filter(Boolean).join('\n').slice(0, 16_000);
+    return out || '(no output)';
   }
 
   if (name === 'attach_file') {

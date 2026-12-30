@@ -99,6 +99,10 @@ process.on('message', async (msg: any) => {
     };
     return;
   }
+  if (msg && msg.councilConfig && typeof msg.councilConfig === 'object') {
+    void api.call('councilConfig', { council: msg.councilConfig }).catch(() => null);
+    return;
+  }
   if (msg && typeof msg.rpcRes === 'number') {
     const w = rpcWaiting.get(msg.rpcRes);
     rpcWaiting.delete(msg.rpcRes);

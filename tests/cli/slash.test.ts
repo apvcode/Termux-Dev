@@ -7,12 +7,12 @@ import { SLASH_COMMANDS } from '../../src/cli/prompt.js';
 describe('a message that begins with a path is not a command', () => {
   it('takes the first word', () => {
     expect(firstToken('/model glm')).toBe('/model');
-    expect(firstToken('  /home/mega/a.img flash it')).toBe('/home/mega/a.img');
+    expect(firstToken('  /home/user/a.img flash it')).toBe('/home/user/a.img');
     expect(firstToken('')).toBe('');
   });
 
   it('a first word with another slash in it is a path', () => {
-    expect(startsWithPath('/home/mega/Downloads/recovery_k4.19.img поставь этот рекавери')).toBe(true);
+    expect(startsWithPath('/home/user/Downloads/recovery_k4.19.img поставь этот рекавери')).toBe(true);
     expect(startsWithPath('/etc/hosts what is in it')).toBe(true);
     expect(startsWithPath('/tmp/')).toBe(true);
   });
@@ -22,7 +22,7 @@ describe('a message that begins with a path is not a command', () => {
       expect(startsWithPath(text), text).toBe(false);
       expect(startsWithPath(text, () => false), text).toBe(false);
     }
-    expect(startsWithPath('fix /home/mega/a.img')).toBe(false);   // the path is not first: it never was a command
+    expect(startsWithPath('fix /home/user/a.img')).toBe(false);   // the path is not first: it never was a command
   });
 
   it('a one-part path counts only when it exists (and only when asked)', () => {

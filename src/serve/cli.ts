@@ -8,6 +8,8 @@ import { ControlClient } from '../remote/control.js';
 import { CoreClient } from './client.js';
 import { defaultDevxDir, isPidAlive, probeServe, readServeInfo, removeServeInfo, writeServeInfo } from './discovery.js';
 import { CoreServer } from './server.js';
+import { killProcessTree } from '../core/win-proc.js';
+import { renameSyncRetry } from '../core/atomic-file.js';
 
 const HELP = `
 ${pc.bold('devx serve')}: local core server shared by terminal devx, DevX Desktop and Devx Remote
@@ -38,7 +40,7 @@ function makeFileLogger(devxDir: string): (line: string) => void {
     try {
       fs.mkdirSync(devxDir, { recursive: true, mode: 0o700 });
       if (fs.existsSync(logFile) && fs.statSync(logFile).size > 512 * 1024) {
-        try { fs.renameSync(logFile, `${logFile}.1`); } catch {}
+        try { renameSyncRetry(logFile, `${logFile}.1`); } catch {}
       }
       fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`);
     } catch {}
@@ -213,7 +215,11 @@ export async function runServeCli(args: string[]): Promise<number> {
           await client.call('serve.shutdown').catch(() => {});
           client.close();
         } else {
-          try { process.kill(info.pid, 'SIGTERM'); } catch {}
+          if (process.platform === 'win32') {
+            killProcessTree(info.pid, null, true);
+          } else {
+            try { process.kill(info.pid, 'SIGTERM'); } catch {}
+          }
         }
         for (let i = 0; i < 30; i++) {
           if (!(await probeServe(devxDir, 200))) break;

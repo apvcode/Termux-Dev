@@ -62,7 +62,7 @@ export function autostartPlan(entry: string = defaultEntry(), platform: NodeJS.P
 export type Runner = (command: string[]) => void;
 
 const run: Runner = (command) => {
-  execFileSync(command[0], command.slice(1), { stdio: 'ignore', timeout: 20000 });
+  execFileSync(command[0], command.slice(1), { stdio: 'ignore', timeout: 20000, windowsHide: true });
 };
 
 /** Is it set up (the file exists)? */

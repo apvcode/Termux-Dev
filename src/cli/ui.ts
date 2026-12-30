@@ -110,8 +110,10 @@ export function shortenPath(p: string, max: number, home: string = os.homedir())
   const slashed = (v: string) => v.split(path.sep).join('/').replace(/\\/g, '/');
   let s = slashed(p);
   const h = slashed(home).replace(/\/+$/, '');
-  if (s === h) s = '~';
-  else if (h && s.startsWith(h + '/')) s = '~' + s.slice(h.length);
+  const sCmp = process.platform === 'win32' ? s.toLowerCase() : s;
+  const hCmp = process.platform === 'win32' ? h.toLowerCase() : h;
+  if (h && sCmp === hCmp) s = '~';
+  else if (h && sCmp.startsWith(hCmp + '/')) s = '~' + s.slice(h.length);
   if (displayWidth(s) <= max) return s;
 
   const parts = s.split('/');

@@ -145,6 +145,7 @@ describe('SubagentManager & Orchestra tools', () => {
     });
     const manager = new SubagentManager({
       sessionId: 'test_cap',
+      persist: false,
       getCwd: () => process.cwd(),
       getConfig: () => cfg,
       getGuard: () => ({ check: () => false, askUser: async () => true }),

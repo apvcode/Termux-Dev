@@ -73,8 +73,8 @@ export interface MentionOptions {
 }
 
 export async function resolveAtMentions(text: string, opts: MentionOptions = {}): Promise<ResolvedMentions> {
-  // @path, or @"path with spaces" for a path that has unusual characters
-  const mentionRegex = /@(?:"([^"\n]+)"|([a-zA-Z0-9_\-./\u0400-\u04FF]+))/g;
+  // @path, or @"path with spaces" for a path that has unusual characters (supports Windows \ and drive :)
+  const mentionRegex = /@(?:"([^"\n]+)"|([a-zA-Z0-9_\-./\\:\u0400-\u04FF]+))/g;
   const attachments: Array<{ path: string; content: string }> = [];
   const images: Array<{ path: string; dataUrl: string }> = [];
   const warnings: string[] = [];
@@ -82,7 +82,8 @@ export async function resolveAtMentions(text: string, opts: MentionOptions = {})
 
   let match;
   while ((match = mentionRegex.exec(text)) !== null) {
-    const rawPath = match[1] ?? match[2];
+    const rawPath = match[1] ? match[1] : match[2].replace(/:+$/, '');
+    if (!rawPath) continue;
     const resolved = path.resolve(process.cwd(), rawPath);
 
     if (seenPaths.has(resolved)) continue;

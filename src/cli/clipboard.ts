@@ -90,7 +90,7 @@ export type Runner = (command: string, args: string[]) => Promise<Buffer | null>
 export const runTool: Runner = (command, args) =>
   new Promise((resolve) => {
     try {
-      execFile(command, args, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 8000 }, (err, stdout) => {
+      execFile(command, args, { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 8000, windowsHide: true }, (err, stdout) => {
         resolve(err ? null : (stdout as unknown as Buffer));
       });
     } catch {
@@ -166,7 +166,7 @@ export async function readClipboardImageBytes(run: Runner = runTool, ctx: Clipbo
 export async function readClipboardText(run: Runner = runTool, ctx: ClipboardEnv = { platform: os.platform(), env: process.env }): Promise<string | null> {
   const { platform, env } = ctx;
   let out: Buffer | null = null;
-  if (platform === 'win32') out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard -Raw']);
+  if (platform === 'win32') out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw']);
   else if (platform === 'darwin') out = await run('pbpaste', []);
   else if (env.PREFIX?.includes('com.termux')) out = await run('termux-clipboard-get', []);
   else {

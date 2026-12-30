@@ -44,6 +44,8 @@ export function createWorkerApi(io: {
       case 'model': await rt.setModel(p.provider, p.model); return {};
       case 'effort': return rt.setEffort(p.level);
       case 'orchestra': return { orchestra: await rt.setOrchestra(p ?? {}) };
+      case 'councilConfig': rt.setCouncilConfig(p?.council ?? p ?? {}); return { ok: true };
+      case 'recordCallTranscript': rt.recordCallTranscript(String(p?.line ?? '')); return { ok: true };
       case 'subagents': return rt.listSubagents();
       case 'subagentInspect': return rt.inspectSubagent(String(p?.id ?? ''));
       case 'subagentSend': return rt.sendToSubagent(String(p?.id ?? ''), String(p?.message ?? ''));

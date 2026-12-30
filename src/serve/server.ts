@@ -5,8 +5,9 @@ import net from 'net';
 import path from 'path';
 import qrcode from 'qrcode-terminal';
 import WebSocket, { WebSocketServer } from 'ws';
-import type { LLMProvider } from '../core/types.js';
+import type { CouncilConfig, LLMProvider } from '../core/types.js';
 import { DEVX_VERSION } from '../core/types.js';
+import { normalizeCouncilConfig } from '../core/council.js';
 import { createProvider } from '../providers/index.js';
 import { ChatEngine, loadServeRuntimeConfig } from './chat-engine.js';
 import { ChatStore } from './chat-store.js';
@@ -891,6 +892,9 @@ export class CoreServer {
                   : prev.chatVisionEnabled !== false,
             };
           }
+          if (patch.council && typeof patch.council === 'object') {
+            c.council = normalizeCouncilConfig(patch.council);
+          }
           if (typeof patch.model === 'string') c.model = patch.model;
           if (typeof patch.maxIterations === 'number' && Number.isFinite(patch.maxIterations) && patch.maxIterations >= 1) {
             c.maxIterations = Math.round(patch.maxIterations);
@@ -984,6 +988,9 @@ export class CoreServer {
             ...cuState,
             capabilities: this.computerUseBridgeConfig?.capabilities,
           });
+        }
+        if (patch.council !== undefined) {
+          this.host.broadcastCouncilConfig(settings.council as CouncilConfig);
         }
         if (
           patch.uiCustomize !== undefined ||
@@ -3960,6 +3967,7 @@ export class CoreServer {
         enabled: Boolean(cfg?.computerUse?.enabled),
         chatVisionEnabled: cfg?.computerUse?.chatVisionEnabled !== false,
       },
+      council: normalizeCouncilConfig(cfg?.council),
       provider: typeof cfg.provider === 'string' ? cfg.provider : '',
       model: typeof cfg.model === 'string' ? cfg.model : '',
       maxIterations: Number(cfg.maxIterations) || 50,

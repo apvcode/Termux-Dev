@@ -159,8 +159,8 @@ export function quoteCmdArg(arg: string): string {
       out += '\\'.repeat(backslashes + 1) + '"';
       backslashes = 0;
     } else if (ch === '%') {
-      // Escape % for cmd.exe while inside quotes ("" escapes via caret outside quotes)
-      out += '"^%"';
+      // Double preceding backslashes so \"^%\" does not escape the quote in CommandLineToArgvW.
+      out += '\\'.repeat(backslashes) + '"^%"';
       backslashes = 0;
     } else {
       backslashes = 0;
@@ -347,15 +347,25 @@ export function execFileSyncWinSafe(
     const resolved = resolveBinaryOnPath(program, env) ?? program;
     if (isWinCmdShim(resolved)) {
       const comspec = getEnvValueCaseInsensitive(env, 'COMSPEC') || 'cmd.exe';
-      return spawnSync(comspec, ['/d', '/s', '/c', buildWinCmdLine(resolved, args)], {
+      const res = spawnSync(comspec, ['/d', '/s', '/c', buildWinCmdLine(resolved, args)], {
         env,
         cwd: options.cwd,
         timeout: options.timeout,
         encoding,
         windowsHide: true,
         windowsVerbatimArguments: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).stdout ?? '';
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (res.error) throw res.error;
+      if (res.signal || (res.status !== null && res.status !== 0)) {
+        const err = new Error(`Command failed: ${program} (status=${res.status ?? 'null'}, signal=${res.signal ?? 'null'})`) as any;
+        err.status = res.status;
+        err.signal = res.signal;
+        err.stdout = res.stdout;
+        err.stderr = res.stderr;
+        throw err;
+      }
+      return res.stdout ?? '';
     }
     return execFileSync(resolved, args, {
       env,

@@ -15,7 +15,11 @@ export function remoteDir(): string {
  * files in a folder of its own (DEVX_REMOTE_DIR: tests, a second copy) gets a pipe of its own too, so two of them never meet.
  */
 export function controlPipe(dir = remoteDir()): string {
-  const custom = process.env.DEVX_REMOTE_DIR ? `-${crypto.createHash('sha1').update(path.resolve(dir)).digest('hex').slice(0, 8)}` : '';
+  const resolvedDir = path.resolve(dir);
+  const defaultDir = path.resolve(path.join(os.homedir(), '.devx', 'remote'));
+  const norm = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const isCustom = Boolean(process.env.DEVX_REMOTE_DIR) || norm(resolvedDir) !== norm(defaultDir);
+  const custom = isCustom ? `-${crypto.createHash('sha1').update(norm(resolvedDir)).digest('hex').slice(0, 8)}` : '';
   return `\\\\.\\pipe\\devx-remote-${os.userInfo().username}${custom}`;
 }
 

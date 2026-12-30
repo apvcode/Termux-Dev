@@ -61,6 +61,9 @@ export async function runHeadlessMode(
     const baseSysPrompt = await buildSystemPrompt(planMode, config);
     history.updateSystemPrompt(isCliPhoneToolsEnabled() ? baseSysPrompt + PHONE_CONTACT_PROMPT : baseSysPrompt);
     await refreshFormats(config).catch(() => null);
+    if (String(config.provider || '').startsWith('acp:')) {
+      throw new Error(`Headless mode (-p) does not yet support external ACP provider "${config.provider}". Use interactive mode or switch to an API provider.`);
+    }
     const provider = createProvider(config);
     const cliPhoneTools = createCliPhoneTools(() => 'headless');
     const tools = getToolSource(planMode, {

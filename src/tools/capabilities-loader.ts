@@ -100,8 +100,8 @@ export class CapabilitySession {
       const canControl = !planMode && isComputerUseControlAvailable();
       parts.push(canControl
         ? (process.platform === 'linux'
-            ? 'computer_use (REQUIRED when the user asks to open/switch desktop apps, switch Hyprland workspaces/monitors, interact with external browsers like Zen/Chrome, or inspect/control the PC screen — call load_capability({ capabilities: ["computer_use"] }) immediately instead of only trying bash/hyprctl)'
-            : 'computer_use (REQUIRED when the user asks to open/switch desktop apps, interact with external browsers like Chrome/Edge, or inspect/control the PC screen — call load_capability({ capabilities: ["computer_use"] }) immediately instead of only trying PowerShell/CLI)')
+            ? 'computer_use (REQUIRED when the user asks to open/switch native desktop apps, switch Hyprland workspaces/monitors, interact with explicitly named external browsers like Zen/Chrome, or inspect/control the PC screen — NOT for DevX built-in browser, which uses browser_open/browser_*)'
+            : 'computer_use (REQUIRED when the user asks to open/switch native desktop apps, interact with explicitly named external browsers like Chrome/Edge, or inspect/control the PC screen — NOT for DevX built-in browser, which uses browser_open/browser_*)')
         : 'computer_use (read-only desktop screen inspection)');
     }
     return `\nOPTIONAL DESKTOP TOOLS\nTo save context, these toolsets are not loaded by default. Call 'load_capability' when needed:\n- ${parts.join('\n- ')}\n`;

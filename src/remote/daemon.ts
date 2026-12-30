@@ -4,6 +4,7 @@ import { RemoteStore } from './store.js';
 import { ControlClient } from './control.js';
 import { DEVX_VERSION } from '../core/types.js';
 import { CoreServer } from '../serve/server.js';
+import { renameSyncRetry } from '../core/atomic-file.js';
 
 /** The host as a program: runs until it is told to stop. `devx remote start` and `devx serve` share this single core server. */
 export async function runDaemon(): Promise<void> {
@@ -25,7 +26,7 @@ export async function runDaemon(): Promise<void> {
   const log = (line: string) => {
     try {
       if (fs.existsSync(logFile) && fs.statSync(logFile).size > 512 * 1024) {
-        try { fs.renameSync(logFile, `${logFile}.1`); } catch {}
+        try { renameSyncRetry(logFile, `${logFile}.1`); } catch {}
       }
       fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`);
     } catch {}
