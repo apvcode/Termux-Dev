@@ -8,13 +8,7 @@
 
 <br/>
 
-[![npm](https://img.shields.io/npm/v/termux-dev.svg?style=flat-square&labelColor=0a0c11&color=00c2d1&label=npm)](https://www.npmjs.com/package/termux-dev)
-[![CI](https://img.shields.io/github/actions/workflow/status/apvcode/Termux-Dev/ci.yml?style=flat-square&labelColor=0a0c11&label=CI)](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-4f8cff.svg?style=flat-square&labelColor=0a0c11)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-3fb950.svg?style=flat-square&labelColor=0a0c11)](https://nodejs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.4-4f8cff.svg?style=flat-square&labelColor=0a0c11)](https://www.typescriptlang.org)
-[![Desktop](https://img.shields.io/badge/Desktop-Win%20%7C%20Linux-e5e7eb.svg?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases)
-[![Android](https://img.shields.io/badge/Android-APK-3ddc84.svg?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)
+<sub>[npm](https://www.npmjs.com/package/termux-dev) &nbsp;·&nbsp; [CI](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml) &nbsp;·&nbsp; [Лицензия MIT](LICENSE) &nbsp;·&nbsp; Node.js >= 20 &nbsp;·&nbsp; [Релизы Desktop](https://github.com/apvcode/Termux-Dev/releases) &nbsp;·&nbsp; [Android APK](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)</sub>
 
 <br/>
 
