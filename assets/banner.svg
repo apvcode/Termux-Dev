@@ -13,5 +13,5 @@
   <text class="word" x="28" y="112" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="96" font-weight="800" letter-spacing="-3.8">DEVX</text>
   <line class="rule" x1="322" y1="42" x2="322" y2="114" stroke-width="1.5"/>
   <text class="sub" x="352" y="72" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="22" font-weight="500" letter-spacing="-0.3">Terminal, Desktop, and Android</text>
-  <text class="sub" x="352" y="102" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="16" font-weight="400">Version 3.0.0</text>
+  <text class="sub" x="352" y="102" font-family="'Inter',system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif" font-size="16" font-weight="400">v3.0.0</text>
 </svg>

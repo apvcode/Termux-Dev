@@ -39,7 +39,7 @@ Standalone AI assistant and encrypted remote control for your PC <code>devx remo
 
 <br/>
 
-<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="devx demo: plan, build, test, preview with a QR code" width="880" /></a>
+<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="DevX 3.0 demo: Desktop, Agent, CLI, and Android sync" width="880" /></a>
 
 <br/>
 
