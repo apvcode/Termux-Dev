@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { trStatic } from '../i18n';
 
 export type SoundTheme = 'crystal' | 'marimba' | 'aurora';
 export type NotifyMode = 'chat' | 'agent';
@@ -345,7 +346,7 @@ export function notifyCompletion(opts: {
   const focused = typeof document !== 'undefined' && document.hasFocus() && !document.hidden;
   const title = (opts.title || '').trim() || (opts.mode === 'agent' ? 'DevX Agent' : 'DevX');
   const snippet = extractNotificationSnippet(opts.text || '');
-  const body = snippet || (opts.mode === 'agent' ? 'Задача выполнена' : 'Ответ готов');
+  const body = snippet || (opts.mode === 'agent' ? trStatic('Задача выполнена') : trStatic('Ответ готов'));
 
   // Preview/test button in Settings explicitly passes forcePopup.
   if (opts.forcePopup) {

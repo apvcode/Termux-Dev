@@ -11,6 +11,7 @@ import {
 import type { DesktopCoreClient } from '../../api/coreClient';
 import { ModelBrandIcon } from '../../components/ModelBrandIcon';
 import { HelpTooltip } from '../../components/HelpTooltip';
+import { tr, useAppLang, type LangId } from '../../i18n';
 import { type ModelInfo, type ProviderInfo, useAgentStore } from '../../stores/agentStore';
 import { AndroidModal, AndroidSwitch } from './SettingsPrimitives';
 
@@ -55,16 +56,16 @@ function makeEmptySlots(): CouncilMemberDraft[] {
   ];
 }
 
-function pluralModels(n: number): string {
-  if (n === 1) return '1 модель';
-  if (n >= 2 && n <= 4) return `${n} модели`;
-  return `${n} моделей`;
+function pluralModels(n: number, lang: LangId): string {
+  if (n === 1) return tr(lang, '1 модель');
+  if (n >= 2 && n <= 4) return tr(lang, '{0} модели', n);
+  return tr(lang, '{0} моделей', n);
 }
 
-function pluralRounds(n: number): string {
-  if (n === 1) return '1 раунд';
-  if (n >= 2 && n <= 4) return `${n} раунда`;
-  return `${n} раундов`;
+function pluralRounds(n: number, lang: LangId): string {
+  if (n === 1) return tr(lang, '1 раунд');
+  if (n >= 2 && n <= 4) return tr(lang, '{0} раунда', n);
+  return tr(lang, '{0} раундов', n);
 }
 
 export function CouncilSettingsCard({
@@ -80,6 +81,7 @@ export function CouncilSettingsCard({
   onError: (msg: string | null) => void;
   onNotice: (msg: string | null) => void;
 }) {
+  const lang = useAppLang();
   const [state, setState] = useState<CouncilSettingsState>(DEFAULT_COUNCIL_STATE);
   const [loaded, setLoaded] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -165,7 +167,7 @@ export function CouncilSettingsCard({
     (next: CouncilSettingsState, toast?: string) => {
       setState(next);
       if (!client || !connected) {
-        onError('Нет подключения к ядру DevX.');
+        onError(tr(lang, 'Нет подключения к ядру DevX.'));
         return;
       }
       const cleanedMembers = next.members
@@ -190,10 +192,10 @@ export function CouncilSettingsCard({
           if (toast) onNotice(toast);
         })
         .catch((err: any) => {
-          onError(err?.message || 'Не удалось сохранить настройки Консилиума.');
+          onError(err?.message || tr(lang, 'Не удалось сохранить настройки Консилиума.'));
         });
     },
-    [client, connected, onError, onNotice],
+    [client, connected, lang, onError, onNotice],
   );
 
   const handleToggle = (enabled: boolean) => {
@@ -208,7 +210,7 @@ export function CouncilSettingsCard({
     }
     persist(
       { ...state, enabled, members },
-      enabled ? 'Консилиум включён' : 'Консилиум выключен',
+      enabled ? tr(lang, 'Консилиум включён') : tr(lang, 'Консилиум выключен'),
     );
   };
 
@@ -248,11 +250,11 @@ export function CouncilSettingsCard({
 
   const summaryText = useMemo(() => {
     if (validMembers.length < 2) {
-      return 'Выберите минимум 2 модели';
+      return tr(lang, 'Выберите минимум 2 модели');
     }
-    const fin = state.chairman === 'first' ? 'Председатель' : 'Главный агент';
-    return `${pluralModels(validMembers.length)} · ${pluralRounds(state.rounds)} · ${fin}`;
-  }, [validMembers.length, state.rounds, state.chairman]);
+    const fin = state.chairman === 'first' ? tr(lang, 'Председатель') : tr(lang, 'Главный агент');
+    return `${pluralModels(validMembers.length, lang)} · ${pluralRounds(state.rounds, lang)} · ${fin}`;
+  }, [lang, validMembers.length, state.rounds, state.chairman]);
 
   const pickerGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -309,21 +311,21 @@ export function CouncilSettingsCard({
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="devx-android-row-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <IconUsersGroup size={16} />
-            <span>Консилиум</span>
+            <span>{tr(lang, 'Консилиум')}</span>
             <HelpTooltip
-              title="Консилиум"
-              text="Для сложных, творческих или спорных задач главный агент сначала пишет свой черновик, а затем выносит его на обсуждение выбранным моделям. Модели разбирают плюсы и минусы и возвращают отточенный итог."
+              title={tr(lang, 'Консилиум')}
+              text={tr(lang, 'Для сложных, творческих или спорных задач главный агент сначала пишет свой черновик, а затем выносит его на обсуждение выбранным моделям. Модели разбирают плюсы и минусы и возвращают отточенный итог.')}
             />
           </div>
           <div className="devx-session-meta">
-            Несколько моделей обсуждают идею, критикуют друг друга и собирают итоговый вариант.
+            {tr(lang, 'Несколько моделей обсуждают идею, критикуют друг друга и собирают итоговый вариант.')}
           </div>
         </div>
         <AndroidSwitch
           checked={state.enabled}
           disabled={!loaded}
           onChange={handleToggle}
-          label="Консилиум"
+          label={tr(lang, 'Консилиум')}
         />
       </div>
 
@@ -350,7 +352,7 @@ export function CouncilSettingsCard({
             }}
           >
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="devx-android-row-title">Модели и параметры</div>
+              <div className="devx-android-row-title">{tr(lang, 'Модели и параметры')}</div>
               <div className="devx-session-meta">{summaryText}</div>
             </div>
             <div className="devx-android-row-right">
@@ -399,7 +401,7 @@ export function CouncilSettingsCard({
                           </span>
                           <div className="devx-council-slot-titles">
                             <span className={`devx-council-slot-model${hasModel ? '' : ' placeholder'}`}>
-                              {hasModel ? shortModel(member.model) : 'Выбрать модель…'}
+                              {hasModel ? shortModel(member.model) : tr(lang, 'Выбрать модель…')}
                             </span>
                             {hasModel && (
                               <span className="devx-council-slot-provider">
@@ -414,7 +416,7 @@ export function CouncilSettingsCard({
                           className="devx-council-icon-btn"
                           disabled={state.members.length <= 2}
                           onClick={() => handleRemoveSlot(idx)}
-                          title="Удалить участника"
+                          title={tr(lang, 'Удалить участника')}
                         >
                           <IconTrash size={14} />
                         </button>
@@ -430,16 +432,16 @@ export function CouncilSettingsCard({
                     onClick={handleAddSlot}
                   >
                     <IconPlus size={14} />
-                    Добавить модель
+                    {tr(lang, 'Добавить модель')}
                   </button>
                 )}
 
                 <div className="devx-council-opt-row">
                   <span className="devx-council-opt-label devx-title-with-tip">
-                    <span>Раунды</span>
+                    <span>{tr(lang, 'Раунды')}</span>
                     <HelpTooltip
-                      title="Раунды обсуждения"
-                      text={"1 — каждая модель даёт независимое мнение (быстрее и дешевле).\n2 — независимые мнения, затем перекрёстная критика и доработка (оптимально).\n3 — дополнительный круг спора и полировки для сложных решений."}
+                      title={tr(lang, 'Раунды обсуждения')}
+                      text={tr(lang, '1 — каждая модель даёт независимое мнение (быстрее и дешевле).\n2 — независимые мнения, затем перекрёстная критика и доработка (оптимально).\n3 — дополнительный круг спора и полировки для сложных решений.')}
                     />
                   </span>
                   <div className="devx-council-seg">
@@ -458,10 +460,10 @@ export function CouncilSettingsCard({
 
                 <div className="devx-council-opt-row">
                   <span className="devx-council-opt-label devx-title-with-tip">
-                    <span>Финализация</span>
+                    <span>{tr(lang, 'Финализация')}</span>
                     <HelpTooltip
-                      title="Финализация"
-                      text={"Председатель — первая модель из списка собирает единый отточенный итог из всех ответов.\nГлавный агент — получает финальные позиции всех участников и сам принимает решение."}
+                      title={tr(lang, 'Финализация')}
+                      text={tr(lang, 'Председатель — первая модель из списка собирает единый отточенный итог из всех ответов.\nГлавный агент — получает финальные позиции всех участников и сам принимает решение.')}
                     />
                   </span>
                   <div className="devx-council-seg">
@@ -470,14 +472,14 @@ export function CouncilSettingsCard({
                       className={`devx-council-seg-btn${state.chairman === 'first' ? ' active' : ''}`}
                       onClick={() => persist({ ...state, chairman: 'first' })}
                     >
-                      Председатель
+                      {tr(lang, 'Председатель')}
                     </button>
                     <button
                       type="button"
                       className={`devx-council-seg-btn${state.chairman === 'lead' ? ' active' : ''}`}
                       onClick={() => persist({ ...state, chairman: 'lead' })}
                     >
-                      Главный агент
+                      {tr(lang, 'Главный агент')}
                     </button>
                   </div>
                 </div>
@@ -491,7 +493,7 @@ export function CouncilSettingsCard({
 
       <AndroidModal
         open={pickerSlotIdx !== null}
-        title="Выбор модели"
+        title={tr(lang, 'Выбор модели')}
         onClose={() => {
           setPickerSlotIdx(null);
           setSearchQuery('');
@@ -505,15 +507,15 @@ export function CouncilSettingsCard({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск модели…"
+              placeholder={tr(lang, 'Поиск модели…')}
               autoFocus
             />
           </div>
           <div className="devx-council-picker-list">
             {loadingModels && pickerGroups.length === 0 ? (
-              <div className="devx-council-picker-empty">Загрузка моделей…</div>
+              <div className="devx-council-picker-empty">{tr(lang, 'Загрузка моделей…')}</div>
             ) : pickerGroups.length === 0 ? (
-              <div className="devx-council-picker-empty">Модели не найдены</div>
+              <div className="devx-council-picker-empty">{tr(lang, 'Модели не найдены')}</div>
             ) : (
               pickerGroups.map((group) => (
                 <div key={group.id} className="devx-council-picker-group">

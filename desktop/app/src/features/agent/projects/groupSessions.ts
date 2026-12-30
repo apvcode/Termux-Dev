@@ -1,3 +1,4 @@
+import { trStatic } from '../../../i18n';
 import type { SessionListItem } from '../../../api/coreClient';
 import type { AgentProjectsPrefs } from '../../../stores/agentProjectsStore';
 
@@ -94,7 +95,7 @@ export function groupSessionsByProject(
       group = {
         key,
         path: isNone ? null : norm,
-        name: alias || (isNone ? 'Без проекта' : basenameOf(norm)),
+        name: alias || (isNone ? trStatic('Без проекта') : basenameOf(norm)),
         sessions: [],
         running: false,
         updatedAt: 0,

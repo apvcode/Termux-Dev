@@ -506,7 +506,7 @@ export function CapabilitiesSection({
               <span>{tr(lang, 'Кастомизация рабочей области')}</span>
               <HelpTooltip
                 title={tr(lang, 'Кастомизация рабочей области')}
-                text="Даёт ассистенту инструменты Workspace Studio: смена темы, цветов, обоев, шрифтов, стилей ввода и добавление интерактивных виджетов прямо в интерфейсе. Все изменения можно откатить."
+                text={tr(lang, 'Даёт ассистенту инструменты Workspace Studio: смена темы, цветов, обоев, шрифтов, стилей ввода и добавление интерактивных виджетов прямо в интерфейсе. Все изменения можно откатить.')}
               />
             </div>
             <div className="devx-session-meta">
@@ -540,7 +540,7 @@ export function CapabilitiesSection({
               <span>{tr(lang, 'Просмотр экрана в чате (только чтение)')}</span>
               <HelpTooltip
                 title={tr(lang, 'Просмотр экрана')}
-                text="Модель видит скриншоты экрана, может приближать нужные области (zoom) и читать список окон. Мышь и клавиатуру она при этом НЕ трогает."
+                text={tr(lang, 'Модель видит скриншоты экрана, может приближать нужные области (zoom) и читать список окон. Мышь и клавиатуру она при этом НЕ трогает.')}
               />
             </div>
             <div className="devx-session-meta">
@@ -574,14 +574,14 @@ export function CapabilitiesSection({
               <span>{tr(lang, 'Computer Use — управление ПК (только Агент)')}</span>
               <HelpTooltip
                 title="Computer Use"
-                text="Полное управление рабочим столом в режиме Агента: клики, ввод текста, горячие клавиши, прокрутка и перетаскивание. При любом движении физической мыши агент автоматически встаёт на паузу."
+                text={tr(lang, 'Полное управление рабочим столом в режиме Агента: клики, ввод текста, горячие клавиши, прокрутка и перетаскивание. При любом движении физической мыши агент автоматически встаёт на паузу.')}
               />
             </div>
             <div className="devx-session-meta">
               {tr(lang, 'Клики, ввод текста (Unicode), хоткеи, скролл, перетаскивание и плавное рисование траекториями. Автопауза при движении физической мыши.')}
               {cuStatus?.capabilities ? (
                 <div style={{ marginTop: 4, opacity: 0.85 }}>
-                  {`${cuStatus.connected ? '● Подключено' : '○ Не подключено'} · ${cuStatus.capabilities.os || ''} / ${cuStatus.capabilities.displayServer || ''} · ${cuStatus.capabilities.screenshotBackend || 'none'} / ${cuStatus.capabilities.inputBackend || 'none'}`}
+                  {`${cuStatus.connected ? tr(lang, '● Подключено') : tr(lang, '○ Не подключено')} · ${cuStatus.capabilities.os || ''} / ${cuStatus.capabilities.displayServer || ''} · ${cuStatus.capabilities.screenshotBackend || 'none'} / ${cuStatus.capabilities.inputBackend || 'none'}`}
                   {Array.isArray(cuStatus.capabilities.missingTools) && cuStatus.capabilities.missingTools.length > 0
                     ? ` · не хватает: ${cuStatus.capabilities.missingTools.join(', ')}`
                     : ''}
@@ -703,7 +703,7 @@ export function CapabilitiesSection({
               <span>{tr(lang, 'Свечение при размышлении')}</span>
               <HelpTooltip
                 title={tr(lang, 'Свечение при размышлении')}
-                text="Во время генерации ответа или рассуждений сверху окна появляется мягкая цветная подсветка в тон активной темы."
+                text={tr(lang, 'Во время генерации ответа или рассуждений сверху окна появляется мягкая цветная подсветка в тон активной темы.')}
               />
             </div>
             <div className="devx-session-meta">
@@ -775,7 +775,7 @@ export function CapabilitiesSection({
               <span>{tr(lang, 'Поисковый сервис')}</span>
               <HelpTooltip
                 title={tr(lang, 'Поисковый сервис')}
-                text="Бесплатный режим работает без ключей через прямое чтение страниц поиска. Brave, Tavily, Serper, DeepSeek и Exa дают более стабильную выдачу при наличии API-ключа."
+                text={tr(lang, 'Бесплатный режим работает без ключей через прямое чтение страниц поиска. Brave, Tavily, Serper, DeepSeek и Exa дают более стабильную выдачу при наличии API-ключа.')}
               />
             </div>
             <div className="devx-session-meta">
@@ -943,7 +943,7 @@ export function CapabilitiesSection({
                 <span>{tr(lang, 'Локальный движок')}</span>
                 <HelpTooltip
                   title={tr(lang, 'Локальный движок')}
-                  text="Формат API вашего локального сервера генерации картинок: SD WebUI / Forge, ComfyUI, OpenAI-совместимый API или автоопределение."
+                  text={tr(lang, 'Формат API вашего локального сервера генерации картинок: SD WebUI / Forge, ComfyUI, OpenAI-совместимый API или автоопределение.')}
                 />
               </span>
               <span className="devx-android-row-right">

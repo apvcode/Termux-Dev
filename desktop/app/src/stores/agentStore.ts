@@ -968,7 +968,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
           status: 'running',
           currentPhase: 'round',
           currentRound: 1,
-          announcement: 'Собираем участников Консилиума…',
+          announcement: trStatic('Собираем участников Консилиума…'),
           members: Array.isArray(ev.members) ? ev.members : [],
           rounds: {},
           startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : Date.now(),
@@ -1047,10 +1047,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => ({
             ev.status === 'error' ? 'error' : ev.status === 'aborted' ? 'aborted' : 'completed';
           const announcement =
             status === 'completed'
-              ? 'Консилиум завершил обсуждение'
+              ? trStatic('Консилиум завершил обсуждение')
               : status === 'aborted'
-                ? 'Обсуждение прервано'
-                : (ev.error ? `Ошибка: ${String(ev.error)}` : 'Ошибка обсуждения');
+                ? trStatic('Обсуждение прервано')
+                : (ev.error ? `${trStatic('Ошибка')}: ${String(ev.error)}` : trStatic('Ошибка обсуждения'));
           items[idx] = {
             k: 'council',
             id: cid,

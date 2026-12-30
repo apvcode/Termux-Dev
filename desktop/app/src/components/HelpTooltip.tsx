@@ -1,5 +1,6 @@
 import { type FocusEvent, type MouseEvent, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { tr, useAppLang } from '../i18n';
 
 export interface HelpTooltipProps {
   text: string;
@@ -11,6 +12,7 @@ const GAP = 14;
 const EDGE = 12;
 
 export function HelpTooltip({ text, title, ariaLabel }: HelpTooltipProps) {
+  const lang = useAppLang();
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -69,7 +71,7 @@ export function HelpTooltip({ text, title, ariaLabel }: HelpTooltipProps) {
         role="button"
         tabIndex={0}
         className="devx-help-tip-trigger"
-        aria-label={ariaLabel || title || 'Подсказка'}
+        aria-label={ariaLabel || title || tr(lang, 'Подсказка')}
         onMouseEnter={handleMouseEnter}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}

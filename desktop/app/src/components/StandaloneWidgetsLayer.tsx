@@ -1263,9 +1263,9 @@ const WidgetInspectorPanel = memo(function WidgetInspectorPanel() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
             {(
               [
-                { id: 'left', label: 'Слева', Icon: IconAlignLeft },
-                { id: 'center', label: 'Центр', Icon: IconAlignCenter },
-                { id: 'right', label: 'Справа', Icon: IconAlignRight },
+                { id: 'left', label: tr(lang, 'Слева'), Icon: IconAlignLeft },
+                { id: 'center', label: tr(lang, 'Центр'), Icon: IconAlignCenter },
+                { id: 'right', label: tr(lang, 'Справа'), Icon: IconAlignRight },
               ] as const
             ).map(({ id, label, Icon }) => {
               const active = align === id;
@@ -1802,7 +1802,7 @@ export const ComposerResizeHandles = memo(function ComposerResizeHandles({
     if (d.dir === 'top') {
       const val = parseInt(root.style.getPropertyValue('--devx-composer-min-height'), 10);
       if (Number.isFinite(val)) {
-        void patchTheme({ layout: { composerMinHeightPx: val } }, 'Высота панели ввода');
+        void patchTheme({ layout: { composerMinHeightPx: val } }, tr(lang, 'Высота панели ввода'));
       }
     } else {
       const cssVar = isHome ? '--devx-home-composer-max-width' : '--devx-composer-max-width';
@@ -1812,7 +1812,7 @@ export const ComposerResizeHandles = memo(function ComposerResizeHandles({
           {
             layout: isHome ? { homeComposerMaxWidthPx: val } : { composerMaxWidthPx: val },
           },
-          'Ширина панели ввода',
+          tr(lang, 'Ширина панели ввода'),
         );
       }
     }

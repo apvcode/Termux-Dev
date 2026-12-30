@@ -8,6 +8,7 @@ import {
 } from '@tabler/icons-react';
 import { ModelBrandIcon } from '../../components/ModelBrandIcon';
 import { MarkdownView } from '../../components/MarkdownView';
+import { tr, useAppLang, type LangId } from '../../i18n';
 import type { CouncilFeedData, CouncilMemberRun } from '../../stores/agentStore';
 import { formatDurationMs } from '../../utils/formatDuration';
 
@@ -21,18 +22,18 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
-function statusText(status: CouncilMemberRun['status']): string {
+function statusText(status: CouncilMemberRun['status'], lang: LangId): string {
   switch (status) {
     case 'pending':
-      return 'Ожидает';
+      return tr(lang, 'Ожидает');
     case 'thinking':
-      return 'Думает…';
+      return tr(lang, 'Думает…');
     case 'responding':
-      return 'Отвечает…';
+      return tr(lang, 'Отвечает…');
     case 'done':
-      return 'Готово';
+      return tr(lang, 'Готово');
     case 'error':
-      return 'Ошибка';
+      return tr(lang, 'Ошибка');
   }
 }
 
@@ -61,6 +62,7 @@ const CouncilThinkingBlock = memo(function CouncilThinkingBlock({
   isThinking: boolean;
   onOpenFile?: (filePath: string, line?: number, endLine?: number) => void;
 }) {
+  const lang = useAppLang();
   const [open, setOpen] = useState(false);
   const trimmed = reasoning.trim();
   if (!trimmed) return null;
@@ -78,7 +80,7 @@ const CouncilThinkingBlock = memo(function CouncilThinkingBlock({
       >
         <IconChevronDown size={12} className={`devx-council-chev${open ? ' open' : ''}`} />
         <span className="devx-council-thinking-label">
-          {isThinking ? 'Рассуждения…' : 'Рассуждения'}
+          {isThinking ? tr(lang, 'Рассуждения…') : tr(lang, 'Рассуждения')}
         </span>
         {!open && previewLine && (
           <span className="devx-council-thinking-preview">{previewLine}</span>
@@ -112,6 +114,7 @@ const CouncilMemberCard = memo(function CouncilMemberCard({
   rowIndex: number;
   onOpenFile?: (filePath: string, line?: number, endLine?: number) => void;
 }) {
+  const lang = useAppLang();
   const status = run?.status ?? 'pending';
   const durationMs =
     run?.startedAt && run?.endedAt && run.endedAt > run.startedAt
@@ -146,7 +149,7 @@ const CouncilMemberCard = memo(function CouncilMemberCard({
           <span className={`devx-council-status devx-council-status-${status}`}>
             {status === 'done' && <IconCheck size={12} />}
             {status === 'error' && <IconAlertCircle size={12} />}
-            {statusText(status)}
+            {statusText(status, lang)}
           </span>
         </div>
       </div>
@@ -182,6 +185,7 @@ export const CouncilCard = memo(function CouncilCard({
   data: CouncilFeedData;
   onOpenFile?: (filePath: string, line?: number, endLine?: number) => void;
 }) {
+  const lang = useAppLang();
   const isRunning = data.status === 'running';
   const showSynthesisTab =
     data.chairman === 'first' ||
@@ -265,7 +269,7 @@ export const CouncilCard = memo(function CouncilCard({
             <IconUsersGroup size={15} />
           </span>
           <div className="devx-council-head-titles">
-            <span className="devx-council-title">Консилиум</span>
+            <span className="devx-council-title">{tr(lang, 'Консилиум')}</span>
             <span key={data.announcement} className="devx-council-announce">
               {data.announcement}
             </span>
@@ -304,7 +308,7 @@ export const CouncilCard = memo(function CouncilCard({
       <div className={`devx-council-collapse${expanded ? ' open' : ''}`}>
         <div className="devx-council-collapse-inner">
           <div className="devx-council-body">
-            <div className="devx-council-tabs" role="tablist" aria-label="Раунды консилиума">
+            <div className="devx-council-tabs" role="tablist" aria-label={tr(lang, 'Раунды консилиума')}>
               {roundNumbers.map((r) => {
                 const isSelected = activeTab === r;
                 const isCurrent = isRunning && data.currentPhase === 'round' && data.currentRound === r;
@@ -320,7 +324,7 @@ export const CouncilCard = memo(function CouncilCard({
                       setActiveTab(r);
                     }}
                   >
-                    Раунд {r}
+                    {tr(lang, 'Раунд {0}', r)}
                   </button>
                 );
               })}
@@ -335,7 +339,7 @@ export const CouncilCard = memo(function CouncilCard({
                     setActiveTab('synthesis');
                   }}
                 >
-                  Итог
+                  {tr(lang, 'Итог')}
                 </button>
               )}
             </div>
@@ -354,7 +358,7 @@ export const CouncilCard = memo(function CouncilCard({
                             {shortModel(data.synthesis.model)}
                           </span>
                           <span className="devx-council-member-role">
-                            {data.synthesis.role || 'Председатель'}
+                            {data.synthesis.role || tr(lang, 'Председатель')}
                           </span>
                         </div>
                       </div>
@@ -364,10 +368,10 @@ export const CouncilCard = memo(function CouncilCard({
                             type="button"
                             className="devx-council-copy-btn"
                             onClick={handleCopyFinal}
-                            title="Копировать итог"
+                            title={tr(lang, 'Копировать итог')}
                           >
                             {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                            {copied ? 'Скопировано' : 'Копировать'}
+                            {copied ? tr(lang, 'Скопировано') : tr(lang, 'Копировать')}
                           </button>
                         )}
                       </div>
@@ -395,7 +399,7 @@ export const CouncilCard = memo(function CouncilCard({
                       <span className="devx-council-skel-line" style={{ width: '56%' }} />
                     </div>
                   ) : (
-                    <div className="devx-council-empty">Ожидает завершения раундов обсуждения…</div>
+                    <div className="devx-council-empty">{tr(lang, 'Ожидает завершения раундов обсуждения…')}</div>
                   )}
                 </div>
               ) : (

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { trStatic } from '../i18n';
 import type { DesktopCoreClient } from '../api/coreClient';
 import { saveTextWithDialog } from '../api/saveFile';
 
@@ -318,7 +319,7 @@ export const useStandaloneWidgetStore = create<StandaloneWidgetStore>((set, get)
     set({ error: null });
     try {
       const res = await client.call<{ package: any }>('widget.export', { id });
-      if (!res?.package) throw new Error('Пустой ответ сервера при экспорте виджета.');
+      if (!res?.package) throw new Error(trStatic('Пустой ответ сервера при экспорте виджета.'));
       const rawName = String(res.package.widget?.id || id).replace(/[^a-zA-Z0-9_-]+/g, '-');
       const json = JSON.stringify(res.package, null, 2);
       const saved = await saveTextWithDialog(

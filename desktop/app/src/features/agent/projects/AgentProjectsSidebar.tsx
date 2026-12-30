@@ -140,7 +140,7 @@ export function AgentProjectsSidebar({
         const isNone = group.key === NO_PROJECT_KEY;
         const isOpen = !collapsed[group.key];
         const isRenaming = renamingKey === group.key;
-        const displayName = isNone && group.name === 'Без проекта' ? tr(lang, 'Без проекта') : group.name;
+        const displayName = isNone ? tr(lang, 'Без проекта') : group.name;
 
         return (
           <div
@@ -356,7 +356,7 @@ export function AgentProjectsSidebar({
                 style={{ color: 'var(--devx-danger)' }}
                 onClick={() => {
                   const name =
-                    menu.group.key === NO_PROJECT_KEY && menu.group.name === 'Без проекта'
+                    menu.group.key === NO_PROJECT_KEY
                       ? tr(lang, 'Без проекта')
                       : menu.group.name;
                   const ids = menu.group.sessions.map((s) => s.id);

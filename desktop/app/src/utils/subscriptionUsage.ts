@@ -1,3 +1,5 @@
+import { tr, type LangId } from '../i18n';
+
 export interface SubscriptionQuotaBucket {
   id: string;
   window: string;
@@ -20,19 +22,21 @@ export interface SubscriptionUsageData {
 }
 
 export function formatQuotaWindowLabel(window: string, fallback: string, lang: string): string {
-  if (window === '5h') return lang === 'ru' || lang === 'uk' ? '5ч' : '5h';
-  if (window === 'weekly') return lang === 'ru' ? 'Неделя' : lang === 'uk' ? 'Тиждень' : 'Weekly';
+  const l = lang as LangId;
+  if (window === '5h') return tr(l, '5ч');
+  if (window === 'weekly') return tr(l, 'Неделя');
   return fallback;
 }
 
 export function formatQuotaSummary(usage: SubscriptionUsageData | undefined, lang: string): string | null {
+  const l = lang as LangId;
   const first = usage?.groups?.[0];
   if (!first || first.buckets.length === 0) return null;
   const b5h = first.buckets.find((b) => b.window === '5h');
   const bW = first.buckets.find((b) => b.window === 'weekly');
   const parts: string[] = [];
   if (b5h) parts.push(`${formatQuotaWindowLabel('5h', b5h.label, lang)} ${b5h.remainingPercent}%`);
-  if (bW) parts.push(`${lang === 'ru' ? 'нед' : lang === 'uk' ? 'тиж' : 'wk'} ${bW.remainingPercent}%`);
+  if (bW) parts.push(`${tr(l, 'нед')} ${bW.remainingPercent}%`);
   if (parts.length === 0 && first.buckets[0]) {
     parts.push(`${first.buckets[0].remainingPercent}%`);
   }

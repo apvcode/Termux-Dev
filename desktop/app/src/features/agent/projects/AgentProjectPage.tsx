@@ -99,11 +99,11 @@ function relativeTime(ts: number, lang: LangId): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return tr(lang, 'только что');
   const min = Math.floor(diffSec / 60);
-  if (min < 60) return `${min} ${lang === 'ru' ? 'мин' : 'm'}`;
+  if (min < 60) return `${min} ${tr(lang, 'мин')}`;
   const hrs = Math.floor(min / 60);
-  if (hrs < 24) return `${hrs} ${lang === 'ru' ? 'ч' : 'h'}`;
+  if (hrs < 24) return `${hrs} ${tr(lang, 'ч')}`;
   const days = Math.floor(hrs / 24);
-  return `${days} ${lang === 'ru' ? 'дн' : 'd'}`;
+  return `${days} ${tr(lang, 'дн')}`;
 }
 
 export function AgentProjectPage({
