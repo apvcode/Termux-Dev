@@ -184,7 +184,7 @@ function familyFor(name: string): Family | 'always-on' | null {
   }
   // Gemini 3.x and 4.x take an effort: Flash is low/medium/high, Pro adds xhigh and max.
   if (/^gemini-[3-9]/.test(name)) {
-    const pro = /(^|-)pro(-|$)|argon|carbon|hydrogen|neon/.test(name);
+    const pro = /(^|-)pro(-|$)|argon|carbon|helium|hydrogen|neon/.test(name);
     const levels: ReasoningLevel[] = pro ? ['low', 'normal', 'high', 'xhigh', 'max'] : ['low', 'normal', 'high'];
     return {
       id: 'gemini-3', kind: 'effort', levels, confidence: 'guess',
@@ -192,7 +192,7 @@ function familyFor(name: string): Family | 'always-on' | null {
     };
   }
 
-  if (/^qwen3/.test(name) && !/(thinking|instruct|coder)/.test(name)) {
+  if (/^qwen[34]/.test(name) && !/(thinking|instruct|coder)/.test(name)) {
     return {
       id: 'qwen3', kind: 'budget', levels: ['off', 'low', 'normal', 'high', 'max'], confidence: 'known', defaultOn: true,
       budgets: { low: 1024, normal: 4096, high: 16384, max: 38912 },

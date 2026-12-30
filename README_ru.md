@@ -338,15 +338,15 @@ devx remote service   # запускать вместе с компьютеро�
 | Модель | Уровни | Как отправляется |
 | :--- | :--- | :--- |
 | OpenAI o-серия, gpt-oss | low, normal, high | `reasoning_effort` (`reasoning.effort` в OpenRouter) |
-| GPT-5 through 5.6 (sol, luna, terra, codex) | off (minimal on GPT-5), low, normal, high, а с 5.2 ещё xhigh | `reasoning_effort` |
+| GPT-5 до GPT-6.3 (sol, luna, terra, astra, codex) | off (minimal у GPT-5), low, normal, high, с 5.2 ещё xhigh | `reasoning_effort` |
 | Grok 3 mini | low, high | `reasoning_effort` |
-| Grok 4.3 и новее (4.5, 4.6, 4.7) | low, normal, high, xhigh | `reasoning_effort` |
-| Claude 3.7 / 4.x / 5.x (Fable, Opus, Sonnet, Haiku, Mythos) | off, low, normal, high, xhigh, max (Opus 4 и 4.1 без max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
-| Gemini 3.x / 4.x Pro и серия 4.x (argon, carbon, hydrogen, neon) | low, normal, high, xhigh, max | `reasoning_effort` |
+| Grok 4.3–4.7 (и новее) | low, normal, high, xhigh | `reasoning_effort` |
+| Claude 3.7 / 4.x / 5.x (Opus, Sonnet, Haiku, Fable, Mythos) | off, low, normal, high, xhigh, max (Opus 4 и 4.1 без max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
+| Gemini 3.x / 4.x Pro и серия 4.x (argon, carbon, helium, hydrogen, neon) | low, normal, high, xhigh, max | `reasoning_effort` |
 | Gemini 3.x / 4.x Flash и Flash-Lite | low, normal, high | `reasoning_effort` |
 | Gemini 2.5 Pro / Flash | от low до max (у Flash ещё off) | `thinking_budget` (Google), `reasoning.max_tokens` (OpenRouter) |
-| Qwen3, Qwen3.5–3.8 | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
-| DeepSeek V3.1+, V4, GLM 4.5+–5.x | off, normal | `reasoning.enabled`, `thinking.type` |
+| Qwen3–Qwen4 (3.5–3.8, 4) | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
+| DeepSeek V3.1+, V4 / V4.1, GLM 4.5–5.3 | off, normal | `reasoning.enabled`, `thinking.type` |
 | DeepSeek-R1, QwQ, Grok 4.0–4.2, Grok 4.20 multi-agent, Magistral | нет: они всегда размышляют | ничего |
 
 Модель, которую не описывает ни один источник, не получает уровней вместо догадки. Если вы знаете, как она принимает настройку размышления, опишите её в `~/.devxrc.json`:
