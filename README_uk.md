@@ -4,49 +4,61 @@
 
 <br/>
 
-**Надшвидкий автономний ШІ-напарник для програмування та вайб-кодингу в терміналі.**  
-Створений спеціально для **Android Termux**, **Windows**, **macOS** і **Linux**.
-
-<br/>
-
-[![npm](https://img.shields.io/npm/v/termux-dev.svg?style=flat-square&labelColor=0a0c11&color=00c2d1&label=npm)](https://www.npmjs.com/package/termux-dev)
-[![CI](https://img.shields.io/github/actions/workflow/status/apvcode/Termux-Dev/ci.yml?style=flat-square&labelColor=0a0c11&label=CI)](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-4f8cff.svg?style=flat-square&labelColor=0a0c11)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-3fb950.svg?style=flat-square&labelColor=0a0c11)](https://nodejs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.4-4f8cff.svg?style=flat-square&labelColor=0a0c11)](https://www.typescriptlang.org)
-[![Platform](https://img.shields.io/badge/platform-Termux%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-d97a3a.svg?style=flat-square&labelColor=0a0c11)](#quick-start)
-[![Android app](https://img.shields.io/badge/Android-app%20%28APK%29-3ddc84.svg?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)
+Агент для програмування та ШІ-простір для роботи в терміналі, на десктопі й Android.
 
 <br/>
 
 [English](README.md) &nbsp;•&nbsp; [Русский](README_ru.md) &nbsp;•&nbsp; **Українська** &nbsp;•&nbsp; [Deutsch](README_de.md) &nbsp;•&nbsp; [Español](README_es.md) &nbsp;•&nbsp; [Français](README_fr.md) &nbsp;•&nbsp; [Português](README_pt.md) &nbsp;•&nbsp; [Chinese](README_zh.md) &nbsp;•&nbsp; [Japanese](README_ja.md)
 
-<br/><br/>
+<br/>
 
-<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="Демо devx: план, збирання, тести, попередній перегляд із QR-кодом" width="880" /></a>
+<table>
+<tr>
+<td valign="top" width="33%" align="left">
+<b>CLI</b><br/>
+Termux, Linux, macOS, Windows<br/><br/>
+<code>npm install -g termux-dev</code><br/>
+<code>devx</code><br/><br/>
+У Termux спершу виконайте <code>pkg install nodejs-lts</code>.<br/>
+<a href="https://www.npmjs.com/package/termux-dev">Пакет npm →</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>Десктоп</b><br/>
+Windows (<code>.exe</code> / <code>.msi</code>) і Linux (<code>.AppImage</code> / <code>.deb</code>)<br/><br/>
+Нативний застосунок на Tauri v2 з режимами Agent і Chat, MCP Hub, Консиліумом, вбудованим браузером і оглядачем репозиторію.<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases">Релізи для десктопу (<code>desktop-v*</code>) →</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>Android</b><br/>
+Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
+Автономний ШІ-асистент і зашифроване віддалене керування хостом <code>devx remote</code> на вашому ПК.<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">Завантажити APK (<code>android-app</code>) →</a>
+</td>
+</tr>
+</table>
 
 <br/>
 
-<img src="assets/preview.svg" alt="Терміналний інтерфейс devx" width="880" />
+<a href="assets/demo.mp4"><img src="assets/demo.webp" alt="Демо DevX 3.0: Десктоп, Агент, CLI та синхронізація з Android" width="880" /></a>
+
+<br/>
+
+<img src="assets/preview.svg" alt="Термінальний інтерфейс devx" width="880" />
 
 </div>
 
 ---
 
-## Коротко
+## Що нового у v3.0.0
 
-<table>
-<tr><td valign="top" width="33%"><b>Спершу план, потім діло</b><br/>режими PLAN і AGENT, затвердження в один клік, план за розміром завдання</td><td valign="top" width="33%"><b>Безпечно за замовчуванням</b><br/>питає перед ризикованим, ховає секрети у виводі, відкат через git, необов’язковий ліміт витрат</td><td valign="top" width="33%"><b>Будь-яка модель</b><br/>OpenRouter, Google, DeepSeek, Groq, Mistral, OpenAI, Ollama та ще 170+</td></tr><tr><td valign="top" width="33%"><b>MCP з коробки</b><br/>панель, віддалені сервери по HTTP, а агент сам уміє підключати сервери</td><td valign="top" width="33%"><b>Зроблений для термінала</b><br/>зручні макети для телефона, 18 тем, міркування й вивід можна згортати</td><td valign="top" width="33%"><b>Витрати на виду</b><br/>вартість сесії наживо, глибина міркування для кожної моделі, ліміт, якщо потрібен</td></tr>
-</table>
-
-## Швидкий старт
-
-```bash
-npm install -g termux-dev
-devx
-```
-
-На Android спершу виконайте в Termux `pkg install nodejs-lts`.
+- **DevX Desktop (Tauri v2):** Нативний застосунок для Windows (`nsis`, `msi`) і Linux (`AppImage`, `deb`, `x86_64` і `aarch64`) з режимами **Chat** і **Agent**, проєктами, блокнотами та картою понять, бібліотекою, глобальним пошуком, вбудованим **браузером агента** (CDP), **оглядачем репозиторію** з Git diff, **Workspace Studio**, **Computer Use**, 12 темами (`system` + 11 палітр), офлайн-голосом (`tinyasr` ASR і `sherpa-onnx` TTS), наскрізним шифруванням синхронізації (тека / WebDAV) і фоновими оновленнями в застосунку.
+- **Режим Консиліуму (`/council`):** Спільне обговорення кількох моделей (до 5 учасників, від 1 до 3 раундів, синтез головою, автоматичний повтор до 5 спроб у разі тимчасових помилок провайдера та рендеринг міркувань у Markdown).
+- **Оркестратор і рої субагентів:** Оркестрація формату Lead+Worker і паралельні субагенти (`/orchestra`, `/worker`, `/swarm`, `/subagents`), живі панелі інспектора та бічний чат `/btw` у режимі лише читання.
+- **Постійні контрольні точки кроків і панель перегляду (Review Dock):** Правки агента одразу зберігаються на диск (ніколи не скидаються при надсиланні наступного запиту чи закритті застосунку), а git-контрольні точки зберігаються між перезапусками разом із панеллю **Accept all / Reject all** та відкатом будь-якого кроку в один клік.
+- **Розширений MCP Hub:** 27 вбудованих пресетів у 5 категоріях на десктопі та в CLI: **OAuth** (9: Notion, Linear, Figma, Supabase, Cloudflare Docs, Stripe, Vercel, Sentry, Slack), **GameDev і 3D** (5: Roblox Studio, Unity, Unreal Engine, Godot, Blender), **Dev** (5: GitHub, Context7, Brave Search, Firecrawl, Sequential Thinking), **Local** (5: Playwright, Chrome DevTools, Filesystem, Docker, Obsidian) та **Data** (3: PostgreSQL, Knowledge Memory, SQLite), а також 15 хмарних пресетів на Android (зокрема Vercel, Sentry, Linear, Notion, Supabase, Stripe).
+- **Єдині міжрежимні навички (Skills):** Двосторонній міст між `~/.devx/skills/` і `~/.devx/skills.json` у CLI, Desktop Agent, Desktop Chat та Android Sync, інструмент `skill_install` у кожному режимі та імпорт архівів `.zip` із кількома навичками в налаштуваннях на десктопі й Android.
+- **Зовнішні провайдери агентів (ACP):** Делегування встановленим CLI-агентам: Antigravity (`agy acp`), ChatGPT / Codex (`codex app-server`), Gemini CLI (`gemini --acp`) і Claude Code (`claude-code-acp`) з переглядом квот підписок.
+- **DevX Android 3.0:** Повна локалізація 9 мовами, 15 хмарних пресетів MCP, імпорт `.zip` із кількома навичками та `skill_install`, а також вбудоване оновлення APK (Налаштування → Про застосунок), що завантажує найновіший реліз із `android-app` і запускає системний інсталятор.
 
 ---
 
@@ -87,7 +99,7 @@ devx
 - **Інтерфейс 9 мовами:**  
   English (за замовчуванням), Русский, Українська, Deutsch, Español, Français, Português, 中文 та 日本語. Мова обирається в `/settings` → `Language`, застосовується одразу й запам’ятовується. Перекладаються повідомлення, підказки й екран налаштувань; код, назви інструментів і відповіді самої моделі — ні.
 - **Підтримка будь-яких ШІ-провайдерів:**  
-  **OpenRouter**, **Google** (Gemini), **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Alibaba**, **MiniMax**, **Z.AI**, локальні моделі (**Ollama**, **LM Studio**) — загалом близько 170 відомих провайдерів. API Anthropic у цьому списку немає: додайте його як свого провайдера з адресою `https://api.anthropic.com/v1` (devx розмовляє рідним форматом Anthropic) або йдіть до Claude через OpenRouter чи будь-який Anthropic-сумісний шлюз.
+  **OpenRouter**, **Google** (Gemini), **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Alibaba**, **MiniMax**, **Z.AI**, локальні моделі (**Ollama**, **LM Studio**) і загалом **319** вбудованих провайдерів. API Anthropic у цьому списку немає: додайте його як свого провайдера з адресою `https://api.anthropic.com/v1` (devx розмовляє рідним форматом Anthropic) або йдіть до Claude через OpenRouter чи будь-який Anthropic-сумісний шлюз.
 - **Локальна Ollama:**  
   Вікно контексту Ollama за замовчуванням (4096 токенів) менше за власний промпт devx, тому Ollama мовчки відкидає попередні повідомлення, і модель «забуває» розмову. Запускайте її так: `OLLAMA_CONTEXT_LENGTH=16384 ollama serve` (8192, якщо мало пам’яті). `/doctor` перевіряє вікно й попереджає.
 - **Власні провайдери:**  
@@ -199,7 +211,7 @@ devx
 
 **Отримати застосунок:** у Android-застосунку є власна сторінка на Termux-Dev: **[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**. Кожна версія лежить там файлом `devx-android-X.Y.Z.apk` (відкрийте найновіший на телефоні й дозвольте встановлення з цього джерела); нові версії додаються поруч зі старими. Вихідний код застосунку та його власний README лежать у [гілці `android`](https://github.com/apvcode/Termux-Dev/tree/android). У застосунку телефон прибирається з комп'ютера командою `/phones` у devx або `devx remote revoke <name>`.
 
-devx 2.0 можна керувати із застосунку devx для Android. Невеликий хост працює у фоні на вашому комп'ютері; телефон підключається до нього, бачить і керує тими самими сесіями: кожним чатом, живими відповідями й міркуваннями, картками схвалення, запитаннями, планом, режимами plan/agent/YOLO, моделлю та провайдером, контекстом і вартістю, `/compact` та іншими командами. З телефона можна надсилати файли й фото, а агент може надсилати файли й зображення назад: вони з'являються в чаті на телефоні як картки. Усе працює із закритим терміналом.
+devx 3.0 можна керувати із застосунку devx для Android. Невеликий хост працює у фоні на вашому комп'ютері; телефон підключається до нього, бачить і керує тими самими сесіями: кожним чатом, живими відповідями й міркуваннями, картками схвалення, запитаннями, планом, режимами plan/agent/YOLO, моделлю та провайдером, контекстом і вартістю, `/compact` та іншими командами. З телефона можна надсилати файли й фото, а агент може надсилати файли й зображення назад: вони з'являються в чаті на телефоні як картки. Усе працює із закритим терміналом.
 
 Застосунок також є власним кишеньковим асистентом, без облікового запису й без нашого сервера:
 
@@ -236,6 +248,12 @@ devx remote service   # запускати разом із комп'ютером
 | :--- | :--- |
 | **`/plan`** | Перейти в режим **PLAN** (архітектор і планувальник вимог) |
 | **`/agent`** | Перейти в режим **AGENT** (кодер і автономний виконавець) |
+| **`/council`** | Запустити обговорення Консиліуму з кількох моделей (до 5 моделей, 1–3 раунди, синтез головою, 5x повтор) |
+| **`/orchestra`** | Перемкнути режим оркестрації Lead + Worker |
+| **`/worker`** | Налаштувати або змінити модель виконавця (Worker) для режиму Orchestra |
+| **`/swarm`** | Запустити паралельних субагентів для незалежних підзавдань |
+| **`/subagents`** | Переглядати, керувати або зупиняти активних субагентів |
+| **`/btw`** | Поставити бічне запитання в режимі лише читання без зміни файлів чи контексту |
 | **`/mcp`** | Керувати серверами Model Context Protocol (MCP) та зовнішніми інструментами (`/mcp reload`) |
 | **`/usage`** | Панель (закрити через `Esc`): що заповнює контекстне вікно (системний промпт, схеми інструментів, повідомлення, результати інструментів, зображення), вартість сесії та наскільки вона певна, токени, кешований вхід, трафік |
 | **`/export`** | Експортувати розмову в чистий транскрипт GitHub-Flavored Markdown |
@@ -310,7 +328,7 @@ devx remote service   # запускати разом із комп'ютером
 
 1. **Ваш власний профіль** у `~/.devxrc.json` (`reasoningProfiles`, нижче).
 2. **Сам ендпоінт.** OpenRouter віддає метадані міркування для кожної моделі (які рівні приймає, чи можна вимкнути); Ollama повідомляє можливість «thinking»; LiteLLM і багато шлюзів додають прапорці до списку моделей. **Сторонній або власний провайдер опитується один раз:** кілька невеликих запитів на *його власний* base URL з вашим ключем (`GET /models`, на локальній машині ще `POST /api/show`, для LiteLLM `GET /model/info`). Відповідь кешується на добу в `~/.devx/capabilities.json`. Великих вендорів (OpenAI, Anthropic, Google...) не опитуємо: їхні списки нічого не кажуть про міркування. Вимкнути можна рядком `"probeEndpoints": false` у `~/.devxrc.json`.
-3. **Каталог [models.dev](https://models.dev)**: параметри міркування близько 6900 моделей у 297 провайдерів (рівні, перемикач, бюджети токенів). Знімок постачається з devx, тож за замовчуванням нічого не завантажується. `/effort refresh` завантажує актуальний у `~/.devx/` і ще раз питає ендпоінт; це єдиний випадок, коли devx звертається до models.dev, і лише тому, що ви виконали цю команду. Те саме завантаження оновлює ціни для відображення вартості (див. «Вартість»).
+3. **Каталог [models.dev](https://models.dev)**: параметри міркування **7 458** моделей у **304** провайдерів (рівні, перемикач, бюджети токенів). Знімок постачається з devx, тож за замовчуванням нічого не завантажується. `/effort refresh` завантажує актуальний у `~/.devx/` і ще раз питає ендпоінт; це єдиний випадок, коли devx звертається до models.dev, і лише тому, що ви виконали цю команду. Те саме завантаження оновлює ціни для відображення вартості (див. «Вартість»).
 4. **Правила за назвою моделі** — запасний варіант для всього, що джерела не описують (таблиця нижче).
 
 Як рівень записується в запит, залежить від API у вашому base URL, тож ця частина вбудована в devx.
@@ -320,14 +338,16 @@ devx remote service   # запускати разом із комп'ютером
 | Модель | Рівні | Як надсилається |
 | :--- | :--- | :--- |
 | OpenAI o-series, gpt-oss | low, normal, high | `reasoning_effort` (`reasoning.effort` в OpenRouter) |
-| GPT-5.x, 5.5+ | off (minimal у GPT-5), low, normal, high, а з 5.2 ще xhigh | `reasoning_effort` |
+| GPT-5 до GPT-6.3 (sol, luna, terra, astra, codex) | off (minimal у GPT-5), low, normal, high, а з 5.2 ще xhigh | `reasoning_effort` |
 | Grok 3 mini | low, high | `reasoning_effort` |
-| Claude 3.7 / 4.x / 5.x (Fable, Opus, Sonnet, Haiku) | off, low, normal, high, xhigh, max (Opus 4 і 4.1 без max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
-| Gemini 3.x (3.1 Pro, 3.6 Flash) | low, high | `reasoning_effort` |
+| Grok 4.3 – 4.7 (і новіші) | low, normal, high, xhigh | `reasoning_effort` |
+| Claude 3.7 / 4.x / 5.x (Opus, Sonnet, Haiku, Fable, Mythos) | off, low, normal, high, xhigh, max (Opus 4 і 4.1 без max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
+| Gemini 3.x / 4.x Pro та серія 4.x (argon, carbon, helium, hydrogen, neon) | low, normal, high, xhigh, max | `reasoning_effort` |
+| Gemini 3.x / 4.x Flash і Flash-Lite | low, normal, high | `reasoning_effort` |
 | Gemini 2.5 Pro / Flash | від low до max (Flash ще й off) | `thinking_budget` (Google), `reasoning.max_tokens` (OpenRouter) |
-| Qwen3 | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
-| DeepSeek V3.1+, GLM 4.5+ | off, normal | `reasoning.enabled`, `thinking.type` |
-| DeepSeek-R1, QwQ, Grok 4, Magistral | немає: вони завжди міркують | нічого |
+| Qwen3 до Qwen4 (3.5–3.8, 4) | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
+| DeepSeek V3.1+, V4 / V4.1, GLM 4.5–5.3 | off, normal | `reasoning.enabled`, `thinking.type` |
+| DeepSeek-R1, QwQ, Grok 4.0–4.2, Grok 4.20 multi-agent, Magistral | немає: вони завжди міркують | нічого |
 
 Модель, яку не описує жодне джерело, отримує порожній список рівнів, а не здогад. Якщо ви знаєте, як вона приймає параметр міркування, опишіть це в `~/.devxrc.json`:
 
@@ -355,7 +375,7 @@ devx remote service   # запускати разом із комп'ютером
 
 ## Контекстне вікно
 
-Розмір вікна шукається, а не вигадується. У такому порядку: `contextLimits` у `~/.devxrc.json` (ваше число для id моделі), каталог [models.dev](https://models.dev) (число від самого виробника для близько 2200 моделей; знімок постачається з devx, `/effort refresh` завантажує актуальний), значення, збережене під час вибору моделі, таблиця моделей devx, правило за назвою моделі і лише потім типові 128k. `/usage` показує, яке з них використано, і попереджає, якщо це здогад. Старі повідомлення відкидаються понад 85% вікна, тож замале вікно змушує devx забувати зарано, а завелике — провайдера відхиляти запит (тоді devx скорочує історію й пробує знову).
+Розмір вікна шукається, а не вигадується. У такому порядку: `contextLimits` у `~/.devxrc.json` (ваше число для id моделі), каталог [models.dev](https://models.dev) (число від самого виробника для **14 244** моделей; знімок постачається з devx, `/effort refresh` завантажує актуальний), значення, збережене під час вибору моделі, таблиця моделей devx, правило за назвою моделі і лише потім типові 128k. `/usage` показує, яке з них використано, і попереджає, якщо це здогад. Старі повідомлення відкидаються понад 85% вікна, тож замале вікно змушує devx забувати зарано, а завелике — провайдера відхиляти запит (тоді devx скорочує історію й пробує знову).
 
 ```json
 { "contextLimits": { "my-model": 65536 } }
@@ -385,7 +405,7 @@ devx remote service   # запускати разом із комп'ютером
 | `$0.0123+` | щонайменше стільки: для деяких запитів ціна невідома, і їх не враховано |
 | `n/a` | для моделі невідома жодна ціна |
 
-Ціни шукаються в такому порядку, перемагає перше джерело, що знає модель: вартість, яку провайдер вказав у відповіді (OpenRouter `usage.cost`, LiteLLM) – ваші власні `prices` у `~/.devxrc.json` – власний прайс-лист кінцевої точки (OpenRouter, LiteLLM) – каталог models.dev (близько 9700 моделей; знімок постачається з devx, `/effort refresh` завантажує актуальний). Кешовані вхідні токени, записи в кеш і рівні довгого контексту оцінюються окремо, як це роблять вендори. Запит, що пішов, але не отримав відповіді (скасований через Ctrl+C, втрачене з'єднання, тайм-аут шлюзу повільної моделі), провайдер зазвичай усе одно виставляє до рахунку, а повторна спроба надсилає всю розмову заново: такі запити теж враховуються, як оцінка (`~`). Невеликі допоміжні завдання (назва чату, повідомлення `/commit`, підсумок `/compact`) виконуються з найлегшим рівнем міркувань, який пропонує модель, і їхня вартість входить до загальної. Модель, яку не знайдено, ніколи не показується як безкоштовна: нічого не коштують лише моделі `:free` і локальні сервери. `/usage` також перелічує кешований вхід і скільки запитів не вдалося оцінити.
+Ціни шукаються в такому порядку, перемагає перше джерело, що знає модель: вартість, яку провайдер вказав у відповіді (OpenRouter `usage.cost`, LiteLLM) – ваші власні `prices` у `~/.devxrc.json` – власний прайс-лист кінцевої точки (OpenRouter, LiteLLM) – каталог models.dev (**9 898** моделей у **317** провайдерів; знімок постачається з devx, `/effort refresh` завантажує актуальний). Кешовані вхідні токени, записи в кеш і рівні довгого контексту оцінюються окремо, як це роблять вендори. Запит, що пішов, але не отримав відповіді (скасований через Ctrl+C, втрачене з'єднання, тайм-аут шлюзу повільної моделі), провайдер зазвичай усе одно виставляє до рахунку, а повторна спроба надсилає всю розмову заново: такі запити теж враховуються, як оцінка (`~`). Невеликі допоміжні завдання (назва чату, повідомлення `/commit`, підсумок `/compact`) виконуються з найлегшим рівнем міркувань, який пропонує модель, і їхня вартість входить до загальної. Модель, яку не знайдено, ніколи не показується як безкоштовна: нічого не коштують лише моделі `:free` і локальні сервери. `/usage` також перелічує кешований вхід і скільки запитів не вдалося оцінити.
 
 ```json
 {

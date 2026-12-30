@@ -4,26 +4,42 @@
 
 <br/>
 
-**Agente de terminal ultrarrápido y autónomo: programador en pareja con IA para vibe coding.**  
-Creado especialmente para **Android Termux**, **Windows**, **macOS** y **Linux**.
-
-<br/>
-
-[![npm](https://img.shields.io/npm/v/termux-dev.svg?style=flat-square&labelColor=0a0c11&color=00c2d1&label=npm)](https://www.npmjs.com/package/termux-dev)
-[![CI](https://img.shields.io/github/actions/workflow/status/apvcode/Termux-Dev/ci.yml?style=flat-square&labelColor=0a0c11&label=CI)](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-4f8cff.svg?style=flat-square&labelColor=0a0c11)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-3fb950.svg?style=flat-square&labelColor=0a0c11)](https://nodejs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.4-4f8cff.svg?style=flat-square&labelColor=0a0c11)](https://www.typescriptlang.org)
-[![Platform](https://img.shields.io/badge/platform-Termux%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-d97a3a.svg?style=flat-square&labelColor=0a0c11)](#quick-start)
-[![Android app](https://img.shields.io/badge/Android-app%20%28APK%29-3ddc84.svg?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)
+Agente de programación y espacio de trabajo con IA para terminal, escritorio y Android.
 
 <br/>
 
 [English](README.md) &nbsp;•&nbsp; [Русский](README_ru.md) &nbsp;•&nbsp; [Українська](README_uk.md) &nbsp;•&nbsp; [Deutsch](README_de.md) &nbsp;•&nbsp; **Español** &nbsp;•&nbsp; [Français](README_fr.md) &nbsp;•&nbsp; [Português](README_pt.md) &nbsp;•&nbsp; [Chinese](README_zh.md) &nbsp;•&nbsp; [Japanese](README_ja.md)
 
-<br/><br/>
+<br/>
 
-<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="Demo de devx: plan, construcción, pruebas, vista previa con código QR" width="880" /></a>
+<table>
+<tr>
+<td valign="top" width="33%" align="left">
+<b>CLI</b><br/>
+Termux, Linux, macOS, Windows<br/><br/>
+<code>npm install -g termux-dev</code><br/>
+<code>devx</code><br/><br/>
+En Termux, ejecuta primero <code>pkg install nodejs-lts</code>.<br/>
+<a href="https://www.npmjs.com/package/termux-dev">Paquete npm →</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>Desktop</b><br/>
+Windows (<code>.exe</code> / <code>.msi</code>) y Linux (<code>.AppImage</code> / <code>.deb</code>)<br/><br/>
+App nativa Tauri v2 con Agente, Chat, MCP Hub, Council, Navegador y Explorador de repositorios.<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases">Versiones Desktop (<code>desktop-v*</code>) →</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>Android</b><br/>
+Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
+Asistente de IA independiente y control remoto cifrado para tu host <code>devx remote</code> en el PC.<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">Descargar APK (<code>android-app</code>) →</a>
+</td>
+</tr>
+</table>
+
+<br/>
+
+<a href="assets/demo.mp4"><img src="assets/demo.webp" alt="Demo de DevX 3.0: Desktop, Agente, CLI y sincronización con Android" width="880" /></a>
 
 <br/>
 
@@ -33,20 +49,16 @@ Creado especialmente para **Android Termux**, **Windows**, **macOS** y **Linux**
 
 ---
 
-## De un vistazo
+## Novedades de la versión 3.0.0
 
-<table>
-<tr><td valign="top" width="33%"><b>Primero el plan, luego la acción</b><br/>modos PLAN y AGENT, aprobación con un clic, un plan a la medida de la tarea</td><td valign="top" width="33%"><b>Seguro por defecto</b><br/>pregunta antes de lo arriesgado, oculta secretos en la salida, deshacer con git, límite de coste opcional</td><td valign="top" width="33%"><b>Cualquier modelo</b><br/>OpenRouter, Google, DeepSeek, Groq, Mistral, OpenAI, Ollama y 170+ más</td></tr><tr><td valign="top" width="33%"><b>MCP integrado</b><br/>un panel, servidores remotos por HTTP, y el agente configura servidores por sí mismo</td><td valign="top" width="33%"><b>Hecho para la terminal</b><br/>diseños aptos para móvil, 18 temas, razonamiento y salida que se pueden plegar</td><td valign="top" width="33%"><b>Costes a la vista</b><br/>coste de la sesión en vivo, esfuerzo de razonamiento por modelo, un límite si lo quieres</td></tr>
-</table>
-
-## Inicio rápido
-
-```bash
-npm install -g termux-dev
-devx
-```
-
-En Android, primero ejecuta en Termux `pkg install nodejs-lts`.
+- **DevX Desktop (Tauri v2):** aplicación nativa para Windows (`nsis`, `msi`) y Linux (`AppImage`, `deb`, `x86_64` y `aarch64`) con modos **Chat** y **Agente**, Proyectos, Cuadernos y Mapa de conceptos, Biblioteca, Búsqueda global, **Navegador del agente** integrado (CDP), **Explorador de repositorios** con diff de Git, **Workspace Studio**, **Uso del ordenador**, 12 temas (`system` + 11 paletas), voz sin conexión (`tinyasr` ASR y `sherpa-onnx` TTS), sincronización cifrada de extremo a extremo (Carpeta / WebDAV) y actualizaciones en segundo plano dentro de la app.
+- **Modo Council (`/council`):** deliberación multimodelo con hasta 5 miembros, de 1 a 3 rondas, síntesis de presidencia, reintento automático (hasta 5 intentos ante errores transitorios del proveedor) y razonamiento renderizado en Markdown.
+- **Orchestra y enjambres de subagentes:** orquestación Líder + Trabajador y subagentes en paralelo (`/orchestra`, `/worker`, `/swarm`, `/subagents`), paneles de inspección en vivo y chat lateral de solo lectura `/btw`.
+- **Puntos de control persistentes por turno y panel de revisión:** las ediciones del agente se guardan al instante en disco (nunca se descartan al enviar el siguiente prompt ni al cerrar la app), mientras que los puntos de control de git persisten entre reinicios con un panel de revisión **Aceptar todo / Rechazar todo** y reversión de cada turno en 1 clic.
+- **MCP Hub ampliado:** 27 ajustes predefinidos integrados en 5 categorías en Desktop y CLI: **OAuth** (9: Notion, Linear, Figma, Supabase, Cloudflare Docs, Stripe, Vercel, Sentry, Slack), **GameDev & 3D** (5: Roblox Studio, Unity, Unreal Engine, Godot, Blender), **Dev** (5: GitHub, Context7, Brave Search, Firecrawl, Sequential Thinking), **Local** (5: Playwright, Chrome DevTools, Filesystem, Docker, Obsidian) y **Data** (3: PostgreSQL, Knowledge Memory, SQLite), además de 15 ajustes en la nube en Android (incluidos Vercel, Sentry, Linear, Notion, Supabase y Stripe).
+- **Skills unificadas entre modos:** puente bidireccional entre `~/.devx/skills/` y `~/.devx/skills.json` en CLI, Desktop Agente, Desktop Chat y Android Sync, con la herramienta `skill_install` en todos los modos e importación de archivos `.zip` con múltiples skills en Ajustes tanto en Desktop como en Android.
+- **Proveedores de agentes externos (ACP):** delega en agentes CLI instalados: Antigravity (`agy acp`), ChatGPT / Codex (`codex app-server`), Gemini CLI (`gemini --acp`) y Claude Code (`claude-code-acp`), con inspección de cuota de suscripción.
+- **DevX Android 3.0:** localización completa en 9 idiomas, 15 ajustes predefinidos de MCP en la nube, importación de `.zip` con múltiples skills y `skill_install`, además de un actualizador de APK integrado (Ajustes → Acerca de) que selecciona la versión más reciente de `android-app` e inicia el instalador del sistema.
 
 ---
 
@@ -87,7 +99,7 @@ La interfaz de terminal gira en torno a un prompt enmarcado que lleva el estado 
 - **Interfaz en 9 idiomas:**  
   English (por defecto), Русский, Українська, Deutsch, Español, Français, Português, 中文 y 日本語. Elige en `/settings` → `Language`; se aplica al instante y se recuerda. Se traducen los mensajes, las ayudas y la pantalla de ajustes; el código, los nombres de las herramientas y las respuestas del propio modelo no.
 - **Soporte universal de proveedores de IA:**  
-  **OpenRouter**, **Google** (Gemini), **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Alibaba**, **MiniMax**, **Z.AI**, modelos locales (**Ollama**, **LM Studio**) y unos 170 proveedores conocidos en total. La propia API de Anthropic no está en esa lista: añádela como proveedor propio con `https://api.anthropic.com/v1` (devx habla el formato nativo de Anthropic), o llega a Claude por OpenRouter o cualquier pasarela compatible con Anthropic.
+  **OpenRouter**, **Google** (Gemini), **DeepSeek**, **Groq**, **Mistral**, **OpenAI**, **Alibaba**, **MiniMax**, **Z.AI**, modelos locales (**Ollama**, **LM Studio**) y **319** proveedores integrados en total. La propia API de Anthropic no está en esa lista: añádela como proveedor propio con `https://api.anthropic.com/v1` (devx habla el formato nativo de Anthropic), o llega a Claude por OpenRouter o cualquier pasarela compatible con Anthropic.
 - **Ollama local:**  
   La ventana de contexto predeterminada de Ollama (4096 tokens) es menor que el propio prompt de devx, así que Ollama descarta en silencio los mensajes anteriores y el modelo «olvida» la conversación. Inícialo con `OLLAMA_CONTEXT_LENGTH=16384 ollama serve` (8192 si falta memoria). `/doctor` comprueba la ventana y avisa.
 - **Tus propios proveedores:**  
@@ -199,7 +211,7 @@ devx
 
 **Consigue la app:** la app de Android tiene su propia página en Termux-Dev: **[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**. Cada versión es allí un archivo `devx-android-X.Y.Z.apk` (abre el más reciente en el teléfono y permite instalar desde esta fuente); las versiones nuevas se añaden junto a las antiguas. El código de la app y su propio README están en la [rama `android`](https://github.com/apvcode/Termux-Dev/tree/android). En la app, un teléfono se quita del ordenador con `/phones` en devx o `devx remote revoke <name>`.
 
-devx 2.0 se puede manejar desde la app devx para Android. Un pequeño host se ejecuta en segundo plano en tu ordenador; el teléfono se conecta a él y ve y controla las mismas sesiones: cada chat, respuestas y razonamiento en directo, tarjetas de aprobación, preguntas, el plan, los modos plan/agent/YOLO, el modelo y el proveedor, el contexto y el coste, `/compact` y los demás comandos. Se pueden enviar archivos y fotos desde el teléfono, y el agente puede devolver archivos e imágenes: aparecen en el chat del teléfono como tarjetas. Todo funciona con el terminal cerrado.
+devx 3.0 se puede manejar desde la app devx para Android. Un pequeño host se ejecuta en segundo plano en tu ordenador; el teléfono se conecta a él y ve y controla las mismas sesiones: cada chat, respuestas y razonamiento en directo, tarjetas de aprobación, preguntas, el plan, los modos plan/agent/YOLO, el modelo y el proveedor, el contexto y el coste, `/compact` y los demás comandos. Se pueden enviar archivos y fotos desde el teléfono, y el agente puede devolver archivos e imágenes: aparecen en el chat del teléfono como tarjetas. Todo funciona con el terminal cerrado.
 
 La app es además un asistente de bolsillo por sí misma, sin cuenta y sin un servidor nuestro:
 
@@ -236,8 +248,14 @@ Escribe `/` en el prompt para abrir la paleta de comandos con autocompletado:
 | :--- | :--- |
 | **`/plan`** | Cambiar al modo **PLAN** (arquitecto y planificador de requisitos) |
 | **`/agent`** | Cambiar al modo **AGENT** (programador y ejecutor autónomo) |
+| **`/council`** | Ejecutar una deliberación multimodelo Council (hasta 5 modelos, 1–3 rondas, síntesis de presidencia, 5 reintentos) |
+| **`/orchestra`** | Alternar el modo de orquestación Líder + Trabajador |
+| **`/worker`** | Configurar o cambiar el modelo trabajador del modo Orchestra |
+| **`/swarm`** | Lanzar subagentes en paralelo para subtareas independientes |
+| **`/subagents`** | Inspeccionar, gestionar o detener subagentes activos |
+| **`/btw`** | Hacer una pregunta lateral de solo lectura sin modificar archivos ni contexto |
 | **`/mcp`** | Gestionar servidores del Model Context Protocol (MCP) y herramientas externas (`/mcp reload`) |
-| **`/usage`** | Un panel (se cierra con `Esc`): qué llena la ventana de contexto (prompt del sistema, esquemas de herramientas, mensajes, resultados de herramientas, imágenes), el coste de la sesión y su fiabilidad, tokens, entrada en caché, tráfico |
+| **`/usage`** | Un panel (se cierra con `Esc`): qué llena la ventana de contexto (prompt del sistema, esquemas de herramientas, mensajes, resultados de herramientas, imágenes), el coste de la sesión y su fiabilidad, lo que se pagó (entrada, entrada en caché, escrituras en caché, salida: tokens e importe), tráfico |
 | **`/export`** | Exportar la conversación de la sesión como una transcripción limpia en GitHub-Flavored Markdown |
 | **`/theme [name]`** | Cambiar el tema de la interfaz: lista con búsqueda de 18 paletas y vista previa en vivo (consulta [Temas](#temas)) |
 | **`/doctor`** | Diagnóstico del entorno (Node, Termux, compiladores, claves de API) |
@@ -310,7 +328,7 @@ Escribe `/` en el prompt para abrir la paleta de comandos con autocompletado:
 
 1. **Tu propio perfil** en `~/.devxrc.json` (`reasoningProfiles`, más abajo).
 2. **El propio endpoint.** OpenRouter lista metadatos de razonamiento de cada modelo (qué niveles acepta, si se puede desactivar); Ollama informa de una capacidad «thinking»; LiteLLM y muchas pasarelas añaden indicadores a su lista de modelos. A un **proveedor personalizado o de terceros se le pregunta una vez**: unas pocas peticiones pequeñas a *su propia* base URL con la clave que configuraste (`GET /models`, en una máquina local también `POST /api/show`, en LiteLLM `GET /model/info`). La respuesta se guarda un día en `~/.devx/capabilities.json`. A los grandes fabricantes (OpenAI, Anthropic, Google...) no se les pregunta, sus listas no dicen nada del razonamiento. Desactívalo con `"probeEndpoints": false` en `~/.devxrc.json`.
-3. **El catálogo [models.dev](https://models.dev)**: opciones de razonamiento de unos 6900 modelos de 297 proveedores (niveles, interruptor, presupuestos de tokens). Con devx se incluye una instantánea, así que por defecto no se descarga nada. `/effort refresh` descarga la actual en `~/.devx/` y vuelve a preguntar al endpoint; es la única vez que devx contacta con models.dev, y solo porque ejecutaste ese comando. La misma descarga actualiza los precios usados para mostrar el coste (consulta Coste).
+3. **El catálogo [models.dev](https://models.dev)**: opciones de razonamiento de **7 458** modelos en **304** proveedores (niveles, interruptor, presupuestos de tokens). Con devx se incluye una instantánea, así que por defecto no se descarga nada. `/effort refresh` descarga la actual en `~/.devx/` y vuelve a preguntar al endpoint; es la única vez que devx contacta con models.dev, y solo porque ejecutaste ese comando. La misma descarga actualiza los precios usados para mostrar el coste (consulta Coste).
 4. **Reglas por nombre de modelo**, el recurso para todo lo que las fuentes no describen (tabla abajo).
 
 Cómo se escribe un nivel en la petición sigue dependiendo de la API de tu base URL, así que esa parte está integrada en devx.
@@ -320,14 +338,16 @@ Reglas por nombre de modelo (recurso de reserva):
 | Modelo | Niveles | Se envía como |
 | :--- | :--- | :--- |
 | OpenAI serie o, gpt-oss | low, normal, high | `reasoning_effort` (`reasoning.effort` en OpenRouter) |
-| GPT-5.x, 5.5+ | off (minimal en GPT-5), low, normal, high, y xhigh desde 5.2 | `reasoning_effort` |
+| GPT-5 a GPT-6.3 (sol, luna, terra, astra, codex) | off (minimal en GPT-5), low, normal, high, y xhigh desde 5.2 | `reasoning_effort` |
 | Grok 3 mini | low, high | `reasoning_effort` |
-| Claude 3.7 / 4.x / 5.x (Fable, Opus, Sonnet, Haiku) | off, low, normal, high, xhigh, max (Opus 4 y 4.1 sin max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
-| Gemini 3.x (3.1 Pro, 3.6 Flash) | low, high | `reasoning_effort` |
+| Grok 4.3 a 4.7 (y posteriores) | low, normal, high, xhigh | `reasoning_effort` |
+| Claude 3.7 / 4.x / 5.x (Opus, Sonnet, Haiku, Fable, Mythos) | off, low, normal, high, xhigh, max (Opus 4 y 4.1 sin max) | `thinking.budget_tokens` (Anthropic), `reasoning.max_tokens` (OpenRouter) |
+| Gemini 3.x / 4.x Pro y serie 4.x (argon, carbon, helium, hydrogen, neon) | low, normal, high, xhigh, max | `reasoning_effort` |
+| Gemini 3.x / 4.x Flash y Flash-Lite | low, normal, high | `reasoning_effort` |
 | Gemini 2.5 Pro / Flash | de low a max (Flash también off) | `thinking_budget` (Google), `reasoning.max_tokens` (OpenRouter) |
-| Qwen3 | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
-| DeepSeek V3.1+, GLM 4.5+ | off, normal | `reasoning.enabled`, `thinking.type` |
-| DeepSeek-R1, QwQ, Grok 4, Magistral | ninguno: siempre razonan | nada |
+| Qwen3 a Qwen4 (3.5–3.8, 4) | off, low, normal, high, max | `enable_thinking` / `thinking_budget` (DashScope) |
+| DeepSeek V3.1+, V4 / V4.1, GLM 4.5–5.3 | off, normal | `reasoning.enabled`, `thinking.type` |
+| DeepSeek-R1, QwQ, Grok 4.0–4.2, Grok 4.20 multi-agent, Magistral | ninguno: siempre razonan | nada |
 
 Un modelo que ninguna fuente describe no recibe niveles en lugar de una suposición. Si sabes cómo admite un ajuste de razonamiento, descríbelo en `~/.devxrc.json`:
 
@@ -355,7 +375,7 @@ El marco del prompt se queda en la parte inferior del terminal durante una tarea
 
 ## Ventana de contexto
 
-El tamaño de la ventana se consulta, no se inventa. En este orden: `contextLimits` en `~/.devxrc.json` (tu propio número por ID de modelo), el catálogo [models.dev](https://models.dev) (el número del propio fabricante para unos 2200 modelos; con devx se incluye una instantánea, `/effort refresh` descarga la actual), el valor guardado al elegir el modelo, la tabla de modelos de devx, una regla por nombre de modelo y solo entonces un valor por defecto de 128k. `/usage` indica cuál se usó y avisa cuando es una suposición. Los mensajes antiguos se descartan por encima del 85 % de la ventana, así que una ventana demasiado pequeña hace que devx olvide pronto, y una demasiado grande hace que el proveedor rechace la petición (devx entonces acorta el historial y reintenta).
+El tamaño de la ventana se consulta, no se inventa. En este orden: `contextLimits` en `~/.devxrc.json` (tu propio número por ID de modelo), el catálogo [models.dev](https://models.dev) (el número del propio fabricante para **14 244** modelos; con devx se incluye una instantánea, `/effort refresh` descarga la actual), el valor guardado al elegir el modelo, la tabla de modelos de devx, una regla por nombre de modelo y solo entonces un valor por defecto de 128k. `/usage` indica cuál se usó y avisa cuando es una suposición. Los mensajes antiguos se descartan por encima del 85 % de la ventana, así que una ventana demasiado pequeña hace que devx olvide pronto, y una demasiado grande hace que el proveedor rechace la petición (devx entonces acorta el historial y reintenta).
 
 ```json
 { "contextLimits": { "my-model": 65536 } }
@@ -385,7 +405,7 @@ El número junto al medidor de contexto es el dinero gastado en esta sesión. In
 | `$0.0123+` | al menos esto: algunas peticiones no tienen precio conocido y no se cuentan |
 | `n/a` | no se conoce precio para el modelo |
 
-Los precios se buscan en este orden, gana la primera fuente que conoce el modelo: el coste que el proveedor puso en su respuesta (OpenRouter `usage.cost`, LiteLLM) – tus propios `prices` en `~/.devxrc.json` – la propia lista de precios del endpoint (OpenRouter, LiteLLM) – el catálogo de models.dev (unos 9700 modelos; con devx se incluye una instantánea, `/effort refresh` descarga la actual). Los tokens de entrada en caché, las escrituras en caché y los niveles de contexto largo se cobran por separado, como hacen los fabricantes. Una solicitud que salió pero no recibió respuesta (cancelada con Ctrl+C, conexión perdida, un timeout de pasarela de un modelo lento) suele ser facturada igualmente por el proveedor, y un reintento reenvía toda la conversación: esas solicitudes también se cuentan, como estimación (`~`). Las pequeñas tareas auxiliares (título del chat, mensaje de `/commit`, resumen de `/compact`) se ejecutan con el nivel de razonamiento más ligero que ofrece el modelo y su coste forma parte del total. Un modelo que no se encuentra nunca se muestra como gratis: solo cuestan nada los modelos `:free` y los servidores locales. `/usage` también lista la entrada en caché y cuántas solicitudes no pudieron tarificarse.
+Los precios se buscan en este orden, gana la primera fuente que conoce el modelo: el coste que el proveedor puso en su respuesta (OpenRouter `usage.cost`, LiteLLM) – tus propios `prices` en `~/.devxrc.json` – la propia lista de precios del endpoint (OpenRouter, LiteLLM) – el catálogo de models.dev (**9 898** modelos en **317** proveedores; con devx se incluye una instantánea, `/effort refresh` descarga la actual). Los tokens de entrada en caché, las escrituras en caché y los niveles de contexto largo se cobran por separado, como hacen los fabricantes. Una solicitud que salió pero no recibió respuesta (cancelada con Ctrl+C, conexión perdida, un timeout de pasarela de un modelo lento) suele ser facturada igualmente por el proveedor, y un reintento reenvía toda la conversación: esas solicitudes también se cuentan, como estimación (`~`). Las pequeñas tareas auxiliares (título del chat, mensaje de `/commit`, resumen de `/compact`) se ejecutan con el nivel de razonamiento más ligero que ofrece el modelo y su coste forma parte del total. Un modelo que no se encuentra nunca se muestra como gratis: solo cuestan nada los modelos `:free` y los servidores locales. `/usage` también lista la entrada en caché y cuántas solicitudes no pudieron tarificarse.
 
 ```json
 {

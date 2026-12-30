@@ -4,26 +4,42 @@
 
 <br/>
 
-**超快、自主的终端 AI 结对编程与 Vibe Coding 智能体。**  
-专为 **Android Termux**、**Windows**、**macOS** 和 **Linux** 打造。
-
-<br/>
-
-[![npm](https://img.shields.io/npm/v/termux-dev.svg?style=flat-square&labelColor=0a0c11&color=00c2d1&label=npm)](https://www.npmjs.com/package/termux-dev)
-[![CI](https://img.shields.io/github/actions/workflow/status/apvcode/Termux-Dev/ci.yml?style=flat-square&labelColor=0a0c11&label=CI)](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-4f8cff.svg?style=flat-square&labelColor=0a0c11)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-3fb950.svg?style=flat-square&labelColor=0a0c11)](https://nodejs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.4-4f8cff.svg?style=flat-square&labelColor=0a0c11)](https://www.typescriptlang.org)
-[![Platform](https://img.shields.io/badge/platform-Termux%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-d97a3a.svg?style=flat-square&labelColor=0a0c11)](#quick-start)
-[![Android app](https://img.shields.io/badge/Android-app%20%28APK%29-3ddc84.svg?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)
+跨越终端、桌面端与 Android 的编程智能体和 AI 工作区。
 
 <br/>
 
 [English](README.md) &nbsp;•&nbsp; [Русский](README_ru.md) &nbsp;•&nbsp; [Українська](README_uk.md) &nbsp;•&nbsp; [Deutsch](README_de.md) &nbsp;•&nbsp; [Español](README_es.md) &nbsp;•&nbsp; [Français](README_fr.md) &nbsp;•&nbsp; [Português](README_pt.md) &nbsp;•&nbsp; **Chinese** &nbsp;•&nbsp; [Japanese](README_ja.md)
 
-<br/><br/>
+<br/>
 
-<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="devx 演示：规划、构建、测试、带二维码的预览" width="880" /></a>
+<table>
+<tr>
+<td valign="top" width="33%" align="left">
+<b>CLI</b><br/>
+Termux、Linux、macOS、Windows<br/><br/>
+<code>npm install -g termux-dev</code><br/>
+<code>devx</code><br/><br/>
+在 Termux 上，请先运行 <code>pkg install nodejs-lts</code>。<br/>
+<a href="https://www.npmjs.com/package/termux-dev">npm 软件包 →</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>桌面端（Desktop）</b><br/>
+Windows（<code>.exe</code> / <code>.msi</code>）与 Linux（<code>.AppImage</code> / <code>.deb</code>）<br/><br/>
+原生 Tauri v2 应用，集成智能体、聊天、MCP Hub、圆桌模式、浏览器与仓库浏览器。<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases">桌面端发行版（<code>desktop-v*</code>）→</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>Android</b><br/>
+Android 8.0+（<code>arm64-v8a</code> / <code>x86_64</code>）<br/><br/>
+独立的 AI 助手，也是电脑端 <code>devx remote</code> 主机的加密远程控制端。<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">下载 APK（<code>android-app</code>）→</a>
+</td>
+</tr>
+</table>
+
+<br/>
+
+<a href="assets/demo.mp4"><img src="assets/demo.webp" alt="DevX 3.0 演示：桌面端、智能体、CLI 与 Android 同步" width="880" /></a>
 
 <br/>
 
@@ -33,20 +49,16 @@
 
 ---
 
-## 概览
+## v3.0.0 新增内容
 
-<table>
-<tr><td valign="top" width="33%"><b>先计划，再行动</b><br/>PLAN 与 AGENT 模式，一键批准，计划大小随任务而定</td><td valign="top" width="33%"><b>默认安全</b><br/>风险操作先询问，输出中隐藏密钥，可通过 git 撤销，可选的费用上限</td><td valign="top" width="33%"><b>任意模型</b><br/>OpenRouter、Google、DeepSeek、Groq、Mistral、OpenAI、Ollama 等 170+ 家</td></tr><tr><td valign="top" width="33%"><b>内置 MCP</b><br/>控制面板、基于 HTTP 的远程服务器，智能体还能自己配置服务器</td><td valign="top" width="33%"><b>为终端而生</b><br/>适合手机的布局、18 套主题、可折叠的思考和输出</td><td valign="top" width="33%"><b>费用一目了然</b><br/>实时显示会话费用、按模型设置推理强度、需要时可设上限</td></tr>
-</table>
-
-## 快速开始
-
-```bash
-npm install -g termux-dev
-devx
-```
-
-在 Android 上，请先在 Termux 中运行 `pkg install nodejs-lts`。
+- **DevX Desktop（Tauri v2）：** 适用于 Windows（`nsis`、`msi`）和 Linux（`AppImage`、`deb`，支持 `x86_64` 和 `aarch64`）的原生应用，提供**聊天（Chat）**与**智能体（Agent）**模式、项目、笔记本与概念图、资料库、全局搜索、内嵌**智能体浏览器**（CDP）、带 Git diff 的**仓库浏览器（Repo Explorer）**、**Workspace Studio**、**Computer Use**、12 套主题（`system` + 11 套调色板）、离线语音（`tinyasr` 语音识别与 `sherpa-onnx` 语音合成）、端到端加密同步（文件夹 / WebDAV）以及应用内后台更新。
+- **圆桌模式（`/council`）：** 最多支持 5 位成员的多模型审议，可进行 1 到 3 轮讨论并由主席汇总结论，支持针对临时服务商错误的自动重试（最多 5 次）以及 Markdown 渲染的推理过程。
+- **Orchestra 与子智能体集群：** 主从协同编排（Lead+Worker）与并行子智能体（`/orchestra`、`/worker`、`/swarm`、`/subagents`）、实时检查抽屉面板，以及只读的 `/btw` 旁路对话。
+- **持久化轮次检查点与审阅面板：** 智能体的编辑会立即保存到磁盘（发送下一条提示或关闭应用时绝不会丢弃），同时 git 检查点在重启后依然保留，配有**全部接受 / 全部拒绝**审阅面板和一键单轮回滚。
+- **扩展的 MCP Hub：** 桌面端与 CLI 共提供横跨 5 个分类的 27 个内置预设：**OAuth**（9 个：Notion、Linear、Figma、Supabase、Cloudflare Docs、Stripe、Vercel、Sentry、Slack）、**游戏开发与 3D**（5 个：Roblox Studio、Unity、Unreal Engine、Godot、Blender）、**开发工具**（5 个：GitHub、Context7、Brave Search、Firecrawl、Sequential Thinking）、**本地工具**（5 个：Playwright、Chrome DevTools、Filesystem、Docker、Obsidian）以及**数据**（3 个：PostgreSQL、Knowledge Memory、SQLite），另在 Android 端提供 15 个云端预设（包括 Vercel、Sentry、Linear、Notion、Supabase、Stripe）。
+- **跨模式统一技能：** 在 CLI、桌面端智能体、桌面端聊天和 Android 同步之间建立 `~/.devx/skills/` 与 `~/.devx/skills.json` 的双向桥接，所有模式均内置 `skill_install` 工具，并在桌面端与 Android 端的设置中支持多技能 `.zip` 导入。
+- **外部智能体提供商（ACP）：** 可将任务委派给已安装的 CLI 智能体：Antigravity（`agy acp`）、ChatGPT / Codex（`codex app-server`）、Gemini CLI（`gemini --acp`）以及 Claude Code（`claude-code-acp`），并支持订阅额度查看。
+- **DevX Android 3.0：** 完整的 9 种语言本地化、15 个云端 MCP 预设、多技能 `.zip` 导入与 `skill_install`，以及应用内 APK 更新器（设置 → 关于），可从 `android-app` 获取最新版本并拉起系统安装程序。
 
 ---
 
@@ -87,7 +99,7 @@ devx
 - **9 种语言的界面：**  
   English（默认）、Русский、Українська、Deutsch、Español、Français、Português、中文和日本語。在 `/settings` → `Language` 中选择，立即生效并会被记住。消息、提示和设置界面会被翻译；代码、工具名称和模型自身的回答不会。
 - **通用的 AI 提供商支持：**  
-  **OpenRouter**、**Google**（Gemini）、**DeepSeek**、**Groq**、**Mistral**、**OpenAI**、**Alibaba**、**MiniMax**、**Z.AI**、本地模型（**Ollama**、**LM Studio**），共计约 170 家已知提供商。Anthropic 自家的 API 不在其中：把它作为自己的提供商添加，地址填 `https://api.anthropic.com/v1`（devx 使用 Anthropic 原生格式），或者通过 OpenRouter 或任何兼容 Anthropic 的网关使用 Claude。
+  **OpenRouter**、**Google**（Gemini）、**DeepSeek**、**Groq**、**Mistral**、**OpenAI**、**Alibaba**、**MiniMax**、**Z.AI**、本地模型（**Ollama**、**LM Studio**），共计 **319** 家内置提供商。Anthropic 自家的 API 不在其中：把它作为自己的提供商添加，地址填 `https://api.anthropic.com/v1`（devx 使用 Anthropic 原生格式），或者通过 OpenRouter 或任何兼容 Anthropic 的网关使用 Claude。
 - **本地 Ollama：**  
   Ollama 默认的上下文窗口（4096 个 token）比 devx 自身的提示词还小，因此 Ollama 会悄悄丢掉之前的消息，模型就会“忘记”对话。请用 `OLLAMA_CONTEXT_LENGTH=16384 ollama serve` 启动（内存紧张时用 8192）。`/doctor` 会检查窗口并给出警告。
 - **自定义提供商：**  
@@ -199,7 +211,7 @@ devx
 
 **获取应用：** Android 应用在 Termux-Dev 上有自己的页面：**[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**。每个版本都是页面上的一个文件 `devx-android-X.Y.Z.apk`（在手机上打开最新的，并允许从此来源安装）；新版本添加在旧版本旁边。应用的源代码及其自己的 README 位于 [`android` 分支](https://github.com/apvcode/Termux-Dev/tree/android)。 在应用中，可以用 devx 里的 `/phones` 或 `devx remote revoke <name>` 将手机从电脑上移除。
 
-devx 2.0 可以由 devx Android 应用来驱动。一个小型主机在你电脑的后台运行；手机连接到它，看到并控制相同的会话：每个聊天、实时回答和推理、批准卡片、提问、计划、plan/agent/YOLO 模式、模型和服务商、上下文和费用、`/compact` 及其他命令。可以从手机发送文件和照片，智能体也可以把文件和图片发回来：它们会以卡片形式出现在手机聊天中。终端关闭时一切照常运行。
+devx 3.0 可以由 devx Android 应用来驱动。一个小型主机在你电脑的后台运行；手机连接到它，看到并控制相同的会话：每个聊天、实时回答和推理、批准卡片、提问、计划、plan/agent/YOLO 模式、模型和服务商、上下文和费用、`/compact` 及其他命令。可以从手机发送文件和照片，智能体也可以把文件和图片发回来：它们会以卡片形式出现在手机聊天中。终端关闭时一切照常运行。
 
 这个应用本身也是一个口袋助手，无需账号，也没有我们的服务器：
 
@@ -236,8 +248,14 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 | :--- | :--- |
 | **`/plan`** | 切换到 **PLAN** 模式（架构师与需求规划者） |
 | **`/agent`** | 切换到 **AGENT** 模式（编码者与自主执行者） |
+| **`/council`** | 运行多模型圆桌审议（最多 5 个模型、1–3 轮讨论、主席汇总、5 次重试） |
+| **`/orchestra`** | 切换主从协同（Lead + Worker）编排模式 |
+| **`/worker`** | 为 Orchestra 模式配置或切换 Worker 模型 |
+| **`/swarm`** | 为独立子任务启动并行子智能体 |
+| **`/subagents`** | 查看、管理或停止当前活跃的子智能体 |
+| **`/btw`** | 提出只读旁路问题，不修改文件或影响当前上下文 |
 | **`/mcp`** | 管理 Model Context Protocol（MCP）服务器和外部工具（`/mcp reload`） |
-| **`/usage`** | 一个面板（按 `Esc` 关闭）：上下文窗口里都装了什么（系统提示词、工具 schema、消息、工具结果、图片）、本会话费用及其可信度、token、缓存输入、流量 |
+| **`/usage`** | 一个面板（按 `Esc` 关闭）：上下文窗口里都装了什么（系统提示词、工具 schema、消息、工具结果、图片）、本会话费用及其可信度、各项计费明细（输入、缓存输入、缓存写入、输出：token 数与金额）、流量 |
 | **`/export`** | 将会话导出为整洁的 GitHub-Flavored Markdown 记录 |
 | **`/theme [name]`** | 切换界面主题：可搜索的 18 套配色列表，带实时预览（参见[主题](#主题)） |
 | **`/doctor`** | 运行环境健康诊断（Node、Termux、编译器、API 密钥） |
@@ -310,7 +328,7 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 
 1. **你自己的配置**，位于 `~/.devxrc.json`（`reasoningProfiles`，见下文）。
 2. **端点本身。** OpenRouter 为每个模型列出推理元数据（接受哪些强度、能否关闭）；Ollama 会报告“thinking”能力；LiteLLM 和许多网关会在模型列表中加入标志。**自定义或第三方提供商只会被询问一次**：用你配置的密钥向*它自己的* base URL 发出几个小请求（`GET /models`，本机上还有 `POST /api/show`，LiteLLM 则是 `GET /model/info`）。答案在 `~/.devx/capabilities.json` 中缓存一天。大厂商（OpenAI、Anthropic、Google 等）不会被询问，它们的列表不包含推理信息。可在 `~/.devxrc.json` 中用 `"probeEndpoints": false` 关闭。
-3. **[models.dev](https://models.dev) 目录**：约 6900 个模型、297 家提供商的推理选项（强度、开关、token 预算）。devx 自带一份快照，因此默认不下载任何东西。`/effort refresh` 会把最新版本下载到 `~/.devx/` 并再次询问端点；这是 devx 唯一一次联系 models.dev，而且只是因为你运行了该命令。同一次下载也会刷新费用显示所用的价格（参见费用）。
+3. **[models.dev](https://models.dev) 目录**：**7,458** 个模型、**304** 家提供商的推理选项（强度、开关、token 预算）。devx 自带一份快照，因此默认不下载任何东西。`/effort refresh` 会把最新版本下载到 `~/.devx/` 并再次询问端点；这是 devx 唯一一次联系 models.dev，而且只是因为你运行了该命令。同一次下载也会刷新费用显示所用的价格（参见费用）。
 4. **按模型名称的规则**，对来源未描述的一切的后备方案（见下表）。
 
 级别如何写入请求仍取决于你的 base URL 所用的 API，因此这一部分内置在 devx 中。
@@ -320,14 +338,16 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 | 模型 | 级别 | 发送为 |
 | :--- | :--- | :--- |
 | OpenAI o 系列、gpt-oss | low、normal、high | `reasoning_effort`（OpenRouter 上为 `reasoning.effort`） |
-| GPT-5.x, 5.5+ | off（GPT-5 为 minimal）、low、normal、high，5.2 起另有 xhigh | `reasoning_effort` |
+| GPT-5 到 GPT-6.3（sol、luna、terra、astra、codex） | off（GPT-5 为 minimal）、low、normal、high，5.2 起另有 xhigh | `reasoning_effort` |
 | Grok 3 mini | low、high | `reasoning_effort` |
-| Claude 3.7 / 4.x / 5.x (Fable, Opus, Sonnet, Haiku) | off、low、normal、high、xhigh、max（Opus 4 与 4.1 无 max） | `thinking.budget_tokens`（Anthropic）、`reasoning.max_tokens`（OpenRouter） |
-| Gemini 3.x (3.1 Pro, 3.6 Flash) | low, high | `reasoning_effort` |
+| Grok 4.3 到 4.7（及更新版本） | low、normal、high、xhigh | `reasoning_effort` |
+| Claude 3.7 / 4.x / 5.x（Opus、Sonnet、Haiku、Fable、Mythos） | off、low、normal、high、xhigh、max（Opus 4 与 4.1 无 max） | `thinking.budget_tokens`（Anthropic）、`reasoning.max_tokens`（OpenRouter） |
+| Gemini 3.x / 4.x Pro 与 4.x 系列（argon、carbon、helium、hydrogen、neon） | low、normal、high、xhigh、max | `reasoning_effort` |
+| Gemini 3.x / 4.x Flash 与 Flash-Lite | low、normal、high | `reasoning_effort` |
 | Gemini 2.5 Pro / Flash | low 到 max（Flash 另有 off） | `thinking_budget`（Google）、`reasoning.max_tokens`（OpenRouter） |
-| Qwen3 | off、low、normal、high、max | `enable_thinking` / `thinking_budget`（DashScope） |
-| DeepSeek V3.1+、GLM 4.5+ | off、normal | `reasoning.enabled`、`thinking.type` |
-| DeepSeek-R1、QwQ、Grok 4、Magistral | 无：它们始终在推理 | 不发送 |
+| Qwen3 到 Qwen4（3.5–3.8、4） | off、low、normal、high、max | `enable_thinking` / `thinking_budget`（DashScope） |
+| DeepSeek V3.1+、V4 / V4.1、GLM 4.5–5.3 | off、normal | `reasoning.enabled`、`thinking.type` |
+| DeepSeek-R1、QwQ、Grok 4.0–4.2、Grok 4.20 multi-agent、Magistral | 无：它们始终在推理 | 不发送 |
 
 如果没有任何来源描述某个模型，它就没有级别，而不是靠猜。如果你知道它如何接受推理设置，可在 `~/.devxrc.json` 中描述：
 
@@ -355,7 +375,7 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 
 ## 上下文窗口
 
-窗口大小是查出来的，而不是编出来的。按以下顺序：`~/.devxrc.json` 中的 `contextLimits`（你为某个模型 ID 设置的数值）、[models.dev](https://models.dev) 目录（约 2200 个模型由厂商给出的数值；devx 自带一份快照，`/effort refresh` 下载最新版）、选择模型时保存的值、devx 的模型表、按模型名称的规则，最后才是默认的 128k。`/usage` 会说明用了哪一个，如果是猜测会发出警告。超过窗口 85% 时会丢弃旧消息：窗口过小会让 devx 忘得太早，过大则会导致提供商拒绝请求（此时 devx 会缩短历史并重试）。
+窗口大小是查出来的，而不是编出来的。按以下顺序：`~/.devxrc.json` 中的 `contextLimits`（你为某个模型 ID 设置的数值）、[models.dev](https://models.dev) 目录（**14,244** 个模型由厂商给出的数值；devx 自带一份快照，`/effort refresh` 下载最新版）、选择模型时保存的值、devx 的模型表、按模型名称的规则，最后才是默认的 128k。`/usage` 会说明用了哪一个，如果是猜测会发出警告。超过窗口 85% 时会丢弃旧消息：窗口过小会让 devx 忘得太早，过大则会导致提供商拒绝请求（此时 devx 会缩短历史并重试）。
 
 ```json
 { "contextLimits": { "my-model": 65536 } }
@@ -385,7 +405,7 @@ devx remote service   # 随电脑启动（systemd / launchd / 启动文件夹）
 | `$0.0123+` | 至少这么多：部分请求没有已知价格，未计入 |
 | `n/a` | 该模型没有已知价格 |
 
-价格按以下顺序查找，第一个了解该模型的来源胜出：服务商写入响应的费用（OpenRouter 的 `usage.cost`、LiteLLM）→ 你在 `~/.devxrc.json` 中自己的 `prices` → 端点自身的价格表（OpenRouter、LiteLLM）→ models.dev 目录（约 9700 个模型；devx 附带一份快照，`/effort refresh` 下载最新版）。缓存的输入令牌、缓存写入和长上下文档位，与各厂商一样分别计价。已发出但没有收到回答的请求（用 Ctrl+C 取消、连接丢失、慢速模型的网关超时），服务商通常仍会计费，而重试会再次发送整个对话：这样的请求也会被计入，作为估算值（`~`）。小的辅助任务（聊天标题、`/commit` 消息、`/compact` 摘要）使用模型提供的最轻推理级别运行，其费用也计入总额。找不到的模型绝不会显示为免费：只有 `:free` 模型和本地服务器才不收费。`/usage` 还会列出缓存的输入，以及有多少请求无法计价。
+价格按以下顺序查找，第一个了解该模型的来源胜出：服务商写入响应的费用（OpenRouter 的 `usage.cost`、LiteLLM）→ 你在 `~/.devxrc.json` 中自己的 `prices` → 端点自身的价格表（OpenRouter、LiteLLM）→ models.dev 目录（**9,898** 个模型、**317** 家提供商；devx 附带一份快照，`/effort refresh` 下载最新版）。缓存的输入令牌、缓存写入和长上下文档位，与各厂商一样分别计价。已发出但没有收到回答的请求（用 Ctrl+C 取消、连接丢失、慢速模型的网关超时），服务商通常仍会计费，而重试会再次发送整个对话：这样的请求也会被计入，作为估算值（`~`）。小的辅助任务（聊天标题、`/commit` 消息、`/compact` 摘要）使用模型提供的最轻推理级别运行，其费用也计入总额。找不到的模型绝不会显示为免费：只有 `:free` 模型和本地服务器才不收费。`/usage` 还会列出缓存的输入，以及有多少请求无法计价。
 
 ```json
 {

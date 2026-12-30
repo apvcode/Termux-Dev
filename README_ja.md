@@ -4,26 +4,42 @@
 
 <br/>
 
-**超高速で自律的な、ターミナル向け AI ペアプログラマー兼 Vibe Coding エージェント。**  
-**Android Termux**、**Windows**、**macOS**、**Linux** 専用に作られています。
-
-<br/>
-
-[![npm](https://img.shields.io/npm/v/termux-dev.svg?style=flat-square&labelColor=0a0c11&color=00c2d1&label=npm)](https://www.npmjs.com/package/termux-dev)
-[![CI](https://img.shields.io/github/actions/workflow/status/apvcode/Termux-Dev/ci.yml?style=flat-square&labelColor=0a0c11&label=CI)](https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-4f8cff.svg?style=flat-square&labelColor=0a0c11)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-3fb950.svg?style=flat-square&labelColor=0a0c11)](https://nodejs.org)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.4-4f8cff.svg?style=flat-square&labelColor=0a0c11)](https://www.typescriptlang.org)
-[![Platform](https://img.shields.io/badge/platform-Termux%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux-d97a3a.svg?style=flat-square&labelColor=0a0c11)](#quick-start)
-[![Android app](https://img.shields.io/badge/Android-app%20%28APK%29-3ddc84.svg?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)
+Terminal、Desktop、Android 向けのコーディングエージェント兼 AI ワークスペース。
 
 <br/>
 
 [English](README.md) &nbsp;•&nbsp; [Русский](README_ru.md) &nbsp;•&nbsp; [Українська](README_uk.md) &nbsp;•&nbsp; [Deutsch](README_de.md) &nbsp;•&nbsp; [Español](README_es.md) &nbsp;•&nbsp; [Français](README_fr.md) &nbsp;•&nbsp; [Português](README_pt.md) &nbsp;•&nbsp; [Chinese](README_zh.md) &nbsp;•&nbsp; **Japanese**
 
-<br/><br/>
+<br/>
 
-<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="devx デモ：プラン、ビルド、テスト、QR コード付きプレビュー" width="880" /></a>
+<table>
+<tr>
+<td valign="top" width="33%" align="left">
+<b>CLI</b><br/>
+Termux, Linux, macOS, Windows<br/><br/>
+<code>npm install -g termux-dev</code><br/>
+<code>devx</code><br/><br/>
+Termux では最初に <code>pkg install nodejs-lts</code> を実行してください。<br/>
+<a href="https://www.npmjs.com/package/termux-dev">npm パッケージ →</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>Desktop</b><br/>
+Windows (<code>.exe</code> / <code>.msi</code>) および Linux (<code>.AppImage</code> / <code>.deb</code>)<br/><br/>
+Agent、Chat、MCP Hub、Council、Browser、Repo Explorer を備えたネイティブ Tauri v2 アプリ。<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases">Desktop リリース (<code>desktop-v*</code>) →</a>
+</td>
+<td valign="top" width="33%" align="left">
+<b>Android</b><br/>
+Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
+単体で動く AI アシスタントであり、PC の <code>devx remote</code> ホストを暗号化して遠隔操作できます。<br/><br/>
+<a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">APK をダウンロード (<code>android-app</code>) →</a>
+</td>
+</tr>
+</table>
+
+<br/>
+
+<a href="assets/demo.mp4"><img src="assets/demo.webp" alt="DevX 3.0 デモ：Desktop、Agent、CLI、Android 連携" width="880" /></a>
 
 <br/>
 
@@ -33,20 +49,16 @@
 
 ---
 
-## ひと目で
+## v3.0.0 の新機能
 
-<table>
-<tr><td valign="top" width="33%"><b>まず計画、それから実行</b><br/>PLAN と AGENT モード、ワンクリック承認、タスクの大きさに合わせた計画</td><td valign="top" width="33%"><b>標準で安全</b><br/>危険な操作は事前に確認、出力の秘密情報を隠す、git で取り消し、任意の費用上限</td><td valign="top" width="33%"><b>どのモデルでも</b><br/>OpenRouter、Google、DeepSeek、Groq、Mistral、OpenAI、Ollama など 170+ 社</td></tr><tr><td valign="top" width="33%"><b>MCP 内蔵</b><br/>パネル、HTTP のリモートサーバー、エージェント自身がサーバーを設定</td><td valign="top" width="33%"><b>ターミナルのために</b><br/>スマホ向けレイアウト、18 のテーマ、折りたためる思考と出力</td><td valign="top" width="33%"><b>費用が見える</b><br/>セッションの費用をリアルタイム表示、モデルごとの推論の強さ、必要なら上限</td></tr>
-</table>
-
-## クイックスタート
-
-```bash
-npm install -g termux-dev
-devx
-```
-
-Android では、まず Termux で `pkg install nodejs-lts` を実行してください。
+- **DevX Desktop（Tauri v2）：** Windows（`nsis`、`msi`）および Linux（`AppImage`、`deb`、`x86_64` と `aarch64`）向けのネイティブアプリ。**Chat** と **Agent** モード、プロジェクト、ノートブックと概念マップ、ライブラリ、グローバル検索、内蔵 **Agent Browser**（CDP）、Git diff 付き **Repo Explorer**、**Workspace Studio**、**Computer Use**、12 種類のテーマ（`system` + 11 パレット）、オフライン音声（`tinyasr` ASR と `sherpa-onnx` TTS）、E2E 暗号化同期（フォルダ / WebDAV）、アプリ内バックグラウンド更新を備えています。
+- **Council モード（`/council`）：** 最大 5 メンバー、1〜3 ラウンド、議長による統合、自動リトライ（一時的なプロバイダーエラーに対し最大 5 回）、Markdown レンダリングされた推論を備えたマルチモデル協議。
+- **Orchestra とサブエージェントスウォーム：** Lead+Worker オーケストレーションと並列サブエージェント（`/orchestra`、`/worker`、`/swarm`、`/subagents`）、ライブインスペクタードロワー、読み取り専用の `/btw` サイドチャット。
+- **永続的なターンチェックポイントとレビュードック：** エージェントの編集は即座にディスクへ保存され（次のプロンプト送信やアプリ終了で破棄されません）、git チェックポイントは再起動をまたいで保持され、**すべて承認 / すべて却下**のレビュードックとターン単位のワンクリック巻き戻しを備えています。
+- **拡張された MCP Hub：** Desktop と CLI で 5 カテゴリ・27 の組み込みプリセットを提供：**OAuth**（9：Notion、Linear、Figma、Supabase、Cloudflare Docs、Stripe、Vercel、Sentry、Slack）、**GameDev & 3D**（5：Roblox Studio、Unity、Unreal Engine、Godot、Blender）、**Dev**（5：GitHub、Context7、Brave Search、Firecrawl、Sequential Thinking）、**Local**（5：Playwright、Chrome DevTools、Filesystem、Docker、Obsidian）、**Data**（3：PostgreSQL、Knowledge Memory、SQLite）。さらに Android では 15 のクラウドプリセット（Vercel、Sentry、Linear、Notion、Supabase、Stripe を含む）に対応します。
+- **モード横断の統合スキル：** CLI、Desktop Agent、Desktop Chat、Android 同期の間で `~/.devx/skills/` と `~/.devx/skills.json` を双方向に連携し、すべてのモードで `skill_install` ツールを利用でき、Desktop と Android の両方の設定から複数スキルの `.zip` インポートが可能です。
+- **外部エージェントプロバイダー（ACP）：** インストール済みの CLI エージェントへ委任：Antigravity（`agy acp`）、ChatGPT / Codex（`codex app-server`）、Gemini CLI（`gemini --acp`）、Claude Code（`claude-code-acp`）。サブスクリプションのクォータ確認にも対応します。
+- **DevX Android 3.0：** 9 言語への完全ローカライズ、15 のクラウド MCP プリセット、複数スキルの `.zip` インポートと `skill_install`、`android-app` から最新リリースを選んでシステムインストーラーを起動するアプリ内 APK アップデーター（設定 → アプリについて）。
 
 ---
 
@@ -87,7 +99,7 @@ Android では、まず Termux で `pkg install nodejs-lts` を実行してく�
 - **9 言語のインターフェース：**  
   English（既定）、Русский、Українська、Deutsch、Español、Français、Português、中文、日本語。`/settings` → `Language` で選ぶと即座に反映され、記憶されます。メッセージ、ヒント、設定画面が翻訳され、コード、ツール名、モデル自身の回答は翻訳されません。
 - **あらゆる AI プロバイダーに対応：**  
-  **OpenRouter**、**Google**（Gemini）、**DeepSeek**、**Groq**、**Mistral**、**OpenAI**、**Alibaba**、**MiniMax**、**Z.AI**、ローカルモデル（**Ollama**、**LM Studio**）、合わせて約 170 の既知プロバイダー。Anthropic 自身の API はこの一覧にありません：アドレス `https://api.anthropic.com/v1` で自分のプロバイダーとして追加するか（devx は Anthropic のネイティブ形式で話します）、OpenRouter や Anthropic 互換のゲートウェイ経由で Claude を使ってください。
+  **OpenRouter**、**Google**（Gemini）、**DeepSeek**、**Groq**、**Mistral**、**OpenAI**、**Alibaba**、**MiniMax**、**Z.AI**、ローカルモデル（**Ollama**、**LM Studio**）、合わせて **319** の組み込みプロバイダー。Anthropic 自身の API はこの一覧にありません：アドレス `https://api.anthropic.com/v1` で自分のプロバイダーとして追加するか（devx は Anthropic のネイティブ形式で話します）、OpenRouter や Anthropic 互換のゲートウェイ経由で Claude を使ってください。
 - **ローカルの Ollama：**  
   Ollama の既定のコンテキストウィンドウ（4096 トークン）は devx 自身のプロンプトより小さいため、Ollama は以前のメッセージを黙って切り捨て、モデルが会話を「忘れ」ます。`OLLAMA_CONTEXT_LENGTH=16384 ollama serve` で起動してください（メモリが厳しい場合は 8192）。`/doctor` がウィンドウを確認して警告します。
 - **自分のプロバイダ：**  
@@ -199,7 +211,7 @@ devx
 
 **アプリの入手：** Android アプリには Termux-Dev に専用のページがあります：**[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**。各バージョンはそこに `devx-android-X.Y.Z.apk` というファイルとして置かれます（最新のものをスマートフォンで開き、この提供元からのインストールを許可してください）。新しいバージョンは古いものの隣に追加されます。アプリのソースコードと専用の README は [`android` ブランチ](https://github.com/apvcode/Termux-Dev/tree/android)にあります。 アプリ内では、devx の `/phones` または `devx remote revoke <name>` でスマートフォンをコンピューターから削除できます。
 
-devx 2.0 は devx の Android アプリから操作できます。小さなホストがコンピューターのバックグラウンドで動き、スマートフォンがそれに接続して同じセッションを見て操作します。すべてのチャット、ライブの回答と推論、承認カード、質問、プラン、plan/agent/YOLO モード、モデルとプロバイダー、コンテキストとコスト、`/compact` などのコマンドです。ファイルや写真はスマートフォンから送れ、エージェントもファイルや画像を送り返せます。それらはスマートフォンのチャットにカードとして表示されます。ターミナルを閉じていてもすべて動作します。
+devx 3.0 は devx の Android アプリから操作できます。小さなホストがコンピューターのバックグラウンドで動き、スマートフォンがそれに接続して同じセッションを見て操作します。すべてのチャット、ライブの回答と推論、承認カード、質問、プラン、plan/agent/YOLO モード、モデルとプロバイダー、コンテキストとコスト、`/compact` などのコマンドです。ファイルや写真はスマートフォンから送れ、エージェントもファイルや画像を送り返せます。それらはスマートフォンのチャットにカードとして表示されます。ターミナルを閉じていてもすべて動作します。
 
 このアプリは、アカウントも当方のサーバーも不要な、それ自体で完結するポケットアシスタントでもあります。
 
@@ -236,6 +248,12 @@ devx remote service   # コンピューターと同時に起動（systemd / laun
 | :--- | :--- |
 | **`/plan`** | **PLAN** モードに切り替え（アーキテクト兼要件プランナー） |
 | **`/agent`** | **AGENT** モードに切り替え（コーダー兼自律実行者） |
+| **`/council`** | マルチモデル Council 協議を実行（最大 5 モデル、1〜3 ラウンド、議長による統合、5 回リトライ） |
+| **`/orchestra`** | Lead + Worker オーケストレーションモードを切り替え |
+| **`/worker`** | Orchestra モードのワーカーモデルを設定または切り替え |
+| **`/swarm`** | 独立したサブタスク向けに並列サブエージェントを起動 |
+| **`/subagents`** | 実行中のサブエージェントの確認、管理、停止 |
+| **`/btw`** | ファイルやコンテキストを変更せずに読み取り専用のサイド質問を行う |
 | **`/mcp`** | Model Context Protocol（MCP）サーバーと外部ツールを管理（`/mcp reload`） |
 | **`/usage`** | パネル（`Esc` で閉じる）：コンテキストウィンドウを何が占めているか（システムプロンプト、ツールスキーマ、メッセージ、ツール結果、画像）、セッションのコストとその確からしさ、トークン、キャッシュされた入力、通信量 |
 | **`/export`** | セッションの会話を整った GitHub-Flavored Markdown の記録として書き出す |
@@ -310,7 +328,7 @@ devx remote service   # コンピューターと同時に起動（systemd / laun
 
 1. **あなた自身のプロファイル**（`~/.devxrc.json` の `reasoningProfiles`、後述）。
 2. **エンドポイント自体。** OpenRouter は全モデルの推論メタデータ（受け付ける強さ、オフにできるか）を一覧にし、Ollama は「thinking」機能を報告し、LiteLLM や多くのゲートウェイはモデル一覧にフラグを追加します。**カスタムまたはサードパーティのプロバイダーには一度だけ問い合わせます**：設定したキーを使って*そのプロバイダー自身の* base URL に数回の小さなリクエストを送ります（`GET /models`、ローカルマシンでは `POST /api/show` も、LiteLLM では `GET /model/info`）。回答は `~/.devx/capabilities.json` に 1 日キャッシュされます。大手ベンダー（OpenAI、Anthropic、Google など）には問い合わせません。それらの一覧には推論の情報がないためです。`~/.devxrc.json` の `"probeEndpoints": false` で無効にできます。
-3. **[models.dev](https://models.dev) カタログ**：297 プロバイダー・約 6900 モデルの推論オプション（強さ、切り替え、トークン予算）。スナップショットが devx に同梱されているため、既定では何もダウンロードしません。`/effort refresh` は最新版を `~/.devx/` に取得し、エンドポイントにもう一度問い合わせます。devx が models.dev に接続するのはこのときだけで、あなたがそのコマンドを実行したからです。同じダウンロードでコスト表示に使う価格も更新されます（コストを参照）。
+3. **[models.dev](https://models.dev) カタログ**：**304** プロバイダー・**7,458** モデルの推論オプション（強さ、切り替え、トークン予算）。スナップショットが devx に同梱されているため、既定では何もダウンロードしません。`/effort refresh` は最新版を `~/.devx/` に取得し、エンドポイントにもう一度問い合わせます。devx が models.dev に接続するのはこのときだけで、あなたがそのコマンドを実行したからです。同じダウンロードでコスト表示に使う価格も更新されます（コストを参照）。
 4. **モデル名によるルール**。情報源が説明していないものすべてに対するフォールバックです（下の表）。
 
 レベルがリクエストにどう書かれるかは、引き続き base URL の API によって決まるため、その部分は devx に組み込まれています。
@@ -320,14 +338,16 @@ devx remote service   # コンピューターと同時に起動（systemd / laun
 | モデル | レベル | 送信形式 |
 | :--- | :--- | :--- |
 | OpenAI o シリーズ、gpt-oss | low、normal、high | `reasoning_effort`（OpenRouter では `reasoning.effort`） |
-| GPT-5.x, 5.5+ | off（GPT-5 は minimal）、low、normal、high、5.2 以降は xhigh も | `reasoning_effort` |
+| GPT-5 〜 GPT-6.3（sol、luna、terra、astra、codex） | off（GPT-5 は minimal）、low、normal、high、5.2 以降は xhigh も | `reasoning_effort` |
 | Grok 3 mini | low、high | `reasoning_effort` |
-| Claude 3.7 / 4.x / 5.x (Fable, Opus, Sonnet, Haiku) | off、low、normal、high、xhigh、max（Opus 4 と 4.1 は max なし） | `thinking.budget_tokens`（Anthropic）、`reasoning.max_tokens`（OpenRouter） |
-| Gemini 3.x (3.1 Pro, 3.6 Flash) | low, high | `reasoning_effort` |
+| Grok 4.3 〜 4.7（およびそれ以降） | low、normal、high、xhigh | `reasoning_effort` |
+| Claude 3.7 / 4.x / 5.x（Opus、Sonnet、Haiku、Fable、Mythos） | off、low、normal、high、xhigh、max（Opus 4 と 4.1 は max なし） | `thinking.budget_tokens`（Anthropic）、`reasoning.max_tokens`（OpenRouter） |
+| Gemini 3.x / 4.x Pro と 4.x シリーズ（argon、carbon、helium、hydrogen、neon） | low、normal、high、xhigh、max | `reasoning_effort` |
+| Gemini 3.x / 4.x Flash と Flash-Lite | low、normal、high | `reasoning_effort` |
 | Gemini 2.5 Pro / Flash | low から max（Flash は off も） | `thinking_budget`（Google）、`reasoning.max_tokens`（OpenRouter） |
-| Qwen3 | off、low、normal、high、max | `enable_thinking` / `thinking_budget`（DashScope） |
-| DeepSeek V3.1+、GLM 4.5+ | off、normal | `reasoning.enabled`、`thinking.type` |
-| DeepSeek-R1、QwQ、Grok 4、Magistral | なし：常に推論する | 送信しない |
+| Qwen3 〜 Qwen4（3.5–3.8、4） | off、low、normal、high、max | `enable_thinking` / `thinking_budget`（DashScope） |
+| DeepSeek V3.1+、V4 / V4.1、GLM 4.5–5.3 | off、normal | `reasoning.enabled`、`thinking.type` |
+| DeepSeek-R1、QwQ、Grok 4.0–4.2、Grok 4.20 multi-agent、Magistral | なし：常に推論する | 送信しない |
 
 どの情報源も説明していないモデルには、推測ではなくレベルなしが割り当てられます。推論設定をどう受け取るか分かっている場合は、`~/.devxrc.json` に記述してください：
 
@@ -355,7 +375,7 @@ devx remote service   # コンピューターと同時に起動（systemd / laun
 
 ## コンテキストウィンドウ
 
-ウィンドウのサイズは、でっち上げではなく調べて決めます。次の順序です：`~/.devxrc.json` の `contextLimits`（モデル ID ごとのあなた自身の数値）、[models.dev](https://models.dev) カタログ（約 2200 モデルについてのメーカー自身の数値。スナップショットが devx に同梱され、`/effort refresh` で最新版を取得）、モデル選択時に保存された値、devx のモデル表、モデル名によるルール、そして最後にようやく既定の 128k。`/usage` はどれが使われたかを示し、推測の場合は警告します。古いメッセージはウィンドウの 85% を超えると破棄されるため、小さすぎるウィンドウでは devx が早く忘れ、大きすぎるとプロバイダーがリクエストを拒否します（その場合、devx は履歴を短くして再試行します）。
+ウィンドウのサイズは、でっち上げではなく調べて決めます。次の順序です：`~/.devxrc.json` の `contextLimits`（モデル ID ごとのあなた自身の数値）、[models.dev](https://models.dev) カタログ（**14,244** モデルについてのメーカー自身の数値。スナップショットが devx に同梱され、`/effort refresh` で最新版を取得）、モデル選択時に保存された値、devx のモデル表、モデル名によるルール、そして最後にようやく既定の 128k。`/usage` はどれが使われたかを示し、推測の場合は警告します。古いメッセージはウィンドウの 85% を超えると破棄されるため、小さすぎるウィンドウでは devx が早く忘れ、大きすぎるとプロバイダーがリクエストを拒否します（その場合、devx は履歴を短くして再試行します）。
 
 ```json
 { "contextLimits": { "my-model": 65536 } }
@@ -385,7 +405,7 @@ devx remote service   # コンピューターと同時に起動（systemd / laun
 | `$0.0123+` | 少なくともこの額：一部のリクエストは価格が不明で、含まれていません |
 | `n/a` | そのモデルの価格は不明 |
 
-価格は次の順で調べられ、モデルを知っている最初のものが採用されます：プロバイダーが応答に入れたコスト（OpenRouter の `usage.cost`、LiteLLM）→ `~/.devxrc.json` のあなた自身の `prices` → エンドポイント自身の価格表（OpenRouter、LiteLLM）→ models.dev のカタログ（約 9700 モデル。スナップショットが devx に同梱され、`/effort refresh` で最新版を取得します）。キャッシュされた入力トークン、キャッシュへの書き込み、長いコンテキストの段階は、各ベンダーと同様に別々に計算されます。送信されたのに応答がなかったリクエスト（Ctrl+C での中止、接続切断、遅いモデルのゲートウェイのタイムアウト）も、通常はプロバイダーに課金され、再試行は会話全体を再送します。そのようなリクエストも推定値（`~`）として数えられます。小さな補助作業（チャットのタイトル、`/commit` のメッセージ、`/compact` の要約）は、モデルが提供する最も軽い推論レベルで実行され、そのコストも合計に含まれます。見つからないモデルが無料と表示されることはありません。無料なのは `:free` モデルとローカルサーバーだけです。`/usage` には、キャッシュされた入力と、価格を付けられなかったリクエスト数も表示されます。
+価格は次の順で調べられ、モデルを知っている最初のものが採用されます：プロバイダーが応答に入れたコスト（OpenRouter の `usage.cost`、LiteLLM）→ `~/.devxrc.json` のあなた自身の `prices` → エンドポイント自身の価格表（OpenRouter、LiteLLM）→ models.dev のカタログ（**317** プロバイダー・**9,898** モデル。スナップショットが devx に同梱され、`/effort refresh` で最新版を取得します）。キャッシュされた入力トークン、キャッシュへの書き込み、長いコンテキストの段階は、各ベンダーと同様に別々に計算されます。送信されたのに応答がなかったリクエスト（Ctrl+C での中止、接続切断、遅いモデルのゲートウェイのタイムアウト）も、通常はプロバイダーに課金され、再試行は会話全体を再送します。そのようなリクエストも推定値（`~`）として数えられます。小さな補助作業（チャットのタイトル、`/commit` のメッセージ、`/compact` の要約）は、モデルが提供する最も軽い推論レベルで実行され、そのコストも合計に含まれます。見つからないモデルが無料と表示されることはありません。無料なのは `:free` モデルとローカルサーバーだけです。`/usage` には、キャッシュされた入力と、価格を付けられなかったリクエスト数も表示されます。
 
 ```json
 {
