@@ -23,6 +23,7 @@ import {
   IconWorld,
 } from '@tabler/icons-react';
 import { invoke } from '@tauri-apps/api/core';
+import { checkAppUpdate, installAppUpdate, useAppUpdate } from '../../api/appUpdate';
 import { isTauriRuntime, type DesktopCoreClient, type ServeStatus } from '../../api/coreClient';
 import { LANGUAGES, LangId, stringsFor, tr , useAppLang} from '../../i18n';
 import { PALETTES, ThemeId } from '../../styles/themes';
@@ -148,6 +149,7 @@ export function SettingsView({
   const [orbPreviewKind, setOrbPreviewKind] = useState<OrbKind>('thinking');
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
   const [appVersion, setAppVersion] = useState<string>('');
+  const appUpdate = useAppUpdate();
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
 
   useEffect(() => {
@@ -1635,7 +1637,7 @@ export function SettingsView({
                 <div className="devx-android-group">
                   <div className="devx-android-static-row">
                     <span className="devx-android-row-title">DevX Desktop</span>
-                    <span className="devx-android-row-val">{appVersion ? `v${appVersion}` : 'v0.1.0'}</span>
+                    <span className="devx-android-row-val">{appVersion ? `v${appVersion}` : 'v3.0.0'}</span>
                   </div>
                   <div className="devx-android-divider" />
                   <div className="devx-android-static-row">
@@ -1646,6 +1648,93 @@ export function SettingsView({
                   <div className="devx-android-static-row">
                     <span className="devx-android-row-title">{tr(lang, 'Лицензия')}</span>
                     <span className="devx-android-row-val">MIT · SIL OFL (Inter, Source Serif 4)</span>
+                  </div>
+                </div>
+
+                <div className="devx-android-group">
+                  <div className="devx-android-static-row">
+                    <span className="devx-android-row-title">{tr(lang, 'Обновления')}</span>
+                    <span className="devx-android-row-val">
+                      {appUpdate.status === 'checking'
+                        ? tr(lang, 'Проверка…')
+                        : appUpdate.status === 'up_to_date'
+                          ? tr(lang, 'Установлена последняя версия')
+                          : appUpdate.status === 'available'
+                            ? tr(lang, 'Доступна v{0}', appUpdate.version || '')
+                            : appUpdate.status === 'downloading'
+                              ? appUpdate.progressPercent != null
+                                ? tr(lang, 'Загрузка… {0}%', appUpdate.progressPercent)
+                                : tr(lang, 'Загрузка…')
+                              : appUpdate.status === 'installing'
+                                ? tr(lang, 'Установка и перезапуск…')
+                                : appUpdate.status === 'error'
+                                  ? appUpdate.error || tr(lang, 'Не удалось проверить обновления')
+                                  : tr(lang, 'Не проверялось')}
+                    </span>
+                  </div>
+
+                  {appUpdate.status === 'downloading' && (
+                    <div style={{ padding: '0 16px 12px' }}>
+                      <div
+                        style={{
+                          height: 4,
+                          width: '100%',
+                          borderRadius: 999,
+                          background: 'var(--devx-outline)',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            height: '100%',
+                            width: `${appUpdate.progressPercent ?? 15}%`,
+                            borderRadius: 999,
+                            background: 'var(--devx-text)',
+                            transition: 'width 0.18s ease',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {appUpdate.status === 'available' && appUpdate.notes && (
+                    <div
+                      style={{
+                        padding: '0 16px 12px',
+                        fontSize: 12.5,
+                        lineHeight: 1.45,
+                        color: 'var(--devx-text-secondary)',
+                        maxHeight: 92,
+                        overflowY: 'auto',
+                        whiteSpace: 'pre-wrap',
+                      }}
+                    >
+                      {appUpdate.notes}
+                    </div>
+                  )}
+
+                  <div className="devx-android-divider" />
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '12px 16px' }}>
+                    <PillButton
+                      disabled={
+                        appUpdate.status === 'checking' ||
+                        appUpdate.status === 'downloading' ||
+                        appUpdate.status === 'installing'
+                      }
+                      onClick={() => void checkAppUpdate({ silent: false })}
+                    >
+                      {tr(lang, 'Проверить обновления')}
+                    </PillButton>
+                    {appUpdate.status === 'available' && (
+                      <PillButton
+                        variant="primary"
+                        onClick={() => void installAppUpdate()}
+                      >
+                        {appUpdate.canAutoInstall
+                          ? tr(lang, 'Скачать и установить')
+                          : tr(lang, 'Скачать обновление')}
+                      </PillButton>
+                    )}
                   </div>
                 </div>
               </div>

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { trStatic } from '../i18n';
 
 export type SoundTheme = 'crystal' | 'marimba' | 'aurora';
-export type NotifyMode = 'chat' | 'agent';
+export type NotifyMode = 'chat' | 'agent' | 'update';
 
 export interface ActiveNotifyContext {
   mode: 'chat' | 'agent' | 'other';

@@ -56,7 +56,8 @@ import {
   setComputerUseOverlayPinned,
   stopComputerUse,
 } from './api/computerUse';
-import { initNotificationAudioUnlock, setActiveNotifyContext } from './utils/notify';
+import { checkAppUpdate } from './api/appUpdate';
+import { initNotificationAudioUnlock, pushInAppNotification, setActiveNotifyContext } from './utils/notify';
 import { InAppNotificationHost } from './components/InAppNotificationHost';
 import { useWorkspaceThemeStore } from './stores/workspaceThemeStore';
 import { useStandaloneWidgetStore, type WidgetViewContext } from './stores/standaloneWidgetStore';
@@ -111,7 +112,7 @@ import { ProjectsView } from './features/projects/ProjectsView';
 import { SearchScreen } from './features/search/SearchScreen';
 import { AndroidModal, DevxField, PillButton } from './features/settings/SettingsPrimitives';
 import { SettingsSectionId, SettingsView } from './features/settings/SettingsView';
-import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor, tr , useAppLang} from './i18n';
+import { getSavedLang, LangId, normalizeLang, saveLang, stringsFor, tr, trStatic, useAppLang} from './i18n';
 import { useAgentStore } from './stores/agentStore';
 import {
   ChatFullPayload,
@@ -1471,6 +1472,22 @@ export function App() {
   const chats = useChatStore((st) => st.chats);
   const projects = useChatStore((st) => st.projects);
   const activeChatId = useChatStore((st) => st.activeChatId);
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void checkAppUpdate({ silent: true }).then((res) => {
+        if (res?.available && res.version) {
+          pushInAppNotification({
+            mode: 'update',
+            title: trStatic('Доступно обновление v{0}', res.version),
+            body: trStatic('Нажмите, чтобы открыть настройки и установить'),
+            targetId: 'about',
+          });
+        }
+      });
+    }, 3500);
+    return () => window.clearTimeout(t);
+  }, []);
+
   useEffect(() => {
     const notifyMode = settingsPhase === 'open' || screen !== 'workspace' ? 'other' : mode;
     setActiveNotifyContext({ mode: notifyMode, chatId: activeChatId, sessionId: activeSessionId });
@@ -4085,6 +4102,10 @@ export function App() {
       <StandaloneWidgetsLayer anchor="viewport" viewContext={widgetViewContext} />
       <InAppNotificationHost
         onOpen={(item) => {
+          if (item.mode === 'update') {
+            openSettingsAt('about');
+            return;
+          }
           if (settingsPhase === 'open') closeSettings();
           setScreen('workspace');
           if (item.mode === 'agent') {

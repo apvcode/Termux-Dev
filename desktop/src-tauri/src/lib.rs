@@ -16,10 +16,306 @@ use computer_use::{BridgeInfo, ComputerUseState, ScreenshotResult, WindowInfo};
 use sidecar::{ensure_core_running, CoreConnectionInfo, CoreState};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AppUpdateInfo {
+    available: bool,
+    current_version: String,
+    version: Option<String>,
+    notes: Option<String>,
+    download_url: Option<String>,
+    can_auto_install: bool,
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AppUpdateProgress {
+    downloaded: u64,
+    total: Option<u64>,
+    percent: Option<u8>,
+}
+
+fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim();
+    let s = s
+        .strip_prefix("desktop-v")
+        .or_else(|| s.strip_prefix('v'))
+        .or_else(|| s.strip_prefix('V'))
+        .unwrap_or(s);
+    let core = s.split(|c| c == '-' || c == '+').next()?.trim();
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|p| p.parse::<u64>().ok()).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(current: &str, candidate: &str) -> bool {
+    match (parse_semver_tuple(current), parse_semver_tuple(candidate)) {
+        (Some(c), Some(n)) => n > c,
+        _ => false,
+    }
+}
+
+fn has_configured_updater(app: &tauri::AppHandle) -> bool {
+    let has_pubkey = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|v| v.get("pubkey"))
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if !has_pubkey {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return std::env::var_os("APPIMAGE").is_some();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+fn pick_desktop_asset_url(assets: &[serde_json::Value], fallback: Option<String>) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    for asset in assets {
+        let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let url = asset
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if name.is_empty() || url.is_empty() {
+            continue;
+        }
+        let lower = name.to_lowercase();
+        let score: u8 = if cfg!(target_os = "windows") {
+            if lower.ends_with("-setup.exe") {
+                3
+            } else if lower.ends_with(".msi") {
+                2
+            } else if lower.ends_with(".exe") {
+                1
+            } else {
+                0
+            }
+        } else if cfg!(target_os = "linux") {
+            if lower.ends_with(".appimage") {
+                3
+            } else if lower.ends_with(".deb") {
+                2
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        if score > 0 && best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((score, url.to_string()));
+        }
+    }
+    best.map(|(_, u)| u).or(fallback)
+}
+
+#[tauri::command]
+async fn check_app_update(app: tauri::AppHandle) -> Result<AppUpdateInfo, String> {
+    let current_version = app.package_info().version.to_string();
+    let can_auto = has_configured_updater(&app);
+
+    if can_auto {
+        use tauri_plugin_updater::UpdaterExt;
+        if let Ok(updater) = app.updater() {
+            match updater.check().await {
+                Ok(Some(update)) => {
+                    return Ok(AppUpdateInfo {
+                        available: true,
+                        current_version,
+                        version: Some(update.version),
+                        notes: update.body,
+                        download_url: Some(
+                            "https://github.com/apvcode/Termux-Dev/releases/latest".to_string(),
+                        ),
+                        can_auto_install: true,
+                    });
+                }
+                Ok(None) => {
+                    return Ok(AppUpdateInfo {
+                        available: false,
+                        current_version,
+                        version: None,
+                        notes: None,
+                        download_url: None,
+                        can_auto_install: true,
+                    });
+                }
+                Err(_) => {
+                    // Fall through to GitHub Releases API check below.
+                }
+            }
+        }
+    }
+
+    let current_clone = current_version.clone();
+    let fallback = tauri::async_runtime::spawn_blocking(move || -> Result<AppUpdateInfo, String> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .user_agent(format!("DevX-Desktop/{}", current_clone))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .get("https://api.github.com/repos/apvcode/Termux-Dev/releases?per_page=10")
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("GitHub API HTTP {}", resp.status()));
+        }
+        let releases: Vec<serde_json::Value> = resp.json().map_err(|e| e.to_string())?;
+        let chosen = releases
+            .iter()
+            .find(|r| {
+                !r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false)
+                    && r.get("tag_name")
+                        .and_then(|v| v.as_str())
+                        .map(|t| t.starts_with("desktop-v"))
+                        .unwrap_or(false)
+            })
+            .or_else(|| {
+                releases.iter().find(|r| {
+                    if r.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        return false;
+                    }
+                    r.get("assets")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter().any(|a| {
+                                let n = a
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_lowercase();
+                                n.ends_with(".exe")
+                                    || n.ends_with(".msi")
+                                    || n.ends_with(".appimage")
+                                    || n.ends_with(".deb")
+                            })
+                        })
+                        .unwrap_or(false)
+                })
+            });
+
+        let Some(rel) = chosen else {
+            return Ok(AppUpdateInfo {
+                available: false,
+                current_version: current_clone,
+                version: None,
+                notes: None,
+                download_url: None,
+                can_auto_install: false,
+            });
+        };
+
+        let tag = rel
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let clean_ver = tag
+            .strip_prefix("desktop-v")
+            .or_else(|| tag.strip_prefix('v'))
+            .or_else(|| tag.strip_prefix('V'))
+            .unwrap_or(tag)
+            .to_string();
+        let notes = rel
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let html_url = rel
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let assets = rel
+            .get("assets")
+            .and_then(|v| v.as_array())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
+        let download_url = pick_desktop_asset_url(assets, html_url);
+        let available = is_newer_version(&current_clone, &clean_ver);
+
+        Ok(AppUpdateInfo {
+            available,
+            current_version: current_clone,
+            version: if clean_ver.is_empty() {
+                None
+            } else {
+                Some(clean_ver)
+            },
+            notes,
+            download_url,
+            can_auto_install: false,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(fallback)
+}
+
+#[tauri::command]
+async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
+    if !has_configured_updater(&app) {
+        return Err("Auto-install requires signed updater bundle".to_string());
+    }
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Err("No update available".to_string());
+    };
+
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let dl_for_cb = Arc::clone(&downloaded);
+    let app_for_progress = app.clone();
+    let app_for_install = app.clone();
+
+    update
+        .download_and_install(
+            move |chunk_len, content_len| {
+                let total_dl = dl_for_cb.fetch_add(chunk_len as u64, Ordering::Relaxed)
+                    + chunk_len as u64;
+                let percent = content_len.and_then(|t| {
+                    if t > 0 {
+                        Some(((total_dl.saturating_mul(100)) / t).min(100) as u8)
+                    } else {
+                        None
+                    }
+                });
+                let _ = app_for_progress.emit(
+                    "app://update-progress",
+                    AppUpdateProgress {
+                        downloaded: total_dl,
+                        total: content_len,
+                        percent,
+                    },
+                );
+            },
+            move || {
+                let _ = app_for_install.emit("app://update-installing", ());
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+
+    app.restart();
+}
 
 const MAX_DROPPED_FILE_BYTES: u64 = 64 * 1024 * 1024; // 64 MB inline read cap
 const MAX_DROPPED_CHUNK_BYTES: u64 = 4 * 1024 * 1024; // 4 MB streaming chunk cap
@@ -1288,6 +1584,8 @@ pub fn run() {
             take_pending_launch_args,
             open_external_url,
             open_folder_path,
+            check_app_update,
+            install_app_update,
             send_desktop_notification,
             asr_model_status,
             asr_download_model,

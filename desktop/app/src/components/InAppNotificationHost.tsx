@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { IconX } from '@tabler/icons-react';
+import { IconDownload, IconX } from '@tabler/icons-react';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import {
   dismissInAppNotification,
@@ -9,6 +9,7 @@ import {
 import { tr, useAppLang } from '../i18n';
 
 const AUTO_DISMISS_MS = 7000;
+const UPDATE_DISMISS_MS = 12000;
 
 function ToastCard({
   item,
@@ -22,17 +23,21 @@ function ToastCard({
 
   useEffect(() => {
     if (hovered) return;
+    const ms = item.mode === 'update' ? UPDATE_DISMISS_MS : AUTO_DISMISS_MS;
     const t = window.setTimeout(() => {
       dismissInAppNotification(item.id);
-    }, AUTO_DISMISS_MS);
+    }, ms);
     return () => window.clearTimeout(t);
-  }, [item.id, hovered]);
+  }, [item.id, item.mode, hovered]);
 
-  const badge = item.orchestrator
-    ? tr(lang, 'Оркестратор')
-    : item.mode === 'agent'
-      ? tr(lang, 'Агент')
-      : tr(lang, 'Чат');
+  const badge =
+    item.mode === 'update'
+      ? tr(lang, 'Обновление')
+      : item.orchestrator
+        ? tr(lang, 'Оркестратор')
+        : item.mode === 'agent'
+          ? tr(lang, 'Агент')
+          : tr(lang, 'Чат');
 
   return (
     <div
@@ -73,7 +78,11 @@ function ToastCard({
           border: '1px solid var(--devx-outline, rgba(255, 255, 255, 0.09))',
         }}
       >
-        <ModelBrandIcon model={item.model || ''} provider={item.provider || ''} size={19} />
+        {item.mode === 'update' ? (
+          <IconDownload size={18} stroke={1.9} />
+        ) : (
+          <ModelBrandIcon model={item.model || ''} provider={item.provider || ''} size={19} />
+        )}
       </div>
 
       <div style={{ flex: 1, minWidth: 0 }}>
