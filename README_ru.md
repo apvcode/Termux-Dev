@@ -39,7 +39,7 @@ Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
 
 <br/>
 
-<a href="assets/demo.mp4"><img src="assets/demo.gif" alt="Демо DevX 3.0: Desktop, Агент, CLI и синхронизация с Android" width="880" /></a>
+<a href="assets/demo.mp4"><img src="assets/demo.webp" alt="Демо DevX 3.0: Desktop, Агент, CLI и синхронизация с Android" width="880" /></a>
 
 <br/>
 
