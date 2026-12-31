@@ -84,6 +84,7 @@ jobs:
           name: bundles-${{ matrix.target }}
           path: |
             desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage*
+            !desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/linuxdeploy*
             desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
             desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe*
             desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.msi*
@@ -120,7 +121,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "${{ steps.meta.outputs.tag }}" || gh release create "${{ steps.meta.outputs.tag }}" --title "DevX Desktop v${{ steps.meta.outputs.version }}" --notes "DevX Desktop ${{ steps.meta.outputs.version }}"
+          gh release view "${{ steps.meta.outputs.tag }}" || gh release create "${{ steps.meta.outputs.tag }}" --latest=false --title "DevX Desktop v${{ steps.meta.outputs.version }}" --notes "DevX Desktop ${{ steps.meta.outputs.version }}"
           find artifacts -type f -exec gh release upload "${{ steps.meta.outputs.tag }}" {} --clobber \;
-          gh release view desktop-latest || gh release create desktop-latest --title "DevX Desktop Latest" --notes "Updater manifest pointer"
+          gh release view desktop-latest || gh release create desktop-latest --latest=false --title "DevX Desktop Latest" --notes "Updater manifest pointer"
           gh release upload desktop-latest latest.json --clobber
