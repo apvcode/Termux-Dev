@@ -9,7 +9,7 @@ Agente de programación y espacio de trabajo con IA para terminal, escritorio y 
 <p align="center">
   <a href="https://www.npmjs.com/package/termux-dev"><img src="https://img.shields.io/npm/v/termux-dev.svg?style=flat-square&labelColor=0a0c11&color=00c2d1&label=npm" alt="npm" /></a>
   <a href="https://github.com/apvcode/Termux-Dev/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/apvcode/Termux-Dev/ci.yml?branch=main&style=flat-square&labelColor=0a0c11&label=CI" alt="CI" /></a>
-  <a href="https://github.com/apvcode/Termux-Dev/releases"><img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20Linux-58a6ff?style=flat-square&labelColor=0a0c11" alt="Desktop" /></a>
+  <a href="https://github.com/apvcode/Termux-Dev/releases/tag/desktop-v3.0.0"><img src="https://img.shields.io/badge/Desktop-Windows%20%7C%20Linux-58a6ff?style=flat-square&labelColor=0a0c11" alt="Desktop" /></a>
   <a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app"><img src="https://img.shields.io/badge/Android-app%20(APK)-3ddc84?style=flat-square&labelColor=0a0c11" alt="Android app (APK)" /></a>
   <img src="https://img.shields.io/badge/node-%3E%3D20-3fb950?style=flat-square&labelColor=0a0c11" alt="Node.js >=20" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4f8cff?style=flat-square&labelColor=0a0c11" alt="License: MIT" /></a>
@@ -33,7 +33,7 @@ En Termux, ejecuta primero <code>pkg install nodejs-lts</code>.<br/>
 <b>Desktop</b><br/>
 Windows (<code>.exe</code> / <code>.msi</code>) y Linux (<code>.AppImage</code> / <code>.deb</code>)<br/><br/>
 App nativa Tauri v2 con Agente, Chat, MCP Hub, Council, Navegador y Explorador de repositorios.<br/><br/>
-<a href="https://github.com/apvcode/Termux-Dev/releases">Versiones Desktop (<code>desktop-v*</code>) →</a>
+<a href="https://github.com/apvcode/Termux-Dev/releases/tag/desktop-v3.0.0">Versiones Desktop (<code>desktop-v*</code>) →</a>
 </td>
 <td valign="top" width="33%" align="left">
 <b>Android</b><br/>
