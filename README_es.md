@@ -31,7 +31,7 @@ App nativa Tauri v2 con Agente, Chat, MCP Hub, Council, Navegador y Explorador d
 <td valign="top" width="33%" align="left">
 <b>Android</b><br/>
 Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
-Asistente de IA independiente y control remoto cifrado para tu host <code>devx remote</code> en el PC.<br/><br/>
+App de IA independiente (Chat, Cuadernos, mapa de conceptos, Voz, Biblioteca, MCP, Skills) + control cifrado del PC con <code>devx remote</code>.<br/><br/>
 <a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">Descargar APK (<code>android-app</code>) →</a>
 </td>
 </tr>
@@ -207,15 +207,13 @@ devx
 
 ---
 
-## Control remoto desde el teléfono
+## App DevX Android (IA independiente y control del PC)
 
-**Consigue la app:** la app de Android tiene su propia página en Termux-Dev: **[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**. Cada versión es allí un archivo `devx-android-X.Y.Z.apk` (abre el más reciente en el teléfono y permite instalar desde esta fuente); las versiones nuevas se añaden junto a las antiguas. El código de la app y su propio README están en la [rama `android`](https://github.com/apvcode/Termux-Dev/tree/android). En la app, un teléfono se quita del ordenador con `/phones` en devx o `devx remote revoke <name>`.
+**Consigue la app:** la app de Android tiene su propia página en Termux-Dev: **[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**. Cada versión es allí un archivo `devx-android-X.Y.Z.apk` (abre el más reciente en el teléfono y permite instalar desde esta fuente); las versiones nuevas se añaden junto a las antiguas. El código de la app y su propio README están en la [rama `android`](https://github.com/apvcode/Termux-Dev/tree/android). Las actualizaciones están integradas en **Ajustes → Acerca de**.
 
-devx 3.0 se puede manejar desde la app devx para Android. Un pequeño host se ejecuta en segundo plano en tu ordenador; el teléfono se conecta a él y ve y controla las mismas sesiones: cada chat, respuestas y razonamiento en directo, tarjetas de aprobación, preguntas, el plan, los modos plan/agent/YOLO, el modelo y el proveedor, el contexto y el coste, `/compact` y los demás comandos. Se pueden enviar archivos y fotos desde el teléfono, y el agente puede devolver archivos e imágenes: aparecen en el chat del teléfono como tarjetas. Todo funciona con el terminal cerrado.
+**DevX Android es una app de IA completa e independiente**: funciona por sí sola sin PC, sin cuenta y sin ningún servidor nuestro:
 
-La app es además un asistente de bolsillo por sí misma, sin cuenta y sin un servidor nuestro:
-
-- **Chat** con cualquier proveedor que añadas (compatible con OpenAI o Anthropic): niveles de razonamiento, fotos y archivos, proyectos, memoria, skills y servidores MCP.
+- **Chat** con cualquier proveedor que añadas (compatible con OpenAI o Anthropic): niveles de razonamiento, fotos y archivos, proyectos, memoria, 15 presets MCP en la nube, importación de skills en `.zip` y `skill_install`.
 - **Voz**: ponla como asistente del teléfono y el botón de encendido la abre. Pone alarmas, temporizadores y recordatorios, abre apps, busca contactos, prepara llamadas y mensajes, y controla el brillo, No molestar, la música y el volumen. Una voz natural de tu proveedor puede leer las respuestas en lugar de la voz robótica del teléfono.
 - **Lugares y tiempo** de OpenStreetMap, sin claves; también puede mirar tus fotos y notificaciones cuando se lo pides.
 - **Tareas programadas**: «cada mañana envíame las noticias sobre IA».
@@ -225,6 +223,10 @@ La app es además un asistente de bolsillo por sí misma, sin cuenta y sin un se
 - **Biblioteca, copia y papelera**: cada archivo que adjuntaste o que creó el asistente, con visor integrado para PDF, Word, presentaciones y hojas de cálculo; todo (chats, cuadernos, memoria, ajustes) en un archivo de copia, con las claves solo bajo contraseña, que se muestra antes de restaurar; una copia semanal automática en una carpeta que elijas o en una carpeta WebDAV (Nextcloud, un NAS); los chats y cuadernos eliminados esperan 30 días en la papelera.
 - **Tu propio aspecto y carácter**: doce temas (negro, gris oscuro, claro y más) que pueden seguir la hora del día, con un desenfoque que puedes desactivar; la manera y el nombre del asistente, bloqueo de la app con el bloqueo de pantalla o biometría y bloqueos en chats concretos. Los chats se pueden fijar, archivar y añadir a la pantalla de inicio; cuatro widgets y dos tiles de ajustes rápidos.
 - **Nueve idiomas**, los mismos que devx.
+
+### Control remoto de tu PC
+
+Además de funcionar de forma independiente, la app permite controlar `devx 3.0` en tu ordenador. Un pequeño host se ejecuta en segundo plano; el teléfono se conecta a él y ve y controla las mismas sesiones: cada chat, respuestas y razonamiento en directo, tarjetas de aprobación, preguntas, el plan, los modos plan/agent/YOLO, el modelo y el proveedor, el contexto y el coste, `/compact` y los demás comandos. Se pueden enviar archivos y fotos desde el teléfono, y el agente puede devolver archivos e imágenes: aparecen en el chat del teléfono como tarjetas. Todo funciona con el terminal cerrado. Un teléfono emparejado se quita del ordenador con `/phones` en devx o `devx remote revoke <name>`.
 
 ```
 devx remote start     # inicia el host (sigue funcionando sin terminal)

@@ -31,7 +31,7 @@ Native Tauri-v2-App mit Agent, Chat, MCP Hub, Council, Browser und Repo Explorer
 <td valign="top" width="33%" align="left">
 <b>Android</b><br/>
 Android 8.0+ (<code>arm64-v8a</code> / <code>x86_64</code>)<br/><br/>
-Eigenständiger KI-Assistent und verschlüsselte Fernsteuerung für deinen PC-Host <code>devx remote</code>.<br/><br/>
+Eigenständige KI-App (Chat, Notizbücher, Begriffskarte, Sprache, Bibliothek, MCP, Skills) + verschlüsselte PC-Steuerung über <code>devx remote</code>.<br/><br/>
 <a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">APK herunterladen (<code>android-app</code>) →</a>
 </td>
 </tr>
@@ -207,15 +207,13 @@ devx
 
 ---
 
-## Fernsteuerung vom Handy
+## DevX Android App (Eigenständige KI & PC-Steuerung)
 
-**Die App holen:** Die Android-App hat auf Termux-Dev eine eigene Seite: **[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**. Jede Version liegt dort als Datei `devx-android-X.Y.Z.apk` (die neueste auf dem Handy öffnen und die Installation aus dieser Quelle erlauben); neue Versionen kommen neben die alten. Den Quellcode der App und ihre eigene README findest du im [Branch `android`](https://github.com/apvcode/Termux-Dev/tree/android). In der App wird ein Handy mit `/phones` in devx oder `devx remote revoke <name>` vom Computer entfernt.
+**Die App holen:** Die Android-App hat auf Termux-Dev eine eigene Seite: **[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**. Jede Version liegt dort als Datei `devx-android-X.Y.Z.apk` (die neueste auf dem Handy öffnen und die Installation aus dieser Quelle erlauben); neue Versionen kommen neben die alten. Den Quellcode der App und ihre eigene README findest du im [Branch `android`](https://github.com/apvcode/Termux-Dev/tree/android). Updates sind direkt in **Einstellungen → Über die App** integriert.
 
-devx 3.0 lässt sich über die devx-Android-App steuern. Ein kleiner Host läuft im Hintergrund auf deinem Computer; das Handy verbindet sich mit ihm und sieht und steuert dieselben Sitzungen: jeden Chat, Live-Antworten und Denkvorgänge, Freigabekarten, Fragen, den Plan, die Modi plan/agent/YOLO, Modell und Anbieter, Kontext und Kosten, `/compact` und die übrigen Befehle. Dateien und Fotos lassen sich vom Handy senden, und der Agent kann Dateien und Bilder zurückschicken: Sie erscheinen im Handy-Chat als Karten. Alles funktioniert auch bei geschlossenem Terminal.
+**DevX Android ist eine vollwertige, eigenständige KI-App** — sie läuft komplett ohne PC, ohne Konto und ohne einen Server von uns:
 
-Die App ist außerdem ein eigener Taschenassistent, ohne Konto und ohne einen Server von uns:
-
-- **Chat** mit jedem Anbieter, den du hinzufügst (OpenAI- oder Anthropic-kompatibel): Denkstufen, Fotos und Dateien, Projekte, Gedächtnis, Skills und MCP-Server.
+- **Chat** mit jedem Anbieter, den du hinzufügst (OpenAI- oder Anthropic-kompatibel): Denkstufen, Fotos und Dateien, Projekte, Gedächtnis, 15 Cloud-MCP-Presets, `.zip`-Skill-Import und `skill_install`.
 - **Sprache**: Stelle sie als Assistent des Handys ein, und die Einschalttaste öffnet sie. Sie stellt Wecker, Timer und Erinnerungen, öffnet Apps, findet Kontakte, bereitet Anrufe und Nachrichten vor und steuert Helligkeit, „Bitte nicht stören“, Musik und Lautstärke. Eine natürliche Stimme Ihres Anbieters kann die Antworten statt der roboterhaften Telefonstimme vorlesen.
 - **Orte und Wetter** von OpenStreetMap, ohne Schlüssel; auf Wunsch schaut sie sich auch deine Fotos und Benachrichtigungen an.
 - **Geplante Aufgaben**: „schick mir jeden Morgen die KI-Nachrichten“.
@@ -225,6 +223,10 @@ Die App ist außerdem ein eigener Taschenassistent, ohne Konto und ohne einen Se
 - **Bibliothek, Backup und Papierkorb**: jede Datei, die du angehängt hast oder der Assistent erstellt hat, mit eingebautem Viewer für PDF, Word, Folien und Tabellen; alles (Chats, Notizbücher, Gedächtnis, Einstellungen) in einer Backup-Datei, die Schlüssel nur mit Passwort, vor dem Wiederherstellen wird sie angezeigt; eine automatische Wochenkopie in einen Ordner deiner Wahl oder in einen WebDAV-Ordner (Nextcloud, NAS); gelöschte Chats und Notizbücher warten 30 Tage im Papierkorb.
 - **Eigenes Aussehen und Charakter**: zwölf Designs (Schwarz, Dunkelgrau, Hell und weitere), die der Tageszeit folgen können, mit abschaltbarer Unschärfe; Art und Name des Assistenten, App-Sperre mit Bildschirmsperre oder Biometrie und Sperren für einzelne Chats. Chats lassen sich anheften, archivieren und auf den Startbildschirm legen; vier Widgets und zwei Schnelleinstellungs-Kacheln.
 - **Neun Sprachen**, dieselben wie bei devx.
+
+### PC vom Handy fernsteuern
+
+Zusätzlich zur eigenständigen Nutzung lässt sich `devx 3.0` auf deinem Computer über die App steuern. Ein kleiner Host läuft im Hintergrund; das Handy verbindet sich mit ihm und sieht und steuert dieselben Sitzungen: jeden Chat, Live-Antworten und Denkvorgänge, Freigabekarten, Fragen, den Plan, die Modi plan/agent/YOLO, Modell und Anbieter, Kontext und Kosten, `/compact` und die übrigen Befehle. Dateien und Fotos lassen sich vom Handy senden, und der Agent kann Dateien und Bilder zurückschicken: Sie erscheinen im Handy-Chat als Karten. Alles funktioniert auch bei geschlossenem Terminal. Ein gekoppeltes Handy wird mit `/phones` in devx oder `devx remote revoke <name>` vom Computer entfernt.
 
 ```
 devx remote start     # den Host starten (läuft ohne Terminal weiter)

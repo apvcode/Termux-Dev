@@ -31,7 +31,7 @@ Windows（<code>.exe</code> / <code>.msi</code>）与 Linux（<code>.AppImage</c
 <td valign="top" width="33%" align="left">
 <b>Android</b><br/>
 Android 8.0+（<code>arm64-v8a</code> / <code>x86_64</code>）<br/><br/>
-独立的 AI 助手，也是电脑端 <code>devx remote</code> 主机的加密远程控制端。<br/><br/>
+独立 AI 应用（聊天、笔记本、概念图、语音、资料库、MCP、技能）+ 通过 <code>devx remote</code> 加密控制电脑。<br/><br/>
 <a href="https://github.com/apvcode/Termux-Dev/releases/tag/android-app">下载 APK（<code>android-app</code>）→</a>
 </td>
 </tr>
@@ -207,15 +207,13 @@ devx
 
 ---
 
-## 从手机远程控制
+## DevX Android 应用（独立 AI 助手与电脑远程控制）
 
-**获取应用：** Android 应用在 Termux-Dev 上有自己的页面：**[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**。每个版本都是页面上的一个文件 `devx-android-X.Y.Z.apk`（在手机上打开最新的，并允许从此来源安装）；新版本添加在旧版本旁边。应用的源代码及其自己的 README 位于 [`android` 分支](https://github.com/apvcode/Termux-Dev/tree/android)。 在应用中，可以用 devx 里的 `/phones` 或 `devx remote revoke <name>` 将手机从电脑上移除。
+**获取应用：** Android 应用在 Termux-Dev 上有自己的页面：**[Releases → devx for Android](https://github.com/apvcode/Termux-Dev/releases/tag/android-app)**。每个版本都是页面上的一个文件 `devx-android-X.Y.Z.apk`（在手机上打开最新的，并允许从此来源安装）；新版本添加在旧版本旁边。应用的源代码及其自己的 README 位于 [`android` 分支](https://github.com/apvcode/Termux-Dev/tree/android)。应用内更新已内置于 **设置 → 关于**。
 
-devx 3.0 可以由 devx Android 应用来驱动。一个小型主机在你电脑的后台运行；手机连接到它，看到并控制相同的会话：每个聊天、实时回答和推理、批准卡片、提问、计划、plan/agent/YOLO 模式、模型和服务商、上下文和费用、`/compact` 及其他命令。可以从手机发送文件和照片，智能体也可以把文件和图片发回来：它们会以卡片形式出现在手机聊天中。终端关闭时一切照常运行。
+**DevX Android 是一款完整的独立 AI 应用**，无需电脑、无需账号、也无需我们的服务器即可独立运行：
 
-这个应用本身也是一个口袋助手，无需账号，也没有我们的服务器：
-
-- **聊天**：可使用你添加的任意服务商（兼容 OpenAI 或 Anthropic）：推理强度、照片和文件、项目、记忆、技能和 MCP 服务器。
+- **聊天**：可使用你添加的任意服务商（兼容 OpenAI 或 Anthropic）：推理强度、照片和文件、项目、记忆、15 个云端 MCP 预设、`.zip` 技能导入及 `skill_install`。
 - **语音**：将它设为手机的助手，电源键即可打开它。它能设置闹钟、计时器和提醒，打开应用，查找联系人，准备通话和短信，并控制亮度、勿扰模式、音乐和音量。来自你的服务商的自然语音可以代替手机机械的声音来朗读回答。
 - **地点和天气**来自 OpenStreetMap，无需密钥；你询问时，它还可以查看你的照片和通知。
 - **定时任务**：“每天早上给我发 AI 新闻”。
@@ -225,6 +223,10 @@ devx 3.0 可以由 devx Android 应用来驱动。一个小型主机在你电脑
 - **资料库、备份与回收站**：你附加过或助手创建的每个文件，内置 PDF、Word、幻灯片和表格查看器；全部内容（聊天、笔记本、记忆、设置）存入一个备份文件，密钥仅在设密码时才会放入，恢复前会先显示其内容；每周自动备份到你选的文件夹或 WebDAV 文件夹（Nextcloud、NAS）；删除的聊天和笔记本在回收站保留 30 天。
 - **自己的外观与性格**：十二种主题（黑色、深灰、浅色等），可随一天中的时间切换，模糊效果可关闭；助手的说话方式和名字，用屏幕锁或生物识别的应用锁，以及单个聊天的锁。聊天可置顶、归档并添加到主屏幕；四个小组件和两个快速设置磁贴。
 - **九种语言**，与 devx 相同。
+
+### 远程控制你的电脑
+
+除了独立使用外，应用还可以驱动电脑上运行的 `devx 3.0`。一个小型主机在后台运行；手机连接到它，看到并控制相同的会话：每个聊天、实时回答和推理、批准卡片、提问、计划、plan/agent/YOLO 模式、模型和服务商、上下文和费用、`/compact` 及其他命令。可以从手机发送文件和照片，智能体也可以把文件和图片发回来：它们会以卡片形式出现在手机聊天中。终端关闭时一切照常运行。已配对的手机可用 devx 里的 `/phones` 或 `devx remote revoke <name>` 从电脑上移除。
 
 ```
 devx remote start     # 启动主机（无终端时也持续运行）
