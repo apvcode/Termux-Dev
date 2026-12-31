@@ -105,62 +105,72 @@ describe('pictures named by path in an answer', () => {
 
 describe('runtime clientType gating for PHONE CHAT and send_file', () => {
   it('excludes PHONE CHAT and send_file for desktop clients and includes them for phone clients', async () => {
-    const { SessionRuntime } = await import('../../src/remote/runtime.js');
-    const { isPhoneAttached } = await import('../../src/tools/send-file.js');
+    const cfgPath = path.join(dir, 'devxrc.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ provider: 'fake', model: 'm1', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'k', maxContextTokens: 50000 }));
+    const prevConfigPath = process.env.DEVX_CONFIG_PATH;
+    process.env.DEVX_CONFIG_PATH = cfgPath;
 
-    let capturedPrompt = '';
-    let capturedTools: string[] = [];
-    const providerFactory = () => ({
-      id: 'fake',
-      chat: async (req: any) => {
-        const sys = req.messages.find((m: any) => m.role === 'system');
-        capturedPrompt = typeof sys?.content === 'string' ? sys.content : '';
-        capturedTools = (req.tools ?? []).map((t: any) => t.name ?? t.function?.name);
-        return { content: 'ok', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
-      },
-    });
+    try {
+      const { SessionRuntime } = await import('../../src/remote/runtime.js');
+      const { isPhoneAttached } = await import('../../src/tools/send-file.js');
 
-    let desktopDone!: () => void;
-    const desktopEnded = new Promise<void>((r) => { desktopDone = r; });
-    const desktopRt = new SessionRuntime({
-      cwd: dir,
-      clientType: 'desktop',
-      emit: (e) => { if (e.e === 'turn_end') desktopDone(); },
-      rpc: async () => '',
-      providerFactory,
-    });
-    await desktopRt.init();
-    desktopRt.setProfile({ name: 'Илья', memory: true, clientType: 'desktop', phone: false });
-    await new Promise((r) => setTimeout(r, 50));
-    await desktopRt.send('hello');
-    await desktopEnded;
-    expect(isPhoneAttached()).toBe(false);
-    expect(capturedPrompt).not.toContain('PHONE CHAT');
-    expect(capturedPrompt).toContain('in DevX Desktop on their computer');
-    expect(capturedPrompt).not.toContain('through the devx app on their phone');
-    expect(capturedTools).not.toContain('send_file');
-    expect(capturedTools).not.toContain('phone_memory');
-    await desktopRt.close();
+      let capturedPrompt = '';
+      let capturedTools: string[] = [];
+      const providerFactory = () => ({
+        id: 'fake',
+        chat: async (req: any) => {
+          const sys = req.messages.find((m: any) => m.role === 'system');
+          capturedPrompt = typeof sys?.content === 'string' ? sys.content : '';
+          capturedTools = (req.tools ?? []).map((t: any) => t.name ?? t.function?.name);
+          return { content: 'ok', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+        },
+      });
 
-    let phoneDone!: () => void;
-    const phoneEnded = new Promise<void>((r) => { phoneDone = r; });
-    const phoneRt = new SessionRuntime({
-      cwd: dir,
-      clientType: 'phone',
-      emit: (e) => { if (e.e === 'turn_end') phoneDone(); },
-      rpc: async () => '',
-      providerFactory,
-    });
-    await phoneRt.init();
-    phoneRt.setProfile({ name: 'Илья', memory: true, clientType: 'phone', phone: true });
-    await new Promise((r) => setTimeout(r, 50));
-    await phoneRt.send('hello');
-    await phoneEnded;
-    expect(isPhoneAttached()).toBe(true);
-    expect(capturedPrompt).toContain('PHONE CHAT');
-    expect(capturedPrompt).toContain('through the devx app on their phone');
-    expect(capturedTools).toContain('send_file');
-    expect(capturedTools).toContain('phone_memory');
-    await phoneRt.close();
+      let desktopDone!: () => void;
+      const desktopEnded = new Promise<void>((r) => { desktopDone = r; });
+      const desktopRt = new SessionRuntime({
+        cwd: dir,
+        clientType: 'desktop',
+        emit: (e) => { if (e.e === 'turn_end') desktopDone(); },
+        rpc: async () => '',
+        providerFactory,
+      });
+      await desktopRt.init();
+      desktopRt.setProfile({ name: 'Илья', memory: true, clientType: 'desktop', phone: false });
+      await new Promise((r) => setTimeout(r, 50));
+      await desktopRt.send('hello');
+      await desktopEnded;
+      expect(isPhoneAttached()).toBe(false);
+      expect(capturedPrompt).not.toContain('PHONE CHAT');
+      expect(capturedPrompt).toContain('in DevX Desktop on their computer');
+      expect(capturedPrompt).not.toContain('through the devx app on their phone');
+      expect(capturedTools).not.toContain('send_file');
+      expect(capturedTools).not.toContain('phone_memory');
+      await desktopRt.close();
+
+      let phoneDone!: () => void;
+      const phoneEnded = new Promise<void>((r) => { phoneDone = r; });
+      const phoneRt = new SessionRuntime({
+        cwd: dir,
+        clientType: 'phone',
+        emit: (e) => { if (e.e === 'turn_end') phoneDone(); },
+        rpc: async () => '',
+        providerFactory,
+      });
+      await phoneRt.init();
+      phoneRt.setProfile({ name: 'Илья', memory: true, clientType: 'phone', phone: true });
+      await new Promise((r) => setTimeout(r, 50));
+      await phoneRt.send('hello');
+      await phoneEnded;
+      expect(isPhoneAttached()).toBe(true);
+      expect(capturedPrompt).toContain('PHONE CHAT');
+      expect(capturedPrompt).toContain('through the devx app on their phone');
+      expect(capturedTools).toContain('send_file');
+      expect(capturedTools).toContain('phone_memory');
+      await phoneRt.close();
+    } finally {
+      if (prevConfigPath === undefined) delete process.env.DEVX_CONFIG_PATH;
+      else process.env.DEVX_CONFIG_PATH = prevConfigPath;
+    }
   });
 });

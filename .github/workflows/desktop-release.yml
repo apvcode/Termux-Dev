@@ -65,6 +65,9 @@ jobs:
           npm --prefix desktop/app ci
           node desktop/scripts/fetch-node-bins.mjs --target ${{ matrix.target }}
 
+      - name: Build Desktop frontend & sidecar
+        run: npm --prefix desktop run build
+
       - name: Build Tauri bundle
         uses: tauri-apps/tauri-action@v0
         env:

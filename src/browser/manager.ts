@@ -487,6 +487,10 @@ export class BrowserManager extends EventEmitter {
       '--disable-dev-shm-usage',
       '--autoplay-policy=no-user-gesture-required',
       '--disable-blink-features=AutomationControlled',
+      ...(process.platform === 'linux' &&
+        (process.env.CI || process.env.DEVX_BROWSER_NO_SANDBOX === '1' || (typeof process.getuid === 'function' && process.getuid() === 0))
+        ? ['--no-sandbox', '--disable-setuid-sandbox']
+        : []),
       ...(process.platform === 'win32'
         ? []
         : ['--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36']),

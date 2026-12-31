@@ -30,14 +30,16 @@ describe('devx app CLI helpers', () => {
   });
 
   it('detects AppImage, system Linux, and Windows NSIS installs', () => {
-    const appImg = '/home/u/.local/opt/devx-desktop/DevX-Desktop.AppImage';
-    const wrapper = '/home/u/.local/bin/devx-desktop';
-    const meta = '/home/u/.devx/desktop-install.json';
+    const home = '/home/u';
+    const devxDir = path.join(home, '.devx');
+    const appImg = path.join(home, '.local', 'opt', 'devx-desktop', 'DevX-Desktop.AppImage');
+    const wrapper = path.join(home, '.local', 'bin', 'devx-desktop');
+    const meta = path.join(devxDir, 'desktop-install.json');
 
     const linuxUser = detectDesktopInstall({
       platform: 'linux',
-      home: '/home/u',
-      devxDir: '/home/u/.devx',
+      home,
+      devxDir,
       existsSync: (p) => p === appImg || p === wrapper || p === meta,
       readFileSync: () => JSON.stringify({ version: '0.1.0', kind: 'appimage' }),
       which: () => null,

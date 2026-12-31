@@ -34,7 +34,8 @@ describe.skipIf(!hasGit)('git checkpoints', () => {
     await repo();
     const cp = (await createCheckpoint(dir))!;
     const resolved = await resolveCheckpoint(dir, cp.sha);
-    expect(resolved).toEqual({ sha: cp.sha, root: path.resolve(dir) });
+    expect(resolved?.sha).toBe(cp.sha);
+    expect(fsSync.realpathSync.native(resolved!.root)).toBe(fsSync.realpathSync.native(dir));
     expect(await resolveCheckpoint(dir, '0000000000000000000000000000000000000000')).toBeNull();
     expect(await resolveCheckpoint(dir, 'not-a-sha')).toBeNull();
   });

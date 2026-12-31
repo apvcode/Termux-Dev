@@ -1774,8 +1774,28 @@ export class RemoteHost {
     return resolved;
   }
 
+  private async realpathOrAncestor(target: string): Promise<string> {
+    const abs = path.resolve(target);
+    try {
+      return await fs.realpath(abs);
+    } catch {
+      const tail: string[] = [];
+      let cur = abs;
+      while (true) {
+        const parent = path.dirname(cur);
+        if (parent === cur) return abs;
+        tail.unshift(path.basename(cur));
+        cur = parent;
+        try {
+          const realParent = await fs.realpath(cur);
+          return path.join(realParent, ...tail);
+        } catch {}
+      }
+    }
+  }
+
   private async isAllowedPath(resolved: string): Promise<boolean> {
-    const realResolved = await fs.realpath(resolved).catch(() => resolved);
+    const realResolved = await this.realpathOrAncestor(resolved);
     const roots = await this.allowedWorkspaceRoots();
     for (const r of roots) {
       if (gitBrowser.isInside(r, realResolved)) return true;

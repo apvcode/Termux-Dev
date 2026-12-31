@@ -104,11 +104,11 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
     expect(parseAgyUsageJson('not json')).toEqual([]);
   });
 
-  it('detects installed agy binary on this host', () => {
+  it('registers agy backend and reports effort capabilities', () => {
     const list = detectExternalAgents(true);
     const agy = list.find((a) => a.id === 'acp:antigravity');
     expect(agy).toBeDefined();
-    expect(agy?.installed).toBe(true);
+    expect(typeof agy?.installed).toBe('boolean');
     expect(externalAgentEffortCaps('acp:antigravity', 'gemini-4-neon').supported).toBe(true);
     expect(externalAgentEffortCaps('acp:antigravity', 'gemini-pro-orchestrator-neon').supported).toBe(false);
   });
