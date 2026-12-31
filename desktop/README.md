@@ -1,48 +1,94 @@
+<div align="center">
+
 # DevX Desktop
 
-Десктопное приложение для **DevX** на базе **Tauri 2 + React (Vite + TypeScript + Zustand)** для **Linux** и **Windows**.
+**Native desktop app for DevX on Windows & Linux.**  
+Built with **Tauri 2 + React (Vite + TypeScript + Zustand)**, sharing one `devx serve` core and `~/.devx/` storage with the CLI and Android app.
 
-## Архитектура
+<br/>
 
-- **`desktop/app/`** — React-интерфейс (режимы «Чат» и «Агент», Markdown/KaTeX/Mermaid, `highlight.js`, темы, i18n).
-- **`desktop/src-tauri/`** — оболочка Tauri 2 (системный трей, deep-link `devx://`, single-instance, autostart, нативные диалоги, drag-and-drop, голосовой ввод `tinyasr`, bridge для computer use, управление sidecar-процессом).
-- **`resources/core/` (sidecar)** — минифицированные ESM-бандлы (`esbuild`) для `devx serve` и воркера сессий, запускаемые через Portable Node.js 22 LTS.
+[![Windows | Linux](https://img.shields.io/badge/Windows%20%7C%20Linux-x64%20%7C%20arm64-58a6ff?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases/tag/desktop-v3.0.0)
+[![Download v3.0.0](https://img.shields.io/badge/download-v3.0.0-00c2d1?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/releases/tag/desktop-v3.0.0)
+[![Languages: 9](https://img.shields.io/badge/languages-9-4f8cff?style=flat-square&labelColor=0a0c11)](#)
+[![License: MIT](https://img.shields.io/badge/license-MIT-4f8cff?style=flat-square&labelColor=0a0c11)](https://github.com/apvcode/Termux-Dev/blob/main/LICENSE)
 
-Терминальный `devx` CLI и `DevX Desktop` используют общее ядро `devx serve` и общее хранилище `~/.devx/`.
+<br/>
 
-## Разработка и сборка
+**English** &nbsp;•&nbsp; [Русский](README_ru.md) &nbsp;•&nbsp; [Українська](README_uk.md) &nbsp;•&nbsp; [Deutsch](README_de.md) &nbsp;•&nbsp; [Español](README_es.md) &nbsp;•&nbsp; [Français](README_fr.md) &nbsp;•&nbsp; [Português](README_pt.md) &nbsp;•&nbsp; [中文](README_zh.md) &nbsp;•&nbsp; [日本語](README_ja.md)
 
-Из корня репозитория:
+</div>
+
+---
+
+## At a glance
+
+<table>
+<tr>
+<td valign="top" width="25%"><b>Agent &amp; Chat</b><br/>Dual modes, streaming reasoning, Council Mode (up to 5 models, 5-attempt retry), Orchestra &amp; Subagents, ACP (Antigravity, Codex, Gemini CLI, Claude Code), persistent turn checkpoints &amp; 1-click rollback.</td>
+<td valign="top" width="25%"><b>Workspace &amp; Tools</b><br/>Repo Explorer + Git diff, Workspace Studio, Embedded Agent Browser (CDP), Computer Use, MCP Hub (27 presets), Unified Cross-Mode Skills.</td>
+<td valign="top" width="25%"><b>Knowledge &amp; Voice</b><br/>Notebooks, Concept Map, Library, Global Search, Markdown/KaTeX/Mermaid, offline voice (<code>tinyasr</code>) &amp; TTS, 12 themes, 9 UI languages.</td>
+<td valign="top" width="25%"><b>Shared Core &amp; Sync</b><br/>Shared <code>devx serve</code> sidecar and <code>~/.devx/</code> storage with <code>devx</code> CLI, plus encrypted remote sync with DevX Android.</td>
+</tr>
+</table>
+
+## Download & Install
+
+Grab the latest installers directly from GitHub Releases:
+
+**[Releases → DevX Desktop v3.0.0](https://github.com/apvcode/Termux-Dev/releases/tag/desktop-v3.0.0)**
+
+- **Windows (`x64`):** `.exe` (NSIS installer) or `.msi`
+- **Linux (`amd64` & `arm64`):** `.AppImage` or `.deb`
+
+DevX Desktop checks for updates in the background on startup via `desktop-latest/latest.json`. When a new version is available, a toast notification appears in the top-right corner and you can download and install it in-app from **Settings → About**.
+
+## Architecture
+
+- **`desktop/app/`** — React + Vite + TypeScript + Zustand UI (Agent & Chat modes, Markdown/KaTeX/Mermaid, `highlight.js`, 12 themes, 9 UI languages).
+- **`desktop/src-tauri/`** — Tauri 2 Rust shell (system tray, `devx://` deep links, single-instance, autostart, native dialogs, drag-and-drop, offline voice `tinyasr`, Computer Use bridge, GitHub Releases updater, sidecar lifecycle).
+- **`resources/core/` (sidecar)** — minified ESM bundles (`esbuild`) for `devx serve` and the session worker running on bundled Portable Node.js 22 LTS.
+
+The terminal `devx` CLI and `DevX Desktop` share the same `devx serve` core and `~/.devx/` storage, and support encrypted remote sync with **DevX Android**.
+
+## Development & Build
+
+From the repository root:
 
 ```bash
-# Установка зависимостей
+# Install dependencies
 npm ci
 npm --prefix desktop ci
 npm --prefix desktop/app ci
 
-# Подготовка Node.js sidecar (использует системный node для локальной разработки)
+# Prepare Node.js sidecar (uses system node for local development)
 npm --prefix desktop run fetch:node
 
-# Сборка sidecar + проверка TypeScript + сборка фронтенда
+# Build sidecar + TypeScript check + frontend bundle
 npm --prefix desktop run build
 
-# Проверка Rust-оболочки Tauri
-cargo check --manifest-path desktop/src-tauri/Cargo.toml
+# Run frontend unit tests
+npx vitest run --root desktop/app --config vite.config.ts
 
-# Запуск dev-сервера фронтенда
+# Run Rust updater unit tests
+cargo test --lib --manifest-path desktop/src-tauri/Cargo.toml
+
+# Start frontend dev server
 npm --prefix desktop run dev
 ```
 
-## Релизы и автообновления
+## Releases & Auto-Updates
 
-Сборка установщиков (Linux AppImage / `.deb`, Windows NSIS / `.msi`) выполняется workflow `.github/workflows/desktop-release.yml` по тегу `desktop-v*` или `workflow_dispatch`.
+`.github/workflows/desktop-release.yml` builds Linux (`.AppImage`, `.deb`) and Windows (`.exe`, `.msi`) installers on `desktop-v*` tags or `workflow_dispatch`, and updates `desktop-latest/latest.json`.
 
-Автообновления (Tauri Updater) **по умолчанию отключены** до настройки подписи:
-- В `desktop/src-tauri/tauri.conf.json` задано `bundle.createUpdaterArtifacts: false` и пустой `plugins.updater.pubkey`.
-- При пустом `pubkey` плагин `tauri-plugin-updater` не регистрируется в release-сборке.
-- Чтобы включить автообновления, сгенерируйте пару ключей Tauri, пропишите публичный ключ в `plugins.updater.pubkey`, установите `bundle.createUpdaterArtifacts: true` и добавьте секреты `TAURI_SIGNING_PRIVATE_KEY` (и опционально `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) в GitHub Actions.
+The built-in updater checks `desktop-latest/latest.json` on launch and installs updates in-app from **Settings → About**.
 
-## Документация
+Tauri's signed updater plugin is opt-in and disabled by default:
+- `desktop/src-tauri/tauri.conf.json` sets `bundle.createUpdaterArtifacts: false` and leaves `plugins.updater.pubkey` empty.
+- When `pubkey` is empty, `tauri-plugin-updater` is not registered in release builds.
+- To enable signed Tauri updater artifacts, generate a Tauri keypair, set `plugins.updater.pubkey`, switch `bundle.createUpdaterArtifacts` to `true`, and add `TAURI_SIGNING_PRIVATE_KEY` (and optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`) in GitHub Actions secrets.
 
-Спецификация архитектуры и протоколов находится в [`spec/`](spec/).
-Сторонние компоненты и лицензии перечислены в [`NOTICE`](NOTICE).
+## Documentation
+
+- Architecture & protocol specs: [`spec/`](spec/)
+- Third-party components & licenses: [`NOTICE`](NOTICE)
+- Main project README: [English](../README.md)
