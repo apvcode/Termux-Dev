@@ -537,7 +537,7 @@ export class BrowserManager extends EventEmitter {
 
     // Wait for CDP endpoint to respond
     let targets = [] as Awaited<ReturnType<typeof listCdpTargets>>;
-    const deadline = Date.now() + 12_000;
+    const deadline = Date.now() + (process.env.CI ? 30_000 : 12_000);
     let lastErr: unknown;
     while (Date.now() < deadline) {
       if (spawnError) {

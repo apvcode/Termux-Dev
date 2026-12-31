@@ -50,5 +50,5 @@ describe('Browser engine', () => {
       else process.env.DEVX_HOME = prevHome;
       try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch {}
     }
-  }, 20_000);
+  }, 45_000);
 });

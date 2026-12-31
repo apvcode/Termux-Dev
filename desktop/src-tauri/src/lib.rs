@@ -1618,3 +1618,51 @@ pub fn run() {
             }
         });
 }
+
+#[cfg(test)]
+mod updater_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_semver_tuples() {
+        assert_eq!(parse_semver_tuple("desktop-v3.0.0"), Some((3, 0, 0)));
+        assert_eq!(parse_semver_tuple("v2.10.1-beta.1"), Some((2, 10, 1)));
+        assert_eq!(parse_semver_tuple("3.0"), Some((3, 0, 0)));
+        assert_eq!(parse_semver_tuple("abc"), None);
+    }
+
+    #[test]
+    fn compares_versions_numerically() {
+        assert!(is_newer_version("2.9.0", "2.10.0"));
+        assert!(!is_newer_version("3.0.0", "3.0.0"));
+        assert!(!is_newer_version("3.0.0", "2.9.9"));
+        assert!(is_newer_version("3.0.0", "desktop-v3.0.1"));
+    }
+
+    #[test]
+    fn picks_preferred_asset_and_falls_back() {
+        let assets = vec![
+            json!({ "name": "DevX-Desktop_3.0.0_amd64.deb", "browser_download_url": "https://example.invalid/app.deb" }),
+            json!({ "name": "DevX-Desktop_3.0.0_amd64.AppImage", "browser_download_url": "https://example.invalid/app.AppImage" }),
+            json!({ "name": "DevX-Desktop_3.0.0_x64.exe", "browser_download_url": "https://example.invalid/raw.exe" }),
+            json!({ "name": "DevX-Desktop_3.0.0_x64.msi", "browser_download_url": "https://example.invalid/app.msi" }),
+            json!({ "name": "DevX-Desktop_3.0.0_x64-setup.exe", "browser_download_url": "https://example.invalid/setup.exe" }),
+        ];
+
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            pick_desktop_asset_url(&assets, Some("https://fallback".into())),
+            Some("https://example.invalid/app.AppImage".into())
+        );
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            pick_desktop_asset_url(&assets, Some("https://fallback".into())),
+            Some("https://example.invalid/setup.exe".into())
+        );
+        assert_eq!(
+            pick_desktop_asset_url(&[], Some("https://fallback".into())),
+            Some("https://fallback".into())
+        );
+    }
+}
