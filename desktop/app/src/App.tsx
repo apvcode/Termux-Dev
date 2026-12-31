@@ -57,6 +57,7 @@ import {
   stopComputerUse,
 } from './api/computerUse';
 import { checkAppUpdate } from './api/appUpdate';
+import { parseDeepLink } from './utils/deepLink';
 import { initNotificationAudioUnlock, pushInAppNotification, setActiveNotifyContext } from './utils/notify';
 import { InAppNotificationHost } from './components/InAppNotificationHost';
 import { useWorkspaceThemeStore } from './stores/workspaceThemeStore';
@@ -2248,7 +2249,32 @@ export function App() {
     void client.connect();
 
     let unlistenCwd: (() => void) | undefined;
+    let unlistenDeepLink: (() => void) | undefined;
     let unlistenCu: (() => void) | undefined;
+    const handleDeepLink = (rawUrl: string) => {
+      const parsed = parseDeepLink(rawUrl);
+      if (!parsed) return;
+      if (parsed.kind === 'open-cwd') {
+        switchWorkspaceMode('agent');
+        setScreen('workspace');
+        if (clientRef.current) {
+          void openSession({ cwd: parsed.cwd }).catch(() => {
+            pendingCwdRef.current = parsed.cwd;
+          });
+        } else {
+          pendingCwdRef.current = parsed.cwd;
+        }
+      } else if (parsed.kind === 'screen') {
+        if (settingsCloseTimerRef.current !== null) {
+          window.clearTimeout(settingsCloseTimerRef.current);
+          settingsCloseTimerRef.current = null;
+        }
+        setSettingsPhase('open');
+      } else if (parsed.kind === 'mode') {
+        switchWorkspaceMode(parsed.mode);
+        setScreen('workspace');
+      }
+    };
     if ('__TAURI_INTERNALS__' in window) {
       void import('@tauri-apps/api/event')
         .then(async ({ listen }) => {
@@ -2269,22 +2295,38 @@ export function App() {
           }
           unlistenCwd = u1;
 
+          const uDeepLink = await listen<string>('desktop://deep-link', (ev) => {
+            if (ev.payload) handleDeepLink(ev.payload);
+          });
+          if (disposed) {
+            uDeepLink();
+            return;
+          }
+          unlistenDeepLink = uDeepLink;
+
           void import('@tauri-apps/api/core')
             .then(({ invoke }) =>
               invoke<{ openCwds?: string[]; deepLinks?: string[] }>('take_pending_launch_args'),
             )
             .then((pending) => {
-              if (disposed || !pending?.openCwds?.length) return;
-              const cwd = pending.openCwds[pending.openCwds.length - 1];
-              if (!cwd) return;
-              switchWorkspaceMode('agent');
-              setScreen('workspace');
-              if (clientRef.current) {
-                void openSession({ cwd }).catch(() => {
-                  pendingCwdRef.current = cwd;
-                });
-              } else {
-                pendingCwdRef.current = cwd;
+              if (disposed || !pending) return;
+              if (pending.openCwds?.length) {
+                const cwd = pending.openCwds[pending.openCwds.length - 1];
+                if (cwd) {
+                  switchWorkspaceMode('agent');
+                  setScreen('workspace');
+                  if (clientRef.current) {
+                    void openSession({ cwd }).catch(() => {
+                      pendingCwdRef.current = cwd;
+                    });
+                  } else {
+                    pendingCwdRef.current = cwd;
+                  }
+                }
+              }
+              if (pending.deepLinks?.length) {
+                const lastLink = pending.deepLinks[pending.deepLinks.length - 1];
+                if (lastLink) handleDeepLink(lastLink);
               }
             })
             .catch(() => {});
@@ -2335,6 +2377,7 @@ export function App() {
         pendingDeltas = [];
       }
       unlistenCwd?.();
+      unlistenDeepLink?.();
       unlistenCu?.();
       client.close();
     };

@@ -66,6 +66,9 @@ jobs:
           node desktop/scripts/fetch-node-bins.mjs --use-system-node
           npm --prefix desktop run build
 
+      - name: Run Desktop frontend tests
+        run: npx vitest run --root desktop/app --config vite.config.ts
+
       - name: Check Rust Tauri crate
         working-directory: desktop/src-tauri
         run: cargo check

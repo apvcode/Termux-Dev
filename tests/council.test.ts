@@ -253,4 +253,78 @@ describe('Консилиум (council)', () => {
     expect(councilItem.data.rounds[1].m1.reasoning).toBe('Думал');
     expect(councilItem.data.finalAnswer).toBe('Итог');
   });
+
+  it('retries chatStream failures without duplicating partial reasoning or content from failed attempts', async () => {
+    let attempts = 0;
+    const events: CouncilRuntimeEvent[] = [];
+
+    const result = await runCouncilDiscussion(
+      {
+        topic: 'Стрим-ретрай',
+        draft: 'Черновик',
+        goal: 'Проверить очистку буферов',
+      },
+      {
+        config: {
+          maxContextTokens: 8192,
+          maxIterations: 10,
+          council: {
+            enabled: true,
+            rounds: 1,
+            chairman: 'first',
+            members: [
+              { id: 'm1', provider: 'p1', model: 'flaky-stream', role: 'Критик' },
+              { id: 'm2', provider: 'p2', model: 'steady', role: 'Редактор' },
+            ],
+          },
+        },
+        onEvent: (ev) => events.push(ev),
+        retryDelayMs: 0,
+        providerFactory: (cfg) => ({
+          id: `${cfg.provider}:${cfg.model}`,
+          async chat() {
+            throw new Error('should use chatStream');
+          },
+          async *chatStream() {
+            if (cfg.model === 'steady') {
+              yield { type: 'content_delta', delta: 'steady-ok' };
+              const response: LLMResponse = {
+                content: 'steady-ok',
+                usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10, cost: 0.001 },
+              };
+              yield { type: 'done', response };
+              return response;
+            }
+            attempts += 1;
+            if (attempts < 3) {
+              yield { type: 'reasoning_delta', delta: 'stale-thought' };
+              yield { type: 'content_delta', delta: 'stale-partial' };
+              throw new Error(`stream dropped #${attempts}`);
+            }
+            yield { type: 'reasoning_delta', delta: 'clean-thought' };
+            yield { type: 'content_delta', delta: 'clean-final' };
+            const response: LLMResponse = {
+              content: 'clean-final',
+              usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10, cost: 0.001 },
+            };
+            yield { type: 'done', response };
+            return response;
+          },
+        }),
+      },
+    );
+
+    expect(attempts).toBe(4); // 3 attempts in round 1 + 1 synthesis call as chairman ('first')
+    expect(result).toContain('clean-final');
+    expect(result).not.toContain('stale-partial');
+    const doneMember = events.find(
+      (e): e is Extract<CouncilRuntimeEvent, { type: 'council_member_update' }> =>
+        e.type === 'council_member_update' && e.round === 1 && e.memberId === 'm1' && e.status === 'done',
+    );
+    expect(doneMember).toBeTruthy();
+    expect(doneMember?.reasoning).toBe('clean-thought');
+    expect(doneMember?.reasoning).not.toContain('stale-thought');
+    expect(doneMember?.content).toBe('clean-final');
+    expect(doneMember?.content).not.toContain('stale-partial');
+  });
 });
