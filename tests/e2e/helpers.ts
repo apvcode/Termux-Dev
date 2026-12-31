@@ -115,7 +115,14 @@ export async function makeSandbox(provider: FakeProvider, extraConfig: Record<st
     trustedProjects: { [work]: true }, banner: 'clean', theme: 'cyan', onboarded: true, ...extraConfig,
   };
   await fs.writeFile(path.join(home, '.devxrc.json'), JSON.stringify(config));
-  return { home, work, cleanup: async () => { await fs.rm(home, { recursive: true, force: true }); await fs.rm(work, { recursive: true, force: true }); } };
+  return {
+    home,
+    work,
+    cleanup: async () => {
+      await fs.rm(home, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }).catch(() => {});
+      await fs.rm(work, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }).catch(() => {});
+    },
+  };
 }
 
 export interface Step {

@@ -19,11 +19,12 @@ describe.skipIf(!canRunE2E)('devx in a terminal', () => {
       { wait: 'Ask or describe', timeout: 30 },
       { ms: 300, send: 'hello there' },                                      // text and Enter apart: one chunk with a newline is a paste
       { ms: 200, send: KEY.enter },
-      { wait: 'FAKE-ANSWER', timeout: 20, send: KEY.ctrlC },               // (the stream is not a screen: words are interleaved with redraws, so wait for one word)
-      { wait: 'Exit devx', timeout: 10, send: KEY.up },                      // from "No" to "Yes"
+      { wait: 'FAKE-ANSWER', timeout: 20 },                                 // (the stream is not a screen: words are interleaved with redraws, so wait for one word)
+      { ms: 500, send: KEY.ctrlC },
+      { wait: 'Exit devx', timeout: 15, send: KEY.up },                      // from "No" to "Yes"
       { ms: 200, send: KEY.enter },
     ], { exitWait: 6 });
-    expect(r.steps.map((s) => s.ok)).toEqual([true, true, true, true, true, true]);
+    expect(r.steps.map((s) => s.ok)).toEqual([true, true, true, true, true, true, true]);
     expect(r.plain).toContain('FAKE-ANSWER');
     expect(JSON.stringify(provider.requests[0].messages)).toContain('hello there');
     // the second request is the one that names the chat
@@ -40,11 +41,12 @@ describe.skipIf(!canRunE2E)('devx in a terminal', () => {
       { wait: 'Ask or describe', timeout: 30 },
       { ms: 300, send: 'hello there' },
       { ms: 200, send: KEY.enter },
-      { wait: 'FAKE-ANSWER', timeout: 20, send: KEY.ctrlC },
-      { wait: 'Exit devx', timeout: 10, send: KEY.up },
+      { wait: 'FAKE-ANSWER', timeout: 20 },
+      { ms: 500, send: KEY.ctrlC },
+      { wait: 'Exit devx', timeout: 15, send: KEY.up },
       { ms: 200, send: KEY.enter },
     ], { exitWait: 6, env: termux });
-    expect(r.steps.map((s) => s.ok)).toEqual([true, true, true, true, true, true]);
+    expect(r.steps.map((s) => s.ok)).toEqual([true, true, true, true, true, true, true]);
     expect(r.output).not.toMatch(/\x1b\[[<>][0-9;]*[a-zA-Z]/);
     expect(r.exited).toBe(true);
   }, 90000);

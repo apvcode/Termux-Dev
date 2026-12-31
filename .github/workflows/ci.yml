@@ -72,8 +72,6 @@ jobs:
     name: Dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # An advisory in a dependency is worth seeing, but it is not a reason to block a change.
-    continue-on-error: true
 
     steps:
       - uses: actions/checkout@v4
@@ -85,5 +83,7 @@ jobs:
 
       - run: npm ci
 
+      # An advisory in a transitive dependency is worth seeing in the log, but not a reason to turn the check red.
       - name: Audit production dependencies
+        continue-on-error: true
         run: npm audit --omit=dev --audit-level=high
